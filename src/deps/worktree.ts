@@ -335,10 +335,22 @@ type StoredObject = { id: string; type: string; bytes: Buffer } | null;
 // Objects by name, in the order asked, as git stores them. git does not check an object's id
 // against its bytes when it reads it, so the caller checks.
 async function readObjects(repo: ObjectStore, names: readonly string[], what = 'the working tree'): Promise<StoredObject[]> {
+  return (await readObjectsUpTo(repo, names, what)) ?? [];
+}
+
+// readObjects, with the output capped at `cap` bytes when one is given: null when git printed
+// more, and nothing it printed is used.
+async function readObjectsUpTo(repo: ObjectStore, names: readonly string[], what: string, cap?: number): Promise<StoredObject[] | null> {
   if (names.length === 0) {
     return [];
   }
-  const read = await runGit(repo.top, ['cat-file', '--batch'], { input: Buffer.from(names.map((name) => `${name}\n`).join('')) });
+  const read = await runGit(repo.top, ['cat-file', '--batch'], {
+    input: Buffer.from(names.map((name) => `${name}\n`).join('')),
+    ...(cap === undefined ? {} : { maxBuffer: cap }),
+  });
+  if (read.overLimit) {
+    return null;
+  }
   if (read.code !== 0) {
     throw new Error(`git cat-file failed, so usabl could not read ${what}. ${firstLineOf(read.stderr)}`.trim());
   }
@@ -775,15 +787,36 @@ async function refEntries(
   return found;
 }
 
+// The most a cat-file --batch header line and the newline after an object take: an id of 64
+// characters, a type, and a size.
+const BATCH_HEADER_ROOM = 128;
+
 /**
- * The bytes of each blob, by id, checked against the id. A blob larger than `limit` bytes is not
- * read and maps to null. git cat-file returns a blob as stored, from a loose object, a pack, or an
- * alternate object store, without checking it, so each one is hashed here.
+ * The bytes of each blob, by id, checked against the id. A blob larger than `limit` bytes maps to
+ * null. git cat-file returns a blob as stored, from a loose object, a pack, or an alternate object
+ * store, without checking it, so each one is hashed here.
  */
 async function checkedBlobs(repo: ObjectStore, ids: readonly string[], limit: number, holds: string): Promise<Map<string, Buffer | null>> {
   const unique = [...new Set(ids)];
   const byId = new Map<string, Buffer | null>();
   if (unique.length === 0) {
+    return byId;
+  }
+  // Most reads are a few small files, so they are first read in one process, its output capped at
+  // what that many blobs at the limit take. Past the cap, the sizes are read first, so a blob past
+  // the limit is never read.
+  const direct = await readObjectsUpTo(repo, unique, REF_READING, unique.length * (limit + BATCH_HEADER_ROOM));
+  if (direct !== null) {
+    unique.forEach((id, index) => {
+      const object = direct[index] ?? null;
+      if (object !== null && object.type === 'blob' && object.bytes.length > limit) {
+        byId.set(id, null);
+        return;
+      }
+      const checked = verified(repo, object, 'blob', id, holds, REF_READING);
+      if (checked.id !== id) throw new ObjectMismatchError(id, holds);
+      byId.set(id, checked.bytes);
+    });
     return byId;
   }
   const sized = await runGit(repo.top, ['cat-file', '--batch-check'], { input: Buffer.from(unique.map((id) => `${id}\n`).join('')) });

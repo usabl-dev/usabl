@@ -154,6 +154,22 @@ describe('a policy blob both refs share, overwritten with other bytes', { timeou
     }
   });
 
+  // A read whose output passes the size cap reads the sizes first and then the small blobs, and
+  // checks each of those too.
+  it('is refused when a blob past the size limit is read with it', async () => {
+    await write('big.txt', 'x'.repeat(4096));
+    await git('add', 'big.txt');
+    await git('commit', '-q', '-m', 'a large file');
+    await git('branch', '-f', 'trusted');
+    const small = makeGitReader({ cwd: repo, maxBuffer: 256 });
+    await expect(small.listEntries('trusted', [WAIVERS, 'big.txt'], { recursive: false, text: 'blobs' })).rejects.toThrow(
+      /big\.txt.*larger than/su,
+    );
+    const id = (await git('rev-parse', `trusted:${WAIVERS}`)).trim();
+    await forgeObject(id, 'blob', Buffer.from(FORGED));
+    await expectRefused(small.listEntries('trusted', [WAIVERS, 'big.txt'], { recursive: false, text: 'blobs' }));
+  });
+
   it('is refused for a requirements file read under its folder', async () => {
     const id = (await git('rev-parse', 'trusted:requirements/form.yaml')).trim();
     await forgeObject(id, 'blob', Buffer.from('id: weaker\n'));
