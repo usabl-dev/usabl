@@ -33,17 +33,18 @@ re-baseline to green.
   PR cannot rewrite the requirements path to bypass baseline intake providers.
 - A trusted ref that is not in the repository, such as a base commit a shallow clone lacks, is an
   error, never an absent file, so missing policy is never read as no policy. The git reader reads
-  a trusted file with `git cat-file blob`, which reads git objects only. `git show` read
-  `<ref>:<path>` as a path when a working tree file had that exact name, so a file a pull request
-  commits could stand in for a trusted read. The diff listing ends its revisions with `--` for the
-  same reason. A path that is a folder at the ref is read with `git show <ref>:<path> --`, which
+  a trusted file from git objects only: the commit the ref names, each tree on the path, and the
+  blob, with `git cat-file --batch` and the ref on its standard input, each checked against its
+  id (see the bullet on overwritten objects below). `git show` read `<ref>:<path>` as a path when a
+  working tree file had that exact name, so a file a pull request commits could stand in for a
+  trusted read. A path that is a folder at the ref is read with `git show <ref>:<path> --`, which
   also reads the argument as an object name only. A path that is a submodule at the ref is read as
-  the commit id its tree entry records, from `git ls-tree --end-of-options <ref> -- <path>`. The read
-  does not need the submodule's commit, which is usually not in the repository, and does not depend
-  on the working tree.
+  the commit id its tree entry records. The read does not need the submodule's commit, which is
+  usually not in the repository, and does not depend on the working tree.
 - The guard compares guarded file content as git stores it, never as decoded text. At a ref, the
   local guard, the CI policy check, and the Stop hook's session pins read each guarded path from
-  one `git ls-tree -r --full-tree -z` listing per ref, which gives its mode and object id. Two refs
+  one listing per ref, which gives its mode and object id as `git ls-tree -r --full-tree` would,
+  read from the commit and trees checked against their ids. Two refs
   store the same thing at a path when the mode and the id are equal, so no file content is read
   at a ref. The mode tells the kinds apart: 100644 or 100755 for a file, 120000 for a symbolic
   link, 160000 for a submodule. On the working tree, the file reader uses `lstat` and `readlink`
@@ -51,10 +52,10 @@ re-baseline to green.
   100644, as git maps it, a link's text, and a path below a linked folder as nothing. The local
   guard computes the blob id of those bytes, as `git hash-object` does, and compares it with the
   trusted id. The config is decoded for parsing from the same working tree read the compare
-  used. At a ref, the only text the guard reads is a link's text and the config's text, and it
-  reads each by the id the listing gave (`git cat-file blob <id>`), never by asking for the path
-  at the ref again. So the text and the id come from one tree, even when a ref such as HEAD moves
-  while usabl reads it.
+  used. At a ref, the guard compares no file by its text. It reads a link's text and the config's
+  text, and the policy text the run reads (below), each by the id the listing gave and checked
+  against that id, never by asking for the path at the ref again. So the text and the id come
+  from one tree, even when a ref such as HEAD moves while usabl reads it.
 - What that closes. A guarded file whose byte `0xFE` became `0xFF` read as unchanged, since both
   decode to U+FFFD. A guarded file swapped for a symbolic link whose link text equals the old
   content, or a file whose executable bit changed, compared equal in CI, in the pins, and in the
@@ -525,21 +526,39 @@ passing bundle from another run.
   and the committed diff) runs with `core.commitGraph=false`, so git reads parents from the commit
   objects. That costs about 10 microseconds per commit walked: a merge base 19,000 commits back took
   200 ms instead of 18 ms.
-- Limit, stated plainly: two reads still take objects as stored.
-  - git finds the merge base from the commit parents as the commit objects store them, and does
-    not check a commit's id when merge-base parses it. A commit only the trusted side holds,
-    rewritten in `.git/objects` with HEAD as its parent, makes HEAD the merge base, and a committed
-    screen edit reads as "nothing to check". The trusted commit, HEAD, and the merge base git picks
-    are each checked, so this gives the agent what moving the trusted branch with `git update-ref`
-    gives it, which the Stop hook limit above already states. Closing it would mean checking every
-    commit on the walked range.
-  - The policy text the guard and the run read at a ref (`show`, and `listEntries` with text) is
-    the blob as git stores it, and `git cat-file blob` does not check its id. A policy blob that
-    both sides share, such as an unchanged `.usabl-waivers.json`, overwritten in `.git/objects`,
-    reads as the new text at the trusted ref while every id the guard compares still matches, and
-    the walk reads the file on disk as unchanged. This is open.
-  - In CI neither applies: the runner fetches the objects, and git computes each fetched object's
-    id from its bytes.
+- Every read of a file or a listing at a ref (`show` and `listEntries`, so the guard, the pins,
+  the CI policy check, and the run's reads of the floor, the waivers, the config, the manifests
+  and the requirements) reads the commit, every tree on the way, and each blob in Node, and checks
+  each one against its id. `git cat-file blob` returns a blob as stored, and git checks the root
+  tree when it lists one but no tree below it, and no tree on the path of `<ref>:<path>`. So a
+  policy blob both sides share, such as an unchanged `.usabl-waivers.json`, overwritten in
+  `.git/objects` with a live waiver, read as the new text at the trusted ref while every id the
+  guard compared still matched, and the walk read the honest file on disk. A real stop, with or
+  without session pins, said VERIFIED over a REGRESSION, and `usabl check --trusted-ref` and
+  `usabl check --branch-scope` exited 0. The same held for the floor, for a blob in a pack or in
+  an alternate object store, and for a tree only the trusted side holds, rewritten to name another
+  real blob. Now each of those reads stops with an error that names the object and `git fsck`. The
+  local guard reads the ledgers and the requirement files at the trusted ref before the run reads
+  them, so the error stops the guard and the Stop hook blocks; read first in the run, it would end
+  the run with no verdict, which does not block a stop. `usabl check` exits 4. The Stop hook's own
+  read of the config at HEAD blocks the same way. Cost: one `git cat-file --batch` process for the
+  commit, one per level of folders not read before by the same reader, and one for the blobs. On
+  this repository, at a load average near 7, a guard call took 150 to 160 ms against 70 to 80 ms
+  before, the CI policy check 140 to 150 ms against 55 to 60 ms, and a stop that answers from a
+  stored receipt about 1.6 s against 1.5 s. Pins and receipts are byte for byte the same.
+- Limit, stated plainly: git finds the merge base from the commit parents as the commit objects
+  store them, and does not check a commit's id when merge-base parses it. A commit only the
+  trusted side holds, rewritten in `.git/objects` with HEAD as its parent, makes HEAD the merge
+  base, and a committed screen edit reads as "nothing to check". The trusted commit, HEAD, and the
+  merge base git picks are each checked, so this gives the agent what moving the trusted branch
+  with `git update-ref` gives it, which the Stop hook limit above already states. Closing it would
+  mean checking every commit on the walked range. In CI it does not apply: the runner fetches the
+  objects, and git computes each fetched object's id from its bytes.
+- Limit, stated plainly: the guard reads first only the ledgers and the requirement files. A file
+  the run reads at the trusted ref for another reason, such as a workspace manifest for coverage,
+  overwritten in `.git/objects`, ends the run with no verdict, as any run that fails does: the
+  Stop hook lets the stop through marked NOT verified, and `usabl check` exits 4. It never reads as
+  verified.
 - A name git will not store is never silently left out of the tree. `git update-index
   --index-info` skips a name such as a folder named `GIT~1` or `.GIT` (rejected on every platform),
   prints a line, and exits 0, and it drops a record that clashes with another one. A new screen file
@@ -1044,8 +1063,20 @@ the tool errored, not because the page is accessible.
   cannot be compared. That holds for a link committed above a literal entry too: it is reported
   on every check, until a real folder takes its place or the entry names another path. In an
   honest repository that keeps such a link, every local stop blocks as approval required and
-  `usabl check` exits 2, while the CI policy check reports nothing, so no approval clears it and
-  `usabl doctor` does not name it. Name the real folder the link points at in the entry instead.
+  `usabl check` exits 2, while the CI policy check reports the link only when the link or the
+  folder it points at changes, so on a pull request that leaves both alone no approval clears it,
+  and `usabl doctor` does not name it. Name the real folder the link points at in the entry
+  instead.
+  The CI policy check looks up each literal entry's path one part at a time in the tree at both
+  refs, and compares the first part that is a link, a submodule, or a file, as the working tree
+  lookup does. git stores nothing below a link, so the listing under the entry found nothing at
+  either ref: a pull request that added `stuff/policy/p.json` and the link `a -> stuff`, with
+  nothing at `a/policy` on the base, passed the check, and after the merge `a/policy` resolved to
+  the new file with no code owner's approval. A change to the folder a committed link points at
+  passed the same way. Now the link is compared as a guarded link is: by its text, by the path it
+  resolves to, and by what is there, so a link with the same text and the same target on both
+  sides is no change, and an edit anywhere in the target folder is one. This costs one more listing
+  per ref.
   Node's glob has no escape, so before, a
   requirements folder named `reqs[1]` put into a pattern listed `reqs1`, a name past the glob
   reading bound listed nothing, and a new untracked file in that folder was not seen until it was
