@@ -839,6 +839,7 @@ export async function checkGuard(deps: Deps, trustedRef = 'HEAD'): Promise<strin
   // same commit as unchanged.
   const { paths, listings } = await expandWithListings(deps, readGuardedEntries(scope), [trustedRef, 'HEAD']);
   const trustedEntries = listings.get(trustedRef) ?? new Map<string, TreeEntry>();
+  await readPolicyTextAtRef(deps.git, trustedRef, scope, trustedEntries);
   const diverged: string[] = [];
   for (const path of paths) {
     const working = await reads.readBytes(path);
@@ -849,6 +850,33 @@ export async function checkGuard(deps: Deps, trustedRef = 'HEAD'): Promise<strin
     }
   }
   return diverged.sort();
+}
+
+// The requirement files the loader reads under the requirements folder.
+const REQUIREMENT_FILE = /\.ya?ml$/u;
+
+/**
+ * Reads the policy text the run reads at the trusted ref: the ledgers, and the requirement files
+ * under the requirements folder, as the trusted listing names them. The git reader checks every
+ * object it reads at a ref against its id and throws on a mismatch. The ids the guard compares stay
+ * equal when the agent overwrites the stored object of a file both sides share, so only a read of
+ * the bytes finds it. Read here, the error stops the guard and the Stop hook blocks; read first in
+ * the run, it ends the run with no verdict, which does not block the stop. Nothing read here
+ * changes the guard's answer.
+ */
+async function readPolicyTextAtRef(
+  git: EntryReader,
+  ref: string,
+  scope: GuardConfigSource,
+  listed: ReadonlyMap<string, TreeEntry>,
+): Promise<void> {
+  const roots = scope.requirements === undefined ? [] : readGuardedEntry(scope.requirements, true).map((entry) => entry.path);
+  const underRequirements = (path: string): boolean =>
+    roots.some((root) => root === '' || path === root || path.startsWith(`${root}/`)) && REQUIREMENT_FILE.test(path);
+  const texts = [...listed.keys()].filter((path) => ALWAYS_GUARDED.includes(path) || underRequirements(path)).sort();
+  if (texts.length > 0) {
+    await git.listEntries(ref, texts, { recursive: false, text: 'blobs' });
+  }
 }
 
 // The local guard for a file reader without a byte read, such as one a test builds: both sides
