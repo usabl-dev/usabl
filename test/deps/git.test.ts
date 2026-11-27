@@ -965,11 +965,13 @@ describe('makeGitReader ends git options before every ref', { timeout: 30_000 },
     expect(end).toBeLessThan(args.indexOf(refArg));
   }
 
-  it('puts --end-of-options before the ref in show, the commit check, the folder read, and each tree listing, and gives the diff no ref as an argument', async () => {
+  it('gives show and listEntries no ref as an argument, puts --end-of-options before the ref in the folder read and each tree listing, and gives the diff no ref as an argument', async () => {
     const git = makeGitReader({ cwd: repoPath });
     await git.show('main', 'screen.tsx');
     await git.show(ABSENT_COMMIT, 'missing.tsx').catch(() => undefined);
-    // A folder: cat-file blob refuses it, cat-file -t names it a tree, and git show lists it.
+    await git.listEntries('main', ['screen.tsx', 'src'], { recursive: true, text: 'blobs' });
+    await git.listEntries(ABSENT_COMMIT, ['screen.tsx'], { recursive: false }).catch(() => undefined);
+    // A folder: git show lists it.
     await git.show('main', 'src/gate');
     await git.diffNameOnly('main');
     await git.lsTree('main', ['screen.tsx']);
@@ -977,13 +979,12 @@ describe('makeGitReader ends git options before every ref', { timeout: 30_000 },
     await git.lsFilesUnder('main', ['src/gate']);
     await git.lsFilesUnder('HEAD', ['']);
     const all = await calls();
-    // show reads the blob with git cat-file.
-    expectEndBefore(all, 'main:screen.tsx', 'cat-file');
-    expectEndBefore(all, `${ABSENT_COMMIT}^{commit}`, 'rev-parse');
-    const typeCheck = all.find((args) => args[0] === 'cat-file' && args[1] === '-t' && args.includes('main:src/gate'));
-    expect(typeCheck, 'a git cat-file -t call for the folder').toBeDefined();
-    expect(typeCheck?.indexOf('--end-of-options') ?? -1, `--end-of-options in git ${(typeCheck ?? []).join(' ')}`).toBeGreaterThan(-1);
-    expect(typeCheck?.indexOf('--end-of-options')).toBeLessThan(typeCheck?.indexOf('main:src/gate') ?? -1);
+    // show and listEntries read the ref, its trees and the blob with git cat-file --batch, whose
+    // standard input git never reads as an option. No call takes the ref as an argument.
+    // lsTree names its paths after the ref and --end-of-options, checked below.
+    expect(all.find((args) => args[0] !== 'ls-tree' && args.some((arg) => arg.includes('screen.tsx')))).toBeUndefined();
+    expect(all.find((args) => args.some((arg) => arg.includes(ABSENT_COMMIT)))).toBeUndefined();
+    expect(all.filter((args) => args[0] === 'cat-file').every((args) => args[1] === '--batch' || args[1] === '--batch-check')).toBe(true);
     expectEndBefore(all, 'main:src/gate', 'show');
     // The diff reads the ref on git cat-file --batch's standard input, where git never reads an
     // option, and gives git merge-base only the two commit ids that read gave.
