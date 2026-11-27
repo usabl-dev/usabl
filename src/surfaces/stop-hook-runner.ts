@@ -21,7 +21,7 @@ import type { Deps, Result, UsablConfig } from '../contracts/index.js';
 import { buildDeps } from '../deps/build.js';
 import { makeGitReader, NO_HEAD_MESSAGE } from '../deps/git.js';
 import { gitProcessEnvironment } from '../deps/git-environment.js';
-import { EMPTY_SUBMODULES_NAME, SPARSE_STATE_NAME } from '../deps/worktree.js';
+import { EMPTY_SUBMODULES_NAME, ObjectMismatchError, SPARSE_STATE_NAME } from '../deps/worktree.js';
 import { receiptFailureReasons, verifyReceipt } from '../evidence/receipt.js';
 import { run, type RunOptions } from '../run.js';
 import { checkGuard, computeSessionPins, diffSessionPins, pinsAreCurrent, type SessionPins } from '../trust/guard.js';
@@ -95,9 +95,10 @@ export type FileBytes =
 
 /**
  * What the hook found at the last commit. `no-work-tree` means the hook found no git work tree from
- * the folder it started in, so it could not look at a last commit at all.
+ * the folder it started in, so it could not look at a last commit at all. `damaged` means an object
+ * on the way to the config does not hold the bytes its id names.
  */
-export type HeadBytes = FileBytes | { status: 'no-work-tree' };
+export type HeadBytes = FileBytes | { status: 'no-work-tree' } | { status: 'damaged'; reason: string };
 
 /** usabl.config.json as the working tree holds it and as the last commit holds it, as raw bytes. */
 export interface ConfigBytes {
@@ -606,7 +607,8 @@ type ConfigStep =
   | { kind: 'outside-work-tree' }
   | { kind: 'not-configured' }
   | { kind: 'block'; problem: ConfigProblem; error: string | null }
-  | { kind: 'error'; reason: string };
+  | { kind: 'error'; reason: string }
+  | { kind: 'damaged'; reason: string };
 
 /**
  * What the hook does with the config bytes, before anything parses them.
@@ -634,6 +636,9 @@ function configStep(bytes: ConfigBytes): ConfigStep {
   }
   if (head.status === 'unreadable') {
     return { kind: 'error', reason: `git could not read ${CONFIG_FILE} at the last commit: ${head.reason}` };
+  }
+  if (head.status === 'damaged') {
+    return { kind: 'damaged', reason: head.reason };
   }
   if (head.status === 'missing') {
     if (working.status === 'missing') {
@@ -837,6 +842,11 @@ async function readHeadConfig(root: string, inRepository: boolean): Promise<Head
     const text = await makeGitReader({ cwd: root }).show('HEAD', CONFIG_FILE);
     return text === null ? { status: 'missing' } : { status: 'found', text };
   } catch (err) {
+    // An overwritten object is not a read that failed: the stop blocks on it, as on a damaged
+    // object the guard finds, instead of failing open as a hook error.
+    if (err instanceof ObjectMismatchError) {
+      return { status: 'damaged', reason: errorMessage(err) };
+    }
     return { status: 'unreadable', reason: errorMessage(err) };
   }
 }
@@ -1416,6 +1426,9 @@ async function runStopChecks(
     const step = configStep(await ports.readConfigBytes());
     if (step.kind === 'error') {
       throw new Error(step.reason);
+    }
+    if (step.kind === 'damaged') {
+      throw new GuardFailure(step.reason);
     }
     if (step.kind === 'outside-work-tree') {
       await emitProtocolAllow(ports, { message: outsideWorkTreeMessage(ports.cwd()) }, options);
