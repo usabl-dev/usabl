@@ -148,11 +148,11 @@ describe('a sparse checkout change judged from the start facts', { timeout: REAL
     expect(await driftFrom(start)).toEqual([]);
   });
 
-  it('is not drift when cone mode alone is turned off, because the same patterns select the same files', async () => {
+  it('is drift when cone mode alone is turned off, even when the same patterns select the same files', async () => {
     await git('sparse-checkout', 'set', '--cone', 'src/a');
     const start = await facts();
     await git('config', '--worktree', 'core.sparseCheckoutCone', 'false');
-    expect(await driftFrom(start)).toEqual([]);
+    expect(await driftFrom(start)).toEqual([SPARSE]);
   });
 
   it('is drift when the patterns leave out a file they held, in cone mode and not', async () => {
