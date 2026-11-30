@@ -245,13 +245,17 @@ describe('an honest repository with a requirements folder named with glob syntax
     expect(blockOf(next.stdout).decision).toBeUndefined();
   });
 
-  onCaseKeepingVolume('verifies a stop with a new file in a folder whose name differs only in case', async () => {
+  // A checkout that ignores case opens Reqs[1] for reqs[1], and the CI policy check finds it in the
+  // tree once it is committed, so the stop asks for the same approval now.
+  onCaseKeepingVolume('blocks a stop with a new file in a folder whose name differs only in case', async () => {
     await setUp('reqs[1]');
     await verifiedStop();
     await write('Reqs[1]/new.txt', 'notes\n');
     const next = await stop();
-    expect(next.stderr).toMatch(/^VERIFIED/mu);
-    expect(blockOf(next.stdout).decision).toBeUndefined();
+    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    const block = blockOf(next.stdout);
+    expect(block.decision).toBe('block');
+    expect(block.reason).toContain('Reqs[1]/new.txt');
   });
 });
 

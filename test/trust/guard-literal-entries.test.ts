@@ -115,11 +115,26 @@ describe('a requirements folder with glob syntax beside folders whose names diff
     await rm(root, { recursive: true, force: true });
   });
 
-  onCaseKeepingVolume('guards the folder with the exact name, and no other, on a file system that keeps case', async () => {
-    await expect(checkGuard(realDeps(root))).resolves.toEqual(['reqs[1]/new.yaml']);
+  // A checkout that ignores case opens REQS[1] and Reqs[1] for reqs[1], and the CI policy check
+  // finds them in the tree, so the working tree lookup guards them too. reqs1 is another name. The
+  // local guard reads a folder in another case from the working tree only, so it reports every
+  // file there, the committed REQS[1]/old.yaml included, on every check.
+  onCaseKeepingVolume('guards the folder and each folder whose name differs only in case, and no other, on a file system that keeps case', async () => {
+    await expect(checkGuard(realDeps(root))).resolves.toEqual([
+      'REQS[1]/new.yaml',
+      'REQS[1]/old.yaml',
+      'Reqs[1]/new.yaml',
+      'reqs[1]/new.yaml',
+    ]);
     for (const platform of ['linux', 'darwin'] as const) {
       const paths = await expandConfigGuardedSet(realDeps(root, platform), { guardedPaths: [], requirements: 'reqs[1]' });
-      expect(paths.filter((path) => path.includes('/')), platform).toEqual(['reqs[1]/new.yaml', 'reqs[1]/old.yaml']);
+      expect(paths.filter((path) => path.includes('/')), platform).toEqual([
+        'REQS[1]/new.yaml',
+        'REQS[1]/old.yaml',
+        'Reqs[1]/new.yaml',
+        'reqs[1]/new.yaml',
+        'reqs[1]/old.yaml',
+      ]);
     }
   });
 });
