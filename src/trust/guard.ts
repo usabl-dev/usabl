@@ -47,6 +47,16 @@ const SYMLINK_MODE = '120000';
 /** The most links the guard follows from a guarded link, the guarded link itself included. */
 export const MAX_GUARDED_LINKS = 8;
 
+/**
+ * The most parts the guard looks up to follow one guarded link (resolveLink), or to walk one
+ * entry's literal part at one ref (walkLiteralPart). MAX_GUARDED_LINKS bounds how many links are
+ * followed, and MAX_FOLDED_PATHS how many paths the walk follows at once, but each link sends the
+ * lookup back to the root with the link's text, so a few links with long texts could still make it
+ * look up a great many parts, each with its own git listing. Past this, the lookup stops and the
+ * link, or the entry's literal part, reads as unresolved, which compares as changed.
+ */
+export const MAX_WALK_STEPS = 128;
+
 // git's blob id for the bytes, with the hash of the id it is compared with: SHA-1 for an id of 40
 // hex characters, SHA-256 for 64. Null for any other id, which then equals nothing.
 function blobIdLike(bytes: Uint8Array, like: string): string | null {
@@ -96,9 +106,10 @@ function joinLinkText(folder: readonly string[], text: string): string[] | null 
  * What a guarded link at `linkPath` with `text` resolves to, inside the repository: the path and
  * the step there. Each folder on the way is looked up too, so a link in the middle of the path is
  * followed as the file system follows it. At most MAX_GUARDED_LINKS links are followed, the
- * guarded one included. Null when the link resolves outside the repository, loops, passes the
- * limit, or names nothing, and the guard then reads the link as changed. The repository root is
- * not a path the guard compares, so a link to it is null too.
+ * guarded one included, and at most MAX_WALK_STEPS paths are looked up. Null when the link resolves
+ * outside the repository, loops, passes either limit, or names nothing, and the guard then reads
+ * the link as changed. The repository root is not a path the guard compares, so a link to it is
+ * null too.
  */
 async function resolveLink<T>(
   linkPath: string,
@@ -106,10 +117,15 @@ async function resolveLink<T>(
   lookup: (path: string) => Promise<LinkStep<T> | null>,
 ): Promise<{ path: string; step: LinkStep<T> } | null> {
   let followed = 1;
+  let looked = 0;
   let segments = joinLinkText(linkPath.split('/').slice(0, -1), text);
   while (segments !== null && segments.length > 0) {
     let next: string[] | null = null;
     for (let i = 0; i < segments.length; i += 1) {
+      if (looked >= MAX_WALK_STEPS) {
+        return null;
+      }
+      looked += 1;
       const path = segments.slice(0, i + 1).join('/');
       const step = await lookup(path);
       const last = i === segments.length - 1;
@@ -1098,8 +1114,8 @@ export async function listDivergedGuardedPathsAtRefs(
 }
 
 /**
- * The diverged guarded paths at two refs, and a notice for each entry the guard read wide, so the
- * policy check can name the entry and say how to write it.
+ * The diverged guarded paths at two refs, and a notice for each entry the guard read wide or whose
+ * walk stopped (see MAX_WALK_STEPS), so the policy check can name the entry and say what to do.
  */
 export async function guardScopeAtRefs(
   git: RefReader,
@@ -1114,8 +1130,22 @@ export async function guardScopeAtRefs(
         'so usabl checked nothing. This is a fault in usabl itself, not in the repository.',
     );
   }
+  // Each listing is asked once per check and its answer kept, so following many links that lead
+  // along the same path reads each part once. A ref given as a name, as the trusted ref is, reads
+  // its commit again on every listing, which made that cost a git process per part. The kept
+  // answer is the promise itself, so two asks in flight share one listing, and no answer depends on
+  // which ask ends first. No caller changes a listing it gets.
+  const asked = new Map<string, Promise<Map<string, TreeEntry>>>();
   const reader: EntryReader = {
-    listEntries: (ref, paths, options) => git.listEntries(ref, paths, options),
+    listEntries: (ref, paths, options) => {
+      const key = JSON.stringify([ref, paths, options]);
+      let listing = asked.get(key);
+      if (listing === undefined) {
+        listing = git.listEntries(ref, paths, options);
+        asked.set(key, listing);
+      }
+      return listing;
+    },
   };
   // The config's entry, with its text read by the id the listing gave, and what the ref stores
   // there. The scope is parsed from that same text, so the compare and the parse read one tree.
@@ -1201,9 +1231,12 @@ export async function guardScopeAtRefs(
       diverged.push(path);
     }
   }
+  // Each entry whose walk stopped at either ref is named, with why, after the notices above.
+  const stopped = entries.filter((_, index) => trustedWalks[index]?.stopped === true || workingWalks[index]?.stopped === true);
+  const notices = [...readWide, ...new Set(stopped.map(walkStoppedNotice))];
   // A name that is not valid UTF-8 is printed with each bad byte escaped, never as U+FFFD, so two
   // such names never read as one in the check's message.
-  return { diverged: diverged.map(printableName).sort(), readWide };
+  return { diverged: diverged.map(printableName).sort(), readWide: notices };
 }
 
 // Every part of the literal part of every entry, from the root: `a`, `a/b` and `a/b/policy` for
@@ -1287,8 +1320,21 @@ interface EntryWalk {
   // other than the literal part itself, whose files the normal listing already holds.
   targets: string[];
   // Each link the walk could not follow: one that leads outside the repository or to the root, or
-  // one past MAX_GUARDED_LINKS links, which a loop reaches.
+  // one past MAX_GUARDED_LINKS links, which a loop reaches. The literal part itself when the walk
+  // stopped.
   unresolved: string[];
+  // Whether the walk passed MAX_WALK_STEPS lookups and stopped.
+  stopped: boolean;
+}
+
+// The sentence that names an entry whose walk stopped. The entry comes from a config file, so it is
+// scrubbed and capped before it is printed.
+function walkStoppedNotice(entry: GuardedEntry): string {
+  return (
+    `usabl stopped looking up the guardedPaths entry "${operatorText(entry.text)}" after ${String(MAX_WALK_STEPS)} lookups, ` +
+    `because the links above it lead through more folders than usabl follows. It reports ${operatorText(printableName(listingPrefix(entry)))} ` +
+    'as changed, so a code owner must approve. Point those links at shorter paths, or remove them.'
+  );
 }
 
 async function walkEntries(lookup: PartLookup, entries: readonly GuardedEntry[]): Promise<EntryWalk[]> {
@@ -1308,17 +1354,26 @@ async function walkEntries(lookup: PartLookup, entries: readonly GuardedEntry[])
  * the rest of the literal part, and that path is looked up again from the root, so the folder it
  * leads to is listed and compared, and so is every link inside that folder. A link that leads
  * outside the repository or to its root, or that passes MAX_GUARDED_LINKS links in all on the way,
- * as a loop does, is unresolved and compares as changed.
+ * as a loop does, is unresolved and compares as changed. Past MAX_WALK_STEPS lookups the walk
+ * stops, and the literal part itself is unresolved. The steps are taken in a fixed order, so the
+ * walk stops at the same step on every run.
  */
 async function walkLiteralPart(lookup: PartLookup, prefix: string): Promise<EntryWalk> {
   const above = new Set<string>();
   const targets = new Set<string>();
   const unresolved = new Set<string>();
+  const result = (stopped: boolean): EntryWalk => ({
+    above: [...above].sort(),
+    targets: [...targets].sort(),
+    unresolved: [...unresolved].sort(),
+    stopped,
+  });
   if (prefix === '') {
-    return { above: [], targets: [], unresolved: [] };
+    return result(false);
   }
   type Step = { folder: string; rest: string[]; links: number };
   const seen = new Set<string>();
+  let steps = 0;
   let level: Step[] = [{ folder: '', rest: prefix.split('/'), links: 0 }];
   while (level.length > 0) {
     const next: Step[] = [];
@@ -1331,6 +1386,11 @@ async function walkLiteralPart(lookup: PartLookup, prefix: string): Promise<Entr
         if (step.folder !== prefix) targets.add(step.folder);
         continue;
       }
+      if (steps >= MAX_WALK_STEPS) {
+        unresolved.add(prefix);
+        return result(true);
+      }
+      steps += 1;
       for (const [path, entry] of await lookup.children(step.folder, part)) {
         if (entry.type === 'tree') {
           next.push({ folder: path, rest, links: step.links });
@@ -1355,7 +1415,7 @@ async function walkLiteralPart(lookup: PartLookup, prefix: string): Promise<Entr
     }
     level = next;
   }
-  return { above: [...above].sort(), targets: [...targets].sort(), unresolved: [...unresolved].sort() };
+  return result(false);
 }
 
 // Two refs store the same thing at a path. A link that does not resolve is never the same.

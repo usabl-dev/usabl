@@ -23,6 +23,7 @@ import { makeFakeDeps } from '../../src/deps/fakes.js';
 import { makeFsGlob } from '../../src/deps/fs.js';
 import { makeGitReader } from '../../src/deps/git.js';
 import { REPLACEMENT_CHARACTER } from '../../src/primitives/tree-names.js';
+import { MAX_WALK_STEPS } from '../../src/trust/guard.js';
 import { folderIgnoresCase } from '../support/case-insensitive-folder.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
@@ -352,6 +353,67 @@ describe('a link inside the folder a committed link above the entry points at', 
     const ci = await ciPolicy();
     expect(ci.exitCode).toBe(2);
     expect(approvalPaths(ci.message)).toEqual(['stuff/policy']);
+  });
+});
+
+// Each link sends the walk back to the root, so a few long links can make it look up a great many
+// parts. Past MAX_WALK_STEPS lookups for one entry at one ref, the walk stops and reports the
+// entry itself, so it needs approval.
+describe('a chain of links longer than the walk follows', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  // Seven links: e, then one in each of six folders 40 parts deep, the last leading to the folder
+  // that holds the policy. That is within the link bound, but about 280 parts to look up, more than
+  // MAX_WALK_STEPS (128).
+  const chain = Array.from({ length: 40 }, (_, i) => `d${String(i)}`).join('/');
+  async function deepChain(): Promise<void> {
+    // Each folder holds a plain file, so usabl check can bind what a link to it serves.
+    for (let l = 1; l <= 7; l += 1) {
+      await write(`t${String(l)}/${chain}/readme.md`, 'r\n');
+    }
+    for (let l = 1; l < 7; l += 1) {
+      await symlink(`${'../'.repeat(41)}t${String(l + 1)}/${chain}`, join(repo, `t${String(l)}`, chain, 'next'));
+    }
+    await write(`t7/${chain}/policy/p.json`, '{"strict":true}\n');
+    await symlink(`t1/${chain}/${Array.from({ length: 6 }, () => 'next').join('/')}`, join(repo, 'e'));
+  }
+
+  posixOnly('reports the entry on every pull request, with a notice that says why', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['e/policy/*.json'] }, deepChain);
+    expect(await readFile(join(repo, 'e/policy/p.json'), 'utf8')).toBe('{"strict":true}\n');
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    // The link e is within MAX_GUARDED_LINKS, but following it takes more than 128 lookups too.
+    expect(MAX_WALK_STEPS).toBe(128);
+    expect(ci.message).toContain('approved this head for e, e/policy.');
+    expect(ci.message).toContain('usabl stopped looking up the guardedPaths entry "e/policy/*.json" after 128 lookups');
+  });
+
+  posixOnly('reports a guarded link that takes more lookups to follow, in CI and locally', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['policy'] }, async () => {
+      await deepChain();
+      await mkdir(join(repo, 'policy'), { recursive: true });
+      await symlink(`../e/policy/p.json`, join(repo, 'policy/p.json'));
+    });
+    expect(await readFile(join(repo, 'policy/p.json'), 'utf8')).toBe('{"strict":true}\n');
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['policy/p.json']);
+    expect(await check()).toBe(2);
+  });
+
+  posixOnly('still follows a shorter chain to the end', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['e/policy/*.json'] }, async () => {
+      await mkdir(join(repo, 't1/d0/d1'), { recursive: true });
+      await symlink('../../../t2', join(repo, 't1/d0/d1/next'));
+      await write('t2/policy/p.json', '{"strict":true}\n');
+      await symlink('t1/d0/d1/next', join(repo, 'e'));
+    });
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    await expect(ciPolicy()).resolves.toEqual({ exitCode: 0, message: 'no policy change' });
   });
 });
 
