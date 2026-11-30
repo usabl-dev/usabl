@@ -1666,6 +1666,10 @@ function makeDeps(): Deps {
       statusZ: async () => [],
       diffNameOnly: async () => [],
       checkoutState: async () => ({}),
+      checkoutFacts: async () => ({ state: {}, facts: null }),
+      sparseRepository: async () => {
+        throw new Error('no repository');
+      },
       lsTree: async () => ({}),
       lsFiles: async () => [],
       lsFilesUnder: async () => [],

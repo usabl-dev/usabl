@@ -641,6 +641,8 @@ export interface GitReader {
   statusZ(): Promise<Array<{ code: string; path: string }>>;
   diffNameOnly(ref: string): Promise<string[]>; // merge-base..HEAD changed files, from checked trees
   checkoutState(): Promise<Record<string, string>>; // sparse state and empty submodule folders, for the pins
+  checkoutFacts(): Promise<{ state: Record<string, string>; facts: string | null }>; // the same read, with the facts the first stop stores
+  sparseRepository(prefix: string): Promise<SparseRepository>; // the git reads of one repository, for the checkout drift judgment
   lsTree(ref: string, paths: string[]): Promise<Record<string, string>>; // from checked trees
   lsFiles(ref: string, prefix: string): Promise<string[]>; // from checked trees
   lsFilesUnder(ref: string, prefixes: string[]): Promise<string[]>; // one checked listing; '' is the whole tree
@@ -1939,13 +1941,14 @@ Known limits:
   left out on purpose, so the deletion is not in the changed list. The same holds for a submodule
   whose folder the agent empties, its `.git` included: it reads as never set up, so its files'
   deletion is not listed. The Stop hook pins that state for the session (see "Session pinning"),
-  so a change to it after the first stop blocks as drift. What remains: a change made before the
-  first stop; a stop with no usable session id; a pin file deleted, by anyone who can write it, the
-  agent included, which starts a new baseline with no message, after which the agent's patterns
-  hide a deletion again; and, in an honest sparse checkout, a file outside the patterns that is
-  still on disk and that the agent flags skip-worktree and deletes. The tree moves in each of
-  these, so no stored receipt answers, but a stop can check only the other screens and say
-  VERIFIED.
+  so a change to it after the first stop that can hide a deletion blocks as drift. What remains: a
+  change made before the first stop; a stop with no usable session id; a pin file deleted or
+  rewritten, by anyone who can write it, the agent included, which starts a new baseline with no
+  message, after which the agent's patterns hide a deletion again; in an honest sparse checkout, a
+  file outside the patterns that is still on disk and that the agent flags skip-worktree and
+  deletes; and a submodule that is not in the stored facts, a moved one included, whose folder is
+  empty. The tree moves in each of these, so no stored receipt answers, but a stop can check only
+  the other screens and say VERIFIED.
 - `git sparse-checkout check-rules` decides which missing skip-worktree files are left out on
   purpose. usabl runs it twice, with `core.ignorecase` false and true, and a file is left out only
   when both say it is outside the patterns. With the agent's `core.ignorecase=true`, `!/docs/` also
@@ -4253,23 +4256,92 @@ reads a missing file under it as left out on purpose:
 git never stores a path with a `.git` part, so neither name is a committed file. A guarded path
 with one of those names pins both texts. A name in its default state (no sparse checkout and no
 pattern file, or no empty submodule folder) has no pin, so a repository that uses neither pins
-what it pinned before. Any change to either is drift. Honest commands change the state too:
-`git sparse-checkout set` or `add`, `git submodule update --init` of a submodule that was not set
-up, `git submodule deinit`, and a merge, pull, rebase, or branch switch that adds or removes a
-submodule. Pins are kept on drift, so after any of these every later stop of that session blocks
+what it pinned before.
+
+The first stop of a session also stores the facts of that state from the same read
+(`git.checkoutFacts()`), under `.git/usabl/checkout-start`: `v4:`, the sha256 of the facts, a
+colon, and the facts in base64. For each repository the walk reads, the facts hold its path, the
+commit the walk reads it against, whether sparse checkout is on, cone mode, the pattern file state,
+and the pattern file's bytes. For each submodule folder they hold whether it held its repository,
+nothing, files, or no folder. Every later stop keeps that pin as it is. When a state pin differs
+from the stored one, `checkoutDrift()` in `src/trust/checkout-drift.ts` judges the change from the
+stored facts and the facts of this stop. The git reader collects the facts and makes the git
+reads it asks for (`git.sparseRepository()`); every decision is made in that file. A change is
+drift only when it can make more tracked files read as left out on purpose:
+
+- sparse checkout turned on in any repository the walk reads, a submodule set up during the
+  session included;
+- cone mode turned on or off in any repository the walk reads while sparse checkout stays on. git
+  reads one pattern file in two ways: in cone mode it keeps every file at the root of the
+  repository even when the file has no `/*` line, and without cone mode the same file leaves those
+  files out. `core.sparseCheckoutCone` is compared by whether git reads it as true (true, yes, on,
+  or a number other than 0, in any case), so unset and `false` are the same mode;
+- patterns that leave out a file they did not leave out at the start. Both sets of patterns are
+  applied to the same files, every file of the commit the walk reads each repository against now,
+  each in the mode git reads it in, with `core.ignorecase` false and true. git reads only the
+  pattern file in place, so at a later stop usabl reads the start patterns itself: it skips a
+  byte order mark at the start, empty lines, and comments, and drops a carriage return and
+  trailing spaces. In cone mode, every root file is inside, a folder line keeps its whole tree, a
+  parent folder line keeps its direct files, `/*` keeps every file, and the cone folders are
+  matched by prefix. A folder line counts once for each time it is written, as in git's table, so
+  a folder written twice keeps its whole tree after one parent line. A file git does not read as
+  cone patterns (git warns and reads it as full patterns), and every file outside cone mode, goes
+  to `git sparse-checkout check-rules --no-cone --rules-file`. That reading is checked, not
+  assumed: git finds cone folders by a 32-bit hash and compares names only up to the shorter
+  length, so a line whose hash matches a real folder's makes git keep that folder, and usabl's
+  reading does not. So the first stop stores the facts only after `startReadingMatchesGit()`
+  finds usabl's reading of the start patterns equal to git's own reading of the same pattern
+  file, for each repository with sparse checkout on, on every file of the commit the walk reads it
+  against, with both case readings. On any difference, or a read that fails, it stores no facts,
+  and any change to the state is drift for that session. When usabl's reading of the current
+  patterns at a later stop differs from git's own reading of them, the change is drift;
+- a pattern file that is not a regular file with a pattern line now, or was not at the start,
+  while sparse checkout is on;
+- a submodule folder that held anything other than nothing at the start and is empty now;
+- facts or state usabl cannot read, and a git that cannot answer.
+
+Not drift: sparse checkout turned off; patterns that only select more, such as `git
+sparse-checkout add` or `set` with the same folders and more; pattern text that selects the same
+files; `git submodule update --init` of a folder that was empty at the start; and a submodule a
+merge, pull, rebase, or branch switch brings in whose folder is empty and that the facts do not
+hold. A change that is not drift keeps the stored pin and the stored facts, so every later stop
+judges from the start of the session again. Stored pins with no facts, stored facts that do not
+match their hash, a state name that is also a guarded path, and a judgment that cannot decide
+keep the older rule: any change is drift. Without a session, `computeSessionPins` stores no facts
+and its pins are what they were before.
+
+Some honest commands still block: `git sparse-checkout set` with fewer folders, turning sparse
+checkout on, a switch of cone mode while sparse checkout stays on (such as `git sparse-checkout
+set --no-cone` after a cone start), and `git submodule deinit` of a submodule that was set up at
+the start. Pins are kept on drift, so after any of these every later stop of that session blocks
 (once each, with the continuation allowed as for any drift) until the state is put back, the pin
-file is deleted, or a new session starts. When the drift holds a state name, the block reason
-says `the sparse checkout or submodule state changed` instead of counting it as a guarded file,
-says which honest commands also change it and that every later stop of the session blocks, and
-tells the agent to have the user review what changed since the session started: if the change
-was meant, the user deletes the pin file named under "pin fix"; otherwise the user puts the state
-back. It tells the agent not to delete the pin file or change the state itself to clear the
-block. Deleting the pin file
-starts a new baseline with no message (see "What this does not cover" below), and the next stop
-records new pins. A pin file from before this change lacks those names, so in a repository that
-uses either, the first stop after the upgrade reads as drift for the rest of that session.
-Reading the state costs a few short git processes per stop (about 90 to 150 ms in a small
-repository under load).
+file is deleted, or a new session starts. When the drift holds a state name, the block reason says
+`the sparse checkout or submodule state changed` instead of counting it as a guarded file, says
+which changes are drift and that every later stop of the session blocks, and tells the agent to
+have the user review what changed since the session started: if the change was meant, the user
+deletes the pin file named under "pin fix"; otherwise the user puts the state back. It tells the
+agent not to delete the pin file or change the state itself to clear the block. Deleting the pin
+file starts a new baseline with no message (see "What this does not cover" below), and the next
+stop records new pins. A pin file from before the state was pinned lacks those names, so in a
+repository that uses either, the first stop after the upgrade reads as drift for the rest of that
+session. A pin file from before the facts were stored keeps the older rule for the rest of its
+session. Reading the state costs a few short git processes per stop (about 90 to 150 ms in a small
+repository under load; with 20,000 files, 280 to 640 ms for the read without the facts and 280 to
+380 ms with them, in one run at a load of about 9).
+A state that does not change adds no git call. After a change that is not drift, each later stop
+applies both sets of patterns again. Cone patterns are matched in usabl, so the cost grows with
+the number of files. Full patterns go to git, which tests every file against every line, so the
+cost grows with the number of pattern lines times the number of files. With 20,000 files, at a
+load of 6 to 8: 0.55 to 0.65 s with 100 cone folders, 1.4 to 2.2 s with 1,000 cone folders, and
+12.6 to 13.8 s for 2,000 full pattern lines that match nothing (about 6.5 ms for each line). The
+judgment runs inside the stop's deadline: one that runs past it gets the out-of-time answer, which
+blocks (one continuation is let through with the same NOT verified text) and saves no receipt and
+no pins. The check at the first stop of a session with sparse checkout on reads the same files
+once more for each repository, about the cost of one later-stop judgment. With 20,000 files, at a
+load of 11 to 14: 0.7 to 1.3 s with 100 cone folders, 1.3 to 1.7 s with 1,000 cone folders, and
+17.7 to 19.5 s for 2,000 full pattern lines. It runs inside the same deadline. It covers the files
+of the commit the walk reads at the first stop; a file a later commit or pull brings in was not
+read by that stop, so the start reading of it is usabl's alone.
 
 A pin file from an earlier release holds bare hashes with no version. Those say nothing this
 usabl can compare, so usabl cannot tell whether policy was weakened and committed earlier in the

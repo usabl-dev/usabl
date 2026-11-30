@@ -633,18 +633,18 @@
   repository and each submodule the walk reads, and which submodule folders are empty. A
   submodule's own submodules are taken from the commit the outer repository records, as the walk
   reads them, so one dropped from the submodule's own commit and emptied is still named. The
-  changed list reads a missing file under that state as left out on purpose, so an agent that turned sparse checkout
-  on, wrote its own patterns, or emptied a submodule folder, and deleted a screen file, got a stop
-  that read "nothing to check", or VERIFIED after checking only the other screens. Now a change to
+  changed list reads a missing file under that state as left out on purpose, so an agent that
+  turned sparse checkout on, wrote its own patterns, or emptied a submodule folder, and deleted a
+  screen file, got a stop that read "nothing to check", or VERIFIED after checking only the other
+  screens. Now a change to
   that state blocks the next stop as session drift and names `.git/info/sparse-checkout` or
   `.git/modules`; an emptied pattern file or a folder in its place counts. Gate effect: those
-  stops block. Any change counts, so an honest `git sparse-checkout set` or `add`,
-  `git submodule update --init` or `deinit`, or a merge, pull, rebase, or switch that adds or
-  removes a submodule during a session also blocks as drift. The pins are kept, so every later
-  stop of that session blocks until the state is put back, the pin file is deleted, or a new
-  session starts. That drift message says the sparse checkout or submodule state changed, not
-  guarded files, lists those commands, names the pin file the user deletes once the change is
-  reviewed, and tells the agent not to delete it or change the state itself. A repository that uses either reads as drift for the rest of a session that was
+  stops block. Only a change that can hide a deletion counts (see the next entry). The pins are
+  kept, so every later stop of that session blocks until the state is put back, the pin file is
+  deleted, or a new session starts. That drift message says the sparse checkout or submodule
+  state changed, not guarded files, lists which changes count, names the pin file the user
+  deletes once the change is reviewed, and tells the agent not to delete it or change the state
+  itself. A repository that uses either reads as drift for the rest of a session that was
   running when usabl was upgraded. The default state adds no pin. Separately, a missing file is
   now left out only when `git sparse-checkout check-rules` says so with `core.ignorecase` both
   false and true: with the agent's `core.ignorecase=true`, `!/docs/` also matched `Docs/`, so a
@@ -654,6 +654,45 @@
   message; and a file outside honest sparse patterns that is still on disk, which the agent flags
   skip-worktree and deletes. Each stop reads the state with a few git processes, about 90 to
   150 ms in a small repository under load.
+- A sparse checkout or submodule change during a session now blocks as drift only when it can
+  make more tracked files read as left out on purpose. Before, any change blocked every later stop
+  of the session, so an honest `git sparse-checkout add`, `git submodule update --init`, or a
+  merge, pull, rebase, or switch that brings in a submodule did too. The first stop now also
+  stores the facts of the state under `.git/usabl/checkout-start`: for each repository the walk
+  reads, its sparse settings, pattern file and base commit, and what each submodule folder held.
+  Later stops keep those facts and apply the start patterns and the current ones to the same
+  files, each in the mode git reads it in. git reads only the pattern file in place, so usabl
+  reads the start patterns itself: in cone mode with every root file inside, the cone folders
+  matched by prefix, and a folder line counted once for each time it is written; other patterns
+  through `git sparse-checkout check-rules --no-cone --rules-file`, read past a byte order mark,
+  comments, and trailing spaces. That reading is not git's in every case (git finds cone folders
+  by a 32-bit hash, so a line whose hash matches a real folder's keeps that folder), so the first
+  stop compares it with git's own reading of the same file, on every file of the commit the walk
+  reads. On any difference it stores no facts, and any change is drift for that session. Still
+  drift: sparse checkout turned on, in a submodule set up during the session too; cone mode turned
+  on or off while sparse checkout stays on (unset and `false` are the same mode, as git reads
+  them); patterns that leave out a file they did not leave out at the start; a
+  pattern file emptied, replaced by a folder or a link, or unreadable; a submodule folder that
+  held its repository at the start and is empty now; and any state or facts usabl cannot read.
+  Not drift: sparse checkout turned off, patterns that only select more, pattern text that
+  selects the same files, setting up a submodule that was empty at the start, and a new submodule
+  whose folder is empty. A change that is not drift keeps the start facts, so a pattern that
+  leaves out a folder no tracked file is in yet blocks once a merge puts a file there. Gate
+  effect: those honest commands no longer block, and every route that hid a deletion still
+  blocks. The drift message now lists which changes count. A pin file from before this change
+  keeps the older rule for its session. Known limits: anyone who can write the pin file can write
+  other facts; a submodule not in the facts, a moved one included, reads as never set up when its
+  folder is empty. The judgment is in `src/trust/checkout-drift.ts`, a guarded path. A state that
+  does not change adds no git call. After a change that is not drift, each later stop applies
+  both sets of patterns again. The cost of cone patterns grows with the files, and the cost of
+  full patterns with pattern lines times files. With 20,000 files at a load of 6 to 8: 0.55 to
+  0.65 s with 100 cone folders, 1.4 to 2.2 s with 1,000, and 12.6 to 13.8 s for 2,000 full
+  pattern lines that match nothing. The first stop's check reads the same files once more for
+  each repository with sparse checkout on: with 20,000 files at a load of 11 to 14, 0.7 to 1.3 s
+  with 100 cone folders, 1.3 to 1.7 s with 1,000, and 17.7 to 19.5 s for 2,000 full pattern lines.
+  It covers the files of the commit the walk reads at the first stop; a file a later commit brings
+  in is read by usabl alone. A judgment or check past the stop's deadline gets the out-of-time
+  answer, which blocks.
 - Node's `fs.glob` no longer gets a pattern part that can backtrack. usabl hands it each
   `guardedPaths` entry (the guard's working-tree listing and `usabl doctor`), `uiFileGlobs` and
   `discovery.wideBlastGlobs` (test-file placement, `usabl baseline`, and the docs output), and the
