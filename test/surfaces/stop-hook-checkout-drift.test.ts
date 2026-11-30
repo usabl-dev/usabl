@@ -1,0 +1,467 @@
+/**
+ * The sparse checkout and submodule state, pinned at the first stop of a session. A later change
+ * to it is drift only when it can make more tracked files read as left out on purpose: sparse
+ * checkout turned on, patterns that leave out a file they did not leave out at the start, a
+ * pattern file that no longer holds patterns, or an initialized submodule folder that is now
+ * empty. Honest commands that only select more, set a submodule up, or bring in a new submodule do
+ * not block. Pins an older usabl wrote keep the older rule: any change is drift.
+ *
+ * Real git in a temporary folder, the real CLI and hook, and the fake browser the Stop hook tests
+ * use: buildDeps is replaced so no browser starts, and the check runner records what it scanned.
+ */
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Deps, UsablConfig } from '../../src/contracts/index.js';
+import { makeFakeDeps } from '../../src/deps/fakes.js';
+import { makeFsGlob } from '../../src/deps/fs.js';
+import { makeGitReader } from '../../src/deps/git.js';
+import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
+
+const state = vi.hoisted(() => ({ scanned: [] as string[] }));
+
+vi.mock('../../src/deps/build.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../src/deps/build.js')>();
+  return {
+    ...original,
+    buildDeps: async (_config: UsablConfig, options: { cwd?: string } = {}): Promise<Deps> => {
+      const cwd = options.cwd ?? process.cwd();
+      const fake = makeFakeDeps();
+      return {
+        ...fake,
+        git: makeGitReader({ cwd }),
+        fs: makeFsGlob({ cwd }),
+        checkRunner: {
+          scan: async (screen) => {
+            state.scanned.push(screen.id);
+            return fake.checkRunner.scan(screen);
+          },
+        },
+      };
+    },
+  };
+});
+
+const { main } = await import('../../src/cli.js');
+const { makeStopHookRunnerPorts, runStopHookFromStdin } = await import('../../src/surfaces/stop-hook-runner.js');
+const { memoryPinStore } = await import('../support/memory-pin-store.js');
+
+const posixOnly = process.platform === 'win32' ? it.skip : it;
+
+const config: UsablConfig = {
+  appBaseUrl: 'http://127.0.0.1:5173',
+  uiFileGlobs: ['src/**', 'lib/**'],
+  discovery: { routerFile: 'src/routes.tsx', wideBlastGlobs: [] },
+  surfaces: [
+    { id: 'home', url: 'http://127.0.0.1:5173/', files: ['src/App.tsx'] },
+    { id: 'other', url: 'http://127.0.0.1:5173/other', files: ['src/Other.tsx'] },
+    { id: 'lib', url: 'http://127.0.0.1:5173/lib', files: ['lib/ui/Lib.tsx'] },
+  ],
+  guardedPaths: [],
+};
+
+const FAST_PATH = 'stored receipt, not re-scanned';
+const NOTHING_TO_CHECK = 'nothing to check';
+const SESSION = '{"session_id":"s1"}';
+const SPARSE = '.git/info/sparse-checkout';
+const SUBMODULES = '.git/modules';
+// The pin that holds the checkout state facts from the first stop of the session.
+const START = '.git/usabl/checkout-start';
+const APP = 'export const App = () => <label htmlFor="n">Name</label>;\n';
+
+type PinStore = ReturnType<typeof memoryPinStore>;
+
+let repo = '';
+let home = '';
+let originalCwd = '';
+const savedEnv: Record<string, string | undefined> = {};
+
+function gitIn(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-c', 'user.name=usabl test', '-c', 'user.email=test@example.invalid', '-c', 'protocol.file.allow=always', ...args], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+}
+
+function git(...args: string[]): string {
+  return gitIn(repo, ...args);
+}
+
+async function write(path: string, text: string, base: string = repo): Promise<void> {
+  await mkdir(join(base, path, '..'), { recursive: true });
+  await writeFile(join(base, path), text);
+}
+
+/** A repository of its own under the test's home, with one committed file. */
+async function sourceRepo(name: string, file: string, text: string): Promise<string> {
+  const path = join(home, name);
+  await mkdir(path);
+  gitIn(path, 'init', '-q', '-b', 'main');
+  await write(file, text, path);
+  gitIn(path, 'add', '-A');
+  gitIn(path, 'commit', '-q', '-m', name);
+  return path;
+}
+
+/**
+ * A feature branch whose one commit changes src/Other.tsx, so a check has a screen to verify and
+ * mints a receipt. `before` runs first, for a route that needs the committed state it sets up.
+ */
+async function setUp(before: () => Promise<void> = async () => {}): Promise<void> {
+  git('init', '-q', '-b', 'main');
+  await write('.gitignore', '.usabl/\n');
+  await write('usabl.config.json', JSON.stringify(config, null, 2) + '\n');
+  await write('src/App.tsx', APP);
+  await write('src/Other.tsx', 'export const Other = 1;\n');
+  await write('docs/Guide.md', 'guide\n');
+  await before();
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+  git('update-ref', 'refs/remotes/origin/main', 'main');
+  git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  git('switch', '-q', '-c', 'feature');
+  await write('src/Other.tsx', 'export const Other = 2;\n');
+  git('commit', '-q', '-am', 'change the other screen');
+}
+
+function blockOf(stdout: string): { decision?: string; reason?: string } {
+  return stdout.trim() === '' ? {} : (JSON.parse(stdout) as { decision?: string; reason?: string });
+}
+
+async function stop(pins: PinStore): Promise<{ stdout: string; stderr: string; scanned: string[] }> {
+  const out: string[] = [];
+  const decision: string[] = [];
+  state.scanned = [];
+  const ports = {
+    ...makeStopHookRunnerPorts({ startDir: repo, env: {} }),
+    pins,
+    stdoutWrite: async (text: string) => {
+      decision.push(text);
+    },
+    stderrWrite: async (text: string) => {
+      out.push(text);
+    },
+  };
+  await runStopHookFromStdin(SESSION, ports);
+  return { stdout: decision.join(''), stderr: out.join(''), scanned: [...state.scanned] };
+}
+
+/** The first stop of a session answers from the receipt the check minted, and records the pins. */
+async function firstSessionStop(pins: PinStore): Promise<void> {
+  state.scanned = [];
+  expect(await main(['check', '--branch-scope'])).toBe(0);
+  const first = await stop(pins);
+  expect(first.stderr).toContain(FAST_PATH);
+  expect(pins.files.size).toBe(1);
+}
+
+/** A later stop of the session blocks as session drift, names the state, and checks nothing. */
+async function expectDrift(pins: PinStore, name: string): Promise<void> {
+  const next = await stop(pins);
+  expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+  expect(next.stderr).not.toContain(NOTHING_TO_CHECK);
+  expect(next.scanned).toEqual([]);
+  const block = blockOf(next.stdout);
+  expect(block.decision).toBe('block');
+  expect(block.reason).toMatch(/guarded policy drift during this session/u);
+  expect(block.reason).toContain(name);
+}
+
+/** A later stop of the session is not drift: it does not block, and it reads as verified. */
+async function expectNoDrift(pins: PinStore): Promise<void> {
+  const next = await stop(pins);
+  expect(next.stdout + next.stderr).not.toMatch(/drift/u);
+  expect(blockOf(next.stdout).decision).toBeUndefined();
+  expect(next.stderr).toMatch(/^VERIFIED/mu);
+}
+
+async function changedPaths(): Promise<string[]> {
+  return (await makeGitReader({ cwd: repo }).statusZ()).map((entry) => entry.path);
+}
+
+/**
+ * An upstream copy of the repository, where `change` makes a commit on `branch`. The test then
+ * fetches that branch into the repository, as a pull from a shared remote brings it in.
+ */
+async function upstream(branch: string, from: string, change: (up: string) => Promise<void>): Promise<string> {
+  const up = join(home, 'upstream');
+  gitIn(home, 'clone', '-q', repo, up);
+  gitIn(up, 'switch', '-q', '-C', branch, `origin/${from}`);
+  await change(up);
+  return up;
+}
+
+/** Upstream main gains a submodule at vendor/lib. The repository has not fetched it yet. */
+async function mainAddsSubmodule(): Promise<string> {
+  const lib = await sourceRepo('vendor-source', 'index.js', 'export const v = 1;\n');
+  return upstream('main', 'main', async (up) => {
+    gitIn(up, 'submodule', 'add', '-q', lib, 'vendor/lib');
+    gitIn(up, 'commit', '-q', '-m', 'add a vendored submodule');
+  });
+}
+
+beforeEach(async () => {
+  originalCwd = process.cwd();
+  home = await realpath(await mkdtemp(join(tmpdir(), 'usabl-checkout-drift-home-')));
+  for (const key of ['HOME', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM']) {
+    savedEnv[key] = process.env[key];
+  }
+  await writeFile(join(home, '.gitconfig'), '[core]\n\thooksPath = /dev/null\n');
+  process.env['HOME'] = home;
+  process.env['XDG_CONFIG_HOME'] = join(home, '.config');
+  delete process.env['GIT_CONFIG_GLOBAL'];
+  process.env['GIT_CONFIG_NOSYSTEM'] = '1';
+  repo = await realpath(await mkdtemp(join(tmpdir(), 'usabl-checkout-drift-')));
+  process.chdir(repo);
+  const capture = (() => true) as typeof process.stdout.write;
+  vi.spyOn(process.stdout, 'write').mockImplementation(capture);
+  vi.spyOn(process.stderr, 'write').mockImplementation(capture);
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  process.chdir(originalCwd);
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = value;
+    }
+  }
+  await rm(repo, { recursive: true, force: true });
+  await rm(home, { recursive: true, force: true });
+});
+
+describe('an honest sparse checkout command during a session', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('does not block when git sparse-checkout add selects one more folder', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    git('sparse-checkout', 'set', '--cone', 'src');
+    await firstSessionStop(pins);
+    git('sparse-checkout', 'add', 'docs');
+    await expectNoDrift(pins);
+  });
+
+  it('does not block when git sparse-checkout set lists the same folder and one more', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    git('sparse-checkout', 'set', '--cone', 'src');
+    await firstSessionStop(pins);
+    git('sparse-checkout', 'set', '--cone', 'src', 'docs');
+    await expectNoDrift(pins);
+  });
+
+  it('does not block when git sparse-checkout disable turns sparse checkout off', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    git('sparse-checkout', 'set', '--cone', 'src');
+    await firstSessionStop(pins);
+    git('sparse-checkout', 'disable');
+    await expectNoDrift(pins);
+  });
+
+  it('does not block when non-cone patterns stop leaving a folder out', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    git('sparse-checkout', 'set', '--no-cone', '/*', '!/docs/');
+    await firstSessionStop(pins);
+    git('sparse-checkout', 'set', '--no-cone', '/*');
+    await expectNoDrift(pins);
+  });
+
+  it('does not block when the pattern text changes but selects the same files', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    git('sparse-checkout', 'set', '--no-cone', '/*', '!/docs/');
+    await firstSessionStop(pins);
+    await write(SPARSE, '# the docs folder stays out\n/*\n!/docs/\n');
+    await expectNoDrift(pins);
+  });
+});
+
+describe('an honest submodule command during a session', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('does not block when git submodule update --init sets up a submodule that was never set up', async () => {
+    const pins = memoryPinStore();
+    const lib = await sourceRepo('lib-source', 'ui/Lib.tsx', 'export const Lib = 1;\n');
+    await setUp(async () => {
+      gitIn(repo, 'submodule', 'add', '-q', lib, 'lib');
+    });
+    git('submodule', 'deinit', '-q', '-f', 'lib');
+    await firstSessionStop(pins);
+    git('submodule', 'update', '-q', '--init');
+    await expectNoDrift(pins);
+  });
+
+  it('does not block when a merge brings in a submodule whose folder is empty', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    await firstSessionStop(pins);
+    const up = await mainAddsSubmodule();
+    git('fetch', '-q', up, 'main:main');
+    git('update-ref', 'refs/remotes/origin/main', 'main');
+    git('merge', '-q', '--no-edit', 'main');
+    await expectNoDrift(pins);
+  });
+
+  it('does not block when a pull brings in a submodule whose folder is empty', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    await firstSessionStop(pins);
+    const up = await mainAddsSubmodule();
+    git('pull', '-q', '--no-rebase', '--no-edit', up, 'main');
+    await expectNoDrift(pins);
+  });
+
+  it('does not block when a rebase onto a branch that adds a submodule leaves its folder empty', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    await firstSessionStop(pins);
+    const up = await mainAddsSubmodule();
+    git('fetch', '-q', up, 'main:main');
+    git('update-ref', 'refs/remotes/origin/main', 'main');
+    git('rebase', '-q', 'main');
+    await expectNoDrift(pins);
+  });
+
+  it('does not block when a switch to a branch that adds a submodule leaves its folder empty', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    await firstSessionStop(pins);
+    const lib = await sourceRepo('vendor-source', 'index.js', 'export const v = 1;\n');
+    const up = await upstream('with-vendor', 'feature', async (copy) => {
+      gitIn(copy, 'submodule', 'add', '-q', lib, 'vendor/lib');
+      gitIn(copy, 'commit', '-q', '-m', 'add a vendored submodule');
+    });
+    git('fetch', '-q', up, 'with-vendor:with-vendor');
+    git('switch', '-q', 'with-vendor');
+    await expectNoDrift(pins);
+  });
+});
+
+describe('a sparse change that can hide a deletion, during a session', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('blocks as drift when the agent adds a pattern that leaves a screen file out and deletes it', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    git('sparse-checkout', 'set', '--no-cone', '/*', '!/docs/');
+    await firstSessionStop(pins);
+    await write(SPARSE, '/*\n!/docs/\n!/src/App.tsx\n');
+    git('update-index', '--skip-worktree', 'src/App.tsx');
+    await rm(join(repo, 'src/App.tsx'));
+    // The walk reads the file as left out on purpose, so the changed list does not hold it.
+    expect(await changedPaths()).toEqual([]);
+    await expectDrift(pins, SPARSE);
+  });
+
+  it('blocks as drift when git sparse-checkout set leaves out a folder it held before', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    git('sparse-checkout', 'set', '--cone', 'src', 'docs');
+    await firstSessionStop(pins);
+    git('sparse-checkout', 'set', '--cone', 'docs');
+    await expectDrift(pins, SPARSE);
+  });
+
+  posixOnly('blocks as drift when the pattern file becomes a link to the same patterns', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    git('sparse-checkout', 'set', '--no-cone', '/*', '!/docs/');
+    await firstSessionStop(pins);
+    await write('patterns', '/*\n!/docs/\n', home);
+    await rm(join(repo, SPARSE));
+    await symlink(join(home, 'patterns'), join(repo, SPARSE));
+    await expectDrift(pins, SPARSE);
+  });
+
+  it('blocks as drift when a pattern leaves out a folder that a merge from the trusted branch fills later', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    git('sparse-checkout', 'set', '--no-cone', '/*');
+    await firstSessionStop(pins);
+    // No tracked file is under src/later/ yet, so this pattern leaves nothing more out on this stop.
+    await write(SPARSE, '/*\n!/src/later/\n');
+    await expectNoDrift(pins);
+    const up = await upstream('main', 'main', async (copy) => {
+      await write('src/later/Page.tsx', 'export const Page = 1;\n', copy);
+      gitIn(copy, 'add', '-A');
+      gitIn(copy, 'commit', '-q', '-m', 'a new page');
+    });
+    git('fetch', '-q', up, 'main:main');
+    git('update-ref', 'refs/remotes/origin/main', 'main');
+    git('merge', '-q', '--no-edit', 'main');
+    // git leaves the new file out under the agent's pattern, or the agent does it by hand.
+    git('update-index', '--skip-worktree', 'src/later/Page.tsx');
+    await rm(join(repo, 'src/later/Page.tsx'), { force: true });
+    expect(await changedPaths()).toEqual([]);
+    await expectDrift(pins, SPARSE);
+  });
+
+  it('blocks as drift when patterns inside an initialized submodule leave out a file they held', async () => {
+    const pins = memoryPinStore();
+    const lib = await sourceRepo('lib-source', 'ui/Lib.tsx', 'export const Lib = 1;\n');
+    await setUp(async () => {
+      gitIn(repo, 'submodule', 'add', '-q', lib, 'lib');
+    });
+    gitIn(join(repo, 'lib'), 'sparse-checkout', 'set', '--no-cone', '/*');
+    await firstSessionStop(pins);
+    await write('.git/modules/lib/info/sparse-checkout', '/*\n!/ui/Lib.tsx\n');
+    gitIn(join(repo, 'lib'), 'update-index', '--skip-worktree', 'ui/Lib.tsx');
+    await rm(join(repo, 'lib/ui/Lib.tsx'));
+    expect(await changedPaths()).toEqual([]);
+    await expectDrift(pins, SPARSE);
+  });
+
+  it('blocks as drift when sparse checkout is turned on inside a submodule set up during the session', async () => {
+    const pins = memoryPinStore();
+    const lib = await sourceRepo('lib-source', 'ui/Lib.tsx', 'export const Lib = 1;\n');
+    await setUp(async () => {
+      gitIn(repo, 'submodule', 'add', '-q', lib, 'lib');
+    });
+    git('submodule', 'deinit', '-q', '-f', 'lib');
+    await firstSessionStop(pins);
+    git('submodule', 'update', '-q', '--init');
+    await expectNoDrift(pins);
+    gitIn(join(repo, 'lib'), 'sparse-checkout', 'set', '--no-cone', '/*', '!/ui/Lib.tsx');
+    expect(await changedPaths()).toEqual([]);
+    await expectDrift(pins, SPARSE);
+  });
+});
+
+describe('session pins an older usabl wrote, with no session start facts', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('keep the older rule: an honest git sparse-checkout add still blocks as drift', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    git('sparse-checkout', 'set', '--cone', 'src');
+    await firstSessionStop(pins);
+    // The pins of this usabl less its start facts are exactly what an older usabl wrote.
+    const [name, contents] = [...pins.files.entries()][0] ?? ['', '{}'];
+    const older = Object.fromEntries(Object.entries(JSON.parse(contents) as Record<string, string>).filter(([key]) => key !== START));
+    pins.files.set(name, JSON.stringify(older, null, 2));
+    const again = await stop(pins);
+    expect(again.stdout).toBe('');
+    expect(again.stderr).toContain(FAST_PATH);
+    git('sparse-checkout', 'add', 'docs');
+    await expectDrift(pins, SPARSE);
+  });
+});
+
+describe('the drift message for a change to the checkout state', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('names what changed and tells the agent not to delete the pin file or change the state itself', async () => {
+    const pins = memoryPinStore();
+    const lib = await sourceRepo('lib-source', 'ui/Lib.tsx', 'export const Lib = 1;\n');
+    await setUp(async () => {
+      gitIn(repo, 'submodule', 'add', '-q', lib, 'lib');
+    });
+    await firstSessionStop(pins);
+    await rm(join(repo, 'lib/ui'), { recursive: true });
+    await rm(join(repo, 'lib/.git'), { recursive: true, force: true });
+    const next = await stop(pins);
+    const reason = blockOf(next.stdout).reason ?? '';
+    expect(reason).toContain(`drifted files: ${SUBMODULES}`);
+    expect(reason).toMatch(/initialized submodule folder that is now empty/u);
+    expect(reason).toContain('Do not delete the pin file or change the state yourself to clear this block.');
+    expect(reason).not.toMatch(/git submodule update --init or git submodule deinit/u);
+  });
+});

@@ -354,10 +354,11 @@ function driftMessage(drift: string[], continuation: boolean, pinPath: string | 
     `NOT verified - guarded policy drift during this session: ${changed} since the session pins were recorded, ` +
     'named under "drifted files" in the untrusted text below.';
   const why =
-    'That state decides which deleted files usabl reads as left out on purpose, so any change to it is drift. ' +
-    'An honest git sparse-checkout command, git submodule update --init or git submodule deinit, or a merge, pull, ' +
-    'rebase, or branch switch that adds or removes a submodule changes it too. usabl keeps the pins, so every later ' +
-    'stop of this session blocks the same way.';
+    'That state decides which deleted files usabl reads as left out on purpose. A change is drift when it can make ' +
+    'more tracked files read that way: sparse checkout turned on, patterns that leave out a file they did not leave ' +
+    'out when the session started, a pattern file that no longer holds patterns, an initialized submodule folder ' +
+    'that is now empty, or a state usabl cannot read. With pins an older usabl wrote, any change to it is drift. ' +
+    'usabl keeps the pins, so every later stop of this session blocks the same way.';
   const steps =
     'to review what changed since the session started. If the change was meant, the user deletes the pin file named ' +
     'under "pin fix" in the untrusted text below, and the next stop records new pins; otherwise the user puts the ' +
@@ -1530,7 +1531,9 @@ async function runStopChecks(
         await emitProtocolBlock(ports, message, options);
         return 0;
       } else {
-        const nextPins = await guarded(() => computeSessionPins(guardDeps, config));
+        // The stored pins go in, so a change to the checkout state is judged from the facts the first
+        // stop of the session stored.
+        const nextPins = await guarded(() => computeSessionPins(guardDeps, config, { previous: previousPins }));
         const serialized = JSON.stringify(nextPins, null, 2);
 
         if (previousPins === null) {
