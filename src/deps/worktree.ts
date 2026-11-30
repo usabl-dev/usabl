@@ -1640,30 +1640,195 @@ function readablePatterns(facts: RepositoryFacts): Buffer | null {
   return holdsPatternLine(bytes.toString('latin1')) ? bytes : null;
 }
 
+const BYTE_ORDER_MARK = '\xef\xbb\xbf';
+
 /**
- * The paths, by name in hex, that the given patterns leave out of a sparse checkout, as git reads
- * them with `git sparse-checkout check-rules --no-cone --rules-file`. git reads cone patterns as
- * the same full patterns. A path is left out only when both case readings say so, as in
- * outsideSparseSet. When git cannot answer, this throws, and the caller reads that as drift.
+ * The patterns git reads from a pattern file, one string of bytes (latin1) for each. git skips a
+ * UTF-8 byte order mark at the start, an empty line, and a line that starts with #. It drops one
+ * carriage return before the line end, cuts a line at a NUL byte, and drops trailing spaces that
+ * no backslash escapes. A rules file gets none of that, so these lines are what usabl writes to
+ * one. Null when a line would not read back from a rules file as the same pattern.
  */
-async function outsideRules(repo: Repository, patterns: Buffer, raws: readonly Buffer[]): Promise<Set<string>> {
+function patternLines(bytes: Buffer): string[] | null {
+  let text = bytes.toString('latin1');
+  if (text.startsWith(BYTE_ORDER_MARK)) text = text.slice(BYTE_ORDER_MARK.length);
+  const lines = text.split('\n');
+  // git adds a line end after the last byte, so the last line counts with or without one.
+  const patterns: string[] = [];
+  for (const raw of lines) {
+    if (raw.length === 0 || raw.startsWith('#')) continue;
+    let line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    const nul = line.indexOf('\0');
+    if (nul >= 0) line = line.slice(0, nul);
+    line = trimTrailingSpaces(line);
+    if (line.endsWith('\r')) return null;
+    patterns.push(line);
+  }
+  return patterns;
+}
+
+// git drops the spaces at the end of a pattern line, unless a backslash escapes the first of them.
+function trimTrailingSpaces(line: string): string {
+  let lastSpace = -1;
+  for (let at = 0; at < line.length; at += 1) {
+    const char = line[at];
+    if (char === ' ') {
+      if (lastSpace < 0) lastSpace = at;
+    } else if (char === '\\') {
+      at += 1;
+      if (at >= line.length) return line;
+      lastSpace = -1;
+    } else {
+      lastSpace = -1;
+    }
+  }
+  return lastSpace < 0 ? line : line.slice(0, lastSpace);
+}
+
+/**
+ * The rules git builds from cone patterns: whether every file is inside, the folders whose whole
+ * tree is inside, and the folders whose direct files are inside, each as `/` and its path.
+ */
+interface ConeRules {
+  full: boolean;
+  recursive: Set<string>;
+  parent: Set<string>;
+}
+
+// git compares cone folders with core.ignorecase by ASCII letters only.
+function foldCase(text: string, ignoreCase: boolean): string {
+  return ignoreCase ? text.replace(/[A-Z]+/gu, (letters) => letters.toLowerCase()) : text;
+}
+
+const GLOB_SPECIAL = new Set(['*', '?', '[', '\\']);
+
+// A cone pattern with its escapes removed and a trailing /* dropped, as git stores it. git reads
+// past the end of a pattern that ends in a backslash with nothing after it, so no answer is known.
+function conePath(pattern: string): string {
+  let result = '';
+  for (let at = 0; at < pattern.length; at += 1) {
+    if (pattern[at] === '\\') at += 1;
+    if (at >= pattern.length) {
+      throw new Error('A cone pattern ends in a backslash, so usabl could not compare the patterns.');
+    }
+    result += pattern[at];
+  }
+  return result.length > 2 && result.endsWith('/*') ? result.slice(0, -2) : result;
+}
+
+/**
+ * The cone rules git builds from pattern lines in cone mode, or null when git would not read them
+ * as cone patterns. git then warns and reads the same lines as full patterns. This follows git's
+ * own parser line by line. The line `/*` puts every file inside and its negation (with a trailing
+ * slash) takes that back. A folder line puts its whole tree inside, and a later negation of the
+ * folder's subfolders keeps only its direct files. It throws for a line git has no defined reading
+ * of.
+ */
+function coneRules(lines: readonly string[], ignoreCase: boolean): ConeRules | null {
+  const rules: ConeRules = { full: false, recursive: new Set(), parent: new Set() };
+  for (const line of lines) {
+    const negative = line.startsWith('!');
+    let pattern = negative ? line.slice(1) : line;
+    const mustBeFolder = pattern.endsWith('/');
+    if (mustBeFolder) pattern = pattern.slice(0, -1);
+    if (negative && mustBeFolder && pattern === '/*') {
+      rules.full = false;
+      continue;
+    }
+    if (!negative && !mustBeFolder && pattern === '/*') {
+      rules.full = true;
+      continue;
+    }
+    if (pattern.length < 2 || !pattern.startsWith('/') || pattern.includes('**')) return null;
+    if (!mustBeFolder && pattern !== '/*') return null;
+    for (let at = 1; at < pattern.length; at += 1) {
+      const char = pattern[at] ?? '';
+      const before = pattern[at - 1] ?? '';
+      const next = pattern[at + 1] ?? '';
+      if (!GLOB_SPECIAL.has(char) || before === '\\') continue;
+      if (char === '\\' && GLOB_SPECIAL.has(next)) continue;
+      if (before === '/' && char === '*' && next === '') continue;
+      return null;
+    }
+    const key = foldCase(conePath(pattern), ignoreCase);
+    if (pattern.length > 2 && pattern.endsWith('/*')) {
+      if (!negative || !rules.recursive.has(key)) return null;
+      rules.parent.add(key);
+      rules.recursive.delete(key);
+      continue;
+    }
+    if (negative) return null;
+    rules.recursive.add(key);
+    if (rules.parent.has(key)) return null;
+  }
+  return rules;
+}
+
+/**
+ * Whether cone rules keep a file, by its name from the repository root, as git decides it: every
+ * file when the rules hold all, every file at the root, a file whose folder keeps its direct files,
+ * and a file under a folder whose whole tree is inside.
+ */
+function insideCone(rules: ConeRules, name: string, ignoreCase: boolean): boolean {
+  if (rules.full) return true;
+  const path = foldCase(`/${name}`, ignoreCase);
+  if (rules.recursive.has(path)) return true;
+  let slash = path.lastIndexOf('/');
+  if (slash === 0) return true;
+  if (rules.parent.has(path.slice(0, slash))) return true;
+  while (slash > 0) {
+    if (rules.recursive.has(path.slice(0, slash))) return true;
+    slash = path.lastIndexOf('/', slash - 1);
+  }
+  return false;
+}
+
+/**
+ * The paths, by name in hex, that pattern lines keep, read by git as full patterns with
+ * `git sparse-checkout check-rules --no-cone --rules-file` and one case reading. When git cannot
+ * answer, this throws, and the caller reads that as drift.
+ */
+async function insideByRulesFile(repo: Repository, lines: readonly string[], raws: readonly Buffer[], ignoreCase: boolean): Promise<Set<string>> {
   const scratch = await mkdtemp(join(tmpdir(), 'usabl-sparse-rules-'));
   try {
     const rules = join(scratch, 'patterns');
-    await writeFile(rules, patterns);
+    await writeFile(rules, Buffer.from(lines.map((line) => `${line}\n`).join(''), 'latin1'));
     const input = Buffer.concat(raws.flatMap((raw) => [raw, Buffer.from([0])]));
-    const inside = new Set<string>();
-    for (const ignorecase of ['false', 'true']) {
-      const result = await runGit(repo.top, ['-c', `core.ignorecase=${ignorecase}`, 'sparse-checkout', 'check-rules', '-z', '--no-cone', '--rules-file', rules], { input });
-      if (result.code !== 0) {
-        throw new Error(`git sparse-checkout check-rules failed, so usabl could not compare the patterns. ${firstLineOf(result.stderr)}`.trim());
-      }
-      for (const raw of splitNul(result.stdout)) inside.add(raw.toString('hex'));
+    const result = await runGit(repo.top, ['-c', `core.ignorecase=${String(ignoreCase)}`, 'sparse-checkout', 'check-rules', '-z', '--no-cone', '--rules-file', rules], { input });
+    if (result.code !== 0) {
+      throw new Error(`git sparse-checkout check-rules failed, so usabl could not compare the patterns. ${firstLineOf(result.stderr)}`.trim());
     }
-    return new Set(raws.map((raw) => raw.toString('hex')).filter((key) => !inside.has(key)));
+    return new Set(splitNul(result.stdout).map((raw) => raw.toString('hex')));
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
+}
+
+/**
+ * The paths, by name in hex, that a pattern file leaves out of a sparse checkout, read in the mode
+ * git reads it in. In cone mode, git keeps every file at the root of the repository, and usabl
+ * matches the cone folders itself. A file git does not read as cone patterns, and every file
+ * outside cone mode, is read by git as full patterns. A path is left out only when both case
+ * readings say so, as in outsideSparseSet. When git cannot answer, or a line cannot be passed to
+ * git as the same pattern, this throws, and the caller reads that as drift.
+ */
+async function outsideRules(repo: Repository, cone: boolean, patterns: Buffer, raws: readonly Buffer[]): Promise<Set<string>> {
+  const lines = patternLines(patterns);
+  if (lines === null) {
+    throw new Error('A sparse pattern line cannot be compared, so usabl could not compare the patterns.');
+  }
+  const inside = new Set<string>();
+  for (const ignoreCase of [false, true]) {
+    const rules = cone ? coneRules(lines, ignoreCase) : null;
+    if (rules === null) {
+      for (const key of await insideByRulesFile(repo, lines, raws, ignoreCase)) inside.add(key);
+      continue;
+    }
+    for (const raw of raws) {
+      if (insideCone(rules, raw.toString('latin1'), ignoreCase)) inside.add(raw.toString('hex'));
+    }
+  }
+  return new Set(raws.map((raw) => raw.toString('hex')).filter((key) => !inside.has(key)));
 }
 
 // The repository at a prefix the facts name. The folder must hold its own repository, or git would
@@ -1682,17 +1847,21 @@ async function repositoryAt(cwd: string, prefix: string): Promise<Repository> {
 /**
  * Whether the sparse checkout state now can read more tracked files as left out on purpose than
  * the state at the start of the session did. Both sets of patterns are applied to the same paths:
- * every file of the commit the walk reads each repository against now. Sparse checkout turned off,
- * or patterns that only select more, are not drift. Sparse checkout turned on, in any repository
- * the walk reads, is drift. So is a pattern file that is not a regular file of patterns now or was
- * not at the start, and patterns git reads differently with and without a rules file.
+ * every file of the commit the walk reads each repository against now, each read in the mode git
+ * reads it in. Sparse checkout turned off, or patterns that only select more, are not drift.
+ * Sparse checkout turned on, or cone mode changed, in any repository the walk reads, is drift. So
+ * is a pattern file that is not a regular file of patterns now or was not at the start, and
+ * current patterns that usabl reads otherwise than git does.
  */
 async function sparseDrift(cwd: string, start: CheckoutFacts, now: CheckoutFacts): Promise<boolean> {
   for (const current of now.repositories) {
     if (!current.sparse) continue;
     const before = start.repositories.find((facts) => facts.prefix === current.prefix);
     if (before === undefined || !before.sparse) return true;
-    if (before.cone === current.cone && JSON.stringify(before.patterns) === JSON.stringify(current.patterns)) continue;
+    // git reads the same file in another way in each mode, so a change of mode is drift.
+    if (before.cone !== current.cone) return true;
+    if (JSON.stringify(before.patterns) === JSON.stringify(current.patterns)) continue;
+    const cone = current.cone === 'true';
     const startPatterns = readablePatterns(before);
     const nowPatterns = readablePatterns(current);
     if (startPatterns === null || nowPatterns === null) return true;
@@ -1703,11 +1872,12 @@ async function sparseDrift(cwd: string, start: CheckoutFacts, now: CheckoutFacts
     const raws = (await readBaseTree(repo, current.base)).map((entry) => entry.raw);
     if (raws.length === 0) continue;
     const outsideNow = await outsideSparseSet(repo, raws);
-    const outsideNowByRules = await outsideRules(repo, nowPatterns, raws);
-    // The start patterns can be read only through a rules file. If that reading of the current
-    // patterns is not what the walk reads, it cannot be trusted for the start patterns either.
+    const outsideNowByRules = await outsideRules(repo, cone, nowPatterns, raws);
+    // git reads only the pattern file in place, so the start patterns are read by usabl's own
+    // reading. If that reading of the current patterns is not what the walk reads, it cannot be
+    // trusted for the start patterns either.
     if (outsideNow.size !== outsideNowByRules.size || [...outsideNow].some((key) => !outsideNowByRules.has(key))) return true;
-    const outsideStart = await outsideRules(repo, startPatterns, raws);
+    const outsideStart = await outsideRules(repo, cone, startPatterns, raws);
     if ([...outsideNow].some((key) => !outsideStart.has(key))) return true;
   }
   return false;

@@ -166,6 +166,50 @@ describe('a sparse checkout change judged from the start facts', { timeout: REAL
     expect(await driftFrom(full)).toEqual([SPARSE]);
   });
 
+  it('is drift when a cone start with no /* line is read without cone mode now', async () => {
+    await git('sparse-checkout', 'set', '--no-cone', '/src/');
+    await git('sparse-checkout', 'reapply', '--cone');
+    const start = await facts();
+    await git('sparse-checkout', 'reapply', '--no-cone');
+    expect(await driftFrom(start)).toEqual([SPARSE]);
+  });
+
+  it('reads every root file as inside a cone start, so a root file left out now is drift', async () => {
+    await git('sparse-checkout', 'set', '--no-cone', '/src/');
+    await git('sparse-checkout', 'reapply', '--cone');
+    const start = await facts();
+    // git does not read this file in cone mode, so it reads it as full patterns: top.txt is out.
+    await write(SPARSE, '/src/\n!/top.txt\n');
+    expect(await driftFrom(start)).toEqual([SPARSE]);
+  });
+
+  it('is not drift when cone patterns git reads in cone mode select more, a parent folder included', async () => {
+    await write(SPARSE, '/*\n!/*/\n/src/\n!/src/*/\n/src/a/\n');
+    await git('config', 'core.sparseCheckout', 'true');
+    await git('config', 'core.sparseCheckoutCone', 'true');
+    const start = await facts();
+    await write(SPARSE, '/*\n!/*/\n/src/\n/docs/\n');
+    expect(await driftFrom(start)).toEqual([]);
+    await write(SPARSE, '/*\n!/*/\n/src/\n!/src/*/\n');
+    expect(await driftFrom(start)).toEqual([SPARSE]);
+  });
+
+  it('reads the start patterns as git reads the pattern file, past a byte order mark', async () => {
+    await git('sparse-checkout', 'set', '--no-cone', '/*');
+    await write(SPARSE, '\u{FEFF}/*\n');
+    const start = await facts();
+    await write(SPARSE, '/*\n!/src/App.tsx\n');
+    expect(await driftFrom(start)).toEqual([SPARSE]);
+  });
+
+  it('reads the patterns as git reads the pattern file, without comments or trailing spaces', async () => {
+    await git('sparse-checkout', 'set', '--no-cone', '/*', '!/docs/');
+    await write(SPARSE, '/*\r\n!/docs/  \r\n# a comment\n\n');
+    const start = await facts();
+    await write(SPARSE, '/*\n!/docs/\n');
+    expect(await driftFrom(start)).toEqual([]);
+  });
+
   it('is drift when sparse checkout is turned on', async () => {
     const start = await facts();
     await git('config', 'core.sparseCheckout', 'true');

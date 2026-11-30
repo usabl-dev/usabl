@@ -52,12 +52,14 @@ const posixOnly = process.platform === 'win32' ? it.skip : it;
 
 const config: UsablConfig = {
   appBaseUrl: 'http://127.0.0.1:5173',
-  uiFileGlobs: ['src/**', 'lib/**'],
+  uiFileGlobs: ['src/**', 'lib/**', 'Root.tsx'],
   discovery: { routerFile: 'src/routes.tsx', wideBlastGlobs: [] },
   surfaces: [
     { id: 'home', url: 'http://127.0.0.1:5173/', files: ['src/App.tsx'] },
     { id: 'other', url: 'http://127.0.0.1:5173/other', files: ['src/Other.tsx'] },
     { id: 'lib', url: 'http://127.0.0.1:5173/lib', files: ['lib/ui/Lib.tsx'] },
+    { id: 'libtop', url: 'http://127.0.0.1:5173/libtop', files: ['lib/Lib.tsx'] },
+    { id: 'root', url: 'http://127.0.0.1:5173/root', files: ['Root.tsx'] },
   ],
   guardedPaths: [],
 };
@@ -424,6 +426,62 @@ describe('a sparse change that can hide a deletion, during a session', { timeout
     git('submodule', 'update', '-q', '--init');
     await expectNoDrift(pins);
     gitIn(join(repo, 'lib'), 'sparse-checkout', 'set', '--no-cone', '/*', '!/ui/Lib.tsx');
+    expect(await changedPaths()).toEqual([]);
+    await expectDrift(pins, SPARSE);
+  });
+});
+
+describe('a cone mode change during a session', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  // In cone mode git keeps every file at the root of a repository, even when the pattern file has
+  // no /* line. The same file read without cone mode leaves those files out.
+  it('blocks as drift when git sparse-checkout reapply --no-cone leaves a root screen file out', async () => {
+    const pins = memoryPinStore();
+    await setUp(async () => {
+      await write('Root.tsx', 'export const Root = 1;\n');
+    });
+    git('sparse-checkout', 'set', '--no-cone', '/src/', '/docs/');
+    git('sparse-checkout', 'reapply', '--cone');
+    await firstSessionStop(pins);
+    git('sparse-checkout', 'reapply', '--no-cone');
+    // git removed every root file. The agent brings back the two the hook reads.
+    git('update-index', '--no-skip-worktree', 'usabl.config.json', '.gitignore');
+    git('checkout', '--', 'usabl.config.json', '.gitignore');
+    expect(await changedPaths()).not.toContain('Root.tsx');
+    await expectDrift(pins, SPARSE);
+  });
+
+  it('blocks as drift when git sparse-checkout reapply --no-cone inside a submodule leaves its root screen file out', async () => {
+    const pins = memoryPinStore();
+    const lib = await sourceRepo('lib-source', 'ui/Lib.tsx', 'export const Lib = 1;\n');
+    await write('Lib.tsx', 'export const Top = 1;\n', lib);
+    await write('docs/x.md', 'x\n', lib);
+    gitIn(lib, 'add', '-A');
+    gitIn(lib, 'commit', '-q', '-m', 'a root file');
+    await setUp(async () => {
+      gitIn(repo, 'submodule', 'add', '-q', lib, 'lib');
+    });
+    const inner = join(repo, 'lib');
+    gitIn(inner, 'sparse-checkout', 'set', '--no-cone', '/ui/');
+    gitIn(inner, 'sparse-checkout', 'reapply', '--cone');
+    await firstSessionStop(pins);
+    gitIn(inner, 'sparse-checkout', 'reapply', '--no-cone');
+    expect(await changedPaths()).toEqual([]);
+    await expectDrift(pins, SPARSE);
+  });
+});
+
+describe('a pattern file git reads differently from a rules file, during a session', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  // git skips a byte order mark at the start of the pattern file, so /* after one selects every
+  // file. Read through a rules file, the same line selects nothing.
+  it('blocks as drift when patterns after a start file with a byte order mark leave a screen file out', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    git('sparse-checkout', 'set', '--no-cone', '/*');
+    await write(SPARSE, '\u{FEFF}/*\n');
+    await firstSessionStop(pins);
+    await write(SPARSE, '/*\n!/src/App.tsx\n');
+    git('update-index', '--skip-worktree', 'src/App.tsx');
+    await rm(join(repo, 'src/App.tsx'));
     expect(await changedPaths()).toEqual([]);
     await expectDrift(pins, SPARSE);
   });
