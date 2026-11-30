@@ -965,27 +965,34 @@ describe('makeGitReader ends git options before every ref', { timeout: 30_000 },
     expect(end).toBeLessThan(args.indexOf(refArg));
   }
 
-  it('gives show and listEntries no ref as an argument, puts --end-of-options before the ref in the folder read and each tree listing, and gives the diff no ref as an argument', async () => {
+  it('gives no read at a ref and no diff a ref or a path as an argument', async () => {
     const git = makeGitReader({ cwd: repoPath });
     await git.show('main', 'screen.tsx');
     await git.show(ABSENT_COMMIT, 'missing.tsx').catch(() => undefined);
     await git.listEntries('main', ['screen.tsx', 'src'], { recursive: true, text: 'blobs' });
     await git.listEntries(ABSENT_COMMIT, ['screen.tsx'], { recursive: false }).catch(() => undefined);
-    // A folder: git show lists it.
+    // A folder, and the root.
     await git.show('main', 'src/gate');
+    await git.show('main', '');
     await git.diffNameOnly('main');
     await git.lsTree('main', ['screen.tsx']);
     await git.lsFiles('main', 'src/gate');
     await git.lsFilesUnder('main', ['src/gate']);
     await git.lsFilesUnder('HEAD', ['']);
+    await git.blobSize?.('main', 'screen.tsx');
+    await git.lsFiles(ABSENT_COMMIT, 'src/gate').catch(() => undefined);
+    await git.commitOf?.('main');
     const all = await calls();
-    // show and listEntries read the ref, its trees and the blob with git cat-file --batch, whose
-    // standard input git never reads as an option. No call takes the ref as an argument.
-    // lsTree names its paths after the ref and --end-of-options, checked below.
-    expect(all.find((args) => args[0] !== 'ls-tree' && args.some((arg) => arg.includes('screen.tsx')))).toBeUndefined();
+    // The commit id read is the one call that names the ref, after --end-of-options.
+    expectEndBefore(all, 'main^{commit}', 'rev-parse');
+    // Every read at a ref reads the ref, its trees and its blobs with git cat-file --batch or
+    // --batch-check, whose standard input git never reads as an option. No call takes the ref or a
+    // path as an argument, and no read at a ref runs git ls-tree or git show.
+    expect(all.find((args) => args.some((arg) => arg.includes('screen.tsx') || arg.includes('src/gate')))).toBeUndefined();
     expect(all.find((args) => args.some((arg) => arg.includes(ABSENT_COMMIT)))).toBeUndefined();
+    expect(all.find((args) => args.some((arg) => arg === 'main' || arg.startsWith('main:')))).toBeUndefined();
+    expect(all.find((args) => args[0] === 'ls-tree' || args[0] === 'show')).toBeUndefined();
     expect(all.filter((args) => args[0] === 'cat-file').every((args) => args[1] === '--batch' || args[1] === '--batch-check')).toBe(true);
-    expectEndBefore(all, 'main:src/gate', 'show');
     // The diff reads the ref on git cat-file --batch's standard input, where git never reads an
     // option, and gives git merge-base only the two commit ids that read gave.
     expect(all.find((args) => args[0] === 'diff')).toBeUndefined();
@@ -994,14 +1001,6 @@ describe('makeGitReader ends git options before every ref', { timeout: 30_000 },
     const ids = mergeBase?.slice(mergeBase.indexOf('merge-base') + 1) ?? [];
     expect(ids).toHaveLength(2);
     expect(ids.every((arg) => /^[0-9a-f]{40}$/u.test(arg))).toBe(true);
-    const listings = all.filter((args) => args[0] === 'ls-tree');
-    expect(listings).toHaveLength(4);
-    for (const args of listings) {
-      const ref = args.includes('HEAD') ? 'HEAD' : 'main';
-      const end = args.indexOf('--end-of-options');
-      expect(end, `--end-of-options in git ${args.join(' ')}`).toBeGreaterThan(-1);
-      expect(end).toBeLessThan(args.indexOf(ref));
-    }
   });
 });
 
