@@ -154,7 +154,8 @@ describe('a pull request that adds a link above a literal guarded entry', { time
     await commitAll('add a policy file through a link');
     // After the merge, a/policy resolves to the new file.
     expect(await readFile(join(repo, 'a/policy/p.json'), 'utf8')).toBe('{"weaker":true}\n');
-    await expect(ciPolicy()).resolves.toEqual({ diverged: ['a'], exitCode: 2 });
+    // The link, and the file it leads the entry to.
+    await expect(ciPolicy()).resolves.toEqual({ diverged: ['a', 'stuff/policy/p.json'], exitCode: 2 });
     expect(await main(['check', '--trusted-ref', 'origin/main'])).toBe(2);
   });
 
@@ -163,7 +164,7 @@ describe('a pull request that adds a link above a literal guarded entry', { time
     await write('stuff/b/policy/p.json', '{"weaker":true}\n');
     await symlink('stuff', join(repo, 'a'));
     await commitAll('add a policy file through a link');
-    await expect(ciPolicy()).resolves.toEqual({ diverged: ['a'], exitCode: 2 });
+    await expect(ciPolicy()).resolves.toEqual({ diverged: ['a', 'stuff/b/policy/p.json'], exitCode: 2 });
   });
 
   posixOnly('needs approval for a link above the requirements folder', async () => {
@@ -171,7 +172,7 @@ describe('a pull request that adds a link above a literal guarded entry', { time
     await write('stuff/reqs/form.yaml', 'id: form\n');
     await symlink('stuff', join(repo, 'design'));
     await commitAll('add requirements through a link');
-    await expect(ciPolicy()).resolves.toEqual({ diverged: ['design'], exitCode: 2 });
+    await expect(ciPolicy()).resolves.toEqual({ diverged: ['design', 'stuff/reqs/form.yaml'], exitCode: 2 });
   });
 
   posixOnly('needs approval when the link above the entry changes its target', async () => {
@@ -208,7 +209,7 @@ describe('a pull request that adds a link above a literal guarded entry', { time
     });
     await write('stuff/policy/p.json', '{"weaker":true}\n');
     await commitAll('weaken the policy through the link');
-    await expect(ciPolicy()).resolves.toEqual({ diverged: ['a'], exitCode: 2 });
+    await expect(ciPolicy()).resolves.toEqual({ diverged: ['a', 'stuff/policy/p.json'], exitCode: 2 });
   });
 });
 
