@@ -37,8 +37,9 @@ re-baseline to green.
   blob, with `git cat-file --batch` and the ref on its standard input, each checked against its
   id (see the bullet on overwritten objects below). `git show` read `<ref>:<path>` as a path when a
   working tree file had that exact name, so a file a pull request commits could stand in for a
-  trusted read. A path that is a folder at the ref is read with `git show <ref>:<path> --`, which
-  also reads the argument as an object name only. A path that is a submodule at the ref is read as
+  trusted read. A path that is a folder at the ref is read as `git show <ref>:<path>` prints it,
+  built in Node from the checked tree the listing found there, so it is never read by the path at
+  the ref again. A path that is a submodule at the ref is read as
   the commit id its tree entry records. The read does not need the submodule's commit, which is
   usually not in the repository, and does not depend on the working tree.
 - The guard compares guarded file content as git stores it, never as decoded text. At a ref, the
@@ -526,26 +527,46 @@ passing bundle from another run.
   and the committed diff) runs with `core.commitGraph=false`, so git reads parents from the commit
   objects. That costs about 10 microseconds per commit walked: a merge base 19,000 commits back took
   200 ms instead of 18 ms.
-- Every read of a file or a listing at a ref (`show` and `listEntries`, so the guard, the pins,
-  the CI policy check, and the run's reads of the floor, the waivers, the config, the manifests
-  and the requirements) reads the commit, every tree on the way, and each blob in Node, and checks
-  each one against its id. `git cat-file blob` returns a blob as stored, and git checks the root
-  tree when it lists one but no tree below it, and no tree on the path of `<ref>:<path>`. So a
-  policy blob both sides share, such as an unchanged `.usabl-waivers.json`, overwritten in
-  `.git/objects` with a live waiver, read as the new text at the trusted ref while every id the
-  guard compared still matched, and the walk read the honest file on disk. A real stop, with or
-  without session pins, said VERIFIED over a REGRESSION, and `usabl check --trusted-ref` and
-  `usabl check --branch-scope` exited 0. The same held for the floor, for a blob in a pack or in
-  an alternate object store, and for a tree only the trusted side holds, rewritten to name another
-  real blob. Now each of those reads stops with an error that names the object and `git fsck`. The
-  local guard reads the ledgers and the requirement files at the trusted ref before the run reads
-  them, so the error stops the guard and the Stop hook blocks; read first in the run, it would end
-  the run with no verdict, which does not block a stop. `usabl check` exits 4. The Stop hook's own
-  read of the config at HEAD blocks the same way. Cost: one `git cat-file --batch` process for the
-  commit, one per level of folders not read before by the same reader, and one for the blobs. On
-  this repository, at a load average near 7, a guard call took 150 to 160 ms against 70 to 80 ms
-  before, the CI policy check 140 to 150 ms against 55 to 60 ms, and a stop that answers from a
-  stored receipt about 1.6 s against 1.5 s. Pins and receipts are byte for byte the same.
+- Every read of a file or a listing at a ref reads the commit, every tree on the way, and each
+  blob in Node, and checks each one against its id: `show` (a folder too), `listEntries`, the name
+  listings `lsFiles` and `lsFilesUnder`, `lsTree` (the receipt's policy hash), and `blobSize` (a
+  requirement file's size, read by the id the checked listing gave). So the guard, the pins, the
+  receipt, the CI policy check, and the run's reads and listings of the floor, the waivers, the
+  config, the manifests and the requirements all read checked objects. `git cat-file blob`
+  returns a blob as stored, and git checks the root tree when it lists one but no tree below it,
+  and no tree on the path of `<ref>:<path>`. So a policy blob both sides share, such as an
+  unchanged `.usabl-waivers.json`, overwritten in `.git/objects` with a live waiver, read as the
+  new text at the trusted ref while every id the guard compared still matched, and the walk read
+  the honest file on disk. A real stop, with or without session pins, said VERIFIED over a
+  REGRESSION, and `usabl check --trusted-ref` and `usabl check --branch-scope` exited 0. The same
+  held for the floor, for a blob in a pack or in an alternate object store, and for a tree only the
+  trusted side holds, rewritten to name another real blob. Now each of those reads stops with an
+  error that names the object and `git fsck`. An object of another type than the one its id was
+  named as, such as a tree object at a blob id, is damaged the same way, since an id names one
+  object with its type, and so is an object a checked tree names that git cannot find.
+- One reader keeps each tree it checked for its life, and the commit a full commit id names,
+  since an id names one object. A name such as HEAD or a branch can move, so its commit is read
+  each time. That closes a swap timed between two reads. The run listed the requirement files with
+  `git ls-tree`, which checks no tree below the root. A tree only the trusted side holds on the
+  path to the requirements folder, rewritten after the guard read it and before that listing, left
+  a requirement file out, and a real stop said VERIFIED while `usabl check --trusted-ref` exited 0.
+  A branch gets such a tree by changing any file next to the requirements folder. Now the listing
+  reads the tree the guard checked, whenever the swap lands, and a tree not read before is checked
+  when it is read.
+- The local guard reads the ledgers and the requirement files at the trusted ref before the run
+  reads them, so the error stops the guard and the Stop hook blocks; read first in the run, it
+  would end the run with no verdict, which does not block a stop. `usabl check` exits 4. The Stop
+  hook's own read of the config at HEAD blocks the same way, for other bytes, for an object of
+  another type, and for a missing object, since HEAD resolves there. A config not yet committed is
+  no object at all and reads as before. Cost: one `git cat-file --batch` process for the commit of
+  a ref given by name, and once per reader for a full commit id, one per level of folders not read
+  before by the same reader, and one for the blobs. On this repository, eight runs each at a load
+  average of 2.6 to 3.9, leaving out the first run: a guard call at HEAD took 89 to 102 ms against
+  47 to 64 ms before, a guard call at the trusted commit 71 to 81 ms against 52 to 62 ms, the
+  session pins 161 to 178 ms against 140 to 193 ms, and the CI policy check 79 to 96 ms against 31
+  to 62 ms. The first run took 178 to 180 ms against 123 to 131 ms for the guard at HEAD. A stop
+  that answers from a stored receipt took 1.23 to 1.56 s at a load average of 3.6 to 5.2, against
+  1.09 to 1.55 s at 3.2 to 4.1. Pins and receipts are byte for byte the same.
 - Limit, stated plainly: git finds the merge base from the commit parents as the commit objects
   store them, and does not check a commit's id when merge-base parses it. A commit only the
   trusted side holds, rewritten in `.git/objects` with HEAD as its parent, makes HEAD the merge
@@ -1064,9 +1085,9 @@ the tool errored, not because the page is accessible.
   on every check, until a real folder takes its place or the entry names another path. In an
   honest repository that keeps such a link, every local stop blocks as approval required and
   `usabl check` exits 2, while the CI policy check reports the link only when the link or the
-  folder it points at changes, so on a pull request that leaves both alone no approval clears it,
-  and `usabl doctor` does not name it. Name the real folder the link points at in the entry
-  instead.
+  folder it points at changes, or when the link does not resolve (below), so on a pull request
+  that leaves a resolving link and its folder alone no approval clears it, and `usabl doctor`
+  does not name it. Name the real folder the link points at in the entry instead.
   The CI policy check looks up each literal entry's path one part at a time in the tree at both
   refs, and compares the first part that is a link, a submodule, or a file, as the working tree
   lookup does. git stores nothing below a link, so the listing under the entry found nothing at
@@ -1075,8 +1096,14 @@ the tool errored, not because the page is accessible.
   the new file with no code owner's approval. A change to the folder a committed link points at
   passed the same way. Now the link is compared as a guarded link is: by its text, by the path it
   resolves to, and by what is there, so a link with the same text and the same target on both
-  sides is no change, and an edit anywhere in the target folder is one. This costs one more listing
-  per ref.
+  sides is no change, and an edit anywhere in the target folder is one. A committed link that
+  does not resolve, because it points outside the repository or into a loop, has no target to
+  compare, so it reads as changed even against itself, and the CI policy check reports it on every
+  pull request, whatever the pull request changes. That fails closed: each such pull request needs
+  a code owner's approval, and none passes the check unseen. Name the real folder in the entry
+  instead. A link to a folder outside the repository also stops `usabl check` locally, since the
+  walk refuses a link to a folder outside the files it hashes. This costs one more listing per
+  ref.
   Node's glob has no escape, so before, a
   requirements folder named `reqs[1]` put into a pattern listed `reqs1`, a name past the glob
   reading bound listed nothing, and a new untracked file in that folder was not seen until it was
