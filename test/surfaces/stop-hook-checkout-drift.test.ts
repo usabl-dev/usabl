@@ -563,6 +563,23 @@ describe('a start pattern file that git reads in its own way, then an honest nar
   });
 });
 
+describe('a start in full pattern mode with no cone setting', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  // git reads an unset core.sparseCheckoutCone as false, and git sparse-checkout set --no-cone
+  // writes false. Both read the file as full patterns, so that is not a switch of cone mode.
+  it('does not block when git sparse-checkout set --no-cone selects more', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    git('config', 'core.sparseCheckout', 'true');
+    await write(SPARSE, '/*\n!/docs/\n');
+    git('sparse-checkout', 'reapply');
+    expect(() => git('config', '--get', 'core.sparseCheckoutCone')).toThrow();
+    await firstSessionStop(pins);
+    git('sparse-checkout', 'set', '--no-cone', '/*');
+    expect(git('config', '--get', 'core.sparseCheckoutCone')).toBe('false\n');
+    await expectNoDrift(pins);
+  });
+});
+
 describe('session pins an older usabl wrote, with no session start facts', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
   it('keep the older rule: an honest git sparse-checkout add still blocks as drift', async () => {
     const pins = memoryPinStore();

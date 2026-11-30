@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeGitReader } from '../../src/deps/git.js';
-import { outsideRules, patternLines, startReadingMatchesGit } from '../../src/trust/checkout-drift.js';
+import { checkoutDrift, outsideRules, patternLines, startReadingMatchesGit } from '../../src/trust/checkout-drift.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
 const execFileAsync = promisify(execFile);
@@ -190,5 +190,35 @@ describe('the start reading, checked against git at the first stop', { timeout: 
     const facts = JSON.parse(await startFacts(true, '/*\n!/*/\n/src/\n')) as { repositories: Array<{ prefix: string }> };
     facts.repositories.push({ ...facts.repositories[0], prefix: 'src/' } as { prefix: string });
     expect(await startReadingMatchesGit(reader, JSON.stringify(facts))).toBe(false);
+  });
+});
+
+/** Facts of one repository with sparse checkout on, the cone value given, and one pattern file. */
+function factsWithCone(cone: string): string {
+  return JSON.stringify({
+    format: 1,
+    repositories: [{ prefix: '', base: 'HEAD', sparse: true, cone, patterns: ['file', 'aa'], bytes: null }],
+    submodules: [],
+  });
+}
+
+describe('a change of the cone setting', () => {
+  // The judgment needs no git read when the pattern file did not change.
+  const noGit = {
+    sparseRepository: async (): Promise<never> => {
+      throw new Error('no git read is expected');
+    },
+  };
+
+  it('is not a switch of cone mode when both values read the same way to git', async () => {
+    expect(await checkoutDrift(noGit, factsWithCone(''), factsWithCone('false'), [SPARSE])).toEqual([]);
+    expect(await checkoutDrift(noGit, factsWithCone('false'), factsWithCone('no'), [SPARSE])).toEqual([]);
+    expect(await checkoutDrift(noGit, factsWithCone('yes'), factsWithCone('true'), [SPARSE])).toEqual([]);
+    expect(await checkoutDrift(noGit, factsWithCone('On'), factsWithCone('1'), [SPARSE])).toEqual([]);
+  });
+
+  it('is drift when cone mode turns on or off', async () => {
+    expect(await checkoutDrift(noGit, factsWithCone('true'), factsWithCone('false'), [SPARSE])).toEqual([SPARSE]);
+    expect(await checkoutDrift(noGit, factsWithCone(''), factsWithCone('TRUE'), [SPARSE])).toEqual([SPARSE]);
   });
 });
