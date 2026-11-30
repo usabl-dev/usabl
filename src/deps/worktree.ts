@@ -149,13 +149,20 @@ function cQuote(raw: Buffer): string {
 }
 
 /** The repository the reader works in, as git reports it, after the root check. */
-interface Repository {
-  top: string;
+interface Repository extends ObjectStore {
   topBytes: Buffer;
-  format: 'sha1' | 'sha256';
   sparsePatterns: string;
   fileMode: boolean;
   sparse: boolean;
+}
+
+/**
+ * What reading objects needs: a folder to run git in and the repository's hash. Reads of a ref by
+ * id never look at the working tree, so they need none of the root checks.
+ */
+interface ObjectStore {
+  top: string;
+  format: 'sha1' | 'sha256';
 }
 
 const ELSEWHERE_MESSAGE =
@@ -315,11 +322,11 @@ async function listPaths(repo: Repository, base: string | null, options: Worktre
   return { entries, untracked };
 }
 
-function objectId(repo: Repository, type: string, bytes: Buffer): string {
+function objectId(repo: ObjectStore, type: string, bytes: Buffer): string {
   return createHash(repo.format).update(`${type} ${String(bytes.length)}\0`).update(bytes).digest('hex');
 }
 
-function blobId(repo: Repository, bytes: Buffer): string {
+function blobId(repo: ObjectStore, bytes: Buffer): string {
   return objectId(repo, 'blob', bytes);
 }
 
@@ -328,13 +335,25 @@ type StoredObject = { id: string; type: string; bytes: Buffer } | null;
 
 // Objects by name, in the order asked, as git stores them. git does not check an object's id
 // against its bytes when it reads it, so the caller checks.
-async function readObjects(repo: Repository, names: readonly string[]): Promise<StoredObject[]> {
+async function readObjects(repo: ObjectStore, names: readonly string[], what = 'the working tree'): Promise<StoredObject[]> {
+  return (await readObjectsUpTo(repo, names, what)) ?? [];
+}
+
+// readObjects, with the output capped at `cap` bytes when one is given: null when git printed
+// more, and nothing it printed is used.
+async function readObjectsUpTo(repo: ObjectStore, names: readonly string[], what: string, cap?: number): Promise<StoredObject[] | null> {
   if (names.length === 0) {
     return [];
   }
-  const read = await runGit(repo.top, ['cat-file', '--batch'], { input: Buffer.from(names.map((name) => `${name}\n`).join('')) });
+  const read = await runGit(repo.top, ['cat-file', '--batch'], {
+    input: Buffer.from(names.map((name) => `${name}\n`).join('')),
+    ...(cap === undefined ? {} : { maxBuffer: cap }),
+  });
+  if (read.overLimit) {
+    return null;
+  }
   if (read.code !== 0) {
-    throw new Error(`git cat-file failed, so usabl could not read the working tree. ${firstLineOf(read.stderr)}`.trim());
+    throw new Error(`git cat-file failed, so usabl could not read ${what}. ${firstLineOf(read.stderr)}`.trim());
   }
   const objects: StoredObject[] = [];
   let at = 0;
@@ -353,27 +372,60 @@ async function readObjects(repo: Repository, names: readonly string[]): Promise<
     at = newline + 1 + length + 1;
   }
   if (objects.length !== names.length) {
-    throw new Error('git cat-file printed less than usabl asked for, so usabl could not read the working tree.');
+    throw new Error(`git cat-file printed less than usabl asked for, so usabl could not read ${what}.`);
   }
   return objects;
 }
 
-class ObjectMismatchError extends Error {
-  constructor(id: string) {
-    super(
-      `The object ${id} in .git/objects does not hold the bytes its id names, so usabl cannot tell what the commits ` +
-        'it compares hold and checked nothing. Run git fsck to find the damaged objects, then run usabl again.',
-    );
+/**
+ * Thrown when an object in .git/objects does not hold the bytes its id names. git returns such an
+ * object as stored, so usabl checks every object it reads by id and stops on this one.
+ */
+export class ObjectMismatchError extends Error {
+  override name = 'ObjectMismatchError';
+  // `kinds` is set when the object is of another type than the one named: an id names one object,
+  // its type included, so that object is damaged too.
+  constructor(id: string, holds = 'what the commits it compares hold', kinds?: { found: string; named: string }) {
+    const what =
+      kinds === undefined
+        ? `The object ${id} in .git/objects does not hold the bytes its id names`
+        : `The object ${id} in .git/objects is a ${kinds.found}, where a ${kinds.named} was named by that id`;
+    super(`${what}, so usabl cannot tell ${holds} and checked nothing. Run git fsck to find the damaged objects, then run usabl again.`);
   }
 }
 
-// An object of the type asked for whose bytes hash to its id. Anything else stops the read.
-function verified(repo: Repository, object: StoredObject, type: string, what: string): { id: string; bytes: Buffer } {
-  if (object === null || object.type !== type) {
-    throw new Error(`git could not read ${what} as a ${type}, so usabl could not read the working tree.`);
+/**
+ * Thrown when git cannot find an object that a checked tree or commit names. The id was read from
+ * checked bytes, so the object should be there: it was deleted or moved out of .git/objects.
+ */
+export class MissingObjectError extends Error {
+  override name = 'MissingObjectError';
+}
+
+function missingObjectError(what: string, holds = 'what the commits it compares hold'): MissingObjectError {
+  return new MissingObjectError(
+    `git cannot find the object ${what} in .git/objects, so usabl cannot tell ${holds} and checked nothing. ` +
+      'Run git fsck to find the missing or damaged objects, then run usabl again.',
+  );
+}
+
+// An object of the type asked for whose bytes hash to its id. Anything else stops the read: a
+// missing object, an object of another type, or bytes that do not hash to the id.
+function verified(
+  repo: ObjectStore,
+  object: StoredObject,
+  type: string,
+  what: string,
+  holds?: string,
+): { id: string; bytes: Buffer } {
+  if (object === null) {
+    throw missingObjectError(what, holds);
+  }
+  if (object.type !== type) {
+    throw new ObjectMismatchError(object.id, holds, { found: object.type, named: type });
   }
   if (objectId(repo, type, object.bytes) !== object.id) {
-    throw new ObjectMismatchError(object.id);
+    throw new ObjectMismatchError(object.id, holds);
   }
   return object;
 }
@@ -395,7 +447,7 @@ function canonicalMode(octal: string): string {
 }
 
 // HEAD that git cannot read: a damaged object when HEAD resolves to an id, never a new repository.
-async function headUnreadable(repo: Repository): Promise<Error> {
+async function headUnreadable(repo: ObjectStore): Promise<Error> {
   if ((await runGit(repo.top, ['rev-parse', '--verify', '-q', 'HEAD'])).code === 0) {
     return new Error(
       'HEAD names a commit that git cannot read, so .git/objects holds a damaged or overwritten object and usabl ' +
@@ -422,7 +474,7 @@ interface TreeItem {
 }
 
 // The entries of a tree object's bytes, in the order the tree holds them.
-function treeItems(repo: Repository, id: string, tree: Buffer): TreeItem[] {
+function treeItems(repo: ObjectStore, id: string, tree: Buffer): TreeItem[] {
   const idLength = repo.format === 'sha256' ? 32 : 20;
   const items: TreeItem[] = [];
   let at = 0;
@@ -443,15 +495,27 @@ function treeItems(repo: Repository, id: string, tree: Buffer): TreeItem[] {
 }
 
 // Tree objects by id, read with one git process and each checked against its id. A tree two
-// folders share is read once.
-async function readTrees(repo: Repository, ids: readonly string[]): Promise<Map<string, Buffer>> {
-  const unique = [...new Set(ids)];
-  const objects = await readObjects(repo, unique);
+// folders share is read once. A tree in `checked` was read and checked before: an id names one
+// tree, so it is not read again.
+async function readTrees(
+  repo: ObjectStore,
+  ids: readonly string[],
+  checked?: Map<string, Buffer>,
+  holds?: string,
+  reading?: string,
+): Promise<Map<string, Buffer>> {
   const byId = new Map<string, Buffer>();
+  const unique = [...new Set(ids)].filter((id) => {
+    const known = checked?.get(id);
+    if (known !== undefined) byId.set(id, known);
+    return known === undefined;
+  });
+  const objects = await readObjects(repo, unique, reading);
   unique.forEach((id, index) => {
-    const object = verified(repo, objects[index] ?? null, 'tree', id);
-    if (object.id !== id) throw new ObjectMismatchError(id);
+    const object = verified(repo, objects[index] ?? null, 'tree', id, holds);
+    if (object.id !== id) throw new ObjectMismatchError(id, holds);
     byId.set(id, object.bytes);
+    checked?.set(id, object.bytes);
   });
   return byId;
 }
@@ -509,21 +573,25 @@ const MAX_TAG_DEPTH = 10;
  * not match, so the ref itself is read as stored and every object on the way is checked here,
  * which names the damaged object instead.
  */
-async function checkedCommit(repo: Repository, ref: string): Promise<{ id: string; bytes: Buffer }> {
+async function checkedCommit(
+  repo: ObjectStore,
+  ref: string,
+  options: { headAsRef?: boolean; holds?: string; reading?: string } = {},
+): Promise<{ id: string; bytes: Buffer }> {
   let name = ref;
   for (let depth = 0; depth <= MAX_TAG_DEPTH; depth += 1) {
-    const [object] = await readObjects(repo, [name]);
+    const [object] = await readObjects(repo, [name], options.reading);
     if (object === null || object === undefined) {
-      if (ref === 'HEAD') throw await headUnreadable(repo);
+      if (ref === 'HEAD' && options.headAsRef !== true) throw await headUnreadable(repo);
       throw new MissingCommitError(`git cannot read the commit ${operatorText(ref)}.`);
     }
     if (object.type === 'commit') {
-      return verified(repo, object, 'commit', operatorText(ref));
+      return verified(repo, object, 'commit', operatorText(ref), options.holds);
     }
     if (object.type !== 'tag') {
       throw new MissingCommitError(`${operatorText(ref)} names a ${operatorText(object.type)}, not a commit.`);
     }
-    const tag = verified(repo, object, 'tag', operatorText(ref));
+    const tag = verified(repo, object, 'tag', operatorText(ref), options.holds);
     const target = /^object ([0-9a-f]{40}|[0-9a-f]{64})\n/u.exec(tag.bytes.subarray(0, 80).toString('latin1'))?.[1];
     if (target === undefined) {
       throw new MissingCommitError(`usabl could not read the tag ${tag.id} that ${operatorText(ref)} names.`);
@@ -624,6 +692,232 @@ async function committedChanges(repo: Repository, ref: string): Promise<Buffer[]
   }
   const start = base === tip.id ? tip : await checkedCommit(repo, base);
   return treeDifference(repo, treeOfCommit(start), treeOfCommit(head));
+}
+
+/** One entry of a tree at a ref: its mode as git prints it, its type, and its object id. */
+export interface RefEntry {
+  mode: string;
+  type: 'blob' | 'tree' | 'commit';
+  id: string;
+}
+
+function typeOfMode(mode: string): RefEntry['type'] {
+  return mode === TREE_MODE ? 'tree' : mode === SUBMODULE_MODE ? 'commit' : 'blob';
+}
+
+// The paths asked for, as a tree of names. A name is kept as the latin1 text of its UTF-8 bytes,
+// the key a tree entry's raw name gets, so two names match only when their bytes match.
+interface WantedNames {
+  exact: boolean;
+  below: Map<string, WantedNames>;
+}
+
+const WHOLE_TREE = 'whole tree';
+
+// What one ls-tree -z line for the entry would take: "MODE TYPE ID\tNAME" and a NUL, or the name
+// and a NUL with --name-only.
+function listingLineSize(entry: RefEntry, name: Buffer, namesOnly: boolean): number {
+  return (namesOnly ? 0 : entry.mode.length + entry.type.length + entry.id.length + 3) + name.length + 1;
+}
+
+const REF_READING = 'the files at the ref';
+
+function refHolds(ref: string): string {
+  return `what ${operatorText(ref)} holds`;
+}
+
+/** The objects read at a ref and checked, kept for the life of one reader. */
+interface RefCache {
+  // Trees by id: an id names one tree.
+  trees: Map<string, Buffer>;
+  // The commit a ref names, for a ref that is a full object id only: that id names one object, so
+  // the commit it peels to never changes. A name such as HEAD or a branch can move, so it is read
+  // each time.
+  commits: Map<string, { id: string; bytes: Buffer }>;
+}
+
+async function refCommit(repo: ObjectStore, ref: string, cache: RefCache): Promise<{ id: string; bytes: Buffer }> {
+  const known = cache.commits.get(ref);
+  if (known !== undefined) return known;
+  const commit = await checkedCommit(repo, ref, { headAsRef: true, holds: refHolds(ref), reading: REF_READING });
+  // In a sha256 repository, 40 characters are a short id, which a new object could make ambiguous.
+  if (FULL_OBJECT_ID.test(ref) && ref.length === (repo.format === 'sha256' ? 64 : 40)) cache.commits.set(ref, commit);
+  return commit;
+}
+
+/**
+ * The entries a ref stores at the paths, as git ls-tree --full-tree lists them, read in Node from
+ * the commit and from every tree on the way, each checked against its id. git ls-tree checks the
+ * root tree but no tree below it, and <ref>:<path> checks no tree at all, so an agent that
+ * overwrote a tree only the trusted side holds, naming another blob, changed what a policy read
+ * found there. With `recursive`, a path that names a folder gives every file, link and submodule
+ * below it, and an empty path stands for the whole tree; without it, each path gives the entry it
+ * names, a folder included. A path that names nothing gives no entry. `limit` caps the listing as
+ * git's output was capped, with or without --name-only. A tree read once is kept in `cache` for
+ * the next read, and so is the commit of a ref that is a full object id.
+ */
+async function refEntries(
+  repo: ObjectStore,
+  ref: string,
+  paths: readonly string[],
+  recursive: boolean,
+  cache: RefCache,
+  limit: { size: number; tooLong: () => Error; namesOnly: boolean },
+): Promise<Map<string, RefEntry>> {
+  const holds = refHolds(ref);
+  const commit = await refCommit(repo, ref, cache);
+  const root: WantedNames = { exact: false, below: new Map() };
+  let whole = false;
+  for (const path of paths) {
+    const parts = path.split('/').filter((part) => part.length > 0);
+    if (parts.length === 0) {
+      whole ||= recursive;
+      continue;
+    }
+    let node = root;
+    for (const part of parts) {
+      const key = Buffer.from(part, 'utf8').toString('latin1');
+      let next = node.below.get(key);
+      if (next === undefined) {
+        next = { exact: false, below: new Map() };
+        node.below.set(key, next);
+      }
+      node = next;
+    }
+    node.exact = true;
+  }
+  const found = new Map<string, RefEntry>();
+  let size = 0;
+  const add = (name: Buffer, entry: RefEntry): void => {
+    size += listingLineSize(entry, name, limit.namesOnly);
+    if (size > limit.size) throw limit.tooLong();
+    found.set(name.toString('utf8'), entry);
+  };
+  type Step = { id: string; prefix: Buffer; wanted: WantedNames | typeof WHOLE_TREE };
+  let level: Step[] = [{ id: treeOfCommit(commit), prefix: Buffer.alloc(0), wanted: whole ? WHOLE_TREE : root }];
+  // One git process per level of folders, and none for a tree read before.
+  while (level.length > 0) {
+    const trees = await readTrees(
+      repo,
+      level.map((step) => step.id),
+      cache.trees,
+      holds,
+      REF_READING,
+    );
+    const next: Step[] = [];
+    for (const step of level) {
+      for (const item of treeItems(repo, step.id, trees.get(step.id) ?? Buffer.alloc(0))) {
+        const name = Buffer.concat([step.prefix, item.name]);
+        const entry: RefEntry = { mode: item.mode, type: typeOfMode(item.mode), id: item.id };
+        const folder = (): Buffer => Buffer.concat([name, Buffer.from('/')]);
+        if (step.wanted === WHOLE_TREE) {
+          if (entry.type === 'tree') next.push({ id: item.id, prefix: folder(), wanted: WHOLE_TREE });
+          else add(name, entry);
+          continue;
+        }
+        const wanted = step.wanted.below.get(item.name.toString('latin1'));
+        if (wanted === undefined) continue;
+        if (wanted.exact && recursive && entry.type === 'tree') {
+          next.push({ id: item.id, prefix: folder(), wanted: WHOLE_TREE });
+          continue;
+        }
+        if (wanted.exact) add(name, entry);
+        if (entry.type === 'tree' && wanted.below.size > 0) next.push({ id: item.id, prefix: folder(), wanted });
+      }
+    }
+    level = next;
+  }
+  return found;
+}
+
+/**
+ * The entries of one tree at a ref, in the order the tree holds them: the tree `id` names, which
+ * came from a checked listing, or the root tree of the commit the ref names when `id` is null. The
+ * tree is checked against its id, and one read before is not read again.
+ */
+async function refFolder(
+  repo: ObjectStore,
+  ref: string,
+  id: string | null,
+  cache: RefCache,
+): Promise<{ id: string; entries: Array<{ name: Buffer; mode: string }> }> {
+  const holds = refHolds(ref);
+  const tree = id ?? treeOfCommit(await refCommit(repo, ref, cache));
+  const trees = await readTrees(repo, [tree], cache.trees, holds, REF_READING);
+  return { id: tree, entries: treeItems(repo, tree, trees.get(tree) ?? Buffer.alloc(0)).map(({ name, mode }) => ({ name, mode })) };
+}
+
+// The most a cat-file --batch header line and the newline after an object take: an id of 64
+// characters, a type, and a size.
+const BATCH_HEADER_ROOM = 128;
+
+/**
+ * The bytes of each blob, by id, checked against the id. A blob larger than `limit` bytes maps to
+ * null. git cat-file returns a blob as stored, from a loose object, a pack, or an alternate object
+ * store, without checking it, so each one is hashed here.
+ */
+async function checkedBlobs(repo: ObjectStore, ids: readonly string[], limit: number, holds: string): Promise<Map<string, Buffer | null>> {
+  const unique = [...new Set(ids)];
+  const byId = new Map<string, Buffer | null>();
+  if (unique.length === 0) {
+    return byId;
+  }
+  // Most reads are a few small files, so they are first read in one process, its output capped at
+  // what that many blobs at the limit take. Past the cap, the sizes are read first, so a blob past
+  // the limit is never read.
+  const direct = await readObjectsUpTo(repo, unique, REF_READING, unique.length * (limit + BATCH_HEADER_ROOM));
+  if (direct !== null) {
+    unique.forEach((id, index) => {
+      const object = direct[index] ?? null;
+      if (object !== null && object.type === 'blob' && object.bytes.length > limit) {
+        byId.set(id, null);
+        return;
+      }
+      const checked = verified(repo, object, 'blob', id, holds);
+      if (checked.id !== id) throw new ObjectMismatchError(id, holds);
+      byId.set(id, checked.bytes);
+    });
+    return byId;
+  }
+  const sized = await runGit(repo.top, ['cat-file', '--batch-check'], { input: Buffer.from(unique.map((id) => `${id}\n`).join('')) });
+  if (sized.code !== 0) {
+    throw new Error(`git cat-file failed, so usabl could not read ${REF_READING}. ${firstLineOf(sized.stderr)}`.trim());
+  }
+  const lines = sized.stdout.toString('latin1').split('\n');
+  const small = unique.filter((id, index) => {
+    const [shownId, type, size] = (lines[index] ?? '').split(' ');
+    if (shownId === id && type === 'missing' && size === undefined) {
+      throw missingObjectError(id, holds);
+    }
+    if (shownId !== id || type === undefined || !/^[a-z]+$/u.test(type) || size === undefined || !/^(0|[1-9][0-9]*)$/u.test(size)) {
+      throw new Error(`git could not read the blob ${id}, so usabl could not read ${REF_READING}.`);
+    }
+    if (type !== 'blob') {
+      throw new ObjectMismatchError(id, holds, { found: type, named: 'blob' });
+    }
+    if (Number(size) > limit) {
+      byId.set(id, null);
+      return false;
+    }
+    return true;
+  });
+  const objects = await readObjects(repo, small, REF_READING);
+  small.forEach((id, index) => {
+    const object = verified(repo, objects[index] ?? null, 'blob', id, holds);
+    if (object.id !== id) throw new ObjectMismatchError(id, holds);
+    byId.set(id, object.bytes);
+  });
+  return byId;
+}
+
+/** The size git stores for an object, by id, or null when git has no object with that id. */
+async function objectSize(repo: ObjectStore, id: string): Promise<number | null> {
+  const sized = await runGit(repo.top, ['cat-file', '--batch-check'], { input: Buffer.from(`${id}\n`) });
+  if (sized.code !== 0) {
+    throw new Error(`git cat-file failed, so usabl could not read ${REF_READING}. ${firstLineOf(sized.stderr)}`.trim());
+  }
+  const [shownId, , size] = sized.stdout.toString('latin1').trim().split(' ');
+  return shownId === id && size !== undefined && /^(0|[1-9][0-9]*)$/u.test(size) ? Number(size) : null;
 }
 
 // Files hashed by one git process at most. Larger sets are split over a few processes at once.
@@ -1249,6 +1543,27 @@ export interface WorktreeReader {
   committed(ref: string): Promise<string[]>;
   /** The sparse checkout state and the empty submodule folders, as GitReader.checkoutState. */
   checkoutState(): Promise<Record<string, string>>;
+  /**
+   * The entries a ref stores at the paths, read from objects checked against their ids, as
+   * GitReader.listEntries lists them. `tooLong` is the error for a listing past the size limit,
+   * which counts only the names with `namesOnly`, as git ls-tree --name-only printed them.
+   */
+  refEntries(
+    ref: string,
+    paths: readonly string[],
+    recursive: boolean,
+    tooLong: () => Error,
+    namesOnly?: boolean,
+  ): Promise<Map<string, RefEntry>>;
+  /** The bytes of blobs read at a ref, checked against their ids; null for one past the size limit. */
+  refBlobs(ref: string, ids: readonly string[]): Promise<Map<string, Buffer | null>>;
+  /**
+   * The entries of a tree at a ref, checked against its id: the tree a checked listing named, or
+   * the root tree of the ref when `id` is null.
+   */
+  refFolder(ref: string, id: string | null): Promise<{ id: string; entries: Array<{ name: Buffer; mode: string }> }>;
+  /** The size git stores for the object with this id, or null when git has none. */
+  objectSize(id: string): Promise<number | null>;
 }
 
 // A tree id that never matches any earlier read, for a tree usabl cannot build from the bytes the
@@ -1344,6 +1659,26 @@ function expectedListing(records: readonly TreeRecord[]): Buffer {
 
 export function makeWorktreeReader(options: WorktreeOptions): WorktreeReader {
   const cache: HashCache = new Map();
+  // Trees read at a ref and checked against their ids, and the commits of refs that are full ids.
+  // An id names one object, so neither is read again for the life of this reader.
+  const checkedAtRefs: RefCache = { trees: new Map(), commits: new Map() };
+  // Reads at a ref need only the folder git runs in and the repository's hash, read once.
+  let store: Promise<ObjectStore> | null = null;
+  const objectStore = (): Promise<ObjectStore> => {
+    if (store !== null) return store;
+    const read = runGit(options.cwd, ['rev-parse', '--show-object-format']).then((shown): ObjectStore => {
+      if (shown.code !== 0) {
+        throw new Error(`git rev-parse failed, so usabl could not read ${REF_READING}. ${firstLineOf(shown.stderr)}`.trim());
+      }
+      return { top: options.cwd, format: shown.stdout.toString('utf8').trim() === 'sha256' ? 'sha256' : 'sha1' };
+    });
+    store = read;
+    // A failed read is not kept, so the next read asks git again.
+    read.catch(() => {
+      if (store === read) store = null;
+    });
+    return read;
+  };
   return {
     async tree() {
       const repo = await openRepository(options.cwd);
@@ -1452,6 +1787,18 @@ export function makeWorktreeReader(options: WorktreeOptions): WorktreeReader {
       if (state.sparse.length > 0) result[SPARSE_STATE_NAME] = JSON.stringify(state.sparse);
       if (state.emptySubmodules.length > 0) result[EMPTY_SUBMODULES_NAME] = JSON.stringify(state.emptySubmodules);
       return result;
+    },
+    async refEntries(ref, paths, recursive, tooLong, namesOnly = false) {
+      return refEntries(await objectStore(), ref, paths, recursive, checkedAtRefs, { size: options.maxBuffer, tooLong, namesOnly });
+    },
+    async refBlobs(ref, ids) {
+      return checkedBlobs(await objectStore(), ids, options.maxBuffer, refHolds(ref));
+    },
+    async refFolder(ref, id) {
+      return refFolder(await objectStore(), ref, id, checkedAtRefs);
+    },
+    async objectSize(id) {
+      return objectSize(await objectStore(), id);
     },
   };
 }
