@@ -1272,6 +1272,14 @@ export interface FsGlob {
   // without it looks each path up by its exact name, so it cannot find a name in another case on a
   // file system that keeps case.
   folderNames?(path: string): Promise<readonly string[] | null>;
+  // The files, links and anything else under a folder that Node's glob cannot list: those below a
+  // folder whose name is not valid UTF-8. Node reads that name as U+FFFD text, cannot open the
+  // folder, and lists nothing below it, with no error. Each path is from the repository root and
+  // keyed by its bytes, as folderNames keys a name. `.git` folders are skipped. Nothing for a path
+  // that is not there or is not a folder; a folder usabl may not read is thrown, so a caller never
+  // reads it as empty. It is optional: the local guard given a reader without it lists such a folder
+  // as Node's glob does.
+  filesGlobCannotList?(folder: string): Promise<string[]>;
 }
 
 /** What is at a path: a regular file, a symbolic link, a folder, anything else, or nothing. */

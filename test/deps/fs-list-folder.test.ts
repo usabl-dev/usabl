@@ -3,7 +3,7 @@
  * valid UTF-8, keyed as the git reader keys it, is opened by those exact bytes, never by the
  * U+FFFD text a lossy decoding gives.
  */
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -60,6 +60,72 @@ describe('folderNames', () => {
     await writeFile(join(root, `q${REPLACEMENT_CHARACTER}.json`), 'three');
     const names = [...((await makeFsGlob({ cwd: root }).folderNames!('')) ?? [])].sort();
     expect(names).toEqual([nameFromBytes(raw('p\xfe.json')), nameFromBytes(raw('p\xff.json')), `q${REPLACEMENT_CHARACTER}.json`].sort());
+  });
+});
+
+// Node's glob reads a folder name that is not valid UTF-8 as U+FFFD text, cannot open that folder,
+// and lists nothing below it, with no error.
+describe('filesGlobCannotList', () => {
+  const rawPath = (root: string, path: string): Buffer => Buffer.concat([Buffer.from(`${root}/`), raw(path)]);
+
+  linuxOnly('lists every file below a folder whose name is not valid UTF-8, by its bytes', async () => {
+    const root = await folder();
+    await mkdir(join(root, 'policy/sub'), { recursive: true });
+    await writeFile(join(root, 'policy/p.json'), 'plain');
+    await mkdir(rawPath(root, 'policy/\xff'));
+    await mkdir(rawPath(root, 'policy/\xff/deeper'));
+    await writeFile(rawPath(root, 'policy/\xff/q.json'), 'one');
+    await writeFile(rawPath(root, 'policy/\xff/deeper/r.json'), 'two');
+    await symlink('../p.json', rawPath(root, 'policy/\xff/to-p.json'));
+    await mkdir(rawPath(root, 'policy/sub/\xfe'));
+    await writeFile(rawPath(root, 'policy/sub/\xfe/s.json'), 'three');
+    const fs = makeFsGlob({ cwd: root });
+    // Node's glob lists none of them.
+    expect(await fs.globUnder!('policy', ['**'])).toEqual(['policy/p.json']);
+    const found = await fs.filesGlobCannotList!('policy');
+    expect(found).toEqual(
+      [
+        nameFromBytes(raw('policy/\xff/deeper/r.json')),
+        nameFromBytes(raw('policy/\xff/q.json')),
+        nameFromBytes(raw('policy/\xff/to-p.json')),
+        nameFromBytes(raw('policy/sub/\xfe/s.json')),
+      ].sort(),
+    );
+    const read = await fs.readBytes!(nameFromBytes(raw('policy/\xff/q.json')));
+    expect(read?.kind === 'file' ? Buffer.from(read.bytes).toString() : read).toBe('one');
+  });
+
+  linuxOnly('walks a folder named with a real U+FFFD, which Node can open', async () => {
+    const root = await folder();
+    await mkdir(join(root, `policy/a${REPLACEMENT_CHARACTER}`), { recursive: true });
+    await mkdir(Buffer.concat([Buffer.from(`${root}/policy/a${REPLACEMENT_CHARACTER}/`), raw('\xff')]));
+    await writeFile(Buffer.concat([Buffer.from(`${root}/policy/a${REPLACEMENT_CHARACTER}/`), raw('\xff/q.json')]), 'one');
+    await writeFile(join(root, `policy/a${REPLACEMENT_CHARACTER}/plain.json`), 'two');
+    const found = await makeFsGlob({ cwd: root }).filesGlobCannotList!('policy');
+    expect(found).toEqual([`policy/a${REPLACEMENT_CHARACTER}/${nameFromBytes(raw('\xff/q.json'))}`]);
+  });
+
+  posixOnly('lists nothing where every name is valid UTF-8, and nothing for a path that is not a folder', async () => {
+    const root = await folder();
+    await mkdir(join(root, 'policy/sub'), { recursive: true });
+    await writeFile(join(root, 'policy/sub/p.json'), 'x');
+    const fs = makeFsGlob({ cwd: root });
+    await expect(fs.filesGlobCannotList!('policy')).resolves.toEqual([]);
+    await expect(fs.filesGlobCannotList!('policy/sub/p.json')).resolves.toEqual([]);
+    await expect(fs.filesGlobCannotList!('missing')).resolves.toEqual([]);
+  });
+
+  posixOnly('throws for a folder it may not read, so the caller never reads it as empty', async () => {
+    if (process.getuid?.() === 0) return;
+    const root = await folder();
+    await mkdir(join(root, 'policy/locked'), { recursive: true });
+    await writeFile(join(root, 'policy/locked/p.json'), 'x');
+    await chmod(join(root, 'policy/locked'), 0o000);
+    try {
+      await expect(makeFsGlob({ cwd: root }).filesGlobCannotList!('policy')).rejects.toThrow(/EACCES/u);
+    } finally {
+      await chmod(join(root, 'policy/locked'), 0o755);
+    }
   });
 });
 

@@ -4,10 +4,10 @@
  * Missing files return null so callers can disclose not-covered work without guessing.
  */
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, type Dirent } from 'node:fs';
 import { glob, lstat, open, readdir, readlink } from 'node:fs/promises';
 import { relative, resolve, sep } from 'node:path';
-import type { FsGlob } from '../contracts/index.js';
+import type { FsGlob, PathKind } from '../contracts/index.js';
 import { operatorText } from '../intake/config-error.js';
 import { isWellFormedName, nameFromBytes, nameToBytes, printableName, REPLACEMENT_CHARACTER } from '../primitives/tree-names.js';
 import { NotRegularFileError, readRegularText, type ReadRefusals } from './regular-file.js';
@@ -89,6 +89,59 @@ export function makeFsGlob(
     }
   };
   const namesInFlight = new Map<string, Promise<readonly string[] | null>>();
+  // What is at a path, never following a link at its last part. See pathKind.
+  const kindAt = async (path: string): Promise<PathKind> => {
+    try {
+      const found = await lstat(onDisk(path));
+      if (found.isSymbolicLink()) return 'link';
+      if (found.isDirectory()) return 'folder';
+      return found.isFile() ? 'file' : 'other';
+    } catch (err) {
+      const code = typeof err === 'object' && err !== null ? Reflect.get(err, 'code') : undefined;
+      // Nothing there, or a path below a file. Any other error, such as a folder usabl may not
+      // open, is thrown, so a caller never reads it as nothing.
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+      throw err;
+    }
+  };
+  const below = (folder: string, name: string): string => (folder === '' ? name : `${folder}/${name}`);
+  // Every path below a folder, each name read by its bytes, less `.git` folders. A link is listed
+  // and never followed.
+  const everyPathByBytes = async (folder: string, found: string[]): Promise<void> => {
+    for (const name of (await readFolderNames(folder)) ?? []) {
+      if (name === '.git') continue;
+      const path = below(folder, name);
+      const kind = await kindAt(path);
+      if (kind === 'folder') await everyPathByBytes(path, found);
+      else if (kind !== null) found.push(path);
+    }
+  };
+  // The walk for filesGlobCannotList. Each folder is listed as text, which is fast, and a folder
+  // whose names hold U+FFFD is listed again by bytes: each name there that is not valid UTF-8 and
+  // is a folder is listed by bytes in full, and each real name that holds U+FFFD, which Node can
+  // open, is walked on.
+  const walkForUnlistable = async (folder: string, found: string[]): Promise<void> => {
+    let entries: Dirent[];
+    try {
+      entries = await readdir(folder === '' ? resolve(cwd) : onDisk(folder), { withFileTypes: true });
+    } catch (err) {
+      const code = typeof err === 'object' && err !== null ? Reflect.get(err, 'code') : undefined;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return;
+      throw err;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name === '.git' || entry.name.includes(REPLACEMENT_CHARACTER)) continue;
+      await walkForUnlistable(below(folder, entry.name), found);
+    }
+    if (!entries.some((entry) => entry.name.includes(REPLACEMENT_CHARACTER))) return;
+    for (const name of (await readFolderNames(folder)) ?? []) {
+      if (!name.includes(REPLACEMENT_CHARACTER) && isWellFormedName(name)) continue;
+      const path = below(folder, name);
+      if ((await kindAt(path)) !== 'folder') continue;
+      if (isWellFormedName(name)) await walkForUnlistable(path, found);
+      else await everyPathByBytes(path, found);
+    }
+  };
 
   return {
     async readFile(path) {
@@ -258,18 +311,12 @@ export function makeFsGlob(
       }
     },
     async pathKind(path) {
-      try {
-        const found = await lstat(onDisk(path));
-        if (found.isSymbolicLink()) return 'link';
-        if (found.isDirectory()) return 'folder';
-        return found.isFile() ? 'file' : 'other';
-      } catch (err) {
-        const code = typeof err === 'object' && err !== null ? Reflect.get(err, 'code') : undefined;
-        // Nothing there, or a path below a file. Any other error, such as a folder usabl may not
-        // open, is thrown, so a caller never reads it as nothing.
-        if (code === 'ENOENT' || code === 'ENOTDIR') return null;
-        throw err;
-      }
+      return kindAt(path);
+    },
+    async filesGlobCannotList(folder) {
+      const found: string[] = [];
+      await walkForUnlistable(trimTrailingSlashes(folder), found);
+      return found.sort();
     },
     async folderNames(path) {
       // Calls for one folder while a read of it is in flight share that read and its frozen list,

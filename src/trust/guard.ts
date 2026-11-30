@@ -712,14 +712,26 @@ async function literalEntryFiles(fs: FsGlob, path: string): Promise<string[] | n
     }
     return null;
   }
-  const [under, notFolder, folded] = await Promise.all([
+  const [under, notFolder, folded, missed] = await Promise.all([
     globUnder.call(fs, path, EVERY_FILE_UNDER),
     firstNonFolder(kindOf, path),
     foldedWorkingParts(fs, path),
+    filesGlobMissed(fs, path),
   ]);
   // A folder whose name folds to the entry's is listed the same way, by its own name.
   const twins = await filesUnderFolders(fs, folded.twins);
-  return [...new Set([...(notFolder === null ? [] : [notFolder]), ...filesBelow(path, under), ...folded.above, ...twins])].sort();
+  return [
+    ...new Set([...(notFolder === null ? [] : [notFolder]), ...filesBelow(path, under), ...missed, ...folded.above, ...twins]),
+  ].sort();
+}
+
+// The files below a folder that Node's glob cannot list, because a folder on the way has a name
+// that is not valid UTF-8, by their bytes (filesGlobCannotList). Node lists nothing below such a
+// folder and gives no error, so a new file there read as no change. A folder the reader may not
+// read throws, and a guard that throws blocks the stop. Nothing when the reader has no such listing.
+async function filesGlobMissed(fs: FsGlob, folder: string): Promise<string[]> {
+  const list = fs.filesGlobCannotList;
+  return list === undefined ? [] : list.call(fs, folder);
 }
 
 // The files a listing from a folder found below it. Only the part below the folder is checked for
@@ -738,7 +750,12 @@ async function filesUnderFolders(fs: FsGlob, folders: readonly string[]): Promis
   if (folders.length === 0 || globUnder === undefined) {
     return [];
   }
-  const listed = await Promise.all(folders.map(async (folder) => filesBelow(folder, await globUnder.call(fs, folder, EVERY_FILE_UNDER))));
+  const listed = await Promise.all(
+    folders.map(async (folder) => [
+      ...filesBelow(folder, await globUnder.call(fs, folder, EVERY_FILE_UNDER)),
+      ...(await filesGlobMissed(fs, folder)),
+    ]),
+  );
   return listed.flat();
 }
 
@@ -898,12 +915,16 @@ async function workingTreeFiles(deps: Deps, entry: GuardedEntry): Promise<string
     }
   }
   const dotGlobs = workingTreeDotGlobs(entry);
-  const [plain, dots, parts] = await Promise.all([
+  const [plain, dots, parts, missed] = await Promise.all([
     deps.fs.glob(workingTreeGlobs(entry)),
     dotGlobs.length === 0 ? Promise.resolve([]) : deps.fs.glob(dotGlobs),
     entry.glob ? globEntryParts(deps.fs, entry) : Promise.resolve([]),
+    filesGlobMissed(deps.fs, listingPrefix(entry)),
   ]);
-  return exactWorkingNames(deps.fs, [...new Set([...plain, ...trackablePaths(dots), ...parts])].sort());
+  // A file below a folder Node's glob cannot open is taken when the entry matches it.
+  const matches = guardedEntryMatcher(entry);
+  const matched = missed.filter((path) => matches(path));
+  return exactWorkingNames(deps.fs, [...new Set([...plain, ...trackablePaths(dots), ...parts, ...matched])].sort());
 }
 
 /**

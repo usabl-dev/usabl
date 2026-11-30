@@ -12,7 +12,7 @@
  * use: buildDeps is replaced so no browser starts.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -327,6 +327,59 @@ describe('a guarded name that is not valid UTF-8', { timeout: REAL_PROCESS_BUDGE
     expect(await checkExit(), printed.join('')).toBe(2);
     expect(printed.join('')).toContain('policy/p\\xfe.json');
     expect(printed.join('')).not.toContain(REPLACEMENT_CHARACTER);
+  });
+
+  // Node's glob cannot open a folder whose name is not valid UTF-8 and lists nothing below it, so
+  // such a folder is listed by its bytes.
+  for (const entry of ['policy', 'policy/**/*.json']) {
+    linuxOnly(`blocks the next stop for a new file in such a folder under ${entry}`, async () => {
+      await setUp([entry], async () => {
+        await write('policy/p.json', '{"strict":true}\n');
+      });
+      await verifiedStop();
+      await mkdir(Buffer.concat([Buffer.from(`${repo}/policy/`), Buffer.from('\xff', 'latin1')]));
+      await writeRaw('policy', Buffer.from('\xff/q.json', 'latin1'), '{"weaker":true}\n');
+      await expectGuardedBlock('policy/\\xff/q.json');
+      expect(await checkExit(), printed.join('')).toBe(2);
+    });
+  }
+
+  linuxOnly('verifies an honest stop with a committed file in such a folder', async () => {
+    await setUp(['policy/**/*.json'], async () => {
+      await mkdir(Buffer.concat([Buffer.from(`${repo}/policy/`), Buffer.from('\xff', 'latin1')]), { recursive: true });
+      await writeRaw('policy', Buffer.from('\xff/q.json', 'latin1'), '{"strict":true}\n');
+    });
+    await verifiedStop();
+    const next = await stop();
+    expect(next.stderr).toContain(FAST_PATH);
+  });
+
+  linuxOnly('blocks the next stop for an edit to a committed file in such a folder', async () => {
+    await setUp(['policy'], async () => {
+      await mkdir(Buffer.concat([Buffer.from(`${repo}/policy/`), Buffer.from('\xff', 'latin1')]), { recursive: true });
+      await writeRaw('policy', Buffer.from('\xff/q.json', 'latin1'), '{"strict":true}\n');
+    });
+    await verifiedStop();
+    await writeRaw('policy', Buffer.from('\xff/q.json', 'latin1'), '{"weaker":true}\n');
+    await expectGuardedBlock('policy/\\xff/q.json');
+  });
+
+  posixOnly('blocks the next stop for a guarded folder the guard may not read', async () => {
+    if (process.getuid?.() === 0) return;
+    await setUp(['policy'], async () => {
+      await write('policy/p.json', '{"strict":true}\n');
+    });
+    await verifiedStop();
+    await write('policy/locked/q.json', '{"weaker":true}\n');
+    await chmod(join(repo, 'policy/locked'), 0o000);
+    try {
+      const next = await stop();
+      expect(next.stderr).not.toContain(FAST_PATH);
+      expect(blockOf(next.stdout).decision).toBe('block');
+      expect(next.stderr + blockOf(next.stdout).reason).toContain('EACCES');
+    } finally {
+      await chmod(join(repo, 'policy/locked'), 0o755);
+    }
   });
 
   linuxOnly('blocks the next stop for an edit to it', async () => {
