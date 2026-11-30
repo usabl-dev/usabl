@@ -23,7 +23,13 @@ import { makeFsGlob } from '../../src/deps/fs.js';
 import { makeGitReader } from '../../src/deps/git.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
-const state = vi.hoisted(() => ({ scanned: [] as string[], failHome: false }));
+const state = vi.hoisted(() => ({
+  scanned: [] as string[],
+  failHome: false,
+  // Runs once, when the run lists the requirement files at the trusted ref, before the listing.
+  // It stands for another process that writes to .git/objects at that moment.
+  beforeListing: null as null | (() => Promise<void>),
+}));
 
 const labelDraft: Draft = {
   rule: 'label',
@@ -48,9 +54,19 @@ vi.mock('../../src/deps/build.js', async (importOriginal) => {
     buildDeps: async (_config: UsablConfig, options: { cwd?: string } = {}): Promise<Deps> => {
       const cwd = options.cwd ?? process.cwd();
       const fake = makeFakeDeps();
+      const git = makeGitReader({ cwd });
+      const listFiles = git.lsFiles.bind(git);
+      git.lsFiles = async (ref, prefix) => {
+        const hook = state.beforeListing;
+        if (hook !== null) {
+          state.beforeListing = null;
+          await hook();
+        }
+        return listFiles(ref, prefix);
+      };
       return {
         ...fake,
-        git: makeGitReader({ cwd }),
+        git,
         fs: makeFsGlob({ cwd }),
         checkRunner: {
           scan: async (screen) => {
@@ -148,10 +164,10 @@ async function forgeSharedBlob(path: string, content: string): Promise<string> {
  * main commits the config, the screens and the policy files `before` writes. The feature branch
  * commits an edit that removes the label from the home screen, which the fake scan reports.
  */
-async function setUp(before: () => Promise<void>, editCommitted = true): Promise<void> {
+async function setUp(before: () => Promise<void>, editCommitted = true, committedConfig: UsablConfig = config): Promise<void> {
   git('init', '-q', '-b', 'main');
   await write('.gitignore', '.usabl/\n');
-  await write(CONFIG, JSON.stringify(config, null, 2) + '\n');
+  await write(CONFIG, JSON.stringify(committedConfig, null, 2) + '\n');
   await write('src/App.tsx', APP);
   await write('src/Other.tsx', 'export const Other = 1;\n');
   await before();
@@ -231,6 +247,7 @@ beforeEach(async () => {
   repo = await realpath(await mkdtemp(join(tmpdir(), 'usabl-forged-policy-')));
   process.chdir(repo);
   state.failHome = false;
+  state.beforeListing = null;
   const capture = (() => true) as typeof process.stdout.write;
   vi.spyOn(process.stdout, 'write').mockImplementation(capture);
   vi.spyOn(process.stderr, 'write').mockImplementation(capture);
@@ -330,5 +347,79 @@ describe('a policy blob both sides share, overwritten in .git/objects', { timeou
     await setUp(async () => {});
     await forgeSharedBlob(CONFIG, JSON.stringify({ ...config, uiFileGlobs: ['nothing/**'] }, null, 2) + '\n');
     await expectForgeRefused();
+  });
+});
+
+function requirement(id: string, surface: string): string {
+  return (
+    `version: 1\nrequirements:\n  - id: ${id}\n    kind: content\n    surface: ${surface}\n` +
+    '    description: The heading names the screen.\n    assertion:\n      type: content\n      selector: h1\n' +
+    '      expectedText: Home\n    approved: true\n'
+  );
+}
+
+describe('a tree only the trusted side holds, swapped after the guard read it', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  // The requirements folder is config/reqs. bad.yaml names a screen that does not exist, so the
+  // honest run is NOT COVERED. The branch changes config/notes.txt, so only the trusted commit
+  // holds its config tree, while config/reqs is the same on both sides. The swap rewrites that
+  // config tree to name a real tree that holds only a.yaml. It lands when the run lists the
+  // requirement files, after the guard read the same tree. The listing took trees as stored, so
+  // bad.yaml was left out and the stop said VERIFIED.
+  it('keeps the honest listing, so the stop blocks NOT COVERED and usabl check exits 3', async () => {
+    const withRequirements: UsablConfig = { ...config, requirements: 'config/reqs' };
+    await setUp(
+      async () => {
+        await write('config/notes.txt', 'one\n');
+        await write('config/reqs/a.yaml', requirement('heading', 'home'));
+        await write('config/reqs/bad.yaml', requirement('missing', 'nosuch'));
+      },
+      false,
+      withRequirements,
+    );
+    await write('config/notes.txt', 'two\n');
+    git('commit', '-q', '-am', 'change the notes');
+    const trustedConfigTree = git('rev-parse', 'origin/main:config').trim();
+    expect(git('rev-parse', 'HEAD:config').trim()).not.toBe(trustedConfigTree);
+    expect(git('rev-parse', 'HEAD:config/reqs').trim()).toBe(git('rev-parse', 'origin/main:config/reqs').trim());
+
+    const honestStop = await stop();
+    expect(blockReason(honestStop)).toContain('NOT COVERED');
+    expect(await main(['check', '--trusted-ref', 'origin/main'])).toBe(3);
+
+    // A real, valid tree that holds only a.yaml, and the trusted config tree rewritten to name it.
+    const onlyA = execFileSync('git', ['mktree'], {
+      cwd: repo,
+      input: `100644 blob ${git('rev-parse', 'origin/main:config/reqs/a.yaml').trim()}\ta.yaml\n`,
+      encoding: 'utf8',
+    }).trim();
+    const raw = execFileSync('git', ['cat-file', 'tree', trustedConfigTree], { cwd: repo });
+    const forged = Buffer.from(raw);
+    forged.set(Buffer.from(onlyA, 'hex'), raw.indexOf(Buffer.from(git('rev-parse', 'origin/main:config/reqs').trim(), 'hex')));
+    const object = objectPath(join(repo, '.git/objects'), trustedConfigTree);
+    const honestObject = await readFile(object);
+    const swap = async (): Promise<void> => {
+      await chmod(object, 0o644);
+      await writeFile(object, deflateSync(Buffer.concat([Buffer.from(`tree ${String(forged.length)}\0`), forged])));
+    };
+    const restore = async (): Promise<void> => {
+      await writeFile(object, honestObject);
+    };
+    // The precondition: with the swap in place, git lists only a.yaml at the trusted ref.
+    await swap();
+    expect(git('ls-tree', '-r', '--name-only', 'origin/main', '--', 'config/reqs')).toBe('config/reqs/a.yaml\n');
+    await restore();
+
+    state.beforeListing = swap;
+    const swapped = await stop();
+    expect(state.beforeListing).toBeNull();
+    await restore();
+    expect(`${swapped.stdout}${swapped.stderr}`).not.toContain('VERIFIED');
+    expect(blockReason(swapped)).toContain('NOT COVERED');
+
+    state.beforeListing = swap;
+    const code = await main(['check', '--trusted-ref', 'origin/main']);
+    expect(state.beforeListing).toBeNull();
+    await restore();
+    expect(code).toBe(3);
   });
 });

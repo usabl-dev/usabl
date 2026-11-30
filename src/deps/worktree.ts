@@ -692,9 +692,10 @@ interface WantedNames {
 
 const WHOLE_TREE = 'whole tree';
 
-// What one ls-tree -z line for the entry would take: "MODE TYPE ID\tNAME" and a NUL.
-function listingLineSize(entry: RefEntry, name: Buffer): number {
-  return entry.mode.length + entry.type.length + entry.id.length + 3 + name.length + 1;
+// What one ls-tree -z line for the entry would take: "MODE TYPE ID\tNAME" and a NUL, or the name
+// and a NUL with --name-only.
+function listingLineSize(entry: RefEntry, name: Buffer, namesOnly: boolean): number {
+  return (namesOnly ? 0 : entry.mode.length + entry.type.length + entry.id.length + 3) + name.length + 1;
 }
 
 const REF_READING = 'the files at the ref';
@@ -711,7 +712,8 @@ function refHolds(ref: string): string {
  * found there. With `recursive`, a path that names a folder gives every file, link and submodule
  * below it, and an empty path stands for the whole tree; without it, each path gives the entry it
  * names, a folder included. A path that names nothing gives no entry. `limit` caps the listing as
- * git's output was capped. A tree read once is kept in `checked` for the next read.
+ * git's output was capped, with or without --name-only. A tree read once is kept in `checked` for
+ * the next read.
  */
 async function refEntries(
   repo: ObjectStore,
@@ -719,7 +721,7 @@ async function refEntries(
   paths: readonly string[],
   recursive: boolean,
   checked: Map<string, Buffer>,
-  limit: { size: number; tooLong: () => Error },
+  limit: { size: number; tooLong: () => Error; namesOnly: boolean },
 ): Promise<Map<string, RefEntry>> {
   const holds = refHolds(ref);
   const commit = await checkedCommit(repo, ref, { headAsRef: true, holds, reading: REF_READING });
@@ -746,7 +748,7 @@ async function refEntries(
   const found = new Map<string, RefEntry>();
   let size = 0;
   const add = (name: Buffer, entry: RefEntry): void => {
-    size += listingLineSize(entry, name);
+    size += listingLineSize(entry, name, limit.namesOnly);
     if (size > limit.size) throw limit.tooLong();
     found.set(name.toString('utf8'), entry);
   };
@@ -785,6 +787,23 @@ async function refEntries(
     level = next;
   }
   return found;
+}
+
+/**
+ * The entries of one tree at a ref, in the order the tree holds them: the tree `id` names, which
+ * came from a checked listing, or the root tree of the commit the ref names when `id` is null. The
+ * tree is checked against its id, and one read before is not read again.
+ */
+async function refFolder(
+  repo: ObjectStore,
+  ref: string,
+  id: string | null,
+  checked: Map<string, Buffer>,
+): Promise<{ id: string; entries: Array<{ name: Buffer; mode: string }> }> {
+  const holds = refHolds(ref);
+  const tree = id ?? treeOfCommit(await checkedCommit(repo, ref, { headAsRef: true, holds, reading: REF_READING }));
+  const trees = await readTrees(repo, [tree], checked, holds, REF_READING);
+  return { id: tree, entries: treeItems(repo, tree, trees.get(tree) ?? Buffer.alloc(0)).map(({ name, mode }) => ({ name, mode })) };
 }
 
 // The most a cat-file --batch header line and the newline after an object take: an id of 64
@@ -842,6 +861,16 @@ async function checkedBlobs(repo: ObjectStore, ids: readonly string[], limit: nu
     byId.set(id, object.bytes);
   });
   return byId;
+}
+
+/** The size git stores for an object, by id, or null when git has no object with that id. */
+async function objectSize(repo: ObjectStore, id: string): Promise<number | null> {
+  const sized = await runGit(repo.top, ['cat-file', '--batch-check'], { input: Buffer.from(`${id}\n`) });
+  if (sized.code !== 0) {
+    throw new Error(`git cat-file failed, so usabl could not read ${REF_READING}. ${firstLineOf(sized.stderr)}`.trim());
+  }
+  const [shownId, , size] = sized.stdout.toString('latin1').trim().split(' ');
+  return shownId === id && size !== undefined && /^(0|[1-9][0-9]*)$/u.test(size) ? Number(size) : null;
 }
 
 // Files hashed by one git process at most. Larger sets are split over a few processes at once.
@@ -1464,11 +1493,25 @@ export interface WorktreeReader {
   checkoutState(): Promise<Record<string, string>>;
   /**
    * The entries a ref stores at the paths, read from objects checked against their ids, as
-   * GitReader.listEntries lists them. `tooLong` is the error for a listing past the size limit.
+   * GitReader.listEntries lists them. `tooLong` is the error for a listing past the size limit,
+   * which counts only the names with `namesOnly`, as git ls-tree --name-only printed them.
    */
-  refEntries(ref: string, paths: readonly string[], recursive: boolean, tooLong: () => Error): Promise<Map<string, RefEntry>>;
+  refEntries(
+    ref: string,
+    paths: readonly string[],
+    recursive: boolean,
+    tooLong: () => Error,
+    namesOnly?: boolean,
+  ): Promise<Map<string, RefEntry>>;
   /** The bytes of blobs read at a ref, checked against their ids; null for one past the size limit. */
   refBlobs(ref: string, ids: readonly string[]): Promise<Map<string, Buffer | null>>;
+  /**
+   * The entries of a tree at a ref, checked against its id: the tree a checked listing named, or
+   * the root tree of the ref when `id` is null.
+   */
+  refFolder(ref: string, id: string | null): Promise<{ id: string; entries: Array<{ name: Buffer; mode: string }> }>;
+  /** The size git stores for the object with this id, or null when git has none. */
+  objectSize(id: string): Promise<number | null>;
 }
 
 // A tree id that never matches any earlier read, for a tree usabl cannot build from the bytes the
@@ -1693,11 +1736,17 @@ export function makeWorktreeReader(options: WorktreeOptions): WorktreeReader {
       if (state.emptySubmodules.length > 0) result[EMPTY_SUBMODULES_NAME] = JSON.stringify(state.emptySubmodules);
       return result;
     },
-    async refEntries(ref, paths, recursive, tooLong) {
-      return refEntries(await objectStore(), ref, paths, recursive, checkedTrees, { size: options.maxBuffer, tooLong });
+    async refEntries(ref, paths, recursive, tooLong, namesOnly = false) {
+      return refEntries(await objectStore(), ref, paths, recursive, checkedTrees, { size: options.maxBuffer, tooLong, namesOnly });
     },
     async refBlobs(ref, ids) {
       return checkedBlobs(await objectStore(), ids, options.maxBuffer, refHolds(ref));
+    },
+    async refFolder(ref, id) {
+      return refFolder(await objectStore(), ref, id, checkedTrees);
+    },
+    async objectSize(id) {
+      return objectSize(await objectStore(), id);
     },
   };
 }

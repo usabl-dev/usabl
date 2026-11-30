@@ -9,8 +9,8 @@
  *
  * Real git in a temporary folder, with a global config of the test's own.
  */
-import { execFile } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { execFile, execFileSync } from 'node:child_process';
+import { chmod, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -18,6 +18,7 @@ import { deflateSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { TreeEntry } from '../../src/contracts/index.js';
 import { makeGitReader } from '../../src/deps/git.js';
+import { ObjectMismatchError } from '../../src/deps/worktree.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
 const execFileAsync = promisify(execFile);
@@ -271,4 +272,194 @@ describe('an honest repository', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
     await expect(reader.show('trusted', 'policy/deep/a.json')).resolves.toBeNull();
     await expect(reader.show('HEAD', 'policy/link')).resolves.toBe('../src/App.tsx');
   });
+});
+
+// The size read is optional on the reader type. The real reader has it.
+function sizeOf(reader: ReturnType<typeof makeGitReader>, ref: string, path: string): Promise<number | null> {
+  if (reader.blobSize === undefined) throw new Error('the real git reader has no size read');
+  return reader.blobSize(ref, path);
+}
+
+// The listing of a tree, as git ls-tree prints it, with one entry left out.
+async function treeWithout(treeId: string, name: string): Promise<Buffer> {
+  const listing = (await git('ls-tree', treeId))
+    .split('\n')
+    .filter((line) => line.length > 0 && !line.endsWith(`\t${name}`))
+    .join('\n');
+  const made = await gitWithInput(`${listing}\n`, 'mktree');
+  const { stdout } = await execFileAsync('git', ['cat-file', 'tree', made], { cwd: repo, encoding: 'buffer' });
+  return stdout;
+}
+
+describe('the name listings and the size read at a ref', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  // main and the feature branch share the requirements tree. It is overwritten to drop a file, so
+  // git ls-tree lists one file fewer while every id still matches. The run lists the requirement
+  // files with lsFiles, so a file dropped there was never read.
+  async function dropExtraRequirement(): Promise<void> {
+    await write('requirements/extra.yaml', 'id: extra\n');
+    await git('add', '-A');
+    await git('commit', '-q', '-m', 'another requirement');
+    await git('branch', '-f', 'trusted');
+    await write('src/App.tsx', 'export const App = 3;\n');
+    await git('commit', '-q', '-am', 'change the screen again');
+  }
+
+  async function forgeRequirementsTree(): Promise<void> {
+    const id = (await git('rev-parse', 'trusted:requirements')).trim();
+    await forgeObject(id, 'tree', await treeWithout(id, 'extra.yaml'));
+    // The precondition: git lists the forged tree as stored.
+    expect(await git('ls-tree', '-r', '--name-only', 'trusted', '--', 'requirements')).toBe('requirements/form.yaml\n');
+  }
+
+  it('refuses a tree below the root that git ls-tree lists as stored', async () => {
+    await dropExtraRequirement();
+    await forgeRequirementsTree();
+    const reader = makeGitReader({ cwd: repo });
+    for (const read of [
+      () => reader.lsFiles('trusted', 'requirements'),
+      () => reader.lsFilesUnder('trusted', ['requirements']),
+      () => reader.lsFilesUnder('trusted', ['']),
+      () => reader.lsTree('trusted', ['requirements/form.yaml', 'requirements/extra.yaml']),
+      () => sizeOf(reader, 'trusted', 'requirements/form.yaml'),
+    ]) {
+      await expect(read()).rejects.toBeInstanceOf(ObjectMismatchError);
+    }
+    await expectRefused(reader.lsFiles('HEAD', 'requirements'));
+  });
+
+  // The guard reads the requirements tree first. A tree checked once is kept for the life of the
+  // reader, so a swap after that read never reaches a later listing, whenever it lands.
+  it('lists a tree read before from that read, when its stored object changes after it', async () => {
+    await dropExtraRequirement();
+    const reader = makeGitReader({ cwd: repo });
+    await reader.listEntries('trusted', ['requirements'], { recursive: true, text: 'blobs' });
+    await forgeRequirementsTree();
+    const both = ['requirements/extra.yaml', 'requirements/form.yaml'];
+    await expect(reader.lsFiles('trusted', 'requirements')).resolves.toEqual(both);
+    await expect(reader.lsFilesUnder('trusted', ['requirements'])).resolves.toEqual(both);
+    expect(Object.keys(await reader.lsTree('trusted', both)).sort()).toEqual(both);
+  });
+
+  it('refuses a forged tree in a sha256 repository', async () => {
+    const other = await realpath(await mkdtemp(join(tmpdir(), 'usabl-checked-reads-sha256-')));
+    try {
+      const run = (...args: string[]): string =>
+        execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: other, encoding: 'utf8' });
+      run('init', '-q', '--object-format=sha256', '--initial-branch=main');
+      await mkdir(join(other, 'reqs'), { recursive: true });
+      await writeFile(join(other, 'reqs/a.yaml'), 'a: 1\n');
+      await writeFile(join(other, 'reqs/b.yaml'), 'b: 2\n');
+      run('add', '-A');
+      run('commit', '-q', '-m', 'init');
+      const id = run('rev-parse', 'main:reqs').trim();
+      const listing = run('ls-tree', id).split('\n').filter((line) => line.length > 0 && !line.endsWith('\tb.yaml')).join('\n');
+      const made = execFileSync('git', ['mktree'], { cwd: other, input: `${listing}\n`, encoding: 'utf8' }).trim();
+      const raw = execFileSync('git', ['cat-file', 'tree', made], { cwd: other });
+      const path = objectFile(join(other, '.git/objects'), id);
+      await chmod(path, 0o644);
+      await writeFile(path, looseObject('tree', raw));
+      expect(run('ls-tree', '-r', '--name-only', 'main', '--', 'reqs')).toBe('reqs/a.yaml\n');
+      const reader = makeGitReader({ cwd: other });
+      await expect(reader.lsFiles('main', 'reqs')).rejects.toBeInstanceOf(ObjectMismatchError);
+      await expect(reader.lsFilesUnder('main', ['reqs'])).rejects.toBeInstanceOf(ObjectMismatchError);
+      await expect(reader.lsTree('main', ['reqs/a.yaml'])).rejects.toBeInstanceOf(ObjectMismatchError);
+      await expect(sizeOf(reader, 'main', 'reqs/a.yaml')).rejects.toBeInstanceOf(ObjectMismatchError);
+    } finally {
+      await rm(other, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the name listings, the size read and a folder read in an honest repository', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  const NAMES = [
+    'plain.json',
+    'sp ace.json',
+    'tab\there.json',
+    'new\nline.json',
+    '-dash.json',
+    'quote".json',
+    'back\\slash.json',
+    'café.json',
+    'café.json',
+    'deep/a/b/c/d.yaml',
+    'reqs/x.yaml',
+    'reqs/.dot.yaml',
+    'reqs/sub/y.yml',
+    '__proto__',
+    'constructor/x',
+    'a-b/x',
+    'a/x',
+    'a.b',
+  ];
+
+  for (const format of ['sha1', 'sha256'] as const) {
+    it(`gives what git ls-tree, git cat-file -s and git show give, in ${format}`, async () => {
+      const other = await realpath(await mkdtemp(join(tmpdir(), `usabl-checked-reads-${format}-`)));
+      const raw = (args: string[]): Buffer =>
+        execFileSync('git', ['--literal-pathspecs', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
+          cwd: other,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+      const text = (args: string[]): string => raw(args).toString('utf8');
+      try {
+        text(['init', '-q', `--object-format=${format}`, '--initial-branch=main']);
+        for (const name of NAMES) {
+          await mkdir(join(other, name, '..'), { recursive: true });
+          await writeFile(join(other, name), `content of ${name}\n`);
+        }
+        await mkdir(join(other, 'folder'), { recursive: true });
+        await writeFile(join(other, 'folder/z.json'), '{}\n');
+        await writeFile(join(other, 'exec.sh'), '#!/bin/sh\n', { mode: 0o755 });
+        await writeFile(join(other, 'empty.txt'), '');
+        await symlink('reqs', join(other, 'linkdir'));
+        await symlink('plain.json', join(other, 'linkfile'));
+        text(['add', '-A']);
+        text(['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(format === 'sha1' ? 40 : 64)},vendor/sub`]);
+        text(['commit', '-q', '-m', 'init']);
+        const reader = makeGitReader({ cwd: other });
+        const names = (args: string[]): string[] => [...new Set(text(['ls-tree', '-z', ...args]).split('\0').filter((name) => name.length > 0))].sort();
+        const prefixes = ['reqs', 'deep', 'deep/a', 'linkdir', 'linkfile', 'vendor', 'vendor/sub', 'plain.json', 'nothing', 'plain.json/x', 'linkdir/x.yaml', 'a', 'a-b', '__proto__', 'café.json'];
+        for (const prefix of prefixes) {
+          await expect(reader.lsFiles('main', prefix), `lsFiles ${JSON.stringify(prefix)}`).resolves.toEqual(
+            names(['-r', '--name-only', 'main', '--', prefix]),
+          );
+        }
+        await expect(reader.lsFilesUnder('main', [''])).resolves.toEqual(names(['-r', '--name-only', 'main']));
+        const several = ['reqs', 'deep', 'vendor', 'a', 'linkdir', 'nothing', 'tab\there.json'];
+        await expect(reader.lsFilesUnder('main', several)).resolves.toEqual(names(['-r', '--name-only', 'main', '--', ...several]));
+        await expect(reader.lsFilesUnder('main', [])).resolves.toEqual([]);
+        // lsTree: each path's mode and id, keyed and ordered as git ls-tree prints them. No path
+        // asked is below another one, where git ls-tree leaves out the upper path.
+        const asked = [...NAMES, 'exec.sh', 'empty.txt', 'linkdir', 'linkfile', 'vendor/sub', 'folder', 'nothing', 'plain.json/x'];
+        const expected: Array<[string, string]> = [];
+        for (const line of text(['ls-tree', '-z', 'main', '--', ...asked]).split('\0')) {
+          if (line.length === 0) continue;
+          const tab = line.indexOf('\t');
+          const [mode, , id] = line.slice(0, tab).split(' ');
+          expected.push([line.slice(tab + 1), `${mode ?? ''} ${id ?? ''}`]);
+        }
+        expect(Object.entries(await reader.lsTree('main', asked))).toEqual(expected);
+        await expect(reader.lsTree('main', [])).resolves.toEqual({});
+        // The size read: what git cat-file -s prints at <ref>:<path>, or null when git names nothing.
+        for (const path of [...asked, '', 'reqs', 'deep/a', 'linkdir/x.yaml']) {
+          let size: number | null;
+          try {
+            size = Number(text(['cat-file', '-s', `main:${path}`]).trim());
+          } catch {
+            size = null;
+          }
+          await expect(sizeOf(reader, 'main', path), `blobSize ${JSON.stringify(path)}`).resolves.toBe(size);
+        }
+        // A folder reads as git show prints it, the root included.
+        for (const folder of ['', 'reqs', 'deep/a', 'constructor', 'a', 'folder']) {
+          await expect(reader.show('main', folder), `show ${JSON.stringify(folder)}`).resolves.toBe(text(['show', `main:${folder}`, '--']));
+        }
+        // git refuses an empty path, so lsFiles threw for it before. It now lists the whole tree,
+        // as lsFilesUnder does. The requirements loader refuses an empty folder name first.
+        await expect(reader.lsFiles('main', '')).resolves.toEqual(names(['-r', '--name-only', 'main']));
+      } finally {
+        await rm(other, { recursive: true, force: true });
+      }
+    });
+  }
 });
