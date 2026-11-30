@@ -12,7 +12,7 @@
  * reviews; usabl check --trusted-ref runs the real CLI with the fake browser the Stop hook tests use.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -153,7 +153,7 @@ describe('a pull request that adds a link above a literal guarded entry', { time
     await symlink('stuff', join(repo, 'a'));
     await commitAll('add a policy file through a link');
     // After the merge, a/policy resolves to the new file.
-    expect(execFileSync('cat', [join(repo, 'a/policy/p.json')], { encoding: 'utf8' })).toBe('{"weaker":true}\n');
+    expect(await readFile(join(repo, 'a/policy/p.json'), 'utf8')).toBe('{"weaker":true}\n');
     await expect(ciPolicy()).resolves.toEqual({ diverged: ['a'], exitCode: 2 });
     expect(await main(['check', '--trusted-ref', 'origin/main'])).toBe(2);
   });
