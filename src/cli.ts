@@ -19,7 +19,7 @@ import { run } from './run.js';
 import type { GitReader, Result, UsablConfig } from './contracts/index.js';
 import { buildDeps, readCoreVersions } from './deps/build.js';
 import { makeFsGlob, makeWorkflowReader } from './deps/fs.js';
-import { gitProcess } from './deps/git-environment.js';
+import { gitProcess, trustedProcess } from './deps/git-environment.js';
 import { gitIgnoreState, readStorageStateEnv } from './deps/session.js';
 import { openSessionBrowser, runSession, waitForPerson } from './session/index.js';
 import { formatInitReport, inferInit, writeInitDrafts, type InitFs } from './init/index.js';
@@ -327,7 +327,11 @@ function makeGhReader(): GhReader {
         return null;
       }
       try {
-        const { stdout, stderr } = await execFileAsync('gh', ['api', endpoint], { encoding: 'utf8' });
+        // gh is found as git is, never in a node_modules/.bin folder or in the repository, so a gh
+        // a process in the session wrote there never runs with the person's gh login. A gh found
+        // nowhere else throws as a missing program.
+        const gh = trustedProcess('gh', [process.cwd()]);
+        const { stdout, stderr } = await execFileAsync(gh.file, ['api', endpoint], { encoding: 'utf8', env: gh.env });
         return { code: 0, stdout, stderr };
       } catch (error) {
         if (isErrnoException(error) && error.code === 'ENOENT') {

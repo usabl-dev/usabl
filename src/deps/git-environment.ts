@@ -2,7 +2,7 @@
  * The program and the environment every git command usabl runs gets. It keeps git's answers to what
  * the repository stores, whatever a local setting asks for, keeps git's own messages in English, and
  * keeps git from starting any program the repository names. The same place finds the `pgrep` the
- * Stop hook runs.
+ * Stop hook runs and the `gh` that install and doctor run.
  */
 import { accessSync, constants, lstatSync, readlinkSync, statSync, type Stats } from 'node:fs';
 import { delimiter as pathDelimiter, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
@@ -32,9 +32,9 @@ const POINTS_ELSEWHERE: ReadonlySet<string> = new Set([
 // every GIT_ATTR_* variable (GIT_ATTR_SOURCE, GIT_ATTR_NOSYSTEM).
 const POINTS_ELSEWHERE_PREFIXES = ['GIT_CONFIG', 'GIT_ATTR_'] as const;
 
-// The tools usabl finds on PATH itself. Every other program it runs is either a path it was given,
-// such as a browser, or a command run on the user's behalf that is meant to use project tools.
-export type TrustedTool = 'git' | 'pgrep';
+// The tools usabl finds on PATH itself. Every other program it runs is a path it was given, such as
+// a browser.
+export type TrustedTool = 'git' | 'pgrep' | 'gh';
 
 /** The file to run and the environment to run it with. */
 export interface TrustedProcess {
