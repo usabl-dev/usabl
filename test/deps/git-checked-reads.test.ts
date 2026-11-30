@@ -340,6 +340,21 @@ describe('the name listings and the size read at a ref', { timeout: REAL_PROCESS
     expect(Object.keys(await reader.lsTree('trusted', both)).sort()).toEqual(both);
   });
 
+  // A full commit id names one object, so the reader reads its commit once. A name such as a branch
+  // can move, so it is read each time, and the forged commit stops that read.
+  it('keeps the commit a full id names, and reads a name again each time', async () => {
+    const id = (await git('rev-parse', 'trusted')).trim();
+    const reader = makeGitReader({ cwd: repo });
+    await expect(reader.show(id, WAIVERS)).resolves.toBe(HONEST);
+    await expect(reader.show('trusted', WAIVERS)).resolves.toBe(HONEST);
+    const body = (await git('cat-file', 'commit', id)).replace(/^tree [0-9a-f]+/u, `tree ${(await git('rev-parse', 'HEAD^{tree}')).trim()}`);
+    await forgeObject(id, 'commit', Buffer.from(body));
+    await expect(reader.show(id, WAIVERS)).resolves.toBe(HONEST);
+    await expect(reader.lsFiles(id, 'requirements')).resolves.toEqual(['requirements/form.yaml']);
+    await expectRefused(reader.show('trusted', WAIVERS));
+    await expectRefused(makeGitReader({ cwd: repo }).show(id, WAIVERS));
+  });
+
   it('refuses a forged tree in a sha256 repository', async () => {
     const other = await realpath(await mkdtemp(join(tmpdir(), 'usabl-checked-reads-sha256-')));
     try {

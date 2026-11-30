@@ -725,6 +725,25 @@ function refHolds(ref: string): string {
   return `what ${operatorText(ref)} holds`;
 }
 
+/** The objects read at a ref and checked, kept for the life of one reader. */
+interface RefCache {
+  // Trees by id: an id names one tree.
+  trees: Map<string, Buffer>;
+  // The commit a ref names, for a ref that is a full object id only: that id names one object, so
+  // the commit it peels to never changes. A name such as HEAD or a branch can move, so it is read
+  // each time.
+  commits: Map<string, { id: string; bytes: Buffer }>;
+}
+
+async function refCommit(repo: ObjectStore, ref: string, cache: RefCache): Promise<{ id: string; bytes: Buffer }> {
+  const known = cache.commits.get(ref);
+  if (known !== undefined) return known;
+  const commit = await checkedCommit(repo, ref, { headAsRef: true, holds: refHolds(ref), reading: REF_READING });
+  // In a sha256 repository, 40 characters are a short id, which a new object could make ambiguous.
+  if (FULL_OBJECT_ID.test(ref) && ref.length === (repo.format === 'sha256' ? 64 : 40)) cache.commits.set(ref, commit);
+  return commit;
+}
+
 /**
  * The entries a ref stores at the paths, as git ls-tree --full-tree lists them, read in Node from
  * the commit and from every tree on the way, each checked against its id. git ls-tree checks the
@@ -733,19 +752,19 @@ function refHolds(ref: string): string {
  * found there. With `recursive`, a path that names a folder gives every file, link and submodule
  * below it, and an empty path stands for the whole tree; without it, each path gives the entry it
  * names, a folder included. A path that names nothing gives no entry. `limit` caps the listing as
- * git's output was capped, with or without --name-only. A tree read once is kept in `checked` for
- * the next read.
+ * git's output was capped, with or without --name-only. A tree read once is kept in `cache` for
+ * the next read, and so is the commit of a ref that is a full object id.
  */
 async function refEntries(
   repo: ObjectStore,
   ref: string,
   paths: readonly string[],
   recursive: boolean,
-  checked: Map<string, Buffer>,
+  cache: RefCache,
   limit: { size: number; tooLong: () => Error; namesOnly: boolean },
 ): Promise<Map<string, RefEntry>> {
   const holds = refHolds(ref);
-  const commit = await checkedCommit(repo, ref, { headAsRef: true, holds, reading: REF_READING });
+  const commit = await refCommit(repo, ref, cache);
   const root: WantedNames = { exact: false, below: new Map() };
   let whole = false;
   for (const path of paths) {
@@ -780,7 +799,7 @@ async function refEntries(
     const trees = await readTrees(
       repo,
       level.map((step) => step.id),
-      checked,
+      cache.trees,
       holds,
       REF_READING,
     );
@@ -819,11 +838,11 @@ async function refFolder(
   repo: ObjectStore,
   ref: string,
   id: string | null,
-  checked: Map<string, Buffer>,
+  cache: RefCache,
 ): Promise<{ id: string; entries: Array<{ name: Buffer; mode: string }> }> {
   const holds = refHolds(ref);
-  const tree = id ?? treeOfCommit(await checkedCommit(repo, ref, { headAsRef: true, holds, reading: REF_READING }));
-  const trees = await readTrees(repo, [tree], checked, holds, REF_READING);
+  const tree = id ?? treeOfCommit(await refCommit(repo, ref, cache));
+  const trees = await readTrees(repo, [tree], cache.trees, holds, REF_READING);
   return { id: tree, entries: treeItems(repo, tree, trees.get(tree) ?? Buffer.alloc(0)).map(({ name, mode }) => ({ name, mode })) };
 }
 
@@ -1634,9 +1653,9 @@ function expectedListing(records: readonly TreeRecord[]): Buffer {
 
 export function makeWorktreeReader(options: WorktreeOptions): WorktreeReader {
   const cache: HashCache = new Map();
-  // Trees read at a ref and checked against their ids. An id names one tree, so a checked tree is
-  // never read again for the life of this reader.
-  const checkedTrees = new Map<string, Buffer>();
+  // Trees read at a ref and checked against their ids, and the commits of refs that are full ids.
+  // An id names one object, so neither is read again for the life of this reader.
+  const checkedAtRefs: RefCache = { trees: new Map(), commits: new Map() };
   // Reads at a ref need only the folder git runs in and the repository's hash, read once.
   let store: Promise<ObjectStore> | null = null;
   const objectStore = (): Promise<ObjectStore> => {
@@ -1764,13 +1783,13 @@ export function makeWorktreeReader(options: WorktreeOptions): WorktreeReader {
       return result;
     },
     async refEntries(ref, paths, recursive, tooLong, namesOnly = false) {
-      return refEntries(await objectStore(), ref, paths, recursive, checkedTrees, { size: options.maxBuffer, tooLong, namesOnly });
+      return refEntries(await objectStore(), ref, paths, recursive, checkedAtRefs, { size: options.maxBuffer, tooLong, namesOnly });
     },
     async refBlobs(ref, ids) {
       return checkedBlobs(await objectStore(), ids, options.maxBuffer, refHolds(ref));
     },
     async refFolder(ref, id) {
-      return refFolder(await objectStore(), ref, id, checkedTrees);
+      return refFolder(await objectStore(), ref, id, checkedAtRefs);
     },
     async objectSize(id) {
       return objectSize(await objectStore(), id);
