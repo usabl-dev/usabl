@@ -5,9 +5,11 @@
  */
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { glob, lstat, open, readlink } from 'node:fs/promises';
+import { glob, lstat, open, readdir, readlink } from 'node:fs/promises';
 import { relative, resolve, sep } from 'node:path';
 import type { FsGlob } from '../contracts/index.js';
+import { operatorText } from '../intake/config-error.js';
+import { isWellFormedName, nameFromBytes, nameToBytes, printableName } from '../primitives/tree-names.js';
 import { NotRegularFileError, readRegularText, type ReadRefusals } from './regular-file.js';
 import { nodeGlobIgnoresCase, nodeGlobReading, trimTrailingSlashes } from './fs-glob-reading.js';
 
@@ -62,6 +64,12 @@ export function makeFsGlob(
   // injected in tests, so the rule is tested on any machine.
   const platform = options.platform ?? process.platform;
   const nocase = nodeGlobIgnoresCase(platform);
+  // The path on disk for a path from the root. A path keyed from a name that is not valid UTF-8
+  // holds lone surrogates (see primitives/tree-names.ts), which Node would write as U+FFFD and so
+  // open another file, such as one an agent named `p�.json`. Such a path is opened by its
+  // bytes.
+  const onDisk = (path: string): string | Buffer =>
+    isWellFormedName(path) ? resolve(cwd, path) : Buffer.concat([Buffer.from(`${resolve(cwd)}${sep}`, 'utf8'), nameToBytes(path)]);
 
   return {
     async readFile(path) {
@@ -84,12 +92,12 @@ export function makeFsGlob(
         // of the path reads.
         const segments = path.split('/').filter((segment) => segment.length > 0);
         for (let i = 1; i < segments.length; i += 1) {
-          const above = await lstat(resolve(cwd, segments.slice(0, i).join('/')));
+          const above = await lstat(onDisk(segments.slice(0, i).join('/')));
           if (!above.isDirectory()) {
             return null;
           }
         }
-        const full = resolve(cwd, path);
+        const full = onDisk(path);
         const stat = await lstat(full);
         if (stat.isSymbolicLink()) {
           // The link text, as git stores it, never what the link points at.
@@ -232,7 +240,7 @@ export function makeFsGlob(
     },
     async pathKind(path) {
       try {
-        const found = await lstat(resolve(cwd, path));
+        const found = await lstat(onDisk(path));
         if (found.isSymbolicLink()) return 'link';
         if (found.isDirectory()) return 'folder';
         return found.isFile() ? 'file' : 'other';
@@ -244,10 +252,32 @@ export function makeFsGlob(
         throw err;
       }
     },
+    async listFolder(path) {
+      try {
+        const entries = await readdir(path === '' ? resolve(cwd) : onDisk(path), { withFileTypes: true, encoding: 'buffer' });
+        return entries.map((entry) => ({
+          name: nameFromBytes(entry.name),
+          kind: entry.isSymbolicLink() ? 'link' : entry.isDirectory() ? 'folder' : entry.isFile() ? 'file' : 'other',
+        }));
+      } catch (err) {
+        const code = typeof err === 'object' && err !== null ? Reflect.get(err, 'code') : undefined;
+        // Nothing there, or not a folder. Any other error is thrown, as pathKind does.
+        if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+        throw err;
+      }
+    },
     async globUnder(folder, patterns) {
       // The folder is the walk's starting folder, so Node never parses its name. A folder that is
       // missing lists nothing.
       const under = trimTrailingSlashes(folder);
+      // Node's glob takes its folder as text only, so a name that is not valid UTF-8 would list
+      // another folder. It is refused, so the caller fails closed.
+      if (!isWellFormedName(under)) {
+        throw new Error(
+          `usabl cannot list the folder ${operatorText(printableName(under))}: its name is not valid UTF-8, and this file ` +
+            'reader lists a folder only by a text name.',
+        );
+      }
       const found = await makeFsGlob({ cwd: resolve(cwd, under), platform }).glob(patterns);
       return under === '' ? found : found.map((path) => `${under}/${path.split(sep).join('/')}`).sort();
     },

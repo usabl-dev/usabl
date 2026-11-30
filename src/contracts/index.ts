@@ -1159,11 +1159,15 @@ export interface GitReader {
   // names nothing has no key. Paths are read by their exact names, never as patterns. A ref git
   // cannot read throws the same errors as show. With text, the blobs it names also carry their
   // text, read by the id the listing gave; a blob too large to read as text throws the same
-  // refusal as show.
+  // refusal as show. Each path is keyed by its name's bytes, as nameFromBytes in
+  // primitives/tree-names.ts gives them, so two names that are not valid UTF-8 are two keys, and a
+  // key reads that same name again. With fold, each part of a path also matches every name in its
+  // folder that folds to the same key (foldName): the names a checkout that ignores case opens for
+  // it. Each match is keyed by its own path. A reader that cannot fold lists the exact names.
   listEntries(
     ref: string,
     paths: readonly string[],
-    options: { recursive: boolean; text?: ListedText },
+    options: { recursive: boolean; text?: ListedText; fold?: boolean },
   ): Promise<Map<string, TreeEntry>>;
   // The files whose bytes on disk are not the content HEAD holds, and the new files git does not
   // ignore, by path from the repository root: M, D, A (in the index only), or ??. Read from the same
@@ -1229,6 +1233,20 @@ export interface FsGlob {
   // each part in turn. Null for nothing there and for a path below a file. Nothing is read from a
   // file. It is optional: the local guard given a reader without it uses readBytes.
   pathKind?(path: string): Promise<PathKind>;
+  // The names in a folder, each with what it is, never following a link. A name is keyed by its
+  // bytes, as nameFromBytes in primitives/tree-names.ts gives them, so a name that is not valid
+  // UTF-8 is listed apart from every other name, and the other reads open it by that key. The
+  // empty path is the root. Null when the path is not there or is not a folder; any other failure,
+  // such as a folder usabl may not read, is thrown. It is optional: the local guard given a reader
+  // without it looks each path up by its exact name, so it cannot find a name in another case on a
+  // file system that keeps case.
+  listFolder?(path: string): Promise<FolderEntry[] | null>;
+}
+
+/** A name in a folder and what it is. */
+export interface FolderEntry {
+  name: string;
+  kind: Exclude<PathKind, null>;
 }
 
 /** What is at a path: a regular file, a symbolic link, a folder, anything else, or nothing. */
