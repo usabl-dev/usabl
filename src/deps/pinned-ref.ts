@@ -24,6 +24,8 @@ export function gitReaderAtCommit(git: GitReader, name: string, commit: string):
     statusZ: () => git.statusZ(),
     diffNameOnly: (ref) => git.diffNameOnly(at(ref)),
     checkoutState: () => git.checkoutState(),
+    checkoutFacts: () => git.checkoutFacts(),
+    sparseRepository: (prefix) => git.sparseRepository(prefix),
     lsTree: (ref, paths) => git.lsTree(at(ref), paths),
     lsFiles: (ref, prefix) => git.lsFiles(at(ref), prefix),
     lsFilesUnder: (ref, prefixes) => git.lsFilesUnder(at(ref), prefixes),
