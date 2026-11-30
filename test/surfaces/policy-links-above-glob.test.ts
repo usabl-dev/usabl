@@ -1,0 +1,534 @@
+/**
+ * Links, case twins and undecodable names above or beside a guarded entry, through the CI policy
+ * check and `usabl check --trusted-ref`. Each route changes what a guarded entry reads after the
+ * merge, and each one passed the CI policy check with no approval:
+ *
+ * - A link above the literal part of a glob entry: git stores nothing below a link, and only a
+ *   literal entry's path was looked up one part at a time.
+ * - A link inside the folder a committed link above the entry points at: the link above was the
+ *   same on both sides, and nothing below it was listed.
+ * - A link or a folder named in another case: a checkout that ignores case opens it for the entry.
+ * - Two names that are not valid UTF-8 and decode to the same text: the listing kept one of them.
+ *
+ * Real git in a temporary folder. The CI path is enforcePolicy with the real git reader and no
+ * reviews; usabl check --trusted-ref runs the real CLI with the fake browser the Stop hook tests use.
+ */
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Deps, Result, UsablConfig } from '../../src/contracts/index.js';
+import { makeFakeDeps } from '../../src/deps/fakes.js';
+import { makeFsGlob } from '../../src/deps/fs.js';
+import { makeGitReader } from '../../src/deps/git.js';
+import { folderIgnoresCase } from '../support/case-insensitive-folder.js';
+import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
+
+vi.mock('../../src/deps/build.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../src/deps/build.js')>();
+  return {
+    ...original,
+    buildDeps: async (_config: UsablConfig, options: { cwd?: string } = {}): Promise<Deps> => {
+      const cwd = options.cwd ?? process.cwd();
+      return { ...makeFakeDeps(), git: makeGitReader({ cwd }), fs: makeFsGlob({ cwd }) };
+    },
+  };
+});
+
+const { main } = await import('../../src/cli.js');
+const { enforcePolicy } = await import('../../src/surfaces/policy-enforce.js');
+
+const posixOnly = process.platform === 'win32' ? it.skip : it;
+// Two names that differ only in case are two files only where the file system keeps case.
+const caseKeeping = process.platform === 'win32' || (await folderIgnoresCase(tmpdir())) ? it.skip : it;
+// A name that is not valid UTF-8 can be made on Linux; macOS refuses it.
+const linuxOnly = process.platform === 'linux' ? it : it.skip;
+
+const baseConfig: UsablConfig = {
+  appBaseUrl: 'http://127.0.0.1:5173',
+  uiFileGlobs: ['src/**'],
+  discovery: { routerFile: 'src/routes.tsx', wideBlastGlobs: [] },
+  surfaces: [{ id: 'home', url: 'http://127.0.0.1:5173/', files: ['src/App.tsx'] }],
+  guardedPaths: ['a/policy/*.json'],
+};
+
+const verified: Result = {
+  schemaVersion: 'usabl.result.v1',
+  verdict: 'verified',
+  summary: 'verified',
+  screens: [],
+  coverage: { changedFiles: [], affected: [], unresolvedFiles: [], gaps: [], nothingToCheck: false },
+  findings: [],
+  receipt: null,
+  dirtyGuardedPaths: [],
+  exitCode: 0,
+  accessibilityVerdict: 'verified',
+  accessibilityExitCode: 0,
+  paidDownCount: 0,
+  floorHeadroom: [],
+  floorUnconfirmed: [],
+};
+
+let repo = '';
+let home = '';
+let originalCwd = '';
+const savedEnv: Record<string, string | undefined> = {};
+
+function git(...args: string[]): string {
+  return execFileSync('git', ['-c', 'user.name=usabl test', '-c', 'user.email=test@example.invalid', ...args], {
+    cwd: repo,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+}
+
+async function write(path: string, text: string): Promise<void> {
+  await mkdir(join(repo, path, '..'), { recursive: true });
+  await writeFile(join(repo, path), text);
+}
+
+// A file whose name is given as raw bytes, for names that are not valid UTF-8.
+async function writeRaw(folder: string, name: Buffer, text: string): Promise<void> {
+  await mkdir(join(repo, folder), { recursive: true });
+  await writeFile(Buffer.concat([Buffer.from(join(repo, folder) + '/'), name]), text);
+}
+
+/** main holds the config, a CODEOWNERS file and a screen; `before` adds to it. Then a branch. */
+async function setUp(config: UsablConfig = baseConfig, before: () => Promise<void> = async () => {}): Promise<void> {
+  git('init', '-q', '-b', 'main');
+  await write('.gitignore', '.usabl/\n');
+  await write('usabl.config.json', JSON.stringify(config, null, 2) + '\n');
+  await write('.github/CODEOWNERS', '* @owner\n');
+  await write('src/App.tsx', 'export const App = 1;\n');
+  await before();
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+  git('update-ref', 'refs/remotes/origin/main', 'main');
+  git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  git('switch', '-q', '-c', 'feature');
+}
+
+async function commitAll(message: string): Promise<void> {
+  git('add', '-A');
+  git('commit', '-q', '-m', message);
+}
+
+// The CI policy check, as `usabl enforce policy` runs it: the head commit against the trusted ref,
+// with no review on the pull request.
+async function ciPolicy(): Promise<{ exitCode: number; message: string }> {
+  const reader = makeGitReader({ cwd: repo });
+  const headSha = git('rev-parse', 'HEAD').trim();
+  const outcome = await enforcePolicy(verified, {
+    trustedRef: 'origin/main',
+    pr: { authorLogin: 'author', headSha },
+    git: reader,
+    listReviews: async () => [],
+    readPermission: async () => ({ permission: 'write' }),
+  });
+  return { exitCode: outcome.exitCode, message: outcome.message };
+}
+
+// The paths the CI policy check asks approval for, from its message.
+function approvalPaths(message: string): string[] {
+  const match = /approved this head for (.*)$/u.exec(message);
+  return match === null ? [] : (match[1] ?? '').split(', ').sort();
+}
+
+// usabl check refuses a link to a folder that holds no file its walk hashes, before the guard
+// runs: no verdict, exit 4 from the CLI.
+const UNBOUND_LINK = /outside the files usabl hashes/u;
+
+async function check(): Promise<number> {
+  return main(['check', '--trusted-ref', 'origin/main']);
+}
+
+beforeEach(async () => {
+  originalCwd = process.cwd();
+  home = await realpath(await mkdtemp(join(tmpdir(), 'usabl-links-glob-home-')));
+  for (const key of ['HOME', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM']) {
+    savedEnv[key] = process.env[key];
+  }
+  await writeFile(join(home, '.gitconfig'), '[core]\n\thooksPath = /dev/null\n');
+  process.env['HOME'] = home;
+  process.env['XDG_CONFIG_HOME'] = join(home, '.config');
+  delete process.env['GIT_CONFIG_GLOBAL'];
+  process.env['GIT_CONFIG_NOSYSTEM'] = '1';
+  repo = await realpath(await mkdtemp(join(tmpdir(), 'usabl-links-glob-')));
+  process.chdir(repo);
+  const capture = (() => true) as typeof process.stdout.write;
+  vi.spyOn(process.stdout, 'write').mockImplementation(capture);
+  vi.spyOn(process.stderr, 'write').mockImplementation(capture);
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  process.chdir(originalCwd);
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  await rm(repo, { recursive: true, force: true });
+  await rm(home, { recursive: true, force: true });
+});
+
+describe('a link above the literal part of a glob entry', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  posixOnly('needs approval when the pull request adds the link and the files it leads to', async () => {
+    await setUp();
+    await write('stuff/policy/p.json', '{"weaker":true}\n');
+    await symlink('stuff', join(repo, 'a'));
+    await commitAll('add a policy file through a link');
+    expect(await readFile(join(repo, 'a/policy/p.json'), 'utf8')).toBe('{"weaker":true}\n');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['a', 'stuff/policy/p.json']);
+    expect(await check()).toBe(2);
+  });
+
+  posixOnly('needs approval when the base holds the link and the pull request edits its target', async () => {
+    await setUp(baseConfig, async () => {
+      await write('stuff/policy/p.json', '{"strict":true}\n');
+      await symlink('stuff', join(repo, 'a'));
+    });
+    await write('stuff/policy/p.json', '{"weaker":true}\n');
+    await commitAll('weaken the policy through the link');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['a', 'stuff/policy/p.json']);
+    expect(await check()).toBe(2);
+  });
+
+  posixOnly('needs approval for a workflow folder added as a link', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['.github/workflows/*.yml'] });
+    await write('ci/ci.yml', 'name: weaker\n');
+    await symlink('../ci', join(repo, '.github/workflows'));
+    await commitAll('add the workflows behind a link');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['.github/workflows', 'ci/ci.yml']);
+    expect(await check()).toBe(2);
+  });
+
+  posixOnly('needs approval for a requirements folder named as a glob, behind a link', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['design/reqs/**'] });
+    await write('stuff/reqs/form.yaml', 'id: form\n');
+    await symlink('stuff', join(repo, 'design'));
+    await commitAll('add requirements through a link');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['design', 'stuff/reqs/form.yaml']);
+    expect(await check()).toBe(2);
+  });
+
+  posixOnly('needs approval when the link sits below the first part of the literal part', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['x/y/policy/*.json'] }, async () => {
+      await write('x/readme.md', 'x\n');
+    });
+    await write('stuff/policy/p.json', '{"weaker":true}\n');
+    await symlink('../stuff', join(repo, 'x/y'));
+    await commitAll('link in the middle');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['stuff/policy/p.json', 'x/y']);
+    expect(await check()).toBe(2);
+  });
+});
+
+describe('a link inside the folder a committed link above the entry points at', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  posixOnly('needs approval when a linked file in the target changes, for a literal entry', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['a/policy'] }, async () => {
+      await write('other/p.json', '{"strict":true}\n');
+      await mkdir(join(repo, 'stuff/policy'), { recursive: true });
+      await symlink('../../other/p.json', join(repo, 'stuff/policy/p.json'));
+      await symlink('stuff', join(repo, 'a'));
+    });
+    await write('other/p.json', '{"weaker":true}\n');
+    await commitAll('weaken the policy the entry resolves to');
+    expect(await readFile(join(repo, 'a/policy/p.json'), 'utf8')).toBe('{"weaker":true}\n');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['stuff/policy/p.json']);
+    // stuff holds no file the walk hashes, so usabl check stops with no verdict before the guard.
+    await expect(check()).rejects.toThrow(UNBOUND_LINK);
+  });
+
+  posixOnly('needs approval in usabl check too when the target also holds a real file', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['a/policy'] }, async () => {
+      await write('other/p.json', '{"strict":true}\n');
+      await write('stuff/readme.md', 'notes\n');
+      await mkdir(join(repo, 'stuff/policy'), { recursive: true });
+      await symlink('../../other/p.json', join(repo, 'stuff/policy/p.json'));
+      await symlink('stuff', join(repo, 'a'));
+    });
+    await write('other/p.json', '{"weaker":true}\n');
+    await commitAll('weaken the policy the entry resolves to');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['stuff/policy/p.json']);
+    expect(await check()).toBe(2);
+  });
+
+  posixOnly('needs approval when a linked file in the target changes, for a glob entry', async () => {
+    await setUp(baseConfig, async () => {
+      await write('other/p.json', '{"strict":true}\n');
+      await mkdir(join(repo, 'stuff/policy'), { recursive: true });
+      await symlink('../../other/p.json', join(repo, 'stuff/policy/p.json'));
+      await symlink('stuff', join(repo, 'a'));
+    });
+    await write('other/p.json', '{"weaker":true}\n');
+    await commitAll('weaken the policy the entry resolves to');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['stuff/policy/p.json']);
+    await expect(check()).rejects.toThrow(UNBOUND_LINK);
+  });
+
+  posixOnly('needs approval when the entry is a link in the target to another folder', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['a/policy'] }, async () => {
+      await write('other/p.json', '{"strict":true}\n');
+      await mkdir(join(repo, 'stuff'), { recursive: true });
+      await symlink('../other', join(repo, 'stuff/policy'));
+      await symlink('stuff', join(repo, 'a'));
+    });
+    await write('other/p.json', '{"weaker":true}\n');
+    await write('other/new.json', '{"added":true}\n');
+    await commitAll('weaken the policy the entry resolves to');
+    expect(await readFile(join(repo, 'a/policy/new.json'), 'utf8')).toBe('{"added":true}\n');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['other/new.json', 'other/p.json', 'stuff/policy']);
+    await expect(check()).rejects.toThrow(UNBOUND_LINK);
+  });
+
+  posixOnly('reports a link in the target that leads outside the repository on every pull request', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['a/policy'] }, async () => {
+      await mkdir(join(repo, 'stuff'), { recursive: true });
+      await symlink('/tmp', join(repo, 'stuff/policy'));
+      await symlink('stuff', join(repo, 'a'));
+    });
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['stuff/policy']);
+  });
+
+  posixOnly('reports a link loop in the target on every pull request', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['a/policy'] }, async () => {
+      await mkdir(join(repo, 'stuff'), { recursive: true });
+      await symlink('../a/policy', join(repo, 'stuff/policy'));
+      await symlink('stuff', join(repo, 'a'));
+    });
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    // The walk follows a, then stuff/policy, and so on, until the ninth link, a, passes the
+    // bound. stuff/policy does not resolve on its own either.
+    expect(approvalPaths(ci.message)).toEqual(['a', 'stuff/policy']);
+  });
+
+  posixOnly('reports a chain of links past the bound on every pull request', async () => {
+    // a and seven more links resolve to stuff: eight links. The ninth, stuff/policy, is past
+    // the bound, though it resolves inside the repository.
+    await setUp({ ...baseConfig, guardedPaths: ['a/policy'] }, async () => {
+      await write('other/p.json', '{"strict":true}\n');
+      await mkdir(join(repo, 'stuff'), { recursive: true });
+      await symlink('../other', join(repo, 'stuff/policy'));
+      await symlink('l1', join(repo, 'a'));
+      for (let i = 1; i < 7; i += 1) {
+        await symlink(`l${String(i + 1)}`, join(repo, `l${String(i)}`));
+      }
+      await symlink('stuff', join(repo, 'l7'));
+    });
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    expect(await readFile(join(repo, 'a/policy/p.json'), 'utf8')).toBe('{"strict":true}\n');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['stuff/policy']);
+  });
+});
+
+describe('a name in another case for a part of the entry', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  caseKeeping('needs approval for a link named A above the entry a/policy', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['a/policy'] });
+    await write('stuff/policy/p.json', '{"weaker":true}\n');
+    await symlink('stuff', join(repo, 'A'));
+    await commitAll('add a link in another case');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['A', 'stuff/policy/p.json']);
+    expect(await check()).toBe(2);
+  });
+
+  caseKeeping('needs approval for a real folder named in another case', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['a/policy'] });
+    await write('A/Policy/p.json', '{"weaker":true}\n');
+    await commitAll('add a folder in another case');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['A/Policy/p.json']);
+    expect(await check()).toBe(2);
+  });
+
+  caseKeeping('needs approval for a folder in another case under a glob entry', async () => {
+    await setUp(baseConfig, async () => {
+      await write('a/policy/p.json', '{"strict":true}\n');
+    });
+    await write('a/POLICY/q.json', '{"weaker":true}\n');
+    await commitAll('add a folder in another case');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['a/POLICY/q.json']);
+    expect(await check()).toBe(2);
+  });
+
+  caseKeeping('needs approval for a name that folds to the entry only by Unicode rules', async () => {
+    // The Kelvin sign folds to k, as a checkout that ignores case reads it.
+    await setUp({ ...baseConfig, guardedPaths: ['k/policy'] });
+    await write('K/policy/p.json', '{"weaker":true}\n');
+    await commitAll('add a folder named with the Kelvin sign');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['K/policy/p.json']);
+    expect(await check()).toBe(2);
+  });
+
+  posixOnly('needs approval for a folder whose name is the decomposed form of the entry', async () => {
+    const composed = 'pólicy';
+    const decomposed = composed.normalize('NFD');
+    await setUp({ ...baseConfig, guardedPaths: [composed] });
+    await write(`${decomposed}/p.json`, '{"weaker":true}\n');
+    await commitAll('add a folder in the decomposed form');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual([`${decomposed}/p.json`]);
+    expect(await check()).toBe(2);
+  });
+});
+
+describe('names that are not valid UTF-8', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  linuxOnly('needs approval for a second name that decodes to the same text as the first', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['policy'] }, async () => {
+      await writeRaw('policy', Buffer.from('p\xff.json', 'latin1'), '{"strict":true}\n');
+    });
+    await writeRaw('policy', Buffer.from('p\xfe.json', 'latin1'), '{"weaker":true}\n');
+    await commitAll('add a second policy file');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    // The name is printed with the byte escaped, never decoded to U+FFFD.
+    expect(approvalPaths(ci.message)).toEqual(['policy/p\\xfe.json']);
+    expect(ci.message).not.toContain('�');
+    expect(await check()).toBe(2);
+  });
+
+  linuxOnly('needs no approval when such a name is unchanged', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['policy'] }, async () => {
+      await writeRaw('policy', Buffer.from('p\xff.json', 'latin1'), '{"strict":true}\n');
+      await writeRaw('policy', Buffer.from('p\xfe.json', 'latin1'), '{"strict":true}\n');
+    });
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    await expect(ciPolicy()).resolves.toEqual({ exitCode: 0, message: 'no policy change' });
+    expect(await check()).toBe(0);
+  });
+});
+
+describe('an honest pull request', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('needs no approval when no link is involved', async () => {
+    await setUp(baseConfig, async () => {
+      await write('a/policy/p.json', '{"strict":true}\n');
+    });
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    await expect(ciPolicy()).resolves.toEqual({ exitCode: 0, message: 'no policy change' });
+    expect(await check()).toBe(0);
+  });
+
+  // The local guard reports a link above an entry on every check, as for a literal entry.
+  posixOnly('needs no CI approval when a committed link above a glob entry is unchanged', async () => {
+    await setUp(baseConfig, async () => {
+      await write('stuff/policy/p.json', '{"strict":true}\n');
+      await symlink('stuff', join(repo, 'a'));
+    });
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    await expect(ciPolicy()).resolves.toEqual({ exitCode: 0, message: 'no policy change' });
+    expect(await check()).toBe(2);
+  });
+
+  posixOnly('needs no approval when a committed link inside the target is unchanged', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['a/policy'] }, async () => {
+      await write('other/p.json', '{"strict":true}\n');
+      await mkdir(join(repo, 'stuff/policy'), { recursive: true });
+      await symlink('../../other/p.json', join(repo, 'stuff/policy/p.json'));
+      await symlink('stuff', join(repo, 'a'));
+    });
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    await expect(ciPolicy()).resolves.toEqual({ exitCode: 0, message: 'no policy change' });
+  });
+
+  posixOnly('needs no approval when a link inside a real guarded folder is unchanged', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['a/policy'] }, async () => {
+      await write('other/p.json', '{"strict":true}\n');
+      await mkdir(join(repo, 'a/policy'), { recursive: true });
+      await symlink('../../other/p.json', join(repo, 'a/policy/p.json'));
+    });
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    await expect(ciPolicy()).resolves.toEqual({ exitCode: 0, message: 'no policy change' });
+    expect(await check()).toBe(0);
+  });
+
+  // A repository that holds a and A on purpose: both are guarded, in CI and locally. An edit
+  // under either needs approval. The local guard reads the twin from the working tree only, so it
+  // reports it on every check, as it does a link above an entry.
+  caseKeeping('needs no CI approval when folders that differ only in case are unchanged', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['a/policy'] }, async () => {
+      await write('a/policy/p.json', '{"strict":true}\n');
+      await write('A/policy/q.json', '{"strict":true}\n');
+    });
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    await expect(ciPolicy()).resolves.toEqual({ exitCode: 0, message: 'no policy change' });
+    expect(await check()).toBe(2);
+  });
+
+  caseKeeping('needs approval for an edit in the folder that differs only in case', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['a/policy'] }, async () => {
+      await write('a/policy/p.json', '{"strict":true}\n');
+      await write('A/policy/q.json', '{"strict":true}\n');
+    });
+    await write('A/policy/q.json', '{"weaker":true}\n');
+    await commitAll('weaken the twin');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['A/policy/q.json']);
+  });
+
+  it('needs no approval for plain ASCII names', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['policy', 'rules/*.json'] }, async () => {
+      await write('policy/p.json', '{"strict":true}\n');
+      await write('rules/r.json', '{"strict":true}\n');
+    });
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    await expect(ciPolicy()).resolves.toEqual({ exitCode: 0, message: 'no policy change' });
+    expect(await check()).toBe(0);
+  });
+
+  for (const form of ['NFC', 'NFD'] as const) {
+    it(`needs no approval for an entry and a folder both in ${form}`, async () => {
+      const name = 'pólicy'.normalize(form);
+      await setUp({ ...baseConfig, guardedPaths: [name] }, async () => {
+        await write(`${name}/p.json`, '{"strict":true}\n');
+      });
+      await write('src/App.tsx', 'export const App = 2;\n');
+      await commitAll('change the screen');
+      await expect(ciPolicy()).resolves.toEqual({ exitCode: 0, message: 'no policy change' });
+      expect(await check()).toBe(0);
+    });
+  }
+});
