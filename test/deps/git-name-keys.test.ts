@@ -10,9 +10,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { makeGitReader } from '../../src/deps/git.js';
-import { nameFromBytes } from '../../src/primitives/tree-names.js';
+import { nameFromBytes, REPLACEMENT_CHARACTER } from '../../src/primitives/tree-names.js';
 import { folderIgnoresCase } from '../support/case-insensitive-folder.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
+
+// The Kelvin sign, which folds to k, and policy with a composed o acute.
+const KELVIN = String.fromCodePoint(0x212a);
+const COMPOSED = `p${String.fromCodePoint(0xf3)}licy`;
 
 const linuxOnly = process.platform === 'linux' ? it : it.skip;
 const caseKeeping = process.platform === 'win32' || (await folderIgnoresCase(tmpdir())) ? it.skip : it;
@@ -60,7 +64,7 @@ describe('names that are not valid UTF-8', { timeout: REAL_PROCESS_BUDGET_MS }, 
     expect(await reader.show('HEAD', fe)).toBe('two\n');
     expect(await reader.lsFiles('HEAD', 'policy')).toEqual([fe, ff].sort());
     // The lossy text names neither file.
-    expect(await reader.show('HEAD', 'policy/p�.json')).toBeNull();
+    expect(await reader.show('HEAD', `policy/p${REPLACEMENT_CHARACTER}.json`)).toBeNull();
   });
 });
 
@@ -72,20 +76,20 @@ describe('a lookup with fold', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
     await write('a/policy/p.json', 'p\n');
     await write('A/POLICY/q.json', 'q\n');
     await write('b/x.json', 'x\n');
-    await symlink('b', join(repo, 'K'));
+    await symlink('b', join(repo, KELVIN));
     git('add', '-A');
     git('commit', '-q', '-m', 'init');
     const reader = makeGitReader({ cwd: repo });
     const folded = await reader.listEntries('HEAD', ['a', 'a/policy', 'k'], { recursive: false, fold: true, text: 'links' });
-    expect([...folded.keys()].sort()).toEqual(['A', 'A/POLICY', 'a', 'a/policy', 'K'].sort());
-    expect(folded.get('K')).toMatchObject({ mode: '120000', text: 'b' });
+    expect([...folded.keys()].sort()).toEqual(['A', 'A/POLICY', 'a', 'a/policy', KELVIN].sort());
+    expect(folded.get(KELVIN)).toMatchObject({ mode: '120000', text: 'b' });
     // Without fold, only the exact names.
     const exact = await reader.listEntries('HEAD', ['a', 'a/policy', 'k'], { recursive: false });
     expect([...exact.keys()].sort()).toEqual(['a', 'a/policy']);
   });
 
   it('finds the decomposed form of a composed name', async () => {
-    const composed = 'pólicy';
+    const composed = COMPOSED;
     await mkdir(join(repo, composed.normalize('NFD')));
     await write(`${composed.normalize('NFD')}/p.json`, 'p\n');
     git('add', '-A');

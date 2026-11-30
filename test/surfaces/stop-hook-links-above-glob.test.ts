@@ -20,6 +20,7 @@ import type { Deps, UsablConfig } from '../../src/contracts/index.js';
 import { makeFakeDeps } from '../../src/deps/fakes.js';
 import { makeFsGlob } from '../../src/deps/fs.js';
 import { makeGitReader } from '../../src/deps/git.js';
+import { REPLACEMENT_CHARACTER } from '../../src/primitives/tree-names.js';
 import { folderIgnoresCase } from '../support/case-insensitive-folder.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
@@ -269,7 +270,7 @@ describe('a guarded name that is not valid UTF-8', { timeout: REAL_PROCESS_BUDGE
     await expectGuardedBlock('policy/p\\xfe.json');
     expect(await checkExit(), printed.join('')).toBe(2);
     expect(printed.join('')).toContain('policy/p\\xfe.json');
-    expect(printed.join('')).not.toContain('�');
+    expect(printed.join('')).not.toContain(REPLACEMENT_CHARACTER);
   });
 
   linuxOnly('blocks the next stop for an edit to it', async () => {

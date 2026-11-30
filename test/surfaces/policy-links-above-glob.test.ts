@@ -22,8 +22,13 @@ import type { Deps, Result, UsablConfig } from '../../src/contracts/index.js';
 import { makeFakeDeps } from '../../src/deps/fakes.js';
 import { makeFsGlob } from '../../src/deps/fs.js';
 import { makeGitReader } from '../../src/deps/git.js';
+import { REPLACEMENT_CHARACTER } from '../../src/primitives/tree-names.js';
 import { folderIgnoresCase } from '../support/case-insensitive-folder.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
+
+// The Kelvin sign, which folds to k, and policy with a composed o acute.
+const KELVIN = String.fromCodePoint(0x212a);
+const COMPOSED = `p${String.fromCodePoint(0xf3)}licy`;
 
 vi.mock('../../src/deps/build.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../src/deps/build.js')>();
@@ -387,16 +392,16 @@ describe('a name in another case for a part of the entry', { timeout: REAL_PROCE
   caseKeeping('needs approval for a name that folds to the entry only by Unicode rules', async () => {
     // The Kelvin sign folds to k, as a checkout that ignores case reads it.
     await setUp({ ...baseConfig, guardedPaths: ['k/policy'] });
-    await write('K/policy/p.json', '{"weaker":true}\n');
+    await write(`${KELVIN}/policy/p.json`, '{"weaker":true}\n');
     await commitAll('add a folder named with the Kelvin sign');
     const ci = await ciPolicy();
     expect(ci.exitCode).toBe(2);
-    expect(approvalPaths(ci.message)).toEqual(['K/policy/p.json']);
+    expect(approvalPaths(ci.message)).toEqual([`${KELVIN}/policy/p.json`]);
     expect(await check()).toBe(2);
   });
 
   posixOnly('needs approval for a folder whose name is the decomposed form of the entry', async () => {
-    const composed = 'pólicy';
+    const composed = COMPOSED;
     const decomposed = composed.normalize('NFD');
     await setUp({ ...baseConfig, guardedPaths: [composed] });
     await write(`${decomposed}/p.json`, '{"weaker":true}\n');
@@ -419,7 +424,7 @@ describe('names that are not valid UTF-8', { timeout: REAL_PROCESS_BUDGET_MS }, 
     expect(ci.exitCode).toBe(2);
     // The name is printed with the byte escaped, never decoded to U+FFFD.
     expect(approvalPaths(ci.message)).toEqual(['policy/p\\xfe.json']);
-    expect(ci.message).not.toContain('�');
+    expect(ci.message).not.toContain(REPLACEMENT_CHARACTER);
     expect(await check()).toBe(2);
   });
 
@@ -521,7 +526,7 @@ describe('an honest pull request', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
 
   for (const form of ['NFC', 'NFD'] as const) {
     it(`needs no approval for an entry and a folder both in ${form}`, async () => {
-      const name = 'pólicy'.normalize(form);
+      const name = COMPOSED.normalize(form);
       await setUp({ ...baseConfig, guardedPaths: [name] }, async () => {
         await write(`${name}/p.json`, '{"strict":true}\n');
       });
