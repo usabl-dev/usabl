@@ -9,7 +9,7 @@ import { holdsNodeGlobSyntax } from '../deps/fs-glob-reading.js';
 import { CHECKOUT_START_NAME, EMPTY_SUBMODULES_NAME, SPARSE_STATE_NAME } from '../deps/worktree.js';
 import { operatorText } from '../intake/config-error.js';
 import { braceRangeIn, countBraceExpansions, expandBraces, globMatcher, UNSUPPORTED_GLOB_CHARACTERS } from '../primitives/match-glob.js';
-import { checkoutDrift } from './checkout-drift.js';
+import { checkoutDrift, startReadingMatchesGit } from './checkout-drift.js';
 
 const CONFIG_PATH = 'usabl.config.json';
 const ALWAYS_GUARDED = [
@@ -1084,12 +1084,14 @@ export function pinsAreCurrent(pins: SessionPins): boolean {
  * Only a change that can make more tracked files read as left out on purpose is drift. With
  * `session` given, as the Stop hook gives it, the first stop of a session (no stored pins) also
  * stores the facts of the state under CHECKOUT_START_NAME, and every later stop keeps that pin as
- * it is. Without it, the pins are the same as with stored pins that hold no facts. When a state
- * pin differs from the stored one, checkoutDrift (in checkout-drift.ts) judges the change from
- * those facts. A change it judges as not drift keeps the stored pin, so the next stop judges from
- * the start of the session again. Stored pins with no facts, which an older usabl wrote, stored
- * facts that do not match their pin, a name that is also a guarded path, and a judgment that
- * cannot decide all keep the older rule: any change is drift.
+ * it is. It stores them only when usabl's reading of the start patterns matches git's own reading
+ * at that stop (startReadingMatchesGit); otherwise the session keeps the older rule. Without
+ * `session`, the pins are the same as with stored pins that hold no facts. When a state pin
+ * differs from the stored one, checkoutDrift (in checkout-drift.ts) judges the change from those
+ * facts. A change it judges as not drift keeps the stored pin, so the next stop judges from the
+ * start of the session again. Stored pins with no facts, which an older usabl wrote, stored facts
+ * that do not match their pin, a name that is also a guarded path, and a judgment that cannot
+ * decide all keep the older rule: any change is drift.
  * This unit stays pure and does not write pin state to disk.
  */
 export async function computeSessionPins(
@@ -1138,9 +1140,10 @@ function readCheckoutStart(stored: string): string | null {
 }
 
 /**
- * Stores the facts at the first stop, and on a later stop keeps the stored facts and the stored
- * pin of each state name whose change checkoutDrift judges as not drift. Every other case
- * leaves the pins as computed, so a changed state pin is drift.
+ * Stores the facts at the first stop when usabl's reading of the start patterns matches git's, and
+ * on a later stop keeps the stored facts and the stored pin of each state name whose change
+ * checkoutDrift judges as not drift. Every other case leaves the pins as computed, so a changed
+ * state pin is drift.
  */
 async function keepCheckoutStart(
   git: GitReader,
@@ -1150,7 +1153,16 @@ async function keepCheckoutStart(
   previous: SessionPins | null,
 ): Promise<void> {
   if (previous === null) {
-    if (facts !== null) pins.set(CHECKOUT_START_NAME, checkoutStartPin(facts));
+    // A later stop reads the start patterns with usabl's own reading, so the facts are stored only
+    // when that reading matches git's now. Otherwise no facts: any change is drift.
+    if (facts === null) return;
+    let matches = false;
+    try {
+      matches = await startReadingMatchesGit(git, facts);
+    } catch {
+      matches = false;
+    }
+    if (matches) pins.set(CHECKOUT_START_NAME, checkoutStartPin(facts));
     return;
   }
   const stored = previous[CHECKOUT_START_NAME];

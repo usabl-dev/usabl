@@ -1,9 +1,10 @@
 /**
  * The checkout drift judgment. The Stop hook pins the sparse checkout and submodule state at the
- * first stop of a session, with the facts that state came from. When a later stop finds a state
- * pin changed, this decides from those facts whether the change can make more tracked files read
- * as left out on purpose. Only then is it drift. The git reader collects the facts and runs git;
- * every decision is made here.
+ * first stop of a session, with the facts that state came from. It stores the facts only when
+ * usabl's reading of the start patterns matches git's own reading at that stop. When a later stop
+ * finds a state pin changed, this decides from those facts whether the change can make more
+ * tracked files read as left out on purpose. Only then is it drift. The git reader collects the
+ * facts and runs git; every decision is made here.
  */
 import type { GitReader, SparseRepository } from '../contracts/index.js';
 import {
@@ -107,11 +108,13 @@ function trimTrailingSpaces(line: string): string {
 
 /**
  * The rules git builds from cone patterns: whether every file is inside, the folders whose whole
- * tree is inside, and the folders whose direct files are inside, each as `/` and its path.
+ * tree is inside, and the folders whose direct files are inside, each as `/` and its path. git's
+ * table of whole-tree folders holds a folder line once for each time it is written, so this counts
+ * them.
  */
 interface ConeRules {
   full: boolean;
-  recursive: Set<string>;
+  recursive: Map<string, number>;
   parent: Set<string>;
 }
 
@@ -138,14 +141,16 @@ function conePath(pattern: string): string {
 
 /**
  * The cone rules git builds from pattern lines in cone mode, or null when git would not read them
- * as cone patterns. git then warns and reads the same lines as full patterns. This follows git's
- * own parser line by line. The line `/*` puts every file inside and its negation (with a trailing
- * slash) takes that back. A folder line puts its whole tree inside, and a later negation of the
- * folder's subfolders keeps only its direct files. It throws for a line git has no defined reading
- * of.
+ * as cone patterns. git then warns and reads the same lines as full patterns. This follows the
+ * steps of git's parser line by line. The line `/*` puts every file inside and its negation (with
+ * a trailing slash) takes that back. A folder line puts its whole tree inside, and a later
+ * negation of the folder's subfolders takes one of its lines away and keeps its direct files. So a
+ * folder line written twice keeps the whole tree after one negation. It throws for a line git has
+ * no defined reading of. git finds folders by a 32-bit hash, which this does not copy, so the
+ * first stop checks this reading against git's own (startReadingMatchesGit).
  */
 function coneRules(lines: readonly string[], ignoreCase: boolean): ConeRules | null {
-  const rules: ConeRules = { full: false, recursive: new Set(), parent: new Set() };
+  const rules: ConeRules = { full: false, recursive: new Map(), parent: new Set() };
   for (const line of lines) {
     const negative = line.startsWith('!');
     let pattern = negative ? line.slice(1) : line;
@@ -171,14 +176,16 @@ function coneRules(lines: readonly string[], ignoreCase: boolean): ConeRules | n
       return null;
     }
     const key = foldCase(conePath(pattern), ignoreCase);
+    const count = rules.recursive.get(key) ?? 0;
     if (pattern.length > 2 && pattern.endsWith('/*')) {
-      if (!negative || !rules.recursive.has(key)) return null;
+      if (!negative || count === 0) return null;
       rules.parent.add(key);
-      rules.recursive.delete(key);
+      if (count === 1) rules.recursive.delete(key);
+      else rules.recursive.set(key, count - 1);
       continue;
     }
     if (negative) return null;
-    rules.recursive.add(key);
+    rules.recursive.set(key, count + 1);
     if (rules.parent.has(key)) return null;
   }
   return rules;
@@ -204,12 +211,14 @@ function insideCone(rules: ConeRules, name: string, ignoreCase: boolean): boolea
 }
 
 /**
- * The paths, by name in hex, that a pattern file leaves out of a sparse checkout, read in the mode
- * git reads it in. In cone mode, git keeps every file at the root of the repository, and this
- * matches the cone folders by prefix. A file git does not read as cone patterns, and every file
- * outside cone mode, is read by git as full patterns. A path is left out only when both case
- * readings say so, as the walk reads it. When git cannot answer, or a line cannot be passed to git
- * as the same pattern, this throws, and the caller reads that as drift.
+ * usabl's reading of the paths, by name in hex, that a pattern file leaves out of a sparse
+ * checkout, in the mode git reads it in. In cone mode, every file at the root of the repository is
+ * inside, and the cone folders are matched by prefix. A file git does not read as cone patterns,
+ * and every file outside cone mode, is read by git as full patterns from a rules file. A path is
+ * left out only when both case readings say so, as the walk reads it. When git cannot answer, or a
+ * line cannot be passed to git as the same pattern, this throws, and the caller reads that as
+ * drift. This reading is trusted only where it was checked against git's own reading of the file
+ * in place.
  */
 export async function outsideRules(
   repo: Pick<SparseRepository, 'insideFullPatterns'>,
@@ -235,14 +244,49 @@ export async function outsideRules(
   return new Set(names.map((name) => name.toString('hex')).filter((key) => !inside.has(key)));
 }
 
+function sameKeys(one: ReadonlySet<string>, other: ReadonlySet<string>): boolean {
+  return one.size === other.size && [...one].every((key) => other.has(key));
+}
+
+/**
+ * Whether usabl's reading of the start patterns is git's own, checked at the first stop of a
+ * session before the facts are stored. For each repository the facts hold with sparse checkout on
+ * and a pattern line, usabl reads the stored pattern bytes in the stored mode, and git reads the
+ * pattern file in place, both on every file of the commit the walk reads that repository against.
+ * Any difference, or a read that fails, gives false, and the caller then stores no facts, so any
+ * later change to the state is drift. This keeps a reading usabl cannot match, such as two cone
+ * folder lines that git finds by the same hash, from widening the start set.
+ */
+export async function startReadingMatchesGit(git: Pick<GitReader, 'sparseRepository'>, factsText: string): Promise<boolean> {
+  try {
+    const facts = parseFacts(factsText);
+    for (const repository of facts.repositories) {
+      if (!repository.sparse) continue;
+      const patterns = readablePatterns(repository);
+      if (patterns === null || repository.base === null) continue;
+      const repo = await git.sparseRepository(repository.prefix);
+      if (!repo.sparse) return false;
+      const names = await repo.files(repository.base);
+      if (names.length === 0) continue;
+      const byGit = await repo.outside(names);
+      const byUsabl = await outsideRules(repo, repository.cone === 'true', patterns, names);
+      if (!sameKeys(byGit, byUsabl)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Whether the sparse checkout state now can read more tracked files as left out on purpose than
  * the state at the start of the session did. Both sets of patterns are applied to the same paths:
  * every file of the commit the walk reads each repository against now, each read in the mode git
  * reads it in. Sparse checkout turned off, or patterns that only select more, are not drift.
- * Sparse checkout turned on, or cone mode changed, in any repository the walk reads, is drift. So
- * is a pattern file that is not a regular file of patterns now or was not at the start, and
- * current patterns that usabl reads otherwise than git does.
+ * Sparse checkout turned on, or cone mode changed, in any repository the walk reads, is
+ * drift. So is a pattern file that is not a regular file of patterns now or was not at the start,
+ * and current patterns that usabl reads otherwise than git does. The start patterns are read by
+ * usabl alone here; the facts were stored only after that reading matched git's at the first stop.
  */
 async function sparseDrift(git: Pick<GitReader, 'sparseRepository'>, start: CheckoutFacts, now: CheckoutFacts): Promise<boolean> {
   for (const current of now.repositories) {
@@ -267,7 +311,7 @@ async function sparseDrift(git: Pick<GitReader, 'sparseRepository'>, start: Chec
     // git reads only the pattern file in place, so the start patterns are read by usabl's own
     // reading. If that reading of the current patterns is not what the walk reads, it cannot be
     // trusted for the start patterns either.
-    if (outsideNow.size !== outsideNowByRules.size || [...outsideNow].some((key) => !outsideNowByRules.has(key))) return true;
+    if (!sameKeys(outsideNow, outsideNowByRules)) return true;
     const outsideStart = await outsideRules(repo, cone, startPatterns, names);
     if ([...outsideNow].some((key) => !outsideStart.has(key))) return true;
   }
