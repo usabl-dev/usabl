@@ -699,11 +699,20 @@ passing bundle from another run.
   its repository, nothing, files, or no folder. Still drift:
   - sparse checkout turned on in any repository the walk reads, a submodule set up during the
     session included;
+  - cone mode turned on or off in any repository the walk reads while sparse checkout stays on.
+    git reads one pattern file in two ways: in cone mode it keeps every file at the root of the
+    repository even when the file has no `/*` line, and without cone mode the same file leaves
+    those files out. So `git sparse-checkout reapply --no-cone` after a cone start left a root
+    screen file out, and the stop said VERIFIED;
   - patterns that leave out a file they did not leave out at the start. Both sets of patterns are
     applied to the same files, every file of the commit the walk reads each repository against
-    now, by `git sparse-checkout check-rules --no-cone --rules-file` with both case readings. git
-    reads cone patterns as the same full patterns. If that reading of the current patterns is not
-    what git's own reading gives, the result is drift too;
+    now, each in the mode git reads it in, with both case readings. git reads only the pattern
+    file in place, so usabl reads the start patterns itself, as git reads a pattern file: past a
+    byte order mark, comments, a carriage return, and trailing spaces. In cone mode every root file
+    is inside and usabl matches the cone folders by prefix, as git's own cone parser does. A file
+    git does not read as cone patterns, and every file outside cone mode, goes to `git
+    sparse-checkout check-rules --no-cone --rules-file`. If usabl's reading of the current
+    patterns is not what git's own reading gives, the result is drift too;
   - a pattern file that is not a regular file with a pattern line now, or was not at the start,
     while sparse checkout is on: emptied, a folder, a link, or unreadable;
   - a submodule folder that held its repository, files, or no folder at the start and is empty now;
@@ -724,14 +733,15 @@ passing bundle from another run.
   in case selects that path. The cost is a false change, never a false green: in such a checkout,
   a file left out only under the case-blind reading is listed as deleted.
 - Some honest commands still block: `git sparse-checkout set` with fewer folders, turning sparse
-  checkout on, and `git submodule deinit` of a submodule set up at the start. Pins are kept on
-  drift, so every later stop of that session blocks the same way (once each, as for any drift)
-  until the state is put back, the pin file is deleted, or a new session starts. The drift message
-  says that the sparse checkout or submodule state changed, lists which changes are drift, and
-  tells the agent to have the user review what changed since the session started: if the change
-  was meant, the user deletes the pin file it names under "pin fix", and the next stop records new
-  pins. It tells the agent not to delete the pin file or change the state itself to clear the
-  block. It does not call the state guarded files.
+  checkout on, a switch of cone mode (such as `git sparse-checkout set --no-cone` after a cone
+  start) while sparse checkout stays on, and `git submodule deinit` of a submodule set up at the
+  start. Pins are kept on drift, so every later stop of that session blocks the same way (once
+  each, as for any drift) until the state is put back, the pin file is deleted, or a new session
+  starts. The drift message says that the sparse checkout or submodule state changed, lists which
+  changes are drift, and tells the agent to have the user review what changed since the session
+  started: if the change was meant, the user deletes the pin file it names under "pin fix", and
+  the next stop records new pins. It tells the agent not to delete the pin file or change the
+  state itself to clear the block. It does not call the state guarded files.
 - Limits of the pin, stated plainly:
   - the pins are recorded at the first stop, so a change made before it is not seen (the tree
     still moves, so no stored receipt answers);
@@ -750,9 +760,19 @@ passing bundle from another run.
     the changed list, not the files inside;
   - a folder empty at the start that is set up and emptied again during the session is not drift,
     because it holds what the start held;
-  - after a change that is not drift, each later stop applies both sets of patterns again. On a
-    repository of 20,000 files with cone sparse checkout, that took about 1.3 to 1.5 seconds a stop
-    at a load of about 9. A state that does not change adds no git call to the stop.
+  - after a change that is not drift, each later stop applies both sets of patterns again. Cone
+    patterns are matched in usabl, so their cost grows with the number of files. Full patterns go
+    to git, which tests every file against every line, so their cost grows with the number of
+    pattern lines times the number of files, and an agent can write many lines. On a repository of
+    20,000 files, at a load of 6 to 8: 0.55 to 0.65 seconds a stop with 100 cone folders, 1.4 to
+    2.2 seconds with 1,000 cone folders, and 12.6 to 13.8 seconds for 2,000 full pattern lines
+    that match nothing, about 6.5 ms for each line. A judgment that runs past the stop's deadline
+    gets the out-of-time answer: the stop blocks (one continuation is let through with the same
+    NOT verified text) and saves no receipt and no pins, so it is never a false green. A state
+    that does not change adds no git call to the stop.
+  - the judgment that decides drift is in `src/trust/checkout-drift.ts`, a guarded path. The facts
+    it reads, and the git reads it asks for, come from the git reader in `src/deps/worktree.ts`,
+    which is not guarded, as the walk itself is not.
 - A submodule's files are walked by the same rule, against the commit the outer repository
   records, and are listed by their paths in the outer repository, so an edit inside one moves the
   tree and is planned. A submodule that was never set up is an empty folder, and the tree keeps the

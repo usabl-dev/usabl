@@ -1199,8 +1199,8 @@ export interface GitReader {
   // something else), for the repository and each submodule the walk reads. `.git/modules`: the
   // submodule folders that are empty, which statusZ reads as never set up. A name whose state is the
   // default (no sparse checkout and no pattern file, or no empty submodule folder) has no key. The
-  // Stop hook pins it with the guarded files, and checkoutDrift decides whether a change during the
-  // session is drift.
+  // Stop hook pins it with the guarded files, and checkoutDrift in src/trust/checkout-drift.ts
+  // decides whether a change during the session is drift.
   checkoutState(): Promise<Record<string, string>>;
   // The same state from one read, with the facts the Stop hook stores at the first stop of a
   // session: for each repository the walk reads, the commit it reads it against, the sparse
