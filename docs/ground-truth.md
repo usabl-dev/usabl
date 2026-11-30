@@ -4236,18 +4236,27 @@ drift only when it can make more tracked files read as left out on purpose:
 - cone mode turned on or off in any repository the walk reads while sparse checkout stays on. git
   reads one pattern file in two ways: in cone mode it keeps every file at the root of the
   repository even when the file has no `/*` line, and without cone mode the same file leaves those
-  files out;
+  files out. `core.sparseCheckoutCone` is compared by whether git reads it as true (true, yes, on,
+  or a number other than 0, in any case), so unset and `false` are the same mode;
 - patterns that leave out a file they did not leave out at the start. Both sets of patterns are
   applied to the same files, every file of the commit the walk reads each repository against now,
   each in the mode git reads it in, with `core.ignorecase` false and true. git reads only the
-  pattern file in place, so usabl reads the start patterns itself, as git reads a pattern file: it
-  skips a byte order mark at the start, empty lines, and comments, and drops a carriage return and
-  trailing spaces. In cone mode, every root file is inside, and usabl matches the cone folders by
-  prefix as git's cone parser does: a folder line keeps its whole tree, a parent folder line keeps
-  its direct files, and `/*` keeps every file. A file git does not read as cone patterns (git
-  warns and reads it as full patterns), and every file outside cone mode, goes to `git
-  sparse-checkout check-rules --no-cone --rules-file`. When usabl's reading of the current
-  patterns differs from git's own reading of them, the change is drift;
+  pattern file in place, so at a later stop usabl reads the start patterns itself: it skips a
+  byte order mark at the start, empty lines, and comments, and drops a carriage return and
+  trailing spaces. In cone mode, every root file is inside, a folder line keeps its whole tree, a
+  parent folder line keeps its direct files, `/*` keeps every file, and the cone folders are
+  matched by prefix. A folder line counts once for each time it is written, as in git's table, so
+  a folder written twice keeps its whole tree after one parent line. A file git does not read as
+  cone patterns (git warns and reads it as full patterns), and every file outside cone mode, goes
+  to `git sparse-checkout check-rules --no-cone --rules-file`. That reading is checked, not
+  assumed: git finds cone folders by a 32-bit hash and compares names only up to the shorter
+  length, so a line whose hash matches a real folder's makes git keep that folder, and usabl's
+  reading does not. So the first stop stores the facts only after `startReadingMatchesGit()`
+  finds usabl's reading of the start patterns equal to git's own reading of the same pattern
+  file, for each repository with sparse checkout on, on every file of the commit the walk reads it
+  against, with both case readings. On any difference, or a read that fails, it stores no facts,
+  and any change to the state is drift for that session. When usabl's reading of the current
+  patterns at a later stop differs from git's own reading of them, the change is drift;
 - a pattern file that is not a regular file with a pattern line now, or was not at the start,
   while sparse checkout is on;
 - a submodule folder that held anything other than nothing at the start and is empty now;
@@ -4289,7 +4298,12 @@ load of 6 to 8: 0.55 to 0.65 s with 100 cone folders, 1.4 to 2.2 s with 1,000 co
 12.6 to 13.8 s for 2,000 full pattern lines that match nothing (about 6.5 ms for each line). The
 judgment runs inside the stop's deadline: one that runs past it gets the out-of-time answer, which
 blocks (one continuation is let through with the same NOT verified text) and saves no receipt and
-no pins.
+no pins. The check at the first stop of a session with sparse checkout on reads the same files
+once more for each repository, about the cost of one later-stop judgment. With 20,000 files, at a
+load of 11 to 14: 0.7 to 1.3 s with 100 cone folders, 1.3 to 1.7 s with 1,000 cone folders, and
+17.7 to 19.5 s for 2,000 full pattern lines. It runs inside the same deadline. It covers the files
+of the commit the walk reads at the first stop; a file a later commit or pull brings in was not
+read by that stop, so the start reading of it is usabl's alone.
 
 A pin file from an earlier release holds bare hashes with no version. Those say nothing this
 usabl can compare, so usabl cannot tell whether policy was weakened and committed earlier in the

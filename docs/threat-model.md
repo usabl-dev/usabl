@@ -703,16 +703,24 @@ passing bundle from another run.
     git reads one pattern file in two ways: in cone mode it keeps every file at the root of the
     repository even when the file has no `/*` line, and without cone mode the same file leaves
     those files out. So `git sparse-checkout reapply --no-cone` after a cone start left a root
-    screen file out, and the stop said VERIFIED;
+    screen file out, and the stop said VERIFIED. `core.sparseCheckoutCone` is compared by whether
+    git reads it as true, so unset and `false`, which git reads the same way, are not a switch;
   - patterns that leave out a file they did not leave out at the start. Both sets of patterns are
     applied to the same files, every file of the commit the walk reads each repository against
     now, each in the mode git reads it in, with both case readings. git reads only the pattern
-    file in place, so usabl reads the start patterns itself, as git reads a pattern file: past a
-    byte order mark, comments, a carriage return, and trailing spaces. In cone mode every root file
-    is inside and usabl matches the cone folders by prefix, as git's own cone parser does. A file
-    git does not read as cone patterns, and every file outside cone mode, goes to `git
-    sparse-checkout check-rules --no-cone --rules-file`. If usabl's reading of the current
-    patterns is not what git's own reading gives, the result is drift too;
+    file in place, so at a later stop usabl reads the start patterns itself: past a byte order
+    mark, comments, a carriage return, and trailing spaces; in cone mode with every root file
+    inside, the cone folders matched by prefix, and a folder line counted once for each time it is
+    written; and otherwise through `git sparse-checkout check-rules --no-cone --rules-file`. That
+    reading is not git's own in every case: git finds cone folders by a 32-bit hash, so a line
+    such as `/src4bf426/`, whose hash is the hash of `/src`, makes git keep the `src` tree, and
+    usabl's reading does not. So the first stop checks it. Before it stores the facts, it compares
+    usabl's reading of the start patterns with git's own reading of the same pattern file, for each
+    repository the facts hold with sparse checkout on, on every file of the commit the walk reads
+    that repository against, with both case readings. On any difference, or a read that fails, it
+    stores no facts, and the session keeps the older rule: any change to the state is drift. If
+    usabl's reading of the current patterns at a later stop is not what git's own reading gives,
+    the result is drift too;
   - a pattern file that is not a regular file with a pattern line now, or was not at the start,
     while sparse checkout is on: emptied, a folder, a link, or unreadable;
   - a submodule folder that held its repository, files, or no folder at the start and is empty now;
@@ -770,6 +778,15 @@ passing bundle from another run.
     gets the out-of-time answer: the stop blocks (one continuation is let through with the same
     NOT verified text) and saves no receipt and no pins, so it is never a false green. A state
     that does not change adds no git call to the stop.
+  - the first stop of a session with sparse checkout on also checks usabl's reading of the start
+    patterns against git's: one more reading of the same files for each repository, about the
+    cost of one later-stop judgment. On 20,000 files, at a load of 11 to 14: 0.7 to 1.3 seconds
+    with 100 cone folders, 1.3 to 1.7 seconds with 1,000, and 17.7 to 19.5 seconds for 2,000 full
+    pattern lines. A first stop past the deadline blocks and saves no pins, as above.
+  - the check covers the files of the commit the walk reads at the first stop. A file that a later
+    commit or pull brings in was not read by the first stop, so the start reading of it is usabl's
+    alone. Where that reading leaves such a file out and git's would not, the agent gets what start
+    patterns that honestly leave it out give: the first stop read the same files either way.
   - the judgment that decides drift is in `src/trust/checkout-drift.ts`, a guarded path. The facts
     it reads, and the git reads it asks for, come from the git reader in `src/deps/worktree.ts`,
     which is not guarded, as the walk itself is not.
