@@ -141,13 +141,13 @@ function conePath(pattern: string): string {
 
 /**
  * The cone rules git builds from pattern lines in cone mode, or null when git would not read them
- * as cone patterns. git then warns and reads the same lines as full patterns. This follows the
- * steps of git's parser line by line. The line `/*` puts every file inside and its negation (with
- * a trailing slash) takes that back. A folder line puts its whole tree inside, and a later
- * negation of the folder's subfolders takes one of its lines away and keeps its direct files. So a
- * folder line written twice keeps the whole tree after one negation. It throws for a line git has
- * no defined reading of. git finds folders by a 32-bit hash, which this does not copy, so the
- * first stop checks this reading against git's own (startReadingMatchesGit).
+ * as cone patterns. git then warns and reads the same lines as full patterns. This is modeled on
+ * git's parser, line by line, but it is not git. The line `/*` puts every file inside and its
+ * negation (with a trailing slash) takes that back. A folder line puts its whole tree inside, and
+ * a later negation of the folder's subfolders takes one of its lines away and keeps its direct
+ * files. So a folder line written twice keeps the whole tree after one negation. It throws for a
+ * line git has no defined reading of. git finds folders by a 32-bit hash, which this does not
+ * copy, so the first stop checks this reading against git's own (startReadingMatchesGit).
  */
 function coneRules(lines: readonly string[], ignoreCase: boolean): ConeRules | null {
   const rules: ConeRules = { full: false, recursive: new Map(), parent: new Set() };
@@ -249,6 +249,19 @@ function sameKeys(one: ReadonlySet<string>, other: ReadonlySet<string>): boolean
 }
 
 /**
+ * Whether git reads a core.sparseCheckoutCone value as true, by git's rules for a boolean: true,
+ * yes, on, or a whole number other than 0 (with an optional k, m, or g after it), in any letter
+ * case. An unset or empty value is false. The git reader stores the value as `git config --bool`
+ * prints it, so this matters only for facts written some other way.
+ */
+export function readsAsTrue(value: string): boolean {
+  const text = value.trim().toLowerCase();
+  if (text === 'true' || text === 'yes' || text === 'on') return true;
+  const number = /^[+-]?([0-9]+)[kmg]?$/u.exec(text);
+  return number !== null && /[1-9]/u.test(number[1] ?? '');
+}
+
+/**
  * Whether usabl's reading of the start patterns is git's own, checked at the first stop of a
  * session before the facts are stored. For each repository the facts hold with sparse checkout on
  * and a pattern line, usabl reads the stored pattern bytes in the stored mode, and git reads the
@@ -269,7 +282,7 @@ export async function startReadingMatchesGit(git: Pick<GitReader, 'sparseReposit
       const names = await repo.files(repository.base);
       if (names.length === 0) continue;
       const byGit = await repo.outside(names);
-      const byUsabl = await outsideRules(repo, repository.cone === 'true', patterns, names);
+      const byUsabl = await outsideRules(repo, readsAsTrue(repository.cone), patterns, names);
       if (!sameKeys(byGit, byUsabl)) return false;
     }
     return true;
@@ -283,7 +296,7 @@ export async function startReadingMatchesGit(git: Pick<GitReader, 'sparseReposit
  * the state at the start of the session did. Both sets of patterns are applied to the same paths:
  * every file of the commit the walk reads each repository against now, each read in the mode git
  * reads it in. Sparse checkout turned off, or patterns that only select more, are not drift.
- * Sparse checkout turned on, or cone mode changed, in any repository the walk reads, is
+ * Sparse checkout turned on, or cone mode turned on or off, in any repository the walk reads, is
  * drift. So is a pattern file that is not a regular file of patterns now or was not at the start,
  * and current patterns that usabl reads otherwise than git does. The start patterns are read by
  * usabl alone here; the facts were stored only after that reading matched git's at the first stop.
@@ -293,10 +306,11 @@ async function sparseDrift(git: Pick<GitReader, 'sparseRepository'>, start: Chec
     if (!current.sparse) continue;
     const before = start.repositories.find((facts) => facts.prefix === current.prefix);
     if (before === undefined || !before.sparse) return true;
-    // git reads the same file in another way in each mode, so a change of mode is drift.
-    if (before.cone !== current.cone) return true;
+    // git reads the same file in another way in each mode, so a change of mode is drift. An unset
+    // value and false both mean full patterns, so a change between them is not a change of mode.
+    const cone = readsAsTrue(current.cone);
+    if (readsAsTrue(before.cone) !== cone) return true;
     if (JSON.stringify(before.patterns) === JSON.stringify(current.patterns)) continue;
-    const cone = current.cone === 'true';
     const startPatterns = readablePatterns(before);
     const nowPatterns = readablePatterns(current);
     if (startPatterns === null || nowPatterns === null) return true;
