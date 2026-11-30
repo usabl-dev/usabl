@@ -523,12 +523,10 @@
   that read "nothing to check", or VERIFIED after checking only the other screens. Now a change to
   that state blocks the next stop as session drift and names `.git/info/sparse-checkout` or
   `.git/modules`; an emptied pattern file or a folder in its place counts. Gate effect: those
-  stops block. Any change counts, so an honest `git sparse-checkout set` or `add`,
-  `git submodule update --init` or `deinit`, or a merge, pull, rebase, or switch that adds or
-  removes a submodule during a session also blocks as drift. The pins are kept, so every later
-  stop of that session blocks until the state is put back, the pin file is deleted, or a new
-  session starts. That drift message says the sparse checkout or submodule state changed, not
-  guarded files, lists those commands, names the pin file the user deletes once the change is
+  stops block. Only a change that can hide a deletion counts (see the next entry). The pins are
+  kept, so every later stop of that session blocks until the state is put back, the pin file is
+  deleted, or a new session starts. That drift message says the sparse checkout or submodule
+  state changed, not guarded files, lists which changes count, names the pin file the user deletes once the change is
   reviewed, and tells the agent not to delete it or change the state itself. A repository that uses either reads as drift for the rest of a session that was
   running when usabl was upgraded. The default state adds no pin. Separately, a missing file is
   now left out only when `git sparse-checkout check-rules` says so with `core.ignorecase` both
@@ -539,6 +537,28 @@
   message; and a file outside honest sparse patterns that is still on disk, which the agent flags
   skip-worktree and deletes. Each stop reads the state with a few git processes, about 90 to
   150 ms in a small repository under load.
+- A sparse checkout or submodule change during a session now blocks as drift only when it can
+  make more tracked files read as left out on purpose. Before, any change blocked every later stop
+  of the session, so an honest `git sparse-checkout add`, `git submodule update --init`, or a
+  merge, pull, rebase, or switch that brings in a submodule did too. The first stop now also
+  stores the facts of the state under `.git/usabl/checkout-start`: for each repository the walk
+  reads, its sparse settings, pattern file and base commit, and what each submodule folder held.
+  Later stops keep those facts and apply the start patterns and the current ones to the same
+  files. Still drift: sparse checkout turned on, in a submodule set up during the session too;
+  patterns that leave out a file they did not leave out at the start, in cone mode or not; a
+  pattern file emptied, replaced by a folder or a link, or unreadable; a submodule folder that
+  held its repository at the start and is empty now; and any state or facts usabl cannot read.
+  Not drift: sparse checkout turned off, patterns that only select more, pattern text that
+  selects the same files, setting up a submodule that was empty at the start, and a new submodule
+  whose folder is empty. A change that is not drift keeps the start facts, so a pattern that
+  leaves out a folder no tracked file is in yet blocks once a merge puts a file there. Gate
+  effect: those honest commands no longer block, and every route that hid a deletion still
+  blocks. The drift message now lists which changes count. A pin file from before this change
+  keeps the older rule for its session. Known limits: anyone who can write the pin file can write
+  other facts; a submodule not in the facts, a moved one included, reads as never set up when its
+  folder is empty. A state that does not change adds no git call. After a change that is not
+  drift, each later stop applies both sets of patterns again, about 1.3 to 1.5 s with 20,000
+  files.
 - Node's `fs.glob` no longer gets a pattern part that can backtrack. usabl hands it each
   `guardedPaths` entry (the guard's working-tree listing and `usabl doctor`), `uiFileGlobs` and
   `discovery.wideBlastGlobs` (test-file placement, `usabl baseline`, and the docs output), and the
