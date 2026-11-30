@@ -447,6 +447,85 @@
 
 ### Fixed
 
+- Every read of a file or a listing at a ref in the git reader checks its objects: `show` (a
+  folder too), `listEntries`, `lsFiles`, `lsFilesUnder`, `lsTree` and `blobSize`. Each reads the
+  commit, every tree on the way, and each blob in Node, and checks each one against its id.
+  `git cat-file blob` returned a blob as stored, and git checks no tree below the root, so a policy
+  blob both sides share, such as an unchanged `.usabl-waivers.json`, overwritten in
+  `.git/objects` with a live waiver, read as the new text at the trusted ref while every id the
+  guard compared still matched. A real stop, with or without session pins, said VERIFIED over a
+  REGRESSION, and `usabl check --trusted-ref` and `usabl check --branch-scope` exited 0. The same
+  held for the floor, for an object in a pack or an alternate object store, and for a tree only
+  the trusted side holds, rewritten to name another real blob. The run also listed the
+  requirement files with `git ls-tree`, so such a tree, rewritten after the guard read it and
+  before that listing, left a requirement file out, and a real stop said VERIFIED over NOT
+  COVERED. Now the read stops with an error that names the object and `git fsck`, a reader keeps
+  each tree it checked, and the commit a full commit id names, for its life, so a later swap never
+  reaches a listing, and the local guard reads the ledgers and the requirement files at the
+  trusted ref before the run does. An object of another type than its id was named as, or a
+  missing one, stops the read the same way. Gate effect: such a stop blocks as a guard failure,
+  and `usabl check` exits 4 with no verdict. The Stop hook's read of the config at HEAD blocks the
+  same way, for other bytes, another type, or a missing object, where it would have failed open as
+  a hook error; a config not yet committed reads as before. A file the run reads at the trusted
+  ref that the guard does not read first, such as a workspace manifest, ends the run with no
+  verdict if its object is damaged. Listing change: without recursion, a path is listed even when
+  another path asked for is below it, which `git ls-tree` left out; each path is read from the
+  root of the tree; and `lsFiles` lists the whole tree for an empty prefix, where git refused it.
+  Cost, on this repository, eight runs each at a load average of 2.6 to 3.9, leaving out the first
+  run: a guard call at HEAD took 89 to 102 ms against 47 to 64 ms, a guard call at the trusted
+  commit 71 to 81 ms against 52 to 62 ms, the session pins 161 to 178 ms against 140 to 193 ms,
+  and the CI policy check 79 to 96 ms against 31 to 62 ms. A stop that answers from a stored
+  receipt took 1.23 to 1.56 s at a load average of 3.6 to 5.2, against 1.09 to 1.55 s at 3.2 to
+  4.1. Pins and receipts are the same.
+- The CI policy check compares a link above a literal guarded entry. It looks up each part of the
+  entry's path in the tree at both refs and compares the first part that is a link, a submodule,
+  or a file, as a guarded link is compared. git stores nothing below a link, so a pull request
+  that added the link `a -> stuff` and `stuff/policy/p.json`, with nothing at `a/policy` on the
+  base, passed the check, and after the merge `a/policy` resolved to the new file with no code
+  owner's approval. A change in the folder a committed link points at passed the same way. Gate
+  effect: those pull requests need approval. The same link with the same target on both sides is
+  no change. A committed link above a literal entry that does not resolve, because it points
+  outside the repository or into a loop, has no target to compare, so it reads as changed even
+  against itself and is reported on every pull request. That fails closed: each such pull request
+  needs a code owner's approval. Cost: one more listing per ref.
+- The Stop hook's deadline now fires whatever the checks do. It was a timer in the same thread as
+  the checks, and a timer cannot fire while code runs without a break, so an agent could hold a
+  stop past the host's limit: one source line of `import` and many spaces made the import reader
+  run for minutes, and 20,000 test files against 4,000 unresolved `#` imports held test-file
+  placement for 25 seconds in one piece. The host then ended the hook with no answer, and the stop
+  went on with nothing checked. Now the stop-hook command runs the checks in a worker thread and
+  keeps the deadline in its own thread, which does no check work. At the deadline it gives the
+  same out-of-time answer as before, a block, or one continuation let through, and saves no
+  receipt; the rules for who owns the answer are unchanged. A stop held by the long line answered
+  at 15.06 seconds against a 15 second deadline and a 30 second limit, where before it answered at
+  38.0 seconds. A worker that ends before it answers gets the stop hook error answer, which does
+  not block, as any hook error does. Cost: the worker starts before the rest of usabl loads, and a
+  stop takes about 0.5 to 0.9 seconds more on a loaded 8-core machine (medians: an idle stop 4.3
+  seconds against 3.75, and a stop that starts the browser 6.4 seconds against 5.55). The checks
+  carry their own bounds too, for `usabl check` and CI: the import reader and the vite alias
+  reader read in time that grows with the length of the text, with the same answers, so the line
+  that took 20.9 seconds at 80,000 characters takes milliseconds, and 10,000 loader calls in one
+  file take 0.1 seconds instead of 13.4. A source file longer than 4,194,304 characters, or with a
+  line longer than 1,048,576, is read as one that may load any file, never as one with no imports,
+  so a screen whose imports reach it is checked for every changed UI file. A changed file that no
+  import usabl read reaches, and no surface lists, stays an unresolved gap naming the unread file,
+  even when that screen is checked for it. Test-file placement finds the loads that name each file in an index, with the same placements
+  (0.6 seconds instead of 25 for the shape above), and charges its walks, its dynamic import
+  tests, and each test of a glob call with no pattern to match to the placement budget; past it,
+  the files left are gaps. The package now holds `dist/stop-hook-worker.js`.
+- A named pipe in the working tree no longer keeps the Stop hook running. A plain read of a pipe
+  waits for a writer, and a process with such a read pending does not exit, so one `mkfifo
+.usabl/bypass-once`, or a pipe at a source file a changed page imports, kept a stop running past
+  40 seconds against a 30 second limit, after its answer. Every read usabl makes from the working
+  tree now refuses a path that is not a regular file at once, never reads it as an empty file, and
+  the stop blocks once naming each refused path, with no receipt saved. git waits on a pipe it
+  reads, in the git folder or the working tree (a `.gitignore`): a pipe at `.git/HEAD` gave no
+  answer at all, because the git commands that find the repository ran before the deadline with
+  no limit. Now no git command holds one of usabl's threads past the deadline, those commands are
+  killed when it comes, the stop blocks with the out-of-time answer (which does not name the
+  pipe), and every direct child process of the stop is killed before it ends, so no git it ran
+  waits on after it. Limit: Playwright's own read of the saved session file after usabl checked it is not covered
+  (threat model, the timeout rule).
 - The local guard lists a literal guarded entry, such as the requirements folder, by its name on
   the working tree. It put the name into `fs.glob` patterns as text, and Node's glob has no
   escape, so a requirements folder named with a class, a brace group, or an extglob group, such as
@@ -463,7 +542,8 @@
   the files of the other folders its pattern matched, a glob entry keeps what it matched, and a
   link committed above a literal entry is reported on every check: in a repository that keeps
   one, every local stop blocks for approval and `usabl check` exits 2, while the CI policy check
-  reports nothing, so name the real folder the link points at in the entry instead. A file reader that cannot list
+  reports the link only when the link or the folder it points at changes, or when the link does
+  not resolve, so name the real folder the link points at in the entry instead. A file reader that cannot list
   a folder by name or look a path up lists a name with no glob syntax as before and throws for a
   name with glob syntax, which blocks the stop as a guard failure. Cost: one `lstat` for each part
   of an entry's path, and no listing of the folder that holds it. On this repository (15 literal
@@ -508,11 +588,10 @@
   parent of a commit only the trusted side holds made HEAD the merge base, and a committed screen
   edit read as "nothing to check" at the stop and in `usabl check --branch-scope`. That costs about
   10 microseconds per commit walked: a merge base 19,000 commits back took 200 ms instead of
-  18 ms. Known limits: git still finds the merge base from the parents the commit objects store,
+  18 ms. Known limit: git still finds the merge base from the parents the commit objects store,
   so a commit only the trusted side holds, rewritten in `.git/objects` with HEAD as its parent,
-  moves it as moving the trusted branch with `git update-ref` can; and the policy text read at a
-  ref is the blob as stored, so a policy blob both sides share, overwritten in `.git/objects`,
-  reads as the new text. CI fetches and checks every object, so neither applies there.
+  moves it as moving the trusted branch with `git update-ref` can. CI fetches and checks every
+  object, so it does not apply there.
 - The Stop hook now pins the local checkout state with the guarded files at the first stop of a
   session: whether sparse checkout and cone mode are on and what the pattern file holds, for the
   repository and each submodule the walk reads, and which submodule folders are empty. A
