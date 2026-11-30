@@ -101,6 +101,10 @@ CI runs all of these, plus gitleaks, pre-commit, and Semgrep. Its jobs are `chec
 `engine-pin` (the self gate's engine pin is a commit on main, checked with trusted code),
 `integration-chromium`, and `sensitivity-chromium`.
 
+The DCO check runs in its own workflow, `.github/workflows/dco.yml`, on every pull request
+to main. Its `dco` job checks that every commit except a merge commit has a
+`Signed-off-by:` line with its author's email.
+
 Code scanning runs in its own workflow, `.github/workflows/codeql.yml`. It runs GitHub
 CodeQL with the default query suite on the JavaScript and TypeScript code, on every pull
 request to main, on every push to main, and once a week. It skips `dist/`, `node_modules/`,
@@ -157,6 +161,12 @@ test: cover the fixed modal route
 ```
 
 The commit body is two or three sentences on what changed and why.
+
+Sign off every commit with `git commit -s`. It adds a `Signed-off-by:` line with your
+name and email, which states that you agree to the Developer Certificate of Origin. The
+`dco` check in CI fails a pull request with a commit that is not signed off. The
+[DCO section of CONTRIBUTING.md](../../CONTRIBUTING.md#developer-certificate-of-origin-dco)
+says what the sign-off means and how to fix a commit that lacks it.
 
 ## 8. Open the pull request
 

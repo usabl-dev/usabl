@@ -136,4 +136,8 @@ These apply to code comments, surface strings, docs, and commit messages:
 - One outcome per pull request.
 - Fill in `.github/pull_request_template.md`. Keep the AI assistance section exactly as
   written in the template. Do not reword, shorten, or remove it.
-- Do not add co-author trailers for AI tools.
+- Commit with `git commit -s`. Every commit needs a Developer Certificate of Origin
+  sign-off, and the `dco` check in CI fails a pull request without it. The sign-off uses
+  the Git name and email of the person you work for, who answers for the change when they
+  submit it. See [CONTRIBUTING.md](CONTRIBUTING.md#developer-certificate-of-origin-dco).
+- Do not add co-author trailers or sign-offs for AI tools.
