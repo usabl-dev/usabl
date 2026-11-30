@@ -287,9 +287,9 @@ re-baseline to green.
   `origin/HEAD` may be stale, and names `git remote set-head origin --auto`. Before, that clone
   read as a setup branch, and a waiver the branch committed was taken as policy. The check reads
   local objects only: it reads each tip's root tree, never the config's own object. Every git
-  call that finds the starting commit and where policy is read, this check included, runs with
-  lazy fetch off, so in a partial clone that step does not fetch from origin, with the
-  developer's remote settings and credential helper, inside a stop. A tree the clone does not
+  call usabl makes, this check included, runs with lazy fetch off and no transport allowed, so in
+  a partial clone a stop never fetches from origin with the developer's remote settings and
+  credential helper. A tree the clone does not
   have is a gap, never "no config": in a treeless clone it names `git ls-tree` and the branch to
   load, so after a fetch that moves the trusted branch, or on the setup path while another
   branch's tree is not local, the stop is that gap until the person loads the tree. This branch's own copy on origin does not count, so a pushed setup branch
@@ -389,7 +389,8 @@ re-baseline to green.
   choose what is killed (Threat 1). Playwright reads the saved session file by its path for each page,
   after usabl checked it, so a pipe put there between the two reads, by a process that runs during
   the stop, would hold that read. usabl's own installed files, which Node loads as code, are
-  trusted as before. No other program in `node_modules/.bin` is run by name. A
+  trusted, as the npm boundary bullet below states. usabl starts no other program by name from
+  PATH than `git`, `pgrep`, and `gh`, and finds each of those itself. A
   worker that ends or fails before it answers gets the answer a failed check gets, "NOT verified -
   stop hook error", which does not block, as for any other hook error. The checks the worker runs
   carry their own bounds too, for `usabl check` and CI, where no host limit applies: the import
@@ -399,6 +400,19 @@ re-baseline to green.
   changed file no read import reaches stays a gap), and
   test-file placement looks up the loads that name each file and charges
   the rest to its budget (ground truth, section 11.2).
+- The npm boundary, stated plainly. The generated hooks run `npm exec --no -- usabl`, so npm and
+  the project's own install decide what runs before any usabl code does. A process in the session
+  can replace `node_modules/.bin/usabl` or the files under `node_modules/usabl`, write a
+  `node_modules/.bin/node` (the usabl bin starts with `#!/usr/bin/env node`, and npm exec puts
+  that folder first on PATH, so `env` runs the written `node`), or set `node-options` or
+  `script-shell` in a project `.npmrc`. Each one ends the hook before usabl runs, with exit 0 and
+  no answer or `{}`, which the host reads as an allow. usabl trusts its own install and cannot
+  check this from inside it. CI, on a fresh runner with a clean install, is the backstop. What
+  usabl does hold once it runs: it finds `git`, `pgrep`, and `gh` itself and never runs one from
+  a `node_modules/.bin` folder or from inside the repository (Threat 4, the trusted tool path), and
+  git starts no program the repository names (Threat 4). Those close the cheaper route, a planted
+  tool that left usabl running but blind. Whether to offer an install outside the project, a hook
+  that runs an absolute node and an absolute usabl path, is an open design question.
 - Limit, stated plainly: the Claude Code command and the Cursor script earlier releases wrote
   set no `USABL_STOP_HOOK_TIMEOUT`, so a value the assistant's process inherits wins, for
   example one a person exported in a shell profile. If it is larger than the host's limit, the
@@ -540,7 +554,11 @@ passing bundle from another run.
   its bytes are the blob HEAD holds, or one of three forms that follow from that blob alone, so
   each accepts one content only: the same text with CR LF read as LF, the content an LFS pointer
   names (its sha256 and size), or the blob with each `$Id$` marker holding the blob id, as checkout
-  writes it. No filter program runs, no attribute decides the answer, and no hook runs. Every git
+  writes it. No filter program runs and no attribute decides the answer. This sentence said before
+  that no hook runs, and that was false: git ran the fsmonitor program and the
+  `post-index-change` hook set in the repository inside the tree read, until usabl turned off
+  every program the repository names (the bullet "git starts no program the repository names"
+  below). Every git
   command runs with `GIT_NO_REPLACE_OBJECTS=1` and `GIT_GRAFT_FILE=/dev/null`, so replace refs and
   grafts never apply, the Stop hook's search for the starting commit and the guard's policy reads
   included. The listings run with `core.fsmonitor` and `core.untrackedCache` off and
@@ -668,7 +686,9 @@ passing bundle from another run.
   `eol`), every filter driver from any config, `core.autocrlf`, and `core.eol`. None of them
   changes a byte the dev server serves. Each only made git faster, or made git see bytes other
   than the ones on disk. `core.fileMode` still sets the mode the tree records, because the
-  executable bit changes no byte a check reads.
+  executable bit changes no byte a check reads. Ignoring `core.fsmonitor` for the answer was not
+  enough: git still ran the program it names inside the tree read, and now git starts no program
+  the repository names (below).
 - What an honest repository sees. An LFS repository whose content is checked out reads unchanged,
   and an edit to an LFS file reads changed. A committed `eol=crlf` rule, `core.autocrlf`, and a
   committed `ident` attribute read unchanged after a checkout. The tree is stable from one read to
@@ -756,21 +776,55 @@ passing bundle from another run.
   `GIT_CONFIG_VALUE_n`. A CI container that sets `safe.directory` that way makes usabl's git calls
   stop with git's "dubious ownership" error, and a run fails rather than passes. Settings in the
   repository's own config, in `~/.gitconfig` or `$XDG_CONFIG_HOME/git/config`, and in the system
-  config still apply, so `git config --global --add safe.directory <path>` works.
-- usabl never runs a `git` or a `pgrep` that a process in the session can write through npm or the
-  project. The generated hooks run `npm exec --no -- usabl`, and npm exec puts the project's
-  `node_modules/.bin` first on PATH, then the same folder of each folder above it. usabl ran git by
-  name, so a `git` written there decided everything usabl learned about the repository: one that
-  reads a copy of the repository with every change committed made a stop with a changed guarded
-  file allow as "NO VERDICT: IDLE", and `usabl check` exit 0. A `pgrep` written there chose the
-  process ids the stop's deadline kills. Now one place finds both tools and runs them by full path.
-  It drops every PATH entry whose last two parts are `node_modules/.bin`, every entry inside the
-  repository root above the folder the command runs in (or inside that folder), and every empty or
-  relative entry, comparing each entry as written and by its real path, so a link or `..` cannot
-  name a folder inside from outside. The rest keeps its order and is also the PATH git gets. With
-  no git left, the command fails as git missing and never falls back to a dropped folder (ground
-  truth, section 8).
-- Limit, stated plainly: a `git` or `pgrep` the agent writes into a PATH folder outside the
+  config still apply, so `git config --global --add safe.directory <path>` works. usabl then sets
+  `GIT_CONFIG_PARAMETERS` itself, to the settings that keep git from starting a program the
+  repository names (below).
+- The trusted tool path. Of the programs usabl starts by name, `git`, `pgrep`, and `gh`, none is
+  found in a `node_modules/.bin` folder or inside the project. This holds only for those three:
+  what npm runs before usabl starts is the npm boundary in Threat 1. The generated hooks run
+  `npm exec --no -- usabl`, and npm exec puts the project's `node_modules/.bin` first on PATH, then
+  the same folder of each folder above it. usabl ran git by name, so a `git` written there decided
+  everything usabl learned about the repository: one that reads a copy of the repository with every
+  change committed made a stop with a changed guarded file allow as "NO VERDICT: IDLE", and
+  `usabl check` exit 0. A `pgrep` written there chose the process ids the stop's deadline kills. A
+  `gh` written there ran with the person's gh login for `usabl install --branch-rule` and
+  `usabl doctor`. Now one place finds all three tools and runs them by full path. It drops every
+  PATH entry whose last two parts are `node_modules/.bin`, every entry inside the repository root
+  above the folder the command runs in (or inside that folder), and every empty or relative entry,
+  comparing each entry as written and by its real path, read part by part as the kernel reads it,
+  so a link or `..` cannot name a folder inside from outside. The rest keeps its order and is also
+  the PATH git gets. With no git left, the command fails as git missing and never falls back to a
+  dropped folder (ground truth, section 8).
+- git starts no program the repository names. The agent can write `.git/config` and every file it
+  includes, `.git/hooks`, `.git/info/attributes`, and `.gitattributes`, and git starts programs
+  those files name. An fsmonitor program set in `.git/config` ran inside the receipt tree read,
+  which builds the tree in a temporary index: at the first read it put a clean screen file on disk
+  for the scan and recorded the tree usabl was building, and at the second it loaded that tree into
+  usabl's index after `ls-files` read it and put the broken file back. Both reads gave the honest
+  tree of the broken files, so a stop over a change with accessibility barriers said "VERIFIED
+  (exit 0)" with no stored receipt note, and `usabl check` exited 0, at fixed points in usabl's own
+  order and with no timing. Every git usabl runs now gets settings that git reads as command line
+  settings, after every config file and every file a config file includes: `core.fsmonitor` empty,
+  `core.hooksPath=/dev/null`, `hook.<name>.enabled=false` for every hook name git knows (a hook set
+  in config with `hook.<name>.command` runs even with `core.hooksPath` set), `gc.auto=0`, and
+  `maintenance.auto=false`. It also gets `GIT_ALLOW_PROTOCOL=none` and `GIT_NO_LAZY_FETCH=1`, so no
+  transport runs, `GIT_PAGER=cat`, and `GIT_EDITOR=:`. Every other way git starts a program is
+  reached only by a command usabl never runs: filters (`clean`, `smudge`, `process`) only when git
+  converts a working file, and usabl hashes files with `--no-filters` or in a scratch repository
+  whose own attributes turn filters off, and no longer runs `git add`; diff and text conversion
+  drivers and `diff.external` only for a patch or `cat-file --textconv`; merge drivers only in a
+  merge; the editor and the pager only in a command that edits or writes to a terminal; signature
+  programs only when a command checks or makes a signature (the ledger's `git log` passes
+  `--no-show-signature`, and `git commit-tree` signs only when asked with `-S`); `core.sshCommand`, `core.gitProxy`,
+  `remote.<name>.uploadpack`, credential helpers, `core.askPass`, and `core.alternateRefsCommand`
+  only in a fetch; `uploadpack.packObjectsHook` only in upload-pack and never from the repository's
+  config; an alias never for a command git has. Tests plant each one, show with plain git that git
+  starts it, and run every kind of git call usabl makes with none started (ground truth, section 8).
+- Limit, stated plainly: in a partial clone, a read of an object the clone does not have now fails
+  instead of fetching it, so a stop blocks and `usabl check` fails until the object is fetched.
+  The hook names are the ones git 2.56 knows. A later git that adds a hook name could run a hook
+  set in config for it, until usabl lists the name; `core.hooksPath` still covers hook files.
+- Limit, stated plainly: a `git`, `pgrep`, or `gh` the agent writes into a PATH folder outside the
   repository, such as `~/.local/bin` or `~/bin` in the user's home, is outside what usabl checks.
   A process that can write there can also change what any shell the person opens runs. The same
   holds for an agent that changes the hook's own environment, such as PATH, through the host's
@@ -787,8 +841,10 @@ passing bundle from another run.
 - CI lists changes the same way: the gate's `usabl check --trusted-ref` joins the merge-base diff
   with this listing. A fresh checkout reads unchanged against HEAD, so its list does not change.
   A sparse CI checkout lists none of the files it left out, because git says they are outside its
-  sparse set. The history of main scans records the tree `git add -A` would commit instead, so one
-  commit keeps one tree id on every runner. No agent runs there.
+  sparse set. The history of main scans records HEAD's tree instead when the walk reads no change
+  against HEAD, so one commit keeps one tree id on every runner, and the tree of the bytes on disk
+  otherwise. It no longer runs `git add -A`, which ran the repository's clean filter program. No
+  agent runs there.
 - Limits of the local files binding. It makes a stored receipt stop matching, and it does not
   widen what the stop checks: the stop checks the screens its changed list reaches, so an edit
   only to an ignored file on a branch with no other change is still nothing to check. A `.env`
