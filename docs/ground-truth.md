@@ -1893,7 +1893,92 @@ file it names), `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_PARAMETERS`, or `GIT_CONFIG_C
 `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n`. A CI container that sets `safe.directory` through those
 variables makes usabl's git stop with "dubious ownership", and the run fails. Settings in the
 repository's config, in `~/.gitconfig` or `$XDG_CONFIG_HOME/git/config`, and in the system config
-still apply, so `git config --global --add safe.directory <path>` works.
+still apply, so `git config --global --add safe.directory <path>` works. usabl then sets
+`GIT_CONFIG_PARAMETERS` itself, to the settings below.
+
+**Programs the repository names.** git starts programs that the repository's own files name, and
+the agent can write every one of those files: `.git/config` and each file it includes
+(`include.path`, `includeIf`), `.git/hooks`, `.git/info/attributes`, and `.gitattributes`. An
+fsmonitor program set in `.git/config` ran inside the receipt tree read (step 7 builds the tree in a
+temporary index with `update-index`, `ls-files`, and `write-tree`). It put a clean screen file on
+disk for the scan at the first read and loaded the honest tree into usabl's index at the second, so
+a stop over a change with accessibility barriers said VERIFIED and `usabl check` exited 0. So every
+git usabl runs (`gitProcess` in `src/deps/git-environment.ts`, which every git call goes through)
+gets these settings, in `GIT_CONFIG_PARAMETERS` in the form git 2.30 reads. git reads them as
+command line settings, after every config file and every file a config file includes, so they win:
+
+- `core.fsmonitor` empty: git asks no fsmonitor program which files changed.
+- `core.hooksPath=/dev/null`: git looks for each hook file in a folder that cannot exist.
+- `hook.<name>.enabled=false` for each of the 28 hook names git 2.56 knows: git runs no hook set in
+  config with `hook.<friendly-name>.command`, which `core.hooksPath` does not turn off.
+- `gc.auto=0` and `maintenance.auto=false`: no command starts a collection or maintenance.
+
+and this environment:
+
+- `GIT_ALLOW_PROTOCOL=none` and `GIT_NO_LAZY_FETCH=1`: git uses no transport, whatever
+  `protocol.<name>.allow` the repository sets. In a partial clone, a read of an object the clone does
+  not have asked the remote for it, and that ran `core.sshCommand`, `remote.<name>.uploadpack`,
+  `core.gitProxy`, or an `ext::` command. Such a read now fails, so a stop blocks and
+  `usabl check` fails until the object is fetched. No git usabl runs uses the network.
+- `GIT_PAGER=cat` and `GIT_EDITOR=:`: git reads each as none, over `core.pager`, `pager.<command>`,
+  and `core.editor`.
+
+Every other way git starts a program is reached only by a command usabl never runs. Filter programs
+(`clean`, `smudge`, `process`) run only when git converts a working file: usabl hashes files with
+`git hash-object --no-filters`, or in a scratch repository whose own attributes turn every filter off
+(step 4), and no longer runs `git add` (the debt history's source tree, section 9). Diff drivers, text conversion,
+and `diff.external` run only for a patch or `cat-file --textconv`; merge drivers only in a merge;
+signature programs only when a command checks or makes a signature (the ledger's `git log` passes
+`--no-show-signature`, and `git commit-tree` signs only with `-S`); `credential.helper`,
+`core.askPass`, and `core.alternateRefsCommand` only in a fetch; `uploadpack.packObjectsHook` only in
+upload-pack, and git never reads it from the repository's config; an alias never for a command git
+has. `test/surfaces/stop-hook-repository-programs.test.ts` plants each one, shows with plain git that
+git starts it where a plain command can, and runs every kind of git call usabl makes with none
+started. Limit: a later git that adds a hook name could run a hook set in config for that name until
+usabl lists it; `core.hooksPath` still covers hook files.
+
+Every `git` usabl runs, the `pgrep` the Stop hook runs at its deadline, and the `gh` that
+`usabl install --branch-rule` and `usabl doctor` run for `gh api`, is found by usabl itself in one
+place (`src/deps/git-environment.ts`) and run by its full path. These are the only programs usabl
+starts by name. It is looked up on PATH with these entries dropped:
+
+- an entry whose last two parts are `node_modules/.bin`. The generated hooks run
+  `npm exec --no -- usabl`, and npm exec puts the project's `node_modules/.bin` first on PATH, then
+  the same folder of each folder above it. A `git` a process in the session wrote there ran in place
+  of git: one that read a copy of the repository with every change committed made a stop with a
+  changed guarded file allow as "NO VERDICT: IDLE", and `usabl check` exit 0. A `pgrep` there chose
+  which process ids the deadline kills. A `gh` there ran with the person's gh login.
+- an entry inside the repository root above the folder the command runs in, or inside that folder.
+  The root is the nearest folder above that holds a `.git` entry, found without running git, so it
+  is known before git runs.
+- an empty entry, which means the current folder, and any other relative entry, which names a folder
+  that depends on where a process runs.
+
+Each entry is compared as written and by its real path. The real path is read part by part from the
+root, in the order the kernel reads it: a link is read when it is reached, so a `..` after a link
+goes up from where the link points. `repo/lnk/../../x`, with `repo/lnk` a link to `repo/a/b`, is
+`repo/x` and is dropped; folding the `..` first read it as a folder outside. A link whose target
+does not exist yet is read through to that target, so a link outside the repository cannot name a
+folder inside it. A tool found in a kept folder that is itself a link into a dropped folder is
+passed over. The rest of PATH keeps its order, is split on the platform's PATH delimiter, and is the
+PATH git itself gets, so a program git starts by name, such as `sh`, is found in the same folders.
+That PATH does not decide which programs git starts: git starts no program the repository names
+(above). When no kept entry holds git, the command fails as git missing, as when git is not
+installed (`usabl doctor` says so), and never falls back to a dropped folder. With no `pgrep`, the
+deadline kills nothing, as before. With no `gh`, the branch rule cannot be verified, as when gh is
+not installed. Nothing is kept between commands: each reads PATH and the folders as they are when it
+starts.
+
+Cost of the full lookup (`gitProcess`: the PATH filter, the file checks, the real paths, and the
+environment), measured with the PATH npm exec builds, 500 lookups per run, six runs each, at a load
+average of 13.6 to 15.8 on 8 cores: 1.5 to 2.1 ms per git command for a repository six folders deep
+(11 PATH entries), and 2.2 to 2.9 ms for one 15 folders deep (19 entries), against 0.34 to 0.48 ms
+for the environment copy alone. A stop on an honest repository runs 84 git commands, so the lookup
+costs 123 to 176 ms per stop six folders deep and 182 to 245 ms 15 deep. It grows with the folder
+depth, which adds PATH entries, and with load.
+
+The browser is started by Playwright by its full path. The app server and the scanner installs are
+commands the person or the CI workflow runs, not usabl.
 
 The reader refuses a work tree other than the repository it runs in. The repository root is the one
 git names (`git rev-parse --show-toplevel`, a physical path), so a folder reached through a link
@@ -3679,9 +3764,10 @@ working tree, so a pull request cannot write its own history. The gate job alrea
 **What a record holds.** The schema version, the time, the commit, the receipt bindings of the
 scan (source tree, policy hash, runner version, scanner versions), the hash of the floor it was
 compared with, and per screen its coverage: `full` when every scan of the screen had no gap,
-`partial` otherwise. The source tree here is the tree `git add -A` would commit, through git's
-filters, not the tree of the bytes on disk that a receipt binds. So one commit keeps one tree id on
-every runner, whatever its line ending or LFS settings. Records are written by CI on main, where no
+`partial` otherwise. The source tree here is HEAD's tree when the working tree walk (section 8)
+reads no change against HEAD, and otherwise the tree of the bytes on disk that a receipt binds. A
+fresh checkout reads unchanged whatever its line endings or LFS content, so one commit keeps one tree
+id on every runner. It no longer runs `git add -A`, which ran the repository's clean filter program. Records are written by CI on main, where no
 agent runs. For each floored identity on a full screen it holds the first 16 hex
 characters of the SHA-256 of the identity key, the rule, the basis, and the observed count. A
 count at or above the floor's count is recorded as seen. A count below it needs evidence that the
@@ -3917,6 +4003,16 @@ CI requires `--trusted-ref` (a forge-supplied base revision). Config, evidence,
 waivers, and rules are read from the trusted base's git objects, each checked against its id
 (see "Reads at a ref"), never from the PR working tree. Combined with CODEOWNERS + branch protection (when the host allows it), a PR author
 cannot influence what policy they are judged against.
+
+`usabl check --trusted-ref <name>` finds the commit the name gives once, when it starts, before
+anything else reads it, and every trusted read of the check is at that commit: the guard, the
+change listing, the config, the requirements, the floor, the waivers, the judge's config, and the
+debt history's base. Each read found the name again before, so moving `origin/main` to a commit
+with a live waiver just before the waivers read made the check read that waiver, which the guard
+never compared, and a barrier that should fail the check read as VERIFIED (exit 0, where the honest
+answer is 1). What the check prints still names the ref as typed. A name that names no commit when
+the check starts is read by name as before, and the change listing, its first read, fails with
+git's error for it. The Stop hook and `--branch-scope` already pass a commit id.
 
 `usabl enforce policy` lists the PR head and the trusted ref once each, with `-z`, and selects
 the guarded files with the same matcher the local guard uses (see "Guarded path matching"). For
@@ -4859,11 +4955,11 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     `git ls-tree --full-tree --name-only -z <commit> -- usabl.config.json`: the name in the listing
     means held, an empty listing with exit 0 means absent, and any other answer is a git failure.
     A git failure is the not-covered gap below, never "no config". A starting commit that holds
-    anything at that path reads policy there, as above. Every git call that finds the starting
-    commit and where policy is read runs with `GIT_NO_LAZY_FETCH=1` in its environment, so in a
-    partial clone this step never fetches from origin (git 2.45 and later honor it; an older git
-    may still fetch, and a fetch that fails is a git failure). This sentence covers this step
-    only, not the other git calls of a stop. When neither commit holds it, the hook also asks the
+    anything at that path reads policy there, as above. Every git call usabl makes, this step
+    included, runs with `GIT_NO_LAZY_FETCH=1` and `GIT_ALLOW_PROTOCOL=none` in its environment
+    (section 8, "Programs the repository names"), so in a partial clone no git call of a stop
+    fetches from origin: git 2.45 and later do not try, and an older git tries with no transport
+    allowed, so the fetch fails and is a git failure. When neither commit holds it, the hook also asks the
     tip of every other branch of origin, from local objects only, in two git calls. The first is
     one `git for-each-ref
     --format=%(objectname)%09%(refname)%09%(HEAD)%09%(upstream) refs/remotes/origin/ refs/heads/`,
@@ -5121,8 +5217,9 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     answer; before, a pipe at `.git/HEAD` gave no answer at all. The command that checks for a last
     commit, and the checks' other git commands, run in processes the worker waits for without
     holding its thread. At the deadline the hook kills every direct child process of the stop,
-    found with `pgrep -P`, before it ends, so no git it ran waits on after the stop. A process one
-    of those children started is not killed. A pipe at `.git/HEAD`,
+    found with `pgrep -P`, before it ends, so no git it ran waits on after the stop. That `pgrep` is
+    found as git is, never in a `node_modules/.bin` folder or in the repository (section 8, "How it
+    works"). A process one of those children started is not killed. A pipe at `.git/HEAD`,
     `.git/config`, a ref, or `.gitignore` each gave the block "NOT verified - usabl ran out of
     time" at about 15.4 seconds against a 15 second deadline and a 30 second limit, with no git
     left running. The block does not name the pipe, and with the default limit the stop takes the

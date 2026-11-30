@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { assertReadableRef } from '../deps/git.js';
-import { STORED_OBJECTS_ENVIRONMENT, gitProcessEnvironment } from '../deps/git-environment.js';
+import { STORED_OBJECTS_ENVIRONMENT, gitProcess } from '../deps/git-environment.js';
 import type { HistoryWriter } from './append.js';
 import { HISTORY_REMOTE_REF } from './record.js';
 
@@ -27,19 +27,22 @@ const COMMIT_IDENTITY = {
 };
 
 async function git(cwd: string, args: string[], env?: Record<string, string>): Promise<string> {
-  const { stdout } = await execFileAsync('git', args, {
+  const tool = gitProcess(cwd);
+  const { stdout } = await execFileAsync(tool.file, args, {
     cwd,
     encoding: 'utf8',
     maxBuffer: MAX_BUFFER,
     // Commits and their parents are read as stored, never through a graft or a replace ref.
-    env: { ...gitProcessEnvironment(), ...env, ...STORED_OBJECTS_ENVIRONMENT },
+    env: { ...tool.env, ...env, ...STORED_OBJECTS_ENVIRONMENT },
   });
   return stdout;
 }
 
 function gitWithInput(cwd: string, args: string[], input: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn('git', args, { cwd, env: { ...gitProcessEnvironment(), ...STORED_OBJECTS_ENVIRONMENT }, stdio: ['pipe', 'pipe', 'pipe'] });
+    // A missing git rejects here, as the spawn error below does.
+    const tool = gitProcess(cwd);
+    const child = spawn(tool.file, args, { cwd, env: { ...tool.env, ...STORED_OBJECTS_ENVIRONMENT }, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '';
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {

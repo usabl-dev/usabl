@@ -483,6 +483,41 @@
   Not covered: the local guard looks these up on the working tree only, so the removal of a link
   above an entry or of a folder in another case is reported by the CI policy check only.
 
+- git starts no program the repository names. An fsmonitor program set in `.git/config`, which
+  the agent can write, ran inside the receipt tree read: it put a clean screen file on disk for the
+  scan and loaded the honest tree into usabl's temporary index, so a stop over a change with
+  accessibility barriers said "VERIFIED (exit 0)" and `usabl check` exited 0, in real Chromium,
+  with no timing. Hooks in `.git/hooks`, hooks set in config, and a clean filter (through the tree
+  the history of main scans records) ran the same way, and in a partial clone a read of a missing
+  object ran the fetch programs (`core.sshCommand`, `remote.<name>.uploadpack`, `core.gitProxy`,
+  `ext::`). Every git usabl runs now gets `core.fsmonitor` empty, `core.hooksPath=/dev/null`,
+  `hook.<name>.enabled=false` for every hook name, `gc.auto=0`, `maintenance.auto=false`,
+  `GIT_ALLOW_PROTOCOL=none`, `GIT_NO_LAZY_FETCH=1`, `GIT_PAGER=cat`, and `GIT_EDITOR=:`. Gate
+  effect: such a stop now says REGRESSION. Two other changes follow. In a partial clone, a read of
+  an object the clone does not have fails instead of fetching it, so the stop blocks and
+  `usabl check` fails until the object is fetched. The tree a history record holds is HEAD's tree
+  when the working tree reads unchanged, and the tree of the bytes on disk otherwise, never what
+  `git add -A` gives, so a repository whose own filter changes bytes records new tree ids.
+- usabl never runs a `git`, `pgrep`, or `gh` from a `node_modules/.bin` folder or from the
+  project. The generated hooks run `npm exec --no -- usabl`, and npm exec puts the project's
+  `node_modules/.bin` first on PATH, so a `git` a process in the session wrote there decided what
+  usabl read: one that read a copy with every change committed made a stop with a changed guarded
+  file allow as "NO VERDICT: IDLE", and `usabl check` exit 0. A `pgrep` there chose what the stop's
+  deadline kills, and a `gh` there ran with the person's gh login for `usabl install --branch-rule`
+  and `usabl doctor`. Now each is found in one place, on PATH without entries that end in
+  `node_modules/.bin`, entries inside the repository or the current folder, and empty or relative
+  entries, compared by real path read in the order the kernel reads links and `..`, and is run by
+  its full path. `usabl doctor` reports the same git. With no git left, the command fails as git
+  missing. A tool written into a PATH folder outside the repository, such as one in the user's
+  home, is a stated limit, and so is everything npm runs before usabl starts (the npm boundary in
+  the threat model). Cost of the full lookup, measured at a load average of 13.6 to 15.8 on 8
+  cores: 1.5 to 2.1 ms per git command for a repository six folders deep, 2.2 to 2.9 ms for one 15
+  deep, so 123 to 245 ms for the 84 git commands of a stop on an honest repository. It grows with
+  folder depth and load.
+- `usabl check --trusted-ref <name>` reads the name at one commit. It finds the commit once, when
+  it starts, and every trusted read is at that commit. Each read found the name again before, so a
+  ref moved to a commit with a live waiver just before the waivers read made a barrier read as
+  VERIFIED, exit 0, where the honest answer is 1. The output still names the ref as typed.
 - Every read of a file or a listing at a ref in the git reader checks its objects: `show` (a
   folder too), `listEntries`, `lsFiles`, `lsFilesUnder`, `lsTree` and `blobSize`. Each reads the
   commit, every tree on the way, and each blob in Node, and checks each one against its id.

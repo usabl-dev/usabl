@@ -4,13 +4,10 @@
  * Missing HEAD blobs return null so the guard can disclose not-covered work honestly.
  */
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { GitReader, TreeEntry } from '../contracts/index.js';
 import { operatorText } from '../intake/config-error.js';
-import { GIT_ENVIRONMENT, gitProcessEnvironment } from './git-environment.js';
+import { GIT_ENVIRONMENT, gitProcess } from './git-environment.js';
 import {
   makeWorktreeReader,
   MissingCommitError,
@@ -21,14 +18,6 @@ import {
 } from './worktree.js';
 
 const execFileAsync = promisify(execFile);
-
-function readErrorStderr(err: unknown): string {
-  if (typeof err !== 'object' || err === null) {
-    return '';
-  }
-  const stderr = Reflect.get(err, 'stderr');
-  return typeof stderr === 'string' ? stderr : '';
-}
 
 /** The error for a repository with no last commit, such as a new one or an orphan branch. */
 export const NO_HEAD_MESSAGE =
@@ -140,13 +129,6 @@ export function assertReadableRef(ref: string): void {
 // HEAD does not exist, so the working tree cannot be read against it. A new repository with no
 // commits, or an orphan branch with none yet, lands here. git's own text is left out: the message
 // says what happened and the step that clears it.
-function noHeadForTreeError(stderr: string): Error | null {
-  if (!/not a valid object name|invalid object name/i.test(stderr)) {
-    return null;
-  }
-  return firstCommitError();
-}
-
 function firstCommitError(): Error {
   return new Error(
     'git cannot read HEAD, so usabl cannot read the working tree to check it. This repository has ' +
@@ -177,11 +159,12 @@ async function runGit(
   env?: NodeJS.ProcessEnv,
   maxBuffer: number = DEFAULT_MAX_BUFFER,
 ): Promise<string> {
-  const { stdout } = await execFileAsync('git', args, {
+  const tool = gitProcess(cwd);
+  const { stdout } = await execFileAsync(tool.file, args, {
     cwd,
     encoding: 'utf8',
     maxBuffer,
-    env: { ...gitProcessEnvironment(), ...env, ...GIT_ENVIRONMENT },
+    env: { ...tool.env, ...env, ...GIT_ENVIRONMENT },
   });
   return stdout;
 }
@@ -441,21 +424,21 @@ export function makeGitReader(options: { cwd?: string; maxBuffer?: number } = {}
       }
     },
     async indexedTree() {
-      // The tree git add -A would commit, read through git's filters and attributes. Only the
-      // history of main scans records it, from a CI checkout, so one commit keeps one tree id on
-      // every runner. The receipt and the changed list never read it.
-      const tempDir = await mkdtemp(join(tmpdir(), 'usabl-index-'));
-      const env = { GIT_INDEX_FILE: join(tempDir, 'index') };
+      // HEAD's tree when the walk reads no change against HEAD, and otherwise the tree of the bytes
+      // on disk. Only the history of main scans records it, from a CI checkout. A fresh checkout
+      // reads unchanged on every runner, whatever its line endings or LFS content, so one commit
+      // keeps one tree id. No git command here converts a file, so no clean filter program runs:
+      // git add -A ran the one the repository named. The receipt and the changed list never read it.
       try {
-        try {
-          await runGit(cwd, ['read-tree', 'HEAD'], env);
-        } catch (err) {
-          throw noHeadForTreeError(readErrorStderr(err)) ?? err;
+        if ((await worktree.changes()).length > 0) {
+          return await worktree.tree();
         }
-        await runGit(cwd, ['add', '-A', '--', '.'], env);
-        return (await runGit(cwd, ['write-tree'], env)).trim();
-      } finally {
-        await rm(tempDir, { recursive: true, force: true });
+        return (await worktree.refFolder('HEAD', null)).id;
+      } catch (err) {
+        if (err instanceof NoHeadError) {
+          throw firstCommitError();
+        }
+        throw err;
       }
     },
     async headRef() {

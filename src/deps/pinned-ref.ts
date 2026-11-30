@@ -1,0 +1,56 @@
+/**
+ * Readers that read one ref name at one commit. `usabl check --trusted-ref <name>` finds the commit
+ * the name gives once, when it starts, and reads every trusted file there. Read by name, each read
+ * found the name again, so a process that moved the ref while the check ran made the guard compare
+ * one commit and the run read the waivers of another: a waiver the guard never compared waived an
+ * accessibility barrier, and the check passed.
+ *
+ * The run still gets the name, so what it prints names the ref the person typed. Only the readers
+ * change what the name reads.
+ */
+import type { Deps, GitReader, HistoryReader } from '../contracts/index.js';
+
+/** A git reader that reads `name` as `commit` wherever a ref is asked for. */
+export function gitReaderAtCommit(git: GitReader, name: string, commit: string): GitReader {
+  const at = (ref: string): string => (ref === name ? commit : ref);
+  const { blobSize, commitOf } = git;
+  return {
+    writeTree: () => git.writeTree(),
+    indexedTree: () => git.indexedTree(),
+    show: (ref, path) => git.show(at(ref), path),
+    ...(blobSize === undefined ? {} : { blobSize: (ref: string, path: string) => blobSize.call(git, at(ref), path) }),
+    ...(commitOf === undefined ? {} : { commitOf: (ref: string) => commitOf.call(git, at(ref)) }),
+    listEntries: (ref, paths, options) => git.listEntries(at(ref), paths, options),
+    statusZ: () => git.statusZ(),
+    diffNameOnly: (ref) => git.diffNameOnly(at(ref)),
+    checkoutState: () => git.checkoutState(),
+    checkoutFacts: () => git.checkoutFacts(),
+    sparseRepository: (prefix) => git.sparseRepository(prefix),
+    lsTree: (ref, paths) => git.lsTree(at(ref), paths),
+    lsFiles: (ref, prefix) => git.lsFiles(at(ref), prefix),
+    lsFilesUnder: (ref, prefixes) => git.lsFilesUnder(at(ref), prefixes),
+    headRef: () => git.headRef(),
+    tracksFileMode: () => git.tracksFileMode(),
+  };
+}
+
+/** A history reader that judges a run whose base is `name` as of `commit`. */
+export function historyReaderAtCommit(history: HistoryReader, name: string, commit: string): HistoryReader {
+  return {
+    ref: history.ref,
+    resolveCommit: (ref) => history.resolveCommit(ref === name ? commit : ref),
+    listFiles: (at) => history.listFiles(at),
+    readFile: (at, path) => history.readFile(at, path),
+    isAncestor: (at, of) => history.isAncestor(at, of),
+  };
+}
+
+/** The deps with every ref reader reading `name` as `commit`. */
+export function depsAtCommit(deps: Deps, name: string, commit: string): Deps {
+  const { history, ...rest } = deps;
+  return {
+    ...rest,
+    git: gitReaderAtCommit(deps.git, name, commit),
+    ...(history === undefined ? {} : { history: historyReaderAtCommit(history, name, commit) }),
+  };
+}
