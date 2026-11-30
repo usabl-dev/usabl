@@ -4,8 +4,8 @@
  * keeps git from starting any program the repository names. The same place finds the `pgrep` the
  * Stop hook runs.
  */
-import { accessSync, constants, lstatSync, readlinkSync, realpathSync, statSync, type Stats } from 'node:fs';
-import { basename, delimiter as pathDelimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { accessSync, constants, lstatSync, readlinkSync, statSync, type Stats } from 'node:fs';
+import { delimiter as pathDelimiter, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 
 // Variables that point git at another repository, index, object store, work tree, config, or
 // attribute source than the one in the folder usabl runs in. With GIT_DIR and GIT_WORK_TREE set to
@@ -49,40 +49,53 @@ function sameName(path: string): string {
   return CASE_INSENSITIVE ? path.toLowerCase() : path;
 }
 
+// The parts of a path after its root, as written, with no `..` folded.
+function partsOf(path: string): string[] {
+  return path.slice(parse(path).root.length).split(/[\\/]/u);
+}
+
 /**
- * The real path of a path, read through every link and `..`. A path that does not exist yet gets
- * the real path of the deepest folder above it that does, with the rest added. A link whose target
- * does not exist yet is read through to that target, so a link to a folder that is made later still
- * names where that folder will be.
+ * The real path of a path, read part by part from the root in the order the kernel reads it: each
+ * link is read when it is reached, so a `..` after a link goes up from where the link points, not
+ * from the folder that holds the link. `repo/lnk/../../x`, with `repo/lnk` a link to `repo/a/b`, is
+ * `repo/x`. A relative path is read from the current folder. A link whose target does not exist yet
+ * is read through to that target, so a link to a folder that is made later still names where that
+ * folder will be. From the first part that does not exist, the rest is added as text.
  */
 function realPathAlong(path: string): string {
-  const rest: string[] = [];
-  let current = resolve(path);
+  const absolute = isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`;
+  let current = parse(absolute).root;
+  // The parts still to read, the next one last.
+  const pending = partsOf(absolute).reverse();
   let links = 0;
-  for (;;) {
-    // Most PATH entries name no folder, so a missing name is found without an error thrown.
-    const entry = lstatOrNull(current);
-    if (entry !== null) {
-      try {
-        return join(realpathSync.native(current), ...[...rest].reverse());
-      } catch {
-        // A link whose target does not exist, or a name that cannot be read. Read through below.
-      }
-      if (entry.isSymbolicLink() && links < MAX_LINKS) {
-        try {
-          current = resolve(dirname(current), readlinkSync(current));
-          links += 1;
-          continue;
-        } catch {
-          // Read as a plain name below.
-        }
-      }
+  while (pending.length > 0) {
+    const part = pending.pop() ?? '';
+    if (part === '' || part === '.') continue;
+    // current is a real path here, so its parent is where the kernel goes.
+    if (part === '..') {
+      current = dirname(current);
+      continue;
     }
-    const parent = dirname(current);
-    if (parent === current) return resolve(path);
-    rest.push(basename(current));
-    current = parent;
+    const next = join(current, part);
+    // Most PATH entries name no folder, so a missing name is found without an error thrown.
+    const entry = lstatOrNull(next);
+    if (entry === null) return resolve(next, ...pending.reverse());
+    if (entry.isSymbolicLink()) {
+      let target: string;
+      try {
+        if (links >= MAX_LINKS) throw new Error('too many links');
+        target = readlinkSync(next);
+      } catch {
+        return resolve(next, ...pending.reverse());
+      }
+      links += 1;
+      if (isAbsolute(target)) current = parse(target).root;
+      pending.push(...partsOf(isAbsolute(target) ? target : `${sep}${target}`).reverse());
+      continue;
+    }
+    current = next;
   }
+  return current;
 }
 
 // The most links one path is read through, as Linux allows.

@@ -81,6 +81,24 @@ describe('trustedToolPath', () => {
     expect(trustedToolPath(value, [repo])).toEqual(['/usr/bin']);
   });
 
+  it.runIf(POSIX)('reads a link before the .. that follows it, as the kernel does', async () => {
+    // repo/lnk names repo/a/b, so repo/lnk/../../x is repo/x to the kernel, inside the repository.
+    // Folding the .. first reads it as work/x, outside.
+    await mkdir(join(repo, 'a', 'b'), { recursive: true });
+    await mkdir(join(repo, 'x'), { recursive: true });
+    await symlink(join(repo, 'a', 'b'), join(repo, 'lnk'), 'dir');
+    const value = [`${repo}/lnk/../../x`, '/usr/bin'].join(delimiter);
+    expect(trustedToolPath(value, [repo])).toEqual(['/usr/bin']);
+  });
+
+  it.runIf(POSIX)('reads a link outside the repository before a .. into it, and keeps an honest .. outside', async () => {
+    // work/out names repo/src/deep, so work/out/.. is repo/src.
+    await symlink(join(repo, 'src', 'deep'), join(work, 'out'), 'dir');
+    await mkdir(join(work, 'tools', 'bin'), { recursive: true });
+    const value = [`${work}/out/..`, `${work}/tools/bin/../bin`, '/usr/bin'].join(delimiter);
+    expect(trustedToolPath(value, [repo])).toEqual([`${work}/tools/bin/../bin`, '/usr/bin']);
+  });
+
   it('keeps a folder outside the repository whose name starts with the repository name', () => {
     const value = [`${repo}-tools/bin`, join(work, 'app.old', 'bin'), join(work, 'node_modules', 'bin')].join(delimiter);
     expect(trustedToolPath(value, [repo])).toEqual([`${repo}-tools/bin`, join(work, 'app.old', 'bin'), join(work, 'node_modules', 'bin')]);
