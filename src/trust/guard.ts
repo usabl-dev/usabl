@@ -8,7 +8,7 @@ import type { Deps, FsGlob, GitReader, PathKind, StoredEntry, TreeEntry, UsablCo
 import { holdsNodeGlobSyntax } from '../deps/fs-glob-reading.js';
 import { operatorText } from '../intake/config-error.js';
 import { braceRangeIn, countBraceExpansions, expandBraces, globMatcher, UNSUPPORTED_GLOB_CHARACTERS } from '../primitives/match-glob.js';
-import { foldName, nameToBytes, printableName } from '../primitives/tree-names.js';
+import { foldName, nameToBytes, printableName, REPLACEMENT_CHARACTER } from '../primitives/tree-names.js';
 
 const CONFIG_PATH = 'usabl.config.json';
 const ALWAYS_GUARDED = [
@@ -735,6 +735,27 @@ function tooManyFoldedPaths(path: string): Error {
   );
 }
 
+// Each folder listing's names by folded key, built once per listing. The file reader hands one
+// frozen list to every lookup that asks while it reads the folder, so several entries under a
+// large folder fold its names once. A new read is a new list and so a new index.
+const foldIndexes = new WeakMap<readonly string[], Map<string, string[]>>();
+
+function namesFoldingTo(names: readonly string[], key: string): string[] {
+  let index = foldIndexes.get(names);
+  if (index === undefined) {
+    index = new Map();
+    for (const name of names) {
+      const folded = foldName(name);
+      const same = index.get(folded);
+      if (same === undefined) index.set(folded, [name]);
+      else same.push(name);
+    }
+    for (const same of index.values()) same.sort();
+    foldIndexes.set(names, index);
+  }
+  return index.get(key) ?? [];
+}
+
 /**
  * The working tree side of the lookup by folded names. The path is looked up one part at a time
  * from the root, and at each part every name in the folder that folds to the part (foldName) is
@@ -746,8 +767,9 @@ function tooManyFoldedPaths(path: string): Error {
  * bytes. Nothing when the reader cannot list a folder.
  */
 async function foldedWorkingParts(fs: FsGlob, path: string): Promise<{ above: string[]; twins: string[] }> {
-  const listFolder = fs.listFolder;
-  if (listFolder === undefined || path === '') {
+  const folderNames = fs.folderNames;
+  const kindOf = kindReader(fs);
+  if (folderNames === undefined || kindOf === null || path === '') {
     return { above: [], twins: [] };
   }
   const above = new Set<string>();
@@ -756,10 +778,14 @@ async function foldedWorkingParts(fs: FsGlob, path: string): Promise<{ above: st
     const key = foldName(part);
     const next: string[] = [];
     for (const folder of level) {
-      for (const found of (await listFolder.call(fs, folder)) ?? []) {
-        if (foldName(found.name) !== key) continue;
-        const named = folder === '' ? found.name : `${folder}/${found.name}`;
-        if (found.kind === 'folder') next.push(named);
+      const names = namesFoldingTo((await folderNames.call(fs, folder)) ?? [], key);
+      for (const name of names) {
+        const named = folder === '' ? name : `${folder}/${name}`;
+        // Looked up without following a link, as firstNonFolder does. A name gone since the
+        // listing has nothing below it.
+        const kind = await kindOf(named);
+        if (kind === null) continue;
+        if (kind === 'folder') next.push(named);
         else above.add(named);
       }
     }
@@ -779,23 +805,23 @@ async function foldedWorkingParts(fs: FsGlob, path: string): Promise<{ above: st
  * one found is taken, keyed as the git listings key it. The path as found is kept too.
  */
 async function exactWorkingNames(fs: FsGlob, paths: string[]): Promise<string[]> {
-  const listFolder = fs.listFolder;
-  if (listFolder === undefined || !paths.some((path) => path.includes('�'))) {
+  const folderNames = fs.folderNames;
+  if (folderNames === undefined || !paths.some((path) => path.includes(REPLACEMENT_CHARACTER))) {
     return paths;
   }
   const exact = new Set(paths);
-  for (const path of paths.filter((candidate) => candidate.includes('�'))) {
+  for (const path of paths.filter((candidate) => candidate.includes(REPLACEMENT_CHARACTER))) {
     let level = [''];
     for (const part of path.split('/')) {
       const next: string[] = [];
       for (const folder of level) {
         const join = (name: string): string => (folder === '' ? name : `${folder}/${name}`);
-        if (!part.includes('�')) {
+        if (!part.includes(REPLACEMENT_CHARACTER)) {
           next.push(join(part));
           continue;
         }
-        for (const found of (await listFolder.call(fs, folder)) ?? []) {
-          if (nameToBytes(found.name).toString('utf8') === part) next.push(join(found.name));
+        for (const name of (await folderNames.call(fs, folder)) ?? []) {
+          if (nameToBytes(name).toString('utf8') === part) next.push(join(name));
         }
       }
       if (next.length > MAX_FOLDED_PATHS) {
