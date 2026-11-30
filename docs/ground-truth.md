@@ -1892,6 +1892,38 @@ variables makes usabl's git stop with "dubious ownership", and the run fails. Se
 repository's config, in `~/.gitconfig` or `$XDG_CONFIG_HOME/git/config`, and in the system config
 still apply, so `git config --global --add safe.directory <path>` works.
 
+Every `git` usabl runs, and the `pgrep` the Stop hook runs at its deadline, is found by usabl itself
+in one place (`src/deps/git-environment.ts`) and run by its full path. It is looked up on PATH with
+these entries dropped:
+
+- an entry whose last two parts are `node_modules/.bin`. The generated hooks run
+  `npm exec --no -- usabl`, and npm exec puts the project's `node_modules/.bin` first on PATH, then
+  the same folder of each folder above it. A `git` a process in the session wrote there ran in place
+  of git: one that read a copy of the repository with every change committed made a stop with a
+  changed guarded file allow as "NO VERDICT: IDLE", and `usabl check` exit 0. A `pgrep` there chose
+  which process ids the deadline kills.
+- an entry inside the repository root above the folder the command runs in, or inside that folder.
+  The root is the nearest folder above that holds a `.git` entry, found without running git, so it
+  is known before git runs.
+- an empty entry, which means the current folder, and any other relative entry, which names a folder
+  that depends on where a process runs.
+
+Each entry is compared as written and by its real path, read through every link and `..`, and
+through a link whose target does not exist yet, so a link outside the repository cannot name a
+folder inside it. A `git` found in a kept folder that is itself a link into a dropped folder is
+passed over. The rest of PATH keeps its order, is split on the platform's PATH delimiter, and is the
+PATH git itself gets, so a program git starts is found the same way. When no kept entry holds git,
+the command fails as git missing, as when git is not installed (`usabl doctor` says so), and never
+falls back to a dropped folder. With no `pgrep`, the deadline kills nothing, as before. Nothing is
+kept between commands: each reads PATH and the folders as they are when it starts. Cost: about
+0.7 ms more per git command on this machine with the 13 PATH entries npm exec gives (0.9 ms in all
+against 0.19 ms for the environment copy before), and a stop on an honest repository runs 84 git
+commands, so about 60 ms more per stop.
+
+The commands usabl runs on the user's behalf keep the full PATH: `gh api` for `usabl install
+--branch-rule` and `usabl doctor`, and the browser, which Playwright starts by its full path. The
+app server and the scanner installs are commands the person or the CI workflow runs, not usabl.
+
 The reader refuses a work tree other than the repository it runs in. The repository root is the one
 git names (`git rev-parse --show-toplevel`, a physical path), so a folder reached through a link
 inside the repository reads the same root. The folder usabl was given must be that root or inside
@@ -3860,6 +3892,16 @@ waivers, and rules are read via `git cat-file blob <ref>:<path>` from the truste
 from the PR working tree. Combined with CODEOWNERS + branch protection (when the host allows it), a PR author
 cannot influence what policy they are judged against.
 
+`usabl check --trusted-ref <name>` finds the commit the name gives once, when it starts, before
+anything else reads it, and every trusted read of the check is at that commit: the guard, the
+change listing, the config, the requirements, the floor, the waivers, the judge's config, and the
+debt history's base. Each read found the name again before, so moving `origin/main` to a commit
+with a live waiver just before the waivers read made the check read that waiver, which the guard
+never compared, and a barrier that should fail the check read as VERIFIED (exit 0, where the honest
+answer is 1). What the check prints still names the ref as typed. A name that names no commit when
+the check starts is read by name as before, and the change listing, its first read, fails with
+git's error for it. The Stop hook and `--branch-scope` already pass a commit id.
+
 `usabl enforce policy` lists the PR head and the trusted ref once each, with `-z`, and selects
 the guarded files with the same matcher the local guard uses (see "Guarded path matching"). For
 each guarded file that differs, the owners come from the last `CODEOWNERS` rule that matches it.
@@ -4938,8 +4980,9 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     answer; before, a pipe at `.git/HEAD` gave no answer at all. The command that checks for a last
     commit, and the checks' other git commands, run in processes the worker waits for without
     holding its thread. At the deadline the hook kills every direct child process of the stop,
-    found with `pgrep -P`, before it ends, so no git it ran waits on after the stop. A process one
-    of those children started is not killed. A pipe at `.git/HEAD`,
+    found with `pgrep -P`, before it ends, so no git it ran waits on after the stop. That `pgrep` is
+    found as git is, never in a `node_modules/.bin` folder or in the repository (section 8, "How it
+    works"). A process one of those children started is not killed. A pipe at `.git/HEAD`,
     `.git/config`, a ref, or `.gitignore` each gave the block "NOT verified - usabl ran out of
     time" at about 15.4 seconds against a 15 second deadline and a 30 second limit, with no git
     left running. The block does not name the pipe, and with the default limit the stop takes the

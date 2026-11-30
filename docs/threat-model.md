@@ -250,6 +250,15 @@ re-baseline to green.
   choose the policy a local stop reads: when that commit holds a weakened config, waiver, or
   floor, the guard against it is clean, so a local VERIFIED can rest on weakened policy. CI reads
   policy at the real base of the pull request, so only CI is authoritative there.
+- `usabl check --trusted-ref <name>` reads the name once. It finds the commit the name gives when the
+  check starts, and every trusted read (the guard, the change listing, the config, the
+  requirements, the floor, the waivers, and the history's base) is at that commit. Each read found
+  the name again before, so a process that moved `origin/main` to a commit with a live waiver just
+  before the waivers read made the check read a waiver the guard never compared, and a barrier read
+  as VERIFIED (exit 0, where the honest answer is 1). The working tree and the commits stayed
+  honest, so the pull request showed nothing. The output still names the ref as typed. Moving the
+  ref before the check starts is the limit stated above. The Stop hook and `--branch-scope` already
+  passed a commit id.
 - A branch that sets usabl up. When neither the starting commit nor the tip of any branch of
   origin holds `usabl.config.json`, there is no trusted policy to read at that commit. Before,
   every stop on such a branch read approval required until the branch merged, so a team could
@@ -373,10 +382,12 @@ re-baseline to green.
 - Limit, stated plainly: a stop whose git waits on a pipe runs to the full deadline (570 seconds
   with the default limit) and blocks with the out-of-time answer, which does not name the path,
   and a continuation is then let through. That is a delay, never a pass. The processes are found
-  with `pgrep`, so where it is missing they are not killed, as before. Playwright reads the saved session file by its path for each page,
+  with `pgrep`, so where it is missing they are not killed, as before. That `pgrep` is found as git
+  is, never in a `node_modules/.bin` folder or in the repository, so a `pgrep` written there cannot
+  choose what is killed (Threat 1). Playwright reads the saved session file by its path for each page,
   after usabl checked it, so a pipe put there between the two reads, by a process that runs during
   the stop, would hold that read. usabl's own installed files, which Node loads as code, are
-  trusted as before. A
+  trusted as before. No other program in `node_modules/.bin` is run by name. A
   worker that ends or fails before it answers gets the answer a failed check gets, "NOT verified -
   stop hook error", which does not block, as for any other hook error. The checks the worker runs
   carry their own bounds too, for `usabl check` and CI, where no host limit applies: the import
@@ -706,6 +717,24 @@ passing bundle from another run.
   stop with git's "dubious ownership" error, and a run fails rather than passes. Settings in the
   repository's own config, in `~/.gitconfig` or `$XDG_CONFIG_HOME/git/config`, and in the system
   config still apply, so `git config --global --add safe.directory <path>` works.
+- usabl never runs a `git` or a `pgrep` that a process in the session can write through npm or the
+  project. The generated hooks run `npm exec --no -- usabl`, and npm exec puts the project's
+  `node_modules/.bin` first on PATH, then the same folder of each folder above it. usabl ran git by
+  name, so a `git` written there decided everything usabl learned about the repository: one that
+  reads a copy of the repository with every change committed made a stop with a changed guarded
+  file allow as "NO VERDICT: IDLE", and `usabl check` exit 0. A `pgrep` written there chose the
+  process ids the stop's deadline kills. Now one place finds both tools and runs them by full path.
+  It drops every PATH entry whose last two parts are `node_modules/.bin`, every entry inside the
+  repository root above the folder the command runs in (or inside that folder), and every empty or
+  relative entry, comparing each entry as written and by its real path, so a link or `..` cannot
+  name a folder inside from outside. The rest keeps its order and is also the PATH git gets. With
+  no git left, the command fails as git missing and never falls back to a dropped folder (ground
+  truth, section 8).
+- Limit, stated plainly: a `git` or `pgrep` the agent writes into a PATH folder outside the
+  repository, such as `~/.local/bin` or `~/bin` in the user's home, is outside what usabl checks.
+  A process that can write there can also change what any shell the person opens runs. The same
+  holds for an agent that changes the hook's own environment, such as PATH, through the host's
+  settings files. CI runs on a fresh runner whose PATH the session never touched.
 - One reader keeps the hashes of its changed lists in memory, for one process. An entry is used
   only while usabl's own `lstat` gives the same device, inode, size, modification time, and change
   time, to the nanosecond, and a file changed within two seconds of a read is never kept. A process
