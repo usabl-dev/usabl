@@ -461,27 +461,49 @@
     a checkout that ignores case opens for the entry.
   - Two names that are not valid UTF-8 and decode to the same text, such as `policy/p\xfe.json`
     beside `policy/p\xff.json`: the listing keyed both as one.
+  - A `..` after a name in a link's text, such as `a -> stuff/../evil` above `a/policy/*.json`, or
+    the guarded link `policy/p.json -> ../stuff/../evil/p.json`. The file system follows `stuff`
+    before it reads the `..`, but the guard joined the `..` as text, so a pull request that turned
+    the folder `stuff` into a link changed what the entry read. A stop said VERIFIED for the
+    guarded link.
+
+  One more route passed a local stop: a new untracked file in a folder whose name is not valid
+  UTF-8, inside a guarded folder. Node's glob cannot open such a folder and lists nothing below
+  it, with no error.
 
   Now the working tree lookup and the CI policy check walk each entry's literal part one part at
   a time, with letter case and accent forms folded; the CI check follows each link inside the
-  repository, at most 8 in all, and lists and compares the folder the entry resolves to; and every
-  listing keys a name by its bytes. A link it cannot follow, outside the repository, to its root,
-  or past 8 links, is reported on every pull request. A name that is not valid UTF-8 prints with
-  each bad byte as `\x` and two hex digits. Gate effect: each route needs approval in the CI
-  policy check, the stop blocks as approval required, and `usabl check` exits 2, or exits 4 with
-  no verdict when the link leads to a folder that holds no file its walk hashes. An honest
-  repository that keeps a link committed above a glob entry, or folders that differ only in case
-  such as `a/policy` and `A/policy`, now blocks every local stop as approval required while the CI
-  policy check reports only a change, as a committed link above a literal entry already did; name
-  the real folder, or one folder, in the entry. An entry whose case differs from its folder's now
-  guards that folder. An honest repository with a guarded name that is not valid UTF-8 now
-  verifies, where every stop blocked. The CI policy check now also names the files a link above
-  an entry leads to. Pins and the receipt policy hash change only in a repository with one of
-  these shapes, once, which reads as drift once and makes a stored receipt stop matching once. On
-  this repository the results, the 19 pins, and the cost are the same as before at a load average
-  near 10; with 100,000 files at the root, a guard call takes 0.3 to 0.4 s against 0.07 to 0.17 s.
-  Not covered: the local guard looks these up on the working tree only, so the removal of a link
-  above an entry or of a folder in another case is reported by the CI policy check only.
+  repository and lists and compares the folder the entry resolves to; and every listing keys a
+  name by its bytes. A link it cannot follow, outside the repository, to its root, past 8 links,
+  past 128 lookups, or with a `..` after a name taken from its text, is reported on every pull
+  request. A walk that passes 128 lookups for one entry reports the entry and says why. The local
+  guard lists a folder Node's glob cannot open by its bytes, and fails, which blocks the stop, on a
+  guarded folder it may not read. A name prints with each bad byte as `\x` and two hex digits, and
+  each backslash in it as `\x5c`, so two names never print the same. Gate effect: each route needs
+  approval in the CI policy check, the stop blocks as approval required, and `usabl check` exits
+  2, or exits 4 with no verdict when the link leads to a folder that holds no file its walk
+  hashes. An honest repository that keeps a link committed above a glob entry, a link whose text
+  has a `..` after a name, or folders that differ only in case such as `a/policy` and `A/policy`,
+  now blocks every local stop as approval required while the CI policy check reports only a
+  change, as a committed link above a literal entry already did; name the real folder, or one
+  folder, in the entry. An entry whose case differs from its folder's, such as `Policy/*.json` for
+  `policy`, or an entry in NFC over a folder in NFD, now guards that folder, and every local stop
+  blocks and `usabl check` exits 2 where they verified; the message names the folder's path, which
+  can look the same as the entry, so write the entry as the folder is written. An honest
+  repository with a guarded name that is not valid UTF-8 now verifies, where every stop blocked.
+  The CI policy check now also names the files a link above an entry leads to. Pins and the
+  receipt policy hash change only in a repository with one of these shapes, once, which reads as
+  drift once and makes a stored receipt stop matching once. Cost, interleaved with main after a
+  warm-up: on this repository at a load average of 4 to 5, a guard call takes 125 to 137 ms
+  against 125 to 207 ms and the CI policy check 127 to 193 ms against 123 to 165 ms; with 100,000
+  committed files at the root at a load average of 4 to 6, a guard call takes 1.04 to 1.41 s
+  against 0.98 to 1.15 s and the CI policy check 2.25 to 2.44 s against 1.61 to 1.79 s. Not
+  covered: the local guard looks these up on the working tree only, so the removal of a link above
+  an entry or of a folder in another case is reported by the CI policy check only. A link inside
+  the glob part of an entry is not followed, locally or in CI: for `policies/**/*.json`, a pull
+  request that adds `policies/sub -> ../evil` and `evil/p.json` still passes, because the link's
+  own path does not match the entry. Until that is fixed, guard the folders such links point at
+  too, or keep links out of guarded folders.
 
 - git starts no program the repository names. An fsmonitor program set in `.git/config`, which
   the agent can write, ran inside the receipt tree read: it put a clean screen file on disk for the
