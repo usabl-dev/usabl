@@ -12,8 +12,11 @@ import { computeSessionPins, diffSessionPins } from '../../src/trust/guard.js';
 
 // The judgment of a changed state, which test/deps/git-checkout-drift.test.ts tests with real git.
 // Here it stands in so each test sets its answer, and records each call.
+// The check of the start reading against git stands in the same way: by default it agrees.
 const judge = vi.hoisted(() => ({
   drift: undefined as undefined | ((start: string, now: string, names: readonly string[]) => Promise<string[]>),
+  matches: async (_facts: string): Promise<boolean> => true,
+  checked: [] as string[],
 }));
 
 vi.mock('../../src/trust/checkout-drift.js', () => ({
@@ -21,10 +24,16 @@ vi.mock('../../src/trust/checkout-drift.js', () => ({
     if (judge.drift === undefined) throw new Error('no judgment set for this test');
     return judge.drift(start, now, names);
   },
+  startReadingMatchesGit: async (_git: unknown, facts: string): Promise<boolean> => {
+    judge.checked.push(facts);
+    return judge.matches(facts);
+  },
 }));
 
 afterEach(() => {
   judge.drift = undefined;
+  judge.matches = async () => true;
+  judge.checked = [];
 });
 
 const config: UsablConfig = {
@@ -145,6 +154,37 @@ describe('the checkout state facts from the first stop of a session', () => {
     const { [START]: _start, ...rest } = pins;
     expect(rest).toEqual(await pinsWith(SPARSE_ON));
     expect(Object.keys(pins)).toEqual(Object.keys(pins).sort());
+  });
+
+  it("are stored only after usabl's reading of the start patterns is checked against git", async () => {
+    await factPins({ state: SPARSE_ON });
+    expect(judge.checked).toEqual([START_FACTS]);
+  });
+
+  it('are not stored when usabl reads the start patterns otherwise than git, so any change is drift', async () => {
+    judge.matches = async () => false;
+    const calls: DriftCall[] = [];
+    const first = await factPins({ state: SPARSE_ON });
+    expect(Object.keys(first)).not.toContain(START);
+    // Every other pin is what it is when the check agrees.
+    expect(first).toEqual(await pinsWith(SPARSE_ON));
+    const later = await factPins({ state: SPARSE_MORE, facts: NOW_FACTS, previous: first, drift: () => [], calls });
+    expect(calls).toEqual([]);
+    expect(diffSessionPins(first, later)).toEqual([SPARSE]);
+  });
+
+  it('are not stored when the check against git throws', async () => {
+    judge.matches = async () => {
+      throw new Error('git could not answer');
+    };
+    expect(Object.keys(await factPins({ state: SPARSE_ON }))).not.toContain(START);
+  });
+
+  it('are not checked against git on a later stop', async () => {
+    const first = await factPins({ state: SPARSE_ON });
+    judge.checked = [];
+    await factPins({ state: SPARSE_MORE, facts: NOW_FACTS, previous: first, drift: () => [] });
+    expect(judge.checked).toEqual([]);
   });
 
   it('are kept on later stops, so every stop of the session judges a change from the first one', async () => {

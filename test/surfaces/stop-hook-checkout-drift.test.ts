@@ -60,6 +60,7 @@ const config: UsablConfig = {
     { id: 'lib', url: 'http://127.0.0.1:5173/lib', files: ['lib/ui/Lib.tsx'] },
     { id: 'libtop', url: 'http://127.0.0.1:5173/libtop', files: ['lib/Lib.tsx'] },
     { id: 'root', url: 'http://127.0.0.1:5173/root', files: ['Root.tsx'] },
+    { id: 'page', url: 'http://127.0.0.1:5173/page', files: ['src/pages/Page.tsx'] },
   ],
   guardedPaths: [],
 };
@@ -490,6 +491,75 @@ describe('a pattern file git reads differently from a rules file, during a sessi
     await rm(join(repo, 'src/App.tsx'));
     expect(await changedPaths()).toEqual([]);
     await expectDrift(pins, SPARSE);
+  });
+});
+
+/**
+ * A cone pattern file written by hand before the first stop, which git reads in its own way. Then
+ * an honest `git sparse-checkout set --cone src/other` leaves src/pages/Page.tsx out: git removes
+ * it and flags it skip-worktree, so the changed list does not hold it.
+ */
+async function startWithConeFile(patterns: string, reapply: string[] = ['sparse-checkout', 'reapply']): Promise<PinStore> {
+  const pins = memoryPinStore();
+  await setUp(async () => {
+    await write('src/pages/Page.tsx', 'export const Page = 1;\n');
+  });
+  git('config', 'core.sparseCheckout', 'true');
+  git('config', 'core.sparseCheckoutCone', 'true');
+  await write(SPARSE, patterns);
+  git(...reapply);
+  await firstSessionStop(pins);
+  return pins;
+}
+
+/** Whether the first stop stored the start facts, so the session judges a change by them. */
+function storedStart(pins: PinStore): boolean {
+  const [contents] = [...pins.files.values()];
+  return Object.keys(JSON.parse(contents ?? '{}') as Record<string, string>).includes(START);
+}
+
+async function leavePagesOut(): Promise<void> {
+  git('sparse-checkout', 'set', '--cone', 'src/other');
+  expect(git('ls-files', '-t', 'src/pages/Page.tsx')).toBe('S src/pages/Page.tsx\n');
+  expect(await changedPaths()).toEqual([]);
+}
+
+describe('a start pattern file that git reads in its own way, then an honest narrowing', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  // git keeps cone folders in a table that holds a folder line twice, and a later !/src/*/ takes
+  // only one of them away. So git keeps the whole src tree.
+  it('blocks as drift when the start file held a folder line twice', async () => {
+    const pins = await startWithConeFile('/*\n!/*/\n/src/\n/src/\n!/src/*/\n');
+    // usabl reads the file as git does, so the narrower rule decides.
+    expect(storedStart(pins)).toBe(true);
+    await leavePagesOut();
+    await expectDrift(pins, SPARSE);
+  });
+
+  // The same with the folder line twice in other letter case: with core.ignorecase true, git reads
+  // both lines as one folder, so it keeps the whole src tree.
+  it('blocks as drift when the start file held a folder line twice in other letter case', async () => {
+    const pins = await startWithConeFile('/*\n!/*/\n/Src/\n/src/\n!/src/*/\n', ['-c', 'core.ignorecase=true', 'sparse-checkout', 'reapply']);
+    expect(storedStart(pins)).toBe(true);
+    await leavePagesOut();
+    await expectDrift(pins, SPARSE);
+  });
+
+  // git finds a cone folder by a 32-bit hash and compares names only up to the shorter length.
+  // /src4bf426 has the same hash as /src, so git keeps the whole src tree for that line.
+  it('blocks as drift when a start folder line has the same hash as a real folder', async () => {
+    const pins = await startWithConeFile('/*\n!/*/\n/src4bf426/\n');
+    expect(git('ls-files', '-t', 'src/pages/Page.tsx')).toBe('H src/pages/Page.tsx\n');
+    // usabl cannot read that line as git does, so the first stop stores no facts: any change is drift.
+    expect(storedStart(pins)).toBe(false);
+    await leavePagesOut();
+    await expectDrift(pins, SPARSE);
+  });
+
+  it('keeps the narrower rule for a folder line written twice: git sparse-checkout add is not drift', async () => {
+    const pins = await startWithConeFile('/*\n!/*/\n/src/\n/src/\n!/src/*/\n');
+    expect(storedStart(pins)).toBe(true);
+    git('sparse-checkout', 'add', 'docs');
+    await expectNoDrift(pins);
   });
 });
 

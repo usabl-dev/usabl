@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeGitReader } from '../../src/deps/git.js';
-import { outsideRules, patternLines } from '../../src/trust/checkout-drift.js';
+import { outsideRules, patternLines, startReadingMatchesGit } from '../../src/trust/checkout-drift.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
 const execFileAsync = promisify(execFile);
@@ -115,6 +115,11 @@ const CONE_FILES: Array<[string, string]> = [
   ['a line of spaces', '/*\n!/*/\n  \n/src/\n'],
   ['a folder with a space', '/*\n!/*/\n/a b/\n'],
   ['no line end at the end', '/*\n!/*/\n/docs/'],
+  ['a folder line twice, then its negation', '/*\n!/*/\n/src/\n/src/\n!/src/*/\n'],
+  ['a folder line twice in other letter case, then its negation', '/*\n!/*/\n/Src/\n/src/\n!/src/*/\n'],
+  ['a folder line twice, then its negation twice', '/src/\n/src/\n!/src/*/\n!/src/*/\n'],
+  ['one folder line, then its negation twice', '/*\n!/*/\n/src/\n!/src/*/\n!/src/*/\n'],
+  ['a negation, then its folder line twice', '/src/\n!/src/*/\n/src/\n/src/\n'],
 ];
 
 const FULL_FILES: Array<[string, string]> = [
@@ -148,5 +153,42 @@ describe('the start patterns, read as git reads a pattern file in place', { time
   it('refuse a pattern line that a rules file would not read back the same', () => {
     expect(patternLines(Buffer.from('/*\n!/docs/\r\r\n', 'latin1'))).toBeNull();
     expect(patternLines(Buffer.from('/*\n!/docs/\n', 'latin1'))).toEqual(['/*', '!/docs/']);
+  });
+});
+
+/** The facts the git reader stores at the first stop, for the pattern file and cone mode given. */
+async function startFacts(cone: boolean, text: string): Promise<string> {
+  await git('config', 'core.sparseCheckoutCone', String(cone));
+  await mkdir(join(repo, '.git/info'), { recursive: true });
+  await writeFile(join(repo, SPARSE), Buffer.from(text, 'latin1'));
+  const { facts } = await makeGitReader({ cwd: repo }).checkoutFacts();
+  if (facts === null) throw new Error('the git reader kept no facts');
+  return facts;
+}
+
+describe('the start reading, checked against git at the first stop', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it.each([...CONE_FILES.map(([name, text]): [string, boolean, string] => [name, true, text]), ...FULL_FILES.map(([name, text]): [string, boolean, string] => [name, false, text])])(
+    'agrees with git: %s',
+    async (_name, cone, text) => {
+      expect(await startReadingMatchesGit(makeGitReader({ cwd: repo }), await startFacts(cone, text))).toBe(true);
+    },
+  );
+
+  // git finds a cone folder by a 32-bit hash and compares names only up to the shorter length.
+  // /src4bf426 has the same hash as /src, so git keeps the src tree and usabl does not.
+  it('does not agree when a cone folder line has the same hash as a real folder', async () => {
+    const facts = await startFacts(true, '/*\n!/*/\n/src4bf426/\n');
+    const { usabl, git: own } = await readings(true, '/*\n!/*/\n/src4bf426/\n');
+    expect(own).not.toContain('src/App.tsx');
+    expect(usabl).toContain('src/App.tsx');
+    expect(await startReadingMatchesGit(makeGitReader({ cwd: repo }), facts)).toBe(false);
+  });
+
+  it('does not agree when the facts do not parse, or name a folder that holds no repository', async () => {
+    const reader = makeGitReader({ cwd: repo });
+    expect(await startReadingMatchesGit(reader, '{"format":1}')).toBe(false);
+    const facts = JSON.parse(await startFacts(true, '/*\n!/*/\n/src/\n')) as { repositories: Array<{ prefix: string }> };
+    facts.repositories.push({ ...facts.repositories[0], prefix: 'src/' } as { prefix: string });
+    expect(await startReadingMatchesGit(reader, JSON.stringify(facts))).toBe(false);
   });
 });
