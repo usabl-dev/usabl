@@ -385,7 +385,8 @@ function driftMessage(drift: string[], continuation: boolean, pinPath: string | 
     'named under "drifted files" in the untrusted text below.';
   const why =
     'That state decides which deleted files usabl reads as left out on purpose. A change is drift when it can make ' +
-    'more tracked files read that way: sparse checkout turned on, patterns that leave out a file they did not leave ' +
+    'more tracked files read that way: sparse checkout turned on, cone mode turned on or off while sparse checkout ' +
+    'stays on, patterns that leave out a file they did not leave ' +
     'out when the session started, a pattern file that no longer holds patterns, an initialized submodule folder ' +
     'that is now empty, or a state usabl cannot read. With pins an older usabl wrote, any change to it is drift. ' +
     'usabl keeps the pins, so every later stop of this session blocks the same way.';

@@ -160,8 +160,11 @@ async function firstSessionStop(pins: PinStore): Promise<void> {
   expect(pins.files.size).toBe(1);
 }
 
-/** A later stop of the session blocks as session drift, names the state, and checks nothing. */
-async function expectDrift(pins: PinStore, name: string): Promise<void> {
+/**
+ * A later stop of the session blocks as session drift, names the state, and checks nothing. The
+ * block reason comes back for more checks.
+ */
+async function expectDrift(pins: PinStore, name: string): Promise<string> {
   const next = await stop(pins);
   expect(next.stderr).not.toMatch(/^VERIFIED/mu);
   expect(next.stderr).not.toContain(NOTHING_TO_CHECK);
@@ -170,6 +173,7 @@ async function expectDrift(pins: PinStore, name: string): Promise<void> {
   expect(block.decision).toBe('block');
   expect(block.reason).toMatch(/guarded policy drift during this session/u);
   expect(block.reason).toContain(name);
+  return block.reason ?? '';
 }
 
 /** A later stop of the session is not drift: it does not block, and it reads as verified. */
@@ -447,7 +451,9 @@ describe('a cone mode change during a session', { timeout: REAL_PROCESS_BUDGET_M
     git('update-index', '--no-skip-worktree', 'usabl.config.json', '.gitignore');
     git('checkout', '--', 'usabl.config.json', '.gitignore');
     expect(await changedPaths()).not.toContain('Root.tsx');
-    await expectDrift(pins, SPARSE);
+    const reason = await expectDrift(pins, SPARSE);
+    // The message names a cone mode change among the changes that are drift.
+    expect(reason).toMatch(/cone mode turned on or off/u);
   });
 
   it('blocks as drift when git sparse-checkout reapply --no-cone inside a submodule leaves its root screen file out', async () => {
