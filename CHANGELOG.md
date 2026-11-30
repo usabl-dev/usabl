@@ -625,12 +625,17 @@
   stores the facts of the state under `.git/usabl/checkout-start`: for each repository the walk
   reads, its sparse settings, pattern file and base commit, and what each submodule folder held.
   Later stops keep those facts and apply the start patterns and the current ones to the same
-  files, each in the mode git reads it in. In cone mode git keeps every root file, even when the
-  pattern file has no `/*` line, and usabl matches the cone folders by prefix as git does; other
-  patterns go to `git sparse-checkout check-rules --no-cone --rules-file`, read past a byte order
-  mark, comments, and trailing spaces as git reads the pattern file. Still drift: sparse checkout
-  turned on, in a submodule set up during the session too; cone mode turned on or off while sparse
-  checkout stays on; patterns that leave out a file they did not leave out at the start; a
+  files, each in the mode git reads it in. git reads only the pattern file in place, so usabl
+  reads the start patterns itself: in cone mode with every root file inside, the cone folders
+  matched by prefix, and a folder line counted once for each time it is written; other patterns
+  through `git sparse-checkout check-rules --no-cone --rules-file`, read past a byte order mark,
+  comments, and trailing spaces. That reading is not git's in every case (git finds cone folders
+  by a 32-bit hash, so a line whose hash matches a real folder's keeps that folder), so the first
+  stop compares it with git's own reading of the same file, on every file of the commit the walk
+  reads. On any difference it stores no facts, and any change is drift for that session. Still
+  drift: sparse checkout turned on, in a submodule set up during the session too; cone mode turned
+  on or off while sparse checkout stays on (unset and `false` are the same mode, as git reads
+  them); patterns that leave out a file they did not leave out at the start; a
   pattern file emptied, replaced by a folder or a link, or unreadable; a submodule folder that
   held its repository at the start and is empty now; and any state or facts usabl cannot read.
   Not drift: sparse checkout turned off, patterns that only select more, pattern text that
@@ -646,7 +651,11 @@
   both sets of patterns again. The cost of cone patterns grows with the files, and the cost of
   full patterns with pattern lines times files. With 20,000 files at a load of 6 to 8: 0.55 to
   0.65 s with 100 cone folders, 1.4 to 2.2 s with 1,000, and 12.6 to 13.8 s for 2,000 full
-  pattern lines that match nothing. A judgment past the stop's deadline gets the out-of-time
+  pattern lines that match nothing. The first stop's check reads the same files once more for
+  each repository with sparse checkout on: with 20,000 files at a load of 11 to 14, 0.7 to 1.3 s
+  with 100 cone folders, 1.3 to 1.7 s with 1,000, and 17.7 to 19.5 s for 2,000 full pattern lines.
+  It covers the files of the commit the walk reads at the first stop; a file a later commit brings
+  in is read by usabl alone. A judgment or check past the stop's deadline gets the out-of-time
   answer, which blocks.
 - Node's `fs.glob` no longer gets a pattern part that can backtrack. usabl hands it each
   `guardedPaths` entry (the guard's working-tree listing and `usabl doctor`), `uiFileGlobs` and
