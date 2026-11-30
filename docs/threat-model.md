@@ -87,11 +87,22 @@ re-baseline to green.
   not read every guarded file as changed. A link is still its own entry there. `core.symlinks`
   false is not followed: a link git checked out as a plain file reads as a file against a link at
   the ref, so the local guard reports it as changed on every run, which fails safe.
-- A guarded file name that is not valid UTF-8 is decoded, with U+FFFD for each bad byte, as it was
-  before this change. The listings decode it, so the guard keys the entry by that decoded name. In
-  the CI policy check and the pins, a change to such a file is seen through the entry git listed.
-  Two such names in one folder that decode to the same text can hide one another there. The local
-  guard cannot open the file by its decoded name, so it reports the name as changed on every run.
+- A guarded file name that is not valid UTF-8 is kept by its bytes. Each listing at a ref, and the
+  file reader's folder listing, keys a name by its text when it is valid UTF-8, and reads each
+  byte that is not part of a valid sequence as one lone surrogate (U+DC80 to U+DCFF), which no
+  valid name decodes to, so two names never share a key. The file reader opens such a key by those
+  exact bytes. Before, the listings decoded each bad byte to U+FFFD, so `policy/p\xfe.json` and
+  `policy/p\xff.json` shared one key: a pull request that added the second beside the first passed
+  the CI policy check. The local guard opened the decoded name, which named no file, so it
+  reported such a name as changed on every run, and opened a file an agent named with a real
+  U+FFFD in its place. Now an honest repository with such a name verifies, and a new name beside
+  it, or an edit to it, needs approval locally and in CI. Node's glob lists such a name as
+  U+FFFD text; the local guard lists each folder on that path again by bytes and takes every name
+  whose lossy text is the one found. A name is printed with each bad byte as `\x` and two hex
+  digits, never as U+FFFD, in the CI policy check, the summary, and the Stop hook message. A real
+  name that holds the text `\xfe` prints the same as the byte. The pins and the receipt policy hash
+  of a repository with such a name change once, which reads as drift once and makes a stored
+  receipt stop matching once. That is the safe direction.
 - A guarded file of any size is compared, at refs by its id and on the working tree by hashing
   its bytes. A text read of a policy file usabl parses, such as the config, over the 10 MiB limit
   stops with a refusal that names the file and says to keep it under that size.
@@ -1128,22 +1139,62 @@ the tool errored, not because the page is accessible.
   folder it points at changes, or when the link does not resolve (below), so on a pull request
   that leaves a resolving link and its folder alone no approval clears it, and `usabl doctor`
   does not name it. Name the real folder the link points at in the entry instead.
-  The CI policy check looks up each literal entry's path one part at a time in the tree at both
-  refs, and compares the first part that is a link, a submodule, or a file, as the working tree
-  lookup does. git stores nothing below a link, so the listing under the entry found nothing at
+  The same lookup runs for the literal part of a glob entry, the folders before its first
+  wildcard: `a/policy` for `a/policy/*.json`, `.github/workflows` for `.github/workflows/*.yml`.
+  Before, only a literal entry's path was looked up, so a link put above the literal part of a
+  glob entry redirected every file the entry matches, each read as nothing below the link, and
+  the stop said VERIFIED. A committed link above a glob entry now blocks every local stop as it
+  does for a literal entry.
+  The working tree lookup also matches each part against the names in its folder with letter
+  case and accent forms folded (each character lower-cased from its upper case from its lower
+  case, and the name in canonical decomposed form), so on a file system that keeps case, a link
+  `POLICY`, or a folder `Policy` and the files under it, is listed for the entry `policy`. A
+  checkout that ignores case opens those for the entry, and the CI policy check now finds them in
+  the tree, so the local guard reports them too. This lists each folder on the entry's path by
+  name; listings of one folder that run together share one read, and its names are folded once.
+  The fold is wide on purpose: it joins every pair Unicode simple case folding joins (checked for
+  all 1,545 such pairs) and a few more, such as `ss` and the sharp s, so it can only guard more.
+  A repository that holds two names that differ only in case, such as `a/policy` and `A/policy`,
+  on purpose: both are guarded, locally and in CI, and an edit under either needs approval. The
+  local guard reads the folder in the other case from the working tree only, so it reports every
+  file there on every check, as it does a committed link above an entry, while the CI policy
+  check reports only a change. Name one folder, or rename the other. The same holds for an entry
+  whose letter case differs from its folder's: the folder is guarded now.
+  The CI policy check makes the same lookup at both refs, for literal and glob entries, with names
+  folded. git stores nothing below a link, so the listing under the entry found nothing at
   either ref: a pull request that added `stuff/policy/p.json` and the link `a -> stuff`, with
   nothing at `a/policy` on the base, passed the check, and after the merge `a/policy` resolved to
   the new file with no code owner's approval. A change to the folder a committed link points at
-  passed the same way. Now the link is compared as a guarded link is: by its text, by the path it
-  resolves to, and by what is there, so a link with the same text and the same target on both
-  sides is no change, and an edit anywhere in the target folder is one. A committed link that
-  does not resolve, because it points outside the repository or into a loop, has no target to
-  compare, so it reads as changed even against itself, and the CI policy check reports it on every
-  pull request, whatever the pull request changes. That fails closed: each such pull request needs
-  a code owner's approval, and none passes the check unseen. Name the real folder in the entry
-  instead. A link to a folder outside the repository also stops `usabl check` locally, since the
-  walk refuses a link to a folder outside the files it hashes. This costs one more listing per
-  ref.
+  passed the same way. Now each part that is a link, a submodule, or a file is compared as a
+  guarded link is: by its text, by the path it resolves to, and by what is there, so a link with
+  the same text and the same target on both sides is no change, and an edit anywhere in the
+  target folder is one. Each link on the way is also followed, inside the repository, as a
+  checkout follows it: its text is joined to its folder and to the rest of the entry's literal
+  part, and that path is looked up again from the root. The folder the entry resolves to is listed
+  at both refs and compared file by file, each file by its own path, and a file is selected when
+  the entry would match it under the entry's own path. Before, a pull request could leave the link
+  above the same and still change what the entry reads: with `a -> stuff` and
+  `stuff/policy/p.json -> ../../other/p.json` on the base, an edit to `other/p.json` passed, and
+  so did an edit in `other/` when `stuff/policy -> ../other`. Now the link inside the target is
+  compared too, and it follows its own target. A link a pull request adds in another case, such as
+  `A -> stuff` for the entry `a/policy`, or a folder `A/policy`, is reported the same way.
+  A link the lookup cannot follow, because it leads outside the repository or to its root, or
+  because the chain passes 8 links in all, as a loop does, has no target to compare, so it reads
+  as changed even against itself, and the CI policy check reports it on every pull request,
+  whatever the pull request changes. That fails closed: each such pull request needs a code
+  owner's approval, and none passes the check unseen. Name the real folder in the entry instead.
+  A link to a folder outside the repository, or to one that holds no file the walk hashes, also
+  stops `usabl check` locally with no verdict, since the walk refuses a link to a folder outside
+  the files it hashes. More than 64 paths whose names fold alike at one step of a lookup stop it
+  with an error, locally and in CI, so a crafted tree cannot make it list without end. The lookup
+  costs one folded listing of the entry parts per ref, and one more listing per ref only when a
+  link or a name in another case leads somewhere else. Cost on this repository, at a load average
+  of about 10, six runs each after the first: a guard call at HEAD took 103 to 123 ms against 97
+  to 144 ms before, at the trusted commit 86 to 106 ms against 81 to 113 ms, the session pins 183
+  to 248 ms against 186 to 261 ms, and the CI policy check 93 to 119 ms against 87 to 121 ms; the
+  results and the 19 pins were the same. With 100,000 files at the root, a guard call took 0.3 to
+  0.4 s against 0.07 to 0.17 s, with its longest block of the event loop 160 to 190 ms against 8
+  to 37 ms, and the CI policy check over such a root tree 1.2 to 1.8 s against 1.1 to 1.5 s.
   Node's glob has no escape, so before, a
   requirements folder named `reqs[1]` put into a pattern listed `reqs1`, a name past the glob
   reading bound listed nothing, and a new untracked file in that folder was not seen until it was
@@ -1154,7 +1205,7 @@ the tool errored, not because the page is accessible.
   syntax, which blocks the stop as a guard failure. The listing now holds only paths under the
   entry's exact name: a pattern from a name with `*` or `?`, such as `reqs*`, no longer adds the
   files of the other folders it matched. Finding the entry costs one `lstat` for each part of its
-  path; it never lists the folder that holds the entry.
+  path, and one listing by name of each folder on the path for the folded names (above).
 
 - The Stop hook blocks once when the guard or the session pin computation fails, because it then
   cannot tell whether guarded policy changed, and lets the continuation through marked NOT
@@ -1177,10 +1228,18 @@ the tool errored, not because the page is accessible.
   `policy/*.json`, is not guarded, locally or in CI, because the guard follows Node's dot rule. List
   such a file as its own entry, or guard its folder with a literal entry, to guard it.
 
-- Known limit: a guarded entry that is a valid path but names nothing, such as a typo, a wrong
-  letter case, or a look-alike letter, guards nothing, locally and in CI. `usabl doctor` is where
-  it shows: it reports a literal entry that matches no file in the last commit as guarding nothing
-  today.
+- Known limit: a guarded entry that is a valid path but names nothing, such as a typo or a
+  look-alike letter, guards nothing, locally and in CI. `usabl doctor` is where it shows: it
+  reports a literal entry that matches no file in the last commit as guarding nothing today. An
+  entry that differs from its folder only in letter case or accent form guards that folder (see
+  the folded lookup above), though on a file system that keeps case `usabl doctor` still reports
+  it as guarding nothing.
+
+- Known limit: the local guard compares the working tree with the trusted ref, and it looks up
+  links above an entry and names in another case on the working tree only. A link above an entry,
+  or a folder in another case, that the trusted ref holds and the working tree no longer does is
+  not reported locally, though the CI policy check reports its removal on the pull request. No
+  local reader reads through what is gone, and the CI check is the authority there.
 
 - In a monorepo, a change in a workspace package the configured app depends on is a coverage
   gap, never nothing to check. Before, a config drafted for one app folder matched none of the

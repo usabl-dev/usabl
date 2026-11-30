@@ -4036,9 +4036,11 @@ ways, as that path and as a glob, and the guard guards what either reading match
 
 Config load refuses a `guardedPaths` entry with white space at the start or end, and shows the
 entry in quotes. The limit that remains: an entry that is a valid path but names nothing, such as
-a typo, a wrong letter case, or a look-alike letter, guards nothing, in CI and locally. `usabl
-doctor` is where it shows: it reports a literal entry that matches no file in the last commit as
-guarding nothing today.
+a typo or a look-alike letter, guards nothing, in CI and locally. `usabl doctor` is where it
+shows: it reports a literal entry that matches no file in the last commit as guarding nothing
+today. An entry that differs from its folder only in letter case or accent form guards that folder
+(see the folded lookup below), though on a file system that keeps case doctor still reports it as
+guarding nothing.
 
 One matcher selects the guarded files from a list of paths. A literal entry matches itself and
 every file under it, as a folder; the whole tree matches every file. A glob entry (one that holds
@@ -4071,22 +4073,52 @@ The two places select from different lists:
   reads as nothing on both sides. A link committed above a literal entry is therefore reported on
   every check: every local stop blocks as approval required and `usabl check` exits 2, while the
   CI policy check reports the link only when the link or the folder it points at changes, or when
-  the link does not resolve (next item), and `usabl doctor` does not name it, so on a pull request
+  the link does not resolve (below), and `usabl doctor` does not name it, so on a pull request
   that leaves a resolving link and its folder alone no approval clears it. Name the real folder the
   link points at in the entry instead.
-- The CI policy check looks up a literal entry's path one part at a time in the tree at each ref,
-  as the working tree lookup does, and compares the first part that is a link, a submodule, or a
-  file, as a guarded link is compared: its text, the path it resolves to, and what is there. git
-  stores nothing below a link, so before, a pull request that added the link `a -> stuff` and
-  `stuff/policy/p.json`, with nothing at `a/policy` on the base, passed the check, and after the
-  merge `a/policy` resolved to the new file. The same link with the same target on both sides is
-  no change; an edit in the folder it points at is one. A committed link that does not resolve,
-  because it points outside the repository or into a loop, has no target to compare, so it reads
-  as changed even against itself, and the CI policy check reports it on every pull request,
-  whatever the pull request changes. That fails closed: each such pull request needs a code
-  owner's approval, and none passes unseen. A link to a folder outside the repository also stops
-  `usabl check` locally, since the walk refuses a link to a folder outside the files it hashes.
-  The parts of every literal entry are read in one more listing per ref. Node's glob has no escape, so a name such as `reqs[1]` put into a pattern would
+- The same lookup runs for the literal part of a glob entry, the folders before its first
+  wildcard (`a/policy` for `a/policy/*.json`), on the working tree and at both refs. Before, only a
+  literal entry's path was looked up, so a link above the literal part of a glob entry hid every
+  file the entry matches, and the stop, `usabl check --trusted-ref`, and the CI policy check all
+  passed. A committed link above a glob entry now blocks every local stop as it does for a literal
+  entry.
+- Each part is matched against the names in its folder with letter case and accent forms folded:
+  each character lower-cased from its upper case from its lower case, and the name in canonical
+  decomposed form. This joins every pair Unicode simple case folding joins, and a few more, such as
+  `ss` and the sharp s, so it can only guard more. On the working tree, each folder on the path is
+  listed by name; listings of one folder that run together share one read, and its names are
+  folded once. So on a file system that keeps case, a link `POLICY`, or a folder `Policy` and the
+  files under it, is listed for the entry `policy`, as a checkout that ignores case opens them and
+  as the CI policy check finds them in the tree. A repository that holds two names that differ only
+  in case, such as `a/policy` and `A/policy`, on purpose: both are guarded, locally and in CI, and
+  an edit under either needs approval. The local guard reads the folder in the other case from the
+  working tree only, so it reports every file there on every check, while the CI policy check
+  reports only a change. An entry whose case differs from its folder's guards that folder the same
+  way.
+- The CI policy check makes that lookup in the tree at each ref, with names folded, and compares
+  each part that is a link, a submodule, or a file as a guarded link is compared: its text, the
+  path it resolves to, and what is there. git stores nothing below a link, so before, a pull
+  request that added the link `a -> stuff` and `stuff/policy/p.json`, with nothing at `a/policy`
+  on the base, passed the check, and after the merge `a/policy` resolved to the new file. The same
+  link with the same target on both sides is no change; an edit in the folder it points at is
+  one. Each link on the way is also followed inside the repository: its text is joined to its
+  folder and the rest of the literal part, and that path is looked up again from the root, so a
+  link inside the target folder is followed too. The folder the literal part resolves to, through
+  a link or a name in another case, is listed at both refs, and each file there is selected when
+  the entry would match it under the entry's own path, and compared by its own path. Before, with
+  `a -> stuff` and `stuff/policy/p.json -> ../../other/p.json` on the base, a pull request that
+  edited `other/p.json` passed. A link the lookup cannot follow, because it leads outside the
+  repository or to its root, or the chain passes 8 links in all, as a loop does, has no target to
+  compare, so it reads as changed even against itself, and the CI policy check reports it on every
+  pull request, whatever the pull request changes. That fails closed: each such pull request needs
+  a code owner's approval, and none passes unseen. A link to a folder outside the repository, or to
+  one that holds no file the walk hashes, also stops `usabl check` locally with no verdict, since
+  the walk refuses such a link. More than 64 paths whose names fold alike at one step of a lookup
+  stop it with an error, locally and in CI. The parts of every entry are read in one folded
+  listing per ref, and a link or a name in another case that leads elsewhere adds a listing per
+  ref. The local guard makes these lookups on the working tree only, so a link above an entry or a
+  folder in another case that the trusted ref holds and the working tree no longer does is not
+  reported locally; the CI policy check reports its removal. Node's glob has no escape, so a name such as `reqs[1]` put into a pattern would
   list `reqs1`, and a name past the glob reading bound would list nothing. A file reader that
   cannot list a folder that way, or cannot look a path up, lists a name with no glob syntax
   through the patterns, and throws for a name with glob syntax, so the guard fails closed. An
@@ -4108,8 +4140,8 @@ policy hash in a receipt is the same as before this matcher.
 ### Guarded file comparison
 
 The local guard, `usabl enforce policy`, and the session pins compare each guarded path's content
-as git stores it, never as decoded text. File names are still decoded; see the end of this
-section.
+as git stores it, never as decoded text. File names are kept by their bytes too; see the end of
+this section.
 
 At a ref, each guarded path is its tree entry from one listing per ref, read from checked
 objects (see "Reads at a ref"): the mode and the object id, as `git ls-tree -r --full-tree` gives
@@ -4143,10 +4175,16 @@ and both resolve to the same path with the same mode and id. A link that resolve
 repository, to an absolute path, into a loop, past 8 links, or to nothing compares as changed,
 even against itself. Locally, a link that resolves to a folder compares as changed too.
 
-A guarded file name that is not valid UTF-8 is decoded with U+FFFD for each bad byte, as before.
-The CI policy check and the pins see a change to it through the entry git listed under that name.
-Two such names in one folder that decode to the same text can hide one another. The local guard
-cannot open such a file by its decoded name, so it reports it as changed on every run.
+A guarded file name is kept by its bytes. A listing at a ref and the file reader's folder listing
+key a name by its text when it is valid UTF-8, and read each byte that is not part of a valid
+sequence as one lone surrogate (U+DC80 to U+DCFF), which no valid name decodes to, so two names
+never share a key, and the file reader opens a key by those exact bytes. Before, each bad byte
+decoded to U+FFFD, so two such names in one folder shared a key and a pull request that added the
+second passed the CI policy check, and the local guard could not open such a file, so it reported
+it as changed on every run. Node's glob lists such a name as U+FFFD text, and the local guard
+lists the folders on that path again by bytes and takes each name whose lossy text matches. Such
+a name is printed with each bad byte as `\x` and two hex digits, in the CI policy check, the
+summary, and the Stop hook message.
 
 A guarded file of any size is compared. A text read of a file over 10 MiB, such as a config that
 large, stops with a refusal that names the file and says to keep it under that size.
