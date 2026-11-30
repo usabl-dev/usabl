@@ -66,23 +66,28 @@ type LinkStep<T> = { kind: 'link'; text: string } | { kind: 'folder'; value: T }
 
 // A link's text joined to the folder the link is in, as path segments from the repository root.
 // Null for text that names no path in the repository: an absolute path, or one whose `..` leaves
-// the root.
+// the root. The folder's own segments are real folders, so a `..` may climb them. A `..` after a
+// name taken from the text is null too: the file system follows that name first, and when it is
+// a link, `name/..` is the folder above where the link leads, not the folder that holds the name.
+// The text alone cannot say which, so the link reads as unresolved, which compares as changed.
 function joinLinkText(folder: readonly string[], text: string): string[] | null {
   if (text.length === 0 || text.startsWith('/')) {
     return null;
   }
   const segments = [...folder];
+  let fromText = 0;
   for (const part of text.split('/')) {
     if (part === '' || part === '.') {
       continue;
     }
     if (part === '..') {
-      if (segments.pop() === undefined) {
+      if (fromText > 0 || segments.pop() === undefined) {
         return null;
       }
       continue;
     }
     segments.push(part);
+    fromText += 1;
   }
   return segments;
 }

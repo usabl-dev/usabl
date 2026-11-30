@@ -355,6 +355,117 @@ describe('a link inside the folder a committed link above the entry points at', 
   });
 });
 
+// The file system follows a link before it reads the `..` after it, so `stuff/..` is the folder
+// above where `stuff` leads, not the root. A `..` after a name taken from a link's text cannot be
+// joined as text, so such a link is reported on every pull request.
+describe('a `..` after a name in a link text', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  // The base holds `a -> stuff/../evil` with `stuff` a real folder. The pull request turns `stuff`
+  // into a link, so `a` now leads to deep/evil.
+  async function baseWithDotsAfterAName(): Promise<void> {
+    await write('stuff/readme.md', 'r\n');
+    await write('evil/policy/p.json', '{"strict":true}\n');
+    await symlink('stuff/../evil', join(repo, 'a'));
+  }
+
+  async function turnStuffIntoALink(): Promise<void> {
+    await rm(join(repo, 'stuff'), { recursive: true });
+    await write('deep/inner/readme.md', 'r\n');
+    await symlink('deep/inner', join(repo, 'stuff'));
+    await write('deep/evil/policy/p.json', '{"weaker":true}\n');
+    await commitAll('turn stuff into a link');
+  }
+
+  posixOnly('needs approval for a link above a glob entry whose text has `..` after a name', async () => {
+    await setUp(baseConfig, baseWithDotsAfterAName);
+    await turnStuffIntoALink();
+    expect(await readFile(join(repo, 'a/policy/p.json'), 'utf8')).toBe('{"weaker":true}\n');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['a']);
+    expect(await check()).toBe(2);
+  });
+
+  posixOnly('needs approval for the same link above a literal entry', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['a/policy'] }, baseWithDotsAfterAName);
+    await turnStuffIntoALink();
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['a']);
+    expect(await check()).toBe(2);
+  });
+
+  posixOnly('needs approval for a guarded link whose text has `..` after a name', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['policy'] }, async () => {
+      await write('stuff/readme.md', 'r\n');
+      await write('evil/p.json', '{"strict":true}\n');
+      await write('deep/evil/p.json', '{"strict":true}\n');
+      await write('deep/inner/readme.md', 'r\n');
+      await mkdir(join(repo, 'policy'), { recursive: true });
+      await symlink('../stuff/../evil/p.json', join(repo, 'policy/p.json'));
+    });
+    await rm(join(repo, 'stuff'), { recursive: true });
+    await symlink('deep/inner', join(repo, 'stuff'));
+    await write('deep/evil/p.json', '{"weaker":true}\n');
+    await commitAll('weaken the file the guarded link now leads to');
+    expect(await readFile(join(repo, 'policy/p.json'), 'utf8')).toBe('{"weaker":true}\n');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['policy/p.json']);
+    expect(await check()).toBe(2);
+  });
+
+  posixOnly('needs no approval for an unchanged guarded link whose `..` only climbs its own folder', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['policy'] }, async () => {
+      await write('shared/policy/p.json', '{"strict":true}\n');
+      await mkdir(join(repo, 'policy'), { recursive: true });
+      await symlink('../shared/policy/p.json', join(repo, 'policy/p.json'));
+    });
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    await expect(ciPolicy()).resolves.toEqual({ exitCode: 0, message: 'no policy change' });
+    expect(await check()).toBe(0);
+  });
+
+  posixOnly('needs approval for an edit behind a guarded link whose `..` only climbs its own folder', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['policy'] }, async () => {
+      await write('shared/policy/p.json', '{"strict":true}\n');
+      await mkdir(join(repo, 'policy'), { recursive: true });
+      await symlink('../shared/policy/p.json', join(repo, 'policy/p.json'));
+    });
+    await write('shared/policy/p.json', '{"weaker":true}\n');
+    await commitAll('weaken the shared policy');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['policy/p.json']);
+    expect(await check()).toBe(2);
+  });
+
+  posixOnly('needs no CI approval for an unchanged link above an entry whose `..` only climbs its own folder', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['cfg/policy/*.json'] }, async () => {
+      await write('shared/policy/p.json', '{"strict":true}\n');
+      await write('cfg/readme.md', 'r\n');
+      await symlink('../shared/policy', join(repo, 'cfg/policy'));
+    });
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    await expect(ciPolicy()).resolves.toEqual({ exitCode: 0, message: 'no policy change' });
+  });
+
+  posixOnly('needs approval for an edit behind a link above an entry whose `..` only climbs its own folder', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['cfg/policy/*.json'] }, async () => {
+      await write('shared/policy/p.json', '{"strict":true}\n');
+      await write('cfg/readme.md', 'r\n');
+      await symlink('../shared/policy', join(repo, 'cfg/policy'));
+    });
+    await write('shared/policy/p.json', '{"weaker":true}\n');
+    await commitAll('weaken the shared policy');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    // The link resolves to a folder whose tree changed, so it is reported with the file.
+    expect(approvalPaths(ci.message)).toEqual(['cfg/policy', 'shared/policy/p.json']);
+  });
+});
+
 describe('a name in another case for a part of the entry', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
   caseKeeping('needs approval for a link named A above the entry a/policy', async () => {
     await setUp({ ...baseConfig, guardedPaths: ['a/policy'] });

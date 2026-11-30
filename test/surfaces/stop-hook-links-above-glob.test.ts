@@ -219,6 +219,62 @@ describe('a link put above the literal part of a glob entry', { timeout: REAL_PR
   });
 });
 
+// The file system follows a link before it reads the `..` after it, so a `..` after a name taken
+// from a link's text cannot be joined as text. Such a link is reported on every stop.
+describe('a `..` after a name in a link text', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  posixOnly('blocks every stop for a guarded link whose text has `..` after a name', async () => {
+    await setUp(['policy'], async () => {
+      await write('stuff/readme.md', 'r\n');
+      await write('evil/p.json', '{"strict":true}\n');
+      await write('deep/evil/p.json', '{"strict":true}\n');
+      await write('deep/inner/readme.md', 'r\n');
+      await mkdir(join(repo, 'policy'), { recursive: true });
+      await symlink('../stuff/../evil/p.json', join(repo, 'policy/p.json'));
+    });
+    await rm(join(repo, 'stuff'), { recursive: true });
+    await symlink('deep/inner', join(repo, 'stuff'));
+    await write('deep/evil/p.json', '{"weaker":true}\n');
+    expect(await checkExit(), printed.join('')).toBe(2);
+    await expectGuardedBlock('policy/p.json');
+  });
+
+  posixOnly('blocks every stop for such a link above a glob entry', async () => {
+    await setUp(['a/policy/*.json'], async () => {
+      await write('stuff/readme.md', 'r\n');
+      await write('evil/policy/p.json', '{"strict":true}\n');
+      await symlink('stuff/../evil', join(repo, 'a'));
+    });
+    await rm(join(repo, 'stuff'), { recursive: true });
+    await write('deep/inner/readme.md', 'r\n');
+    await symlink('deep/inner', join(repo, 'stuff'));
+    await write('deep/evil/policy/p.json', '{"weaker":true}\n');
+    expect(await checkExit(), printed.join('')).toBe(2);
+    await expectGuardedBlock('a');
+  });
+
+  posixOnly('answers from the receipt for a guarded link whose `..` only climbs its own folder', async () => {
+    await setUp(['policy'], async () => {
+      await write('shared/policy/p.json', '{"strict":true}\n');
+      await mkdir(join(repo, 'policy'), { recursive: true });
+      await symlink('../shared/policy/p.json', join(repo, 'policy/p.json'));
+    });
+    await verifiedStop();
+    const next = await stop();
+    expect(next.stderr).toContain(FAST_PATH);
+  });
+
+  posixOnly('blocks the next stop for an edit behind that link', async () => {
+    await setUp(['policy'], async () => {
+      await write('shared/policy/p.json', '{"strict":true}\n');
+      await mkdir(join(repo, 'policy'), { recursive: true });
+      await symlink('../shared/policy/p.json', join(repo, 'policy/p.json'));
+    });
+    await verifiedStop();
+    await write('shared/policy/p.json', '{"weaker":true}\n');
+    await expectGuardedBlock('policy/p.json');
+  });
+});
+
 describe('a name in another case for a part of an entry, where the file system keeps case', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
   caseKeeping('blocks the next stop for a link named in another case', async () => {
     await setUp(['policy']);
