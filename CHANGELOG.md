@@ -447,6 +447,21 @@
 
 ### Fixed
 
+- usabl never runs a `git` or a `pgrep` from a `node_modules/.bin` folder or from the project. The
+  generated hooks run `npm exec --no -- usabl`, and npm exec puts the project's
+  `node_modules/.bin` first on PATH, so a `git` a process in the session wrote there decided what
+  usabl read: one that read a copy with every change committed made a stop with a changed guarded
+  file allow as "NO VERDICT: IDLE", and `usabl check` exit 0. A `pgrep` there chose what the stop's
+  deadline kills. Now every git and pgrep usabl starts is found in one place, on PATH without
+  entries that end in `node_modules/.bin`, entries inside the repository or the current folder,
+  and empty or relative entries, compared by real path, and is run by its full path. `usabl doctor`
+  reports the same git. With no git left, the command fails as git missing. A `git` written into a
+  PATH folder outside the repository, such as one in the user's home, is a stated limit. Cost: about
+  0.7 ms per git command, about 60 ms for the 84 git commands of a stop on an honest repository.
+- `usabl check --trusted-ref <name>` reads the name at one commit. It finds the commit once, when
+  it starts, and every trusted read is at that commit. Each read found the name again before, so a
+  ref moved to a commit with a live waiver just before the waivers read made a barrier read as
+  VERIFIED, exit 0, where the honest answer is 1. The output still names the ref as typed.
 - The Stop hook's deadline now fires whatever the checks do. It was a timer in the same thread as
   the checks, and a timer cannot fire while code runs without a break, so an agent could hold a
   stop past the host's limit: one source line of `import` and many spaces made the import reader
