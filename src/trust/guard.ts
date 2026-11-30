@@ -9,6 +9,7 @@ import { holdsNodeGlobSyntax } from '../deps/fs-glob-reading.js';
 import { CHECKOUT_START_NAME, EMPTY_SUBMODULES_NAME, SPARSE_STATE_NAME } from '../deps/worktree.js';
 import { operatorText } from '../intake/config-error.js';
 import { braceRangeIn, countBraceExpansions, expandBraces, globMatcher, UNSUPPORTED_GLOB_CHARACTERS } from '../primitives/match-glob.js';
+import { checkoutDrift } from './checkout-drift.js';
 
 const CONFIG_PATH = 'usabl.config.json';
 const ALWAYS_GUARDED = [
@@ -1083,11 +1084,12 @@ export function pinsAreCurrent(pins: SessionPins): boolean {
  * Only a change that can make more tracked files read as left out on purpose is drift. With
  * `session` given, as the Stop hook gives it, the first stop of a session (no stored pins) also
  * stores the facts of the state under CHECKOUT_START_NAME, and every later stop keeps that pin as
- * it is. Without it, the pins are the same as with stored pins that hold no facts. When a state pin differs from the stored one, git.checkoutDrift
- * judges the change from those facts. A change it judges as not drift keeps the stored pin, so
- * the next stop judges from the start of the session again. Stored pins with no facts, which an
- * older usabl wrote, stored facts that do not match their pin, a name that is also a guarded
- * path, and a reader that cannot decide all keep the older rule: any change is drift.
+ * it is. Without it, the pins are the same as with stored pins that hold no facts. When a state
+ * pin differs from the stored one, checkoutDrift (in checkout-drift.ts) judges the change from
+ * those facts. A change it judges as not drift keeps the stored pin, so the next stop judges from
+ * the start of the session again. Stored pins with no facts, which an older usabl wrote, stored
+ * facts that do not match their pin, a name that is also a guarded path, and a judgment that
+ * cannot decide all keep the older rule: any change is drift.
  * This unit stays pure and does not write pin state to disk.
  */
 export async function computeSessionPins(
@@ -1137,7 +1139,7 @@ function readCheckoutStart(stored: string): string | null {
 
 /**
  * Stores the facts at the first stop, and on a later stop keeps the stored facts and the stored
- * pin of each state name whose change git.checkoutDrift judges as not drift. Every other case
+ * pin of each state name whose change checkoutDrift judges as not drift. Every other case
  * leaves the pins as computed, so a changed state pin is drift.
  */
 async function keepCheckoutStart(
@@ -1160,7 +1162,7 @@ async function keepCheckoutStart(
   if (changed.length === 0) return;
   let drifted: Set<string>;
   try {
-    drifted = new Set(await git.checkoutDrift(start, facts, changed));
+    drifted = new Set(await checkoutDrift(git, start, facts, changed));
   } catch {
     return;
   }

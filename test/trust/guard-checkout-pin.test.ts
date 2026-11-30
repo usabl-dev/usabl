@@ -5,10 +5,27 @@
  * so the Stop hook must see a change to it during a session as drift, as it sees a changed guarded
  * file. A state that does not change, and the default state, change no pin.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { UsablConfig } from '../../src/contracts/index.js';
 import { makeFakeDeps } from '../../src/deps/fakes.js';
 import { computeSessionPins, diffSessionPins } from '../../src/trust/guard.js';
+
+// The judgment of a changed state, which test/deps/git-checkout-drift.test.ts tests with real git.
+// Here it stands in so each test sets its answer, and records each call.
+const judge = vi.hoisted(() => ({
+  drift: undefined as undefined | ((start: string, now: string, names: readonly string[]) => Promise<string[]>),
+}));
+
+vi.mock('../../src/trust/checkout-drift.js', () => ({
+  checkoutDrift: async (_git: unknown, start: string, now: string, names: readonly string[]): Promise<string[]> => {
+    if (judge.drift === undefined) throw new Error('no judgment set for this test');
+    return judge.drift(start, now, names);
+  },
+}));
+
+afterEach(() => {
+  judge.drift = undefined;
+});
 
 const config: UsablConfig = {
   appBaseUrl: 'https://app.example.test',
@@ -90,7 +107,7 @@ interface DriftCall {
 }
 
 /**
- * Pins with checkout state facts. `drift` stands in for git.checkoutDrift and records each call.
+ * Pins with checkout state facts. `drift` stands in for checkoutDrift and records each call.
  */
 function factPins(
   options: {
@@ -108,12 +125,12 @@ function factPins(
     files: headContents,
     ...(options.state === undefined ? {} : { checkoutState: options.state }),
     checkoutFacts: options.facts ?? START_FACTS,
-    checkoutDrift: async (start, now, names) => {
-      calls.push({ start, now, names: [...names] });
-      if (options.drift === undefined) throw new Error('git could not answer');
-      return options.drift(names);
-    },
   });
+  judge.drift = async (start, now, names) => {
+    calls.push({ start, now, names: [...names] });
+    if (options.drift === undefined) throw new Error('git could not answer');
+    return options.drift(names);
+  };
   return computeSessionPins(deps, { ...config, guardedPaths: options.guardedPaths ?? config.guardedPaths }, { previous: options.previous ?? null });
 }
 
@@ -205,8 +222,9 @@ describe('the checkout state facts from the first stop of a session', () => {
   it('still report a changed guarded file next to a change that is not drift', async () => {
     const first = await factPins({ state: SPARSE_ON });
     const edited = { 'usabl.config.json': '{"guardedPaths":[]}' };
+    judge.drift = async () => [];
     const later = await computeSessionPins(
-      makeFakeDeps({ headContents: edited, files: edited, checkoutState: SPARSE_MORE, checkoutFacts: NOW_FACTS, checkoutDrift: async () => [] }),
+      makeFakeDeps({ headContents: edited, files: edited, checkoutState: SPARSE_MORE, checkoutFacts: NOW_FACTS }),
       config,
       { previous: first },
     );

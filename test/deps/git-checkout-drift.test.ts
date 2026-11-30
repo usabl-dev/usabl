@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { makeGitReader } from '../../src/deps/git.js';
+import { checkoutDrift } from '../../src/trust/checkout-drift.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
 const execFileAsync = promisify(execFile);
@@ -60,7 +61,7 @@ async function facts(cwd: string = repo): Promise<string> {
 
 /** The names that drift from the start facts, judged with the facts read now. */
 async function driftFrom(start: string, names: string[] = BOTH): Promise<string[]> {
-  return makeGitReader({ cwd: repo }).checkoutDrift(start, await facts(), names);
+  return checkoutDrift(makeGitReader({ cwd: repo }), start, await facts(), names);
 }
 
 async function empty(folder: string): Promise<void> {
@@ -329,9 +330,9 @@ describe('start facts or names the decision cannot read', { timeout: REAL_PROCES
   it('throws on facts it cannot read', async () => {
     const reader = makeGitReader({ cwd: repo });
     const now = await facts();
-    await expect(reader.checkoutDrift('not json', now, BOTH)).rejects.toThrow();
-    await expect(reader.checkoutDrift(JSON.stringify({ format: 2, repositories: [], submodules: [] }), now, BOTH)).rejects.toThrow();
-    await expect(reader.checkoutDrift(now, '{}', BOTH)).rejects.toThrow();
+    await expect(checkoutDrift(reader, 'not json', now, BOTH)).rejects.toThrow();
+    await expect(checkoutDrift(reader, JSON.stringify({ format: 2, repositories: [], submodules: [] }), now, BOTH)).rejects.toThrow();
+    await expect(checkoutDrift(reader, now, '{}', BOTH)).rejects.toThrow();
   });
 
   it('returns a name it does not know as drift, and judges only the names it is given', async () => {

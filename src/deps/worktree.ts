@@ -27,6 +27,7 @@ import { lstatSync, readdirSync, readlinkSync, realpathSync, type BigIntStats } 
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, isAbsolute } from 'node:path';
+import type { SparseRepository } from '../contracts/index.js';
 import { operatorText } from '../intake/config-error.js';
 import { GIT_ENVIRONMENT, gitProcessEnvironment } from './git-environment.js';
 import { openRegularFile, readRegularFileSync } from './regular-file.js';
@@ -1471,8 +1472,8 @@ function patternFileState(path: string): { state: string[]; bytes: Buffer | null
   return { state: [found.kind], bytes: null };
 }
 
-// Whether pattern text holds a pattern line, by the rule outsideSparseSet reads it with.
-function holdsPatternLine(patterns: string): boolean {
+/** Whether pattern text holds a pattern line, by the rule outsideSparseSet reads it with. */
+export function holdsPatternLine(patterns: string): boolean {
   return patterns.split('\n').some((line) => line.trim().length > 0 && !line.startsWith('#'));
 }
 
@@ -1482,7 +1483,7 @@ function holdsPatternLine(patterns: string): boolean {
  * against (HEAD for the top one, null when a submodule lacks the recorded commit), the settings,
  * the pattern file state, and the pattern file's bytes in base64 when it is a regular file.
  */
-interface RepositoryFacts {
+export interface RepositoryFacts {
   prefix: string;
   base: string | null;
   sparse: boolean;
@@ -1492,8 +1493,8 @@ interface RepositoryFacts {
 }
 
 /** What a submodule folder held: its repository, nothing, files but no repository, or no folder. */
-type SubmoduleKind = 'repository' | 'empty' | 'files' | 'absent';
-const SUBMODULE_KINDS: ReadonlySet<string> = new Set(['repository', 'empty', 'files', 'absent']);
+export type SubmoduleKind = 'repository' | 'empty' | 'files' | 'absent';
+export const SUBMODULE_KINDS: ReadonlySet<string> = new Set(['repository', 'empty', 'files', 'absent']);
 
 /** The checkout state of one repository and the submodules below it, gathered for checkoutState. */
 interface CheckoutState {
@@ -1503,8 +1504,8 @@ interface CheckoutState {
   submodules: Array<[string, SubmoduleKind]>;
 }
 
-/** The facts checkoutFacts stores, as JSON. */
-interface CheckoutFacts {
+/** The facts checkoutFacts stores, as JSON. src/trust/checkout-drift.ts reads them back. */
+export interface CheckoutFacts {
   format: 1;
   repositories: RepositoryFacts[];
   submodules: Array<[string, SubmoduleKind]>;
@@ -1595,194 +1596,6 @@ function stateRecord(state: CheckoutState): Record<string, string> {
   return result;
 }
 
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string');
-}
-
-function isRepositoryFacts(value: unknown): value is RepositoryFacts {
-  if (typeof value !== 'object' || value === null) return false;
-  const facts = value as Record<string, unknown>;
-  return (
-    typeof facts['prefix'] === 'string' &&
-    (facts['base'] === null || typeof facts['base'] === 'string') &&
-    typeof facts['sparse'] === 'boolean' &&
-    typeof facts['cone'] === 'string' &&
-    isStringArray(facts['patterns']) &&
-    (facts['bytes'] === null || typeof facts['bytes'] === 'string')
-  );
-}
-
-/** Facts as checkoutFacts wrote them. Anything else is an error, which the caller reads as drift. */
-function parseFacts(text: string): CheckoutFacts {
-  const parsed: unknown = JSON.parse(text);
-  if (typeof parsed === 'object' && parsed !== null) {
-    const facts = parsed as Record<string, unknown>;
-    const repositories = facts['repositories'];
-    const submodules = facts['submodules'];
-    if (
-      facts['format'] === 1 &&
-      Array.isArray(repositories) &&
-      repositories.every(isRepositoryFacts) &&
-      Array.isArray(submodules) &&
-      submodules.every((item) => isStringArray(item) && item.length === 2 && SUBMODULE_KINDS.has(item[1] ?? ''))
-    ) {
-      return { format: 1, repositories, submodules: submodules as Array<[string, SubmoduleKind]> };
-    }
-  }
-  throw new Error('usabl could not read the stored checkout state facts.');
-}
-
-// The pattern bytes of a repository's facts, when the file was regular and held a pattern line:
-// the only case where the walk reads any file as left out.
-function readablePatterns(facts: RepositoryFacts): Buffer | null {
-  if (facts.patterns[0] !== 'file' || facts.bytes === null) return null;
-  const bytes = Buffer.from(facts.bytes, 'base64');
-  return holdsPatternLine(bytes.toString('latin1')) ? bytes : null;
-}
-
-const BYTE_ORDER_MARK = '\xef\xbb\xbf';
-
-/**
- * The patterns git reads from a pattern file, one string of bytes (latin1) for each. git skips a
- * UTF-8 byte order mark at the start, an empty line, and a line that starts with #. It drops one
- * carriage return before the line end, cuts a line at a NUL byte, and drops trailing spaces that
- * no backslash escapes. A rules file gets none of that, so these lines are what usabl writes to
- * one. Null when a line would not read back from a rules file as the same pattern.
- */
-function patternLines(bytes: Buffer): string[] | null {
-  let text = bytes.toString('latin1');
-  if (text.startsWith(BYTE_ORDER_MARK)) text = text.slice(BYTE_ORDER_MARK.length);
-  const lines = text.split('\n');
-  // git adds a line end after the last byte, so the last line counts with or without one.
-  const patterns: string[] = [];
-  for (const raw of lines) {
-    if (raw.length === 0 || raw.startsWith('#')) continue;
-    let line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-    const nul = line.indexOf('\0');
-    if (nul >= 0) line = line.slice(0, nul);
-    line = trimTrailingSpaces(line);
-    if (line.endsWith('\r')) return null;
-    patterns.push(line);
-  }
-  return patterns;
-}
-
-// git drops the spaces at the end of a pattern line, unless a backslash escapes the first of them.
-function trimTrailingSpaces(line: string): string {
-  let lastSpace = -1;
-  for (let at = 0; at < line.length; at += 1) {
-    const char = line[at];
-    if (char === ' ') {
-      if (lastSpace < 0) lastSpace = at;
-    } else if (char === '\\') {
-      at += 1;
-      if (at >= line.length) return line;
-      lastSpace = -1;
-    } else {
-      lastSpace = -1;
-    }
-  }
-  return lastSpace < 0 ? line : line.slice(0, lastSpace);
-}
-
-/**
- * The rules git builds from cone patterns: whether every file is inside, the folders whose whole
- * tree is inside, and the folders whose direct files are inside, each as `/` and its path.
- */
-interface ConeRules {
-  full: boolean;
-  recursive: Set<string>;
-  parent: Set<string>;
-}
-
-// git compares cone folders with core.ignorecase by ASCII letters only.
-function foldCase(text: string, ignoreCase: boolean): string {
-  return ignoreCase ? text.replace(/[A-Z]+/gu, (letters) => letters.toLowerCase()) : text;
-}
-
-const GLOB_SPECIAL = new Set(['*', '?', '[', '\\']);
-
-// A cone pattern with its escapes removed and a trailing /* dropped, as git stores it. git reads
-// past the end of a pattern that ends in a backslash with nothing after it, so no answer is known.
-function conePath(pattern: string): string {
-  let result = '';
-  for (let at = 0; at < pattern.length; at += 1) {
-    if (pattern[at] === '\\') at += 1;
-    if (at >= pattern.length) {
-      throw new Error('A cone pattern ends in a backslash, so usabl could not compare the patterns.');
-    }
-    result += pattern[at];
-  }
-  return result.length > 2 && result.endsWith('/*') ? result.slice(0, -2) : result;
-}
-
-/**
- * The cone rules git builds from pattern lines in cone mode, or null when git would not read them
- * as cone patterns. git then warns and reads the same lines as full patterns. This follows git's
- * own parser line by line. The line `/*` puts every file inside and its negation (with a trailing
- * slash) takes that back. A folder line puts its whole tree inside, and a later negation of the
- * folder's subfolders keeps only its direct files. It throws for a line git has no defined reading
- * of.
- */
-function coneRules(lines: readonly string[], ignoreCase: boolean): ConeRules | null {
-  const rules: ConeRules = { full: false, recursive: new Set(), parent: new Set() };
-  for (const line of lines) {
-    const negative = line.startsWith('!');
-    let pattern = negative ? line.slice(1) : line;
-    const mustBeFolder = pattern.endsWith('/');
-    if (mustBeFolder) pattern = pattern.slice(0, -1);
-    if (negative && mustBeFolder && pattern === '/*') {
-      rules.full = false;
-      continue;
-    }
-    if (!negative && !mustBeFolder && pattern === '/*') {
-      rules.full = true;
-      continue;
-    }
-    if (pattern.length < 2 || !pattern.startsWith('/') || pattern.includes('**')) return null;
-    if (!mustBeFolder && pattern !== '/*') return null;
-    for (let at = 1; at < pattern.length; at += 1) {
-      const char = pattern[at] ?? '';
-      const before = pattern[at - 1] ?? '';
-      const next = pattern[at + 1] ?? '';
-      if (!GLOB_SPECIAL.has(char) || before === '\\') continue;
-      if (char === '\\' && GLOB_SPECIAL.has(next)) continue;
-      if (before === '/' && char === '*' && next === '') continue;
-      return null;
-    }
-    const key = foldCase(conePath(pattern), ignoreCase);
-    if (pattern.length > 2 && pattern.endsWith('/*')) {
-      if (!negative || !rules.recursive.has(key)) return null;
-      rules.parent.add(key);
-      rules.recursive.delete(key);
-      continue;
-    }
-    if (negative) return null;
-    rules.recursive.add(key);
-    if (rules.parent.has(key)) return null;
-  }
-  return rules;
-}
-
-/**
- * Whether cone rules keep a file, by its name from the repository root, as git decides it: every
- * file when the rules hold all, every file at the root, a file whose folder keeps its direct files,
- * and a file under a folder whose whole tree is inside.
- */
-function insideCone(rules: ConeRules, name: string, ignoreCase: boolean): boolean {
-  if (rules.full) return true;
-  const path = foldCase(`/${name}`, ignoreCase);
-  if (rules.recursive.has(path)) return true;
-  let slash = path.lastIndexOf('/');
-  if (slash === 0) return true;
-  if (rules.parent.has(path.slice(0, slash))) return true;
-  while (slash > 0) {
-    if (rules.recursive.has(path.slice(0, slash))) return true;
-    slash = path.lastIndexOf('/', slash - 1);
-  }
-  return false;
-}
-
 /**
  * The paths, by name in hex, that pattern lines keep, read by git as full patterns with
  * `git sparse-checkout check-rules --no-cone --rules-file` and one case reading. When git cannot
@@ -1804,33 +1617,6 @@ async function insideByRulesFile(repo: Repository, lines: readonly string[], raw
   }
 }
 
-/**
- * The paths, by name in hex, that a pattern file leaves out of a sparse checkout, read in the mode
- * git reads it in. In cone mode, git keeps every file at the root of the repository, and usabl
- * matches the cone folders itself. A file git does not read as cone patterns, and every file
- * outside cone mode, is read by git as full patterns. A path is left out only when both case
- * readings say so, as in outsideSparseSet. When git cannot answer, or a line cannot be passed to
- * git as the same pattern, this throws, and the caller reads that as drift.
- */
-async function outsideRules(repo: Repository, cone: boolean, patterns: Buffer, raws: readonly Buffer[]): Promise<Set<string>> {
-  const lines = patternLines(patterns);
-  if (lines === null) {
-    throw new Error('A sparse pattern line cannot be compared, so usabl could not compare the patterns.');
-  }
-  const inside = new Set<string>();
-  for (const ignoreCase of [false, true]) {
-    const rules = cone ? coneRules(lines, ignoreCase) : null;
-    if (rules === null) {
-      for (const key of await insideByRulesFile(repo, lines, raws, ignoreCase)) inside.add(key);
-      continue;
-    }
-    for (const raw of raws) {
-      if (insideCone(rules, raw.toString('latin1'), ignoreCase)) inside.add(raw.toString('hex'));
-    }
-  }
-  return new Set(raws.map((raw) => raw.toString('hex')).filter((key) => !inside.has(key)));
-}
-
 // The repository at a prefix the facts name. The folder must hold its own repository, or git would
 // read the patterns of the one above it.
 async function repositoryAt(cwd: string, prefix: string): Promise<Repository> {
@@ -1845,77 +1631,18 @@ async function repositoryAt(cwd: string, prefix: string): Promise<Repository> {
 }
 
 /**
- * Whether the sparse checkout state now can read more tracked files as left out on purpose than
- * the state at the start of the session did. Both sets of patterns are applied to the same paths:
- * every file of the commit the walk reads each repository against now, each read in the mode git
- * reads it in. Sparse checkout turned off, or patterns that only select more, are not drift.
- * Sparse checkout turned on, or cone mode changed, in any repository the walk reads, is drift. So
- * is a pattern file that is not a regular file of patterns now or was not at the start, and
- * current patterns that usabl reads otherwise than git does.
+ * The repository the walk reads at a path from the top one, with the git reads the checkout drift
+ * judgment in src/trust/checkout-drift.ts makes. It throws when that folder no longer holds its own
+ * repository.
  */
-async function sparseDrift(cwd: string, start: CheckoutFacts, now: CheckoutFacts): Promise<boolean> {
-  for (const current of now.repositories) {
-    if (!current.sparse) continue;
-    const before = start.repositories.find((facts) => facts.prefix === current.prefix);
-    if (before === undefined || !before.sparse) return true;
-    // git reads the same file in another way in each mode, so a change of mode is drift.
-    if (before.cone !== current.cone) return true;
-    if (JSON.stringify(before.patterns) === JSON.stringify(current.patterns)) continue;
-    const cone = current.cone === 'true';
-    const startPatterns = readablePatterns(before);
-    const nowPatterns = readablePatterns(current);
-    if (startPatterns === null || nowPatterns === null) return true;
-    // A submodule whose recorded commit is not there is read with no tracked file at all.
-    if (current.base === null) continue;
-    const repo = await repositoryAt(cwd, current.prefix);
-    if (!repo.sparse) return true;
-    const raws = (await readBaseTree(repo, current.base)).map((entry) => entry.raw);
-    if (raws.length === 0) continue;
-    const outsideNow = await outsideSparseSet(repo, raws);
-    const outsideNowByRules = await outsideRules(repo, cone, nowPatterns, raws);
-    // git reads only the pattern file in place, so the start patterns are read by usabl's own
-    // reading. If that reading of the current patterns is not what the walk reads, it cannot be
-    // trusted for the start patterns either.
-    if (outsideNow.size !== outsideNowByRules.size || [...outsideNow].some((key) => !outsideNowByRules.has(key))) return true;
-    const outsideStart = await outsideRules(repo, cone, startPatterns, raws);
-    if ([...outsideNow].some((key) => !outsideStart.has(key))) return true;
-  }
-  return false;
-}
-
-/**
- * Whether a submodule folder that held anything other than nothing at the start of the session is
- * empty now. The walk reads an empty folder as a submodule never set up, so an emptied one hides
- * its files. A folder empty at the start, or a submodule the session's commits brought in, that is
- * empty now hides nothing the start of the session read.
- */
-function submoduleDrift(start: CheckoutFacts, now: CheckoutFacts): boolean {
-  const before = new Map(start.submodules);
-  return now.submodules.some(([name, kind]) => {
-    const was = before.get(name);
-    return kind === 'empty' && was !== undefined && was !== 'empty';
-  });
-}
-
-/**
- * Of the checkout state names given, the ones whose change since the start facts can make more
- * tracked files read as left out on purpose. `now` must come from the same stop. A name this does
- * not know is drift. It throws when it cannot decide, and the caller reads that as drift.
- */
-async function checkoutDrift(cwd: string, startText: string, nowText: string, names: readonly string[]): Promise<string[]> {
-  const start = parseFacts(startText);
-  const now = parseFacts(nowText);
-  const drift: string[] = [];
-  for (const name of [...new Set(names)].sort()) {
-    if (name === EMPTY_SUBMODULES_NAME) {
-      if (submoduleDrift(start, now)) drift.push(name);
-    } else if (name === SPARSE_STATE_NAME) {
-      if (await sparseDrift(cwd, start, now)) drift.push(name);
-    } else {
-      drift.push(name);
-    }
-  }
-  return drift;
+async function sparseRepository(cwd: string, prefix: string): Promise<SparseRepository> {
+  const repo = await repositoryAt(cwd, prefix);
+  return {
+    sparse: repo.sparse,
+    files: async (base) => (await readBaseTree(repo, base)).map((entry) => entry.raw),
+    outside: async (names) => outsideSparseSet(repo, names),
+    insideFullPatterns: async (lines, names, ignoreCase) => insideByRulesFile(repo, lines, names, ignoreCase),
+  };
 }
 
 /** A reader of the working tree with a hash cache of its own, for the life of the git reader. */
@@ -1930,8 +1657,8 @@ export interface WorktreeReader {
   checkoutState(): Promise<Record<string, string>>;
   /** The same state with the facts to store at the first stop of a session, as GitReader.checkoutFacts. */
   checkoutFacts(): Promise<{ state: Record<string, string>; facts: string | null }>;
-  /** The names whose change since the start facts is drift, as GitReader.checkoutDrift. */
-  checkoutDrift(start: string, now: string, names: readonly string[]): Promise<string[]>;
+  /** The repository the walk reads at a path from the top one, as GitReader.sparseRepository. */
+  sparseRepository(prefix: string): Promise<SparseRepository>;
   /**
    * The entries a ref stores at the paths, read from objects checked against their ids, as
    * GitReader.listEntries lists them. `tooLong` is the error for a listing past the size limit,
@@ -2178,8 +1905,8 @@ export function makeWorktreeReader(options: WorktreeOptions): WorktreeReader {
       const facts: CheckoutFacts = { format: 1, repositories: state.repositories, submodules: state.submodules };
       return { state: stateRecord(state), facts: JSON.stringify(facts) };
     },
-    async checkoutDrift(start, now, names) {
-      return checkoutDrift(options.cwd, start, now, names);
+    async sparseRepository(prefix) {
+      return sparseRepository(options.cwd, prefix);
     },
     async refEntries(ref, paths, recursive, tooLong, namesOnly = false) {
       return refEntries(await objectStore(), ref, paths, recursive, checkedAtRefs, { size: options.maxBuffer, tooLong, namesOnly });

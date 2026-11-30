@@ -460,8 +460,8 @@ export function makeGitReader(options: { cwd?: string; maxBuffer?: number } = {}
     async checkoutFacts() {
       return worktree.checkoutFacts();
     },
-    async checkoutDrift(start, now, names) {
-      return worktree.checkoutDrift(start, now, names);
+    async sparseRepository(prefix) {
+      return worktree.sparseRepository(prefix);
     },
   };
 }

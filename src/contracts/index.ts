@@ -1135,6 +1135,25 @@ export interface TreeEntry {
  * text), or every blob, link or file.
  */
 export type ListedText = 'none' | 'links' | 'blobs';
+
+/**
+ * One repository the working tree walk reads, opened for the checkout drift judgment. Names are
+ * bytes from this repository's root, and each set holds names in hex.
+ */
+export interface SparseRepository {
+  /** Whether sparse checkout is on now. */
+  readonly sparse: boolean;
+  /** Every file of the commit, as the walk reads this repository against it. */
+  files(base: string): Promise<Buffer[]>;
+  /** The files git reads as left out by the pattern file now, as the walk reads them. */
+  outside(names: readonly Buffer[]): Promise<Set<string>>;
+  /**
+   * The files that pattern lines keep, read by git as full patterns from a rules file with one
+   * case reading. It throws when git cannot answer.
+   */
+  insideFullPatterns(lines: readonly string[], names: readonly Buffer[], ignoreCase: boolean): Promise<Set<string>>;
+}
+
 export interface GitReader {
   // The tree of the working tree as the checks read it: the bytes on disk, with no filter, no
   // attribute, and no index flag applied. The receipt binds it, and a run reads it before and after
@@ -1188,11 +1207,10 @@ export interface GitReader {
   // settings and the pattern file's bytes, and what each submodule folder held. null when the
   // reader keeps no facts, and then any change to the state is drift.
   checkoutFacts(): Promise<{ state: Record<string, string>; facts: string | null }>;
-  // Of the checkout state names given, the ones whose change since `start` (facts from the first
-  // stop) can make more tracked files read as left out on purpose. `now` is the facts of this
-  // stop. Both sets of patterns are applied to the files the walk reads now. A name it does not
-  // know is drift, and it throws when it cannot decide.
-  checkoutDrift(start: string, now: string, names: readonly string[]): Promise<string[]>;
+  // The repository the walk reads at a path from the top one ('' for the top one), with the git
+  // reads the checkout drift judgment in src/trust/checkout-drift.ts makes. It throws when that
+  // folder no longer holds its own repository.
+  sparseRepository(prefix: string): Promise<SparseRepository>;
   // For each path at the ref, its mode and object id as `<mode> <id>`, such as `100644 <id>`. The
   // receipt policy hash is built from these, so a change of mode alone, such as an executable bit
   // or a file swapped for a symbolic link with the same text, changes the hash.
