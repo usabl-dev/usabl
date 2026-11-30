@@ -382,25 +382,46 @@ async function readObjectsUpTo(repo: ObjectStore, names: readonly string[], what
  */
 export class ObjectMismatchError extends Error {
   override name = 'ObjectMismatchError';
-  constructor(id: string, holds = 'what the commits it compares hold') {
-    super(
-      `The object ${id} in .git/objects does not hold the bytes its id names, so usabl cannot tell ${holds} ` +
-        'and checked nothing. Run git fsck to find the damaged objects, then run usabl again.',
-    );
+  // `kinds` is set when the object is of another type than the one named: an id names one object,
+  // its type included, so that object is damaged too.
+  constructor(id: string, holds = 'what the commits it compares hold', kinds?: { found: string; named: string }) {
+    const what =
+      kinds === undefined
+        ? `The object ${id} in .git/objects does not hold the bytes its id names`
+        : `The object ${id} in .git/objects is a ${kinds.found}, where a ${kinds.named} was named by that id`;
+    super(`${what}, so usabl cannot tell ${holds} and checked nothing. Run git fsck to find the damaged objects, then run usabl again.`);
   }
 }
 
-// An object of the type asked for whose bytes hash to its id. Anything else stops the read.
+/**
+ * Thrown when git cannot find an object that a checked tree or commit names. The id was read from
+ * checked bytes, so the object should be there: it was deleted or moved out of .git/objects.
+ */
+export class MissingObjectError extends Error {
+  override name = 'MissingObjectError';
+}
+
+function missingObjectError(what: string, holds = 'what the commits it compares hold'): MissingObjectError {
+  return new MissingObjectError(
+    `git cannot find the object ${what} in .git/objects, so usabl cannot tell ${holds} and checked nothing. ` +
+      'Run git fsck to find the missing or damaged objects, then run usabl again.',
+  );
+}
+
+// An object of the type asked for whose bytes hash to its id. Anything else stops the read: a
+// missing object, an object of another type, or bytes that do not hash to the id.
 function verified(
   repo: ObjectStore,
   object: StoredObject,
   type: string,
   what: string,
   holds?: string,
-  reading = 'the working tree',
 ): { id: string; bytes: Buffer } {
-  if (object === null || object.type !== type) {
-    throw new Error(`git could not read ${what} as a ${type}, so usabl could not read ${reading}.`);
+  if (object === null) {
+    throw missingObjectError(what, holds);
+  }
+  if (object.type !== type) {
+    throw new ObjectMismatchError(object.id, holds, { found: object.type, named: type });
   }
   if (objectId(repo, type, object.bytes) !== object.id) {
     throw new ObjectMismatchError(object.id, holds);
@@ -490,7 +511,7 @@ async function readTrees(
   });
   const objects = await readObjects(repo, unique, reading);
   unique.forEach((id, index) => {
-    const object = verified(repo, objects[index] ?? null, 'tree', id, holds, reading);
+    const object = verified(repo, objects[index] ?? null, 'tree', id, holds);
     if (object.id !== id) throw new ObjectMismatchError(id, holds);
     byId.set(id, object.bytes);
     checked?.set(id, object.bytes);
@@ -564,12 +585,12 @@ async function checkedCommit(
       throw new MissingCommitError(`git cannot read the commit ${operatorText(ref)}.`);
     }
     if (object.type === 'commit') {
-      return verified(repo, object, 'commit', operatorText(ref), options.holds, options.reading);
+      return verified(repo, object, 'commit', operatorText(ref), options.holds);
     }
     if (object.type !== 'tag') {
       throw new MissingCommitError(`${operatorText(ref)} names a ${operatorText(object.type)}, not a commit.`);
     }
-    const tag = verified(repo, object, 'tag', operatorText(ref), options.holds, options.reading);
+    const tag = verified(repo, object, 'tag', operatorText(ref), options.holds);
     const target = /^object ([0-9a-f]{40}|[0-9a-f]{64})\n/u.exec(tag.bytes.subarray(0, 80).toString('latin1'))?.[1];
     if (target === undefined) {
       throw new MissingCommitError(`usabl could not read the tag ${tag.id} that ${operatorText(ref)} names.`);
@@ -832,7 +853,7 @@ async function checkedBlobs(repo: ObjectStore, ids: readonly string[], limit: nu
         byId.set(id, null);
         return;
       }
-      const checked = verified(repo, object, 'blob', id, holds, REF_READING);
+      const checked = verified(repo, object, 'blob', id, holds);
       if (checked.id !== id) throw new ObjectMismatchError(id, holds);
       byId.set(id, checked.bytes);
     });
@@ -845,8 +866,14 @@ async function checkedBlobs(repo: ObjectStore, ids: readonly string[], limit: nu
   const lines = sized.stdout.toString('latin1').split('\n');
   const small = unique.filter((id, index) => {
     const [shownId, type, size] = (lines[index] ?? '').split(' ');
-    if (shownId !== id || type !== 'blob' || size === undefined || !/^(0|[1-9][0-9]*)$/u.test(size)) {
+    if (shownId === id && type === 'missing' && size === undefined) {
+      throw missingObjectError(id, holds);
+    }
+    if (shownId !== id || type === undefined || !/^[a-z]+$/u.test(type) || size === undefined || !/^(0|[1-9][0-9]*)$/u.test(size)) {
       throw new Error(`git could not read the blob ${id}, so usabl could not read ${REF_READING}.`);
+    }
+    if (type !== 'blob') {
+      throw new ObjectMismatchError(id, holds, { found: type, named: 'blob' });
     }
     if (Number(size) > limit) {
       byId.set(id, null);
@@ -856,7 +883,7 @@ async function checkedBlobs(repo: ObjectStore, ids: readonly string[], limit: nu
   });
   const objects = await readObjects(repo, small, REF_READING);
   small.forEach((id, index) => {
-    const object = verified(repo, objects[index] ?? null, 'blob', id, holds, REF_READING);
+    const object = verified(repo, objects[index] ?? null, 'blob', id, holds);
     if (object.id !== id) throw new ObjectMismatchError(id, holds);
     byId.set(id, object.bytes);
   });

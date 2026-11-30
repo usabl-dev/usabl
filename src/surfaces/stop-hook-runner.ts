@@ -21,7 +21,7 @@ import type { Deps, Result, UsablConfig } from '../contracts/index.js';
 import { buildDeps } from '../deps/build.js';
 import { makeGitReader, NO_HEAD_MESSAGE } from '../deps/git.js';
 import { gitProcessEnvironment } from '../deps/git-environment.js';
-import { EMPTY_SUBMODULES_NAME, ObjectMismatchError, SPARSE_STATE_NAME } from '../deps/worktree.js';
+import { EMPTY_SUBMODULES_NAME, MissingObjectError, ObjectMismatchError, SPARSE_STATE_NAME } from '../deps/worktree.js';
 import { receiptFailureReasons, verifyReceipt } from '../evidence/receipt.js';
 import { run, type RunOptions } from '../run.js';
 import { checkGuard, computeSessionPins, diffSessionPins, pinsAreCurrent, type SessionPins } from '../trust/guard.js';
@@ -842,9 +842,10 @@ async function readHeadConfig(root: string, inRepository: boolean): Promise<Head
     const text = await makeGitReader({ cwd: root }).show('HEAD', CONFIG_FILE);
     return text === null ? { status: 'missing' } : { status: 'found', text };
   } catch (err) {
-    // An overwritten object is not a read that failed: the stop blocks on it, as on a damaged
-    // object the guard finds, instead of failing open as a hook error.
-    if (err instanceof ObjectMismatchError) {
+    // An overwritten object, an object of another type than its id names, or a missing one is not
+    // a read that failed: HEAD resolves, so the stop blocks on it, as on a damaged object the
+    // guard finds, instead of failing open as a hook error.
+    if (err instanceof ObjectMismatchError || err instanceof MissingObjectError) {
       return { status: 'damaged', reason: errorMessage(err) };
     }
     return { status: 'unreadable', reason: errorMessage(err) };

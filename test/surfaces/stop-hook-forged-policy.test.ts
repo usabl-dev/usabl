@@ -12,7 +12,7 @@
  * on the home screen when the test asks for it.
  */
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
@@ -421,5 +421,58 @@ describe('a tree only the trusted side holds, swapped after the guard read it', 
     expect(state.beforeListing).toBeNull();
     await restore();
     expect(code).toBe(3);
+  });
+});
+
+describe('the config object at HEAD, of another type or missing', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  function configObject(): string {
+    const id = git('rev-parse', `HEAD:${CONFIG}`).trim();
+    expect(git('rev-parse', `origin/main:${CONFIG}`).trim()).toBe(id);
+    return objectPath(join(repo, '.git/objects'), id);
+  }
+
+  // An id names one object, its type included. The Stop hook read a tree object there as a read
+  // that failed, and let the stop through as a hook error.
+  it('blocks as the guard failure when a tree object sits at the config blob id', async () => {
+    await setUp(async () => {
+      await write(WAIVERS, NO_WAIVERS);
+    });
+    await expectHonestRegression();
+    const object = configObject();
+    await chmod(object, 0o644);
+    await writeFile(object, deflateSync(Buffer.from('tree 0\0')));
+    expect(git('cat-file', '-t', `HEAD:${CONFIG}`).trim()).toBe('tree');
+    expect(git('status', '--porcelain')).toBe('');
+    await expectForgeRefused();
+  });
+
+  it('blocks as the guard failure when the config object is deleted', async () => {
+    await setUp(async () => {
+      await write(WAIVERS, NO_WAIVERS);
+    });
+    await expectHonestRegression();
+    await unlink(configObject());
+    expect(git('status', '--porcelain')).toBe('');
+    await expectForgeRefused();
+  });
+
+  // A config not yet committed is not a damaged object: HEAD holds no config, which reads as before.
+  it('reads a config not yet committed as before', async () => {
+    git('init', '-q', '-b', 'main');
+    await write('.gitignore', '.usabl/\n');
+    await write('src/App.tsx', APP);
+    await write('src/Other.tsx', 'export const Other = 1;\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'init');
+    git('update-ref', 'refs/remotes/origin/main', 'main');
+    git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    await write(CONFIG, JSON.stringify(config, null, 2) + '\n');
+    const output = await stop();
+    const reason = blockReason(output);
+    expect(reason).toContain('APPROVAL REQUIRED');
+    expect(reason).toContain(CONFIG);
+    expect(reason).not.toContain('the guard failed');
+    expect(reason).not.toContain('git fsck');
+    expect(await main(['check', '--trusted-ref', 'origin/main'])).toBe(2);
   });
 });

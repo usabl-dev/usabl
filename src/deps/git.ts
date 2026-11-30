@@ -14,6 +14,7 @@ import { GIT_ENVIRONMENT, gitProcessEnvironment } from './git-environment.js';
 import {
   makeWorktreeReader,
   MissingCommitError,
+  MissingObjectError,
   NoHeadError,
   type RefEntry,
   type WorktreeReader,
@@ -57,7 +58,8 @@ async function headResolves(cwd: string): Promise<boolean> {
 // commit id.
 async function refNotFoundError(ref: string, listRemotes: () => Promise<string[]>, cwd: string): Promise<Error> {
   if (ref === 'HEAD') {
-    return new Error((await headResolves(cwd)) ? DAMAGED_HEAD_MESSAGE : NO_HEAD_MESSAGE);
+    // HEAD names an id git cannot read as a commit: the object is missing or damaged.
+    return (await headResolves(cwd)) ? new MissingObjectError(DAMAGED_HEAD_MESSAGE) : new Error(NO_HEAD_MESSAGE);
   }
   if (COMMIT_ID.test(ref)) {
     return new Error(

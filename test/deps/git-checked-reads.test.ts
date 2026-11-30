@@ -10,7 +10,7 @@
  * Real git in a temporary folder, with a global config of the test's own.
  */
 import { execFile, execFileSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -18,7 +18,7 @@ import { deflateSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { TreeEntry } from '../../src/contracts/index.js';
 import { makeGitReader } from '../../src/deps/git.js';
-import { ObjectMismatchError } from '../../src/deps/worktree.js';
+import { MissingObjectError, ObjectMismatchError } from '../../src/deps/worktree.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
 const execFileAsync = promisify(execFile);
@@ -53,7 +53,7 @@ function looseObject(type: string, content: Buffer): Buffer {
 }
 
 // Overwrites a loose object with other bytes under the same id.
-async function forgeObject(id: string, type: 'blob' | 'tree', content: Buffer): Promise<void> {
+async function forgeObject(id: string, type: 'blob' | 'tree' | 'commit', content: Buffer): Promise<void> {
   const path = objectFile(join(repo, '.git/objects'), id);
   await chmod(path, 0o644);
   await writeFile(path, looseObject(type, content));
@@ -462,4 +462,73 @@ describe('the name listings, the size read and a folder read in an honest reposi
       }
     });
   }
+});
+
+describe('an object of another type than its tree names, or a missing one', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  // An id names one object, its type included, so a tree object at a blob id is damaged as surely
+  // as other bytes there.
+  it('refuses a tree object at a blob id, and a blob object at a tree id, as damaged', async () => {
+    const blob = (await git('rev-parse', `trusted:${WAIVERS}`)).trim();
+    await forgeObject(blob, 'tree', Buffer.alloc(0));
+    const reader = makeGitReader({ cwd: repo });
+    await expect(reader.show('trusted', WAIVERS)).rejects.toBeInstanceOf(ObjectMismatchError);
+    await expect(reader.listEntries('trusted', [WAIVERS], { recursive: false, text: 'blobs' })).rejects.toBeInstanceOf(ObjectMismatchError);
+    await expectRefused(reader.show('HEAD', WAIVERS));
+    const tree = (await git('rev-parse', 'trusted:requirements')).trim();
+    await forgeObject(tree, 'blob', Buffer.from('not a tree\n'));
+    await expect(reader.listEntries('trusted', ['requirements'], { recursive: true })).rejects.toBeInstanceOf(ObjectMismatchError);
+    await expect(reader.lsFiles('trusted', 'requirements')).rejects.toBeInstanceOf(ObjectMismatchError);
+    await expect(reader.show('trusted', 'requirements/form.yaml')).rejects.toBeInstanceOf(ObjectMismatchError);
+  });
+
+  it('refuses a commit object at a blob id as damaged', async () => {
+    const blob = (await git('rev-parse', `trusted:${WAIVERS}`)).trim();
+    await forgeObject(blob, 'commit', Buffer.from('x'));
+    await expect(makeGitReader({ cwd: repo }).show('trusted', WAIVERS)).rejects.toBeInstanceOf(ObjectMismatchError);
+  });
+
+  // A read whose output passes the size cap reads the types and sizes first.
+  it('refuses a tree object at a blob id read with a blob past the size limit', async () => {
+    await write('big.txt', 'x'.repeat(4096));
+    await git('add', 'big.txt');
+    await git('commit', '-q', '-m', 'a large file');
+    await git('branch', '-f', 'trusted');
+    await forgeObject((await git('rev-parse', `trusted:${WAIVERS}`)).trim(), 'tree', Buffer.alloc(0));
+    const small = makeGitReader({ cwd: repo, maxBuffer: 256 });
+    await expect(small.listEntries('trusted', [WAIVERS, 'big.txt'], { recursive: false, text: 'blobs' })).rejects.toBeInstanceOf(
+      ObjectMismatchError,
+    );
+  });
+
+  it('names git fsck for a blob or a tree that is missing', async () => {
+    const blob = (await git('rev-parse', `trusted:${WAIVERS}`)).trim();
+    await unlink(objectFile(join(repo, '.git/objects'), blob));
+    const reader = makeGitReader({ cwd: repo });
+    await expect(reader.show('trusted', WAIVERS)).rejects.toBeInstanceOf(MissingObjectError);
+    await expectRefused(reader.show('trusted', WAIVERS));
+    await expectRefused(reader.listEntries('trusted', [WAIVERS], { recursive: false, text: 'blobs' }));
+    const tree = (await git('rev-parse', 'trusted:requirements')).trim();
+    await unlink(objectFile(join(repo, '.git/objects'), tree));
+    await expect(reader.lsFiles('trusted', 'requirements')).rejects.toBeInstanceOf(MissingObjectError);
+    await expectRefused(reader.listEntries('trusted', ['requirements'], { recursive: true }));
+  });
+
+  it('reads a missing HEAD commit as a missing object, since HEAD names its id', async () => {
+    const head = (await git('rev-parse', 'HEAD')).trim();
+    await unlink(objectFile(join(repo, '.git/objects'), head));
+    const read = makeGitReader({ cwd: repo }).show('HEAD', WAIVERS);
+    await expect(read).rejects.toBeInstanceOf(MissingObjectError);
+    await expect(makeGitReader({ cwd: repo }).show('HEAD', WAIVERS)).rejects.toThrow(/git fsck/u);
+  });
+
+  it('names git fsck for a missing blob read with a blob past the size limit', async () => {
+    await write('big.txt', 'x'.repeat(4096));
+    await git('add', 'big.txt');
+    await git('commit', '-q', '-m', 'a large file');
+    await git('branch', '-f', 'trusted');
+    await unlink(objectFile(join(repo, '.git/objects'), (await git('rev-parse', `trusted:${WAIVERS}`)).trim()));
+    const small = makeGitReader({ cwd: repo, maxBuffer: 256 });
+    const read = small.listEntries('trusted', [WAIVERS, 'big.txt'], { recursive: false, text: 'blobs' });
+    await expect(read).rejects.toBeInstanceOf(MissingObjectError);
+  });
 });
