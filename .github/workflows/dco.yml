@@ -1,0 +1,65 @@
+# Developer Certificate of Origin (DCO) check.
+# Every commit in a pull request must carry a `Signed-off-by:` line with its author's email,
+# which `git commit -s` adds. CONTRIBUTING.md states the rule and how to fix a commit.
+# The job runs only git on the pull request's commits. It runs no code from the pull request.
+
+name: dco
+
+on:
+  pull_request:
+    branches: [main]
+    # Default types omit `edited`. Retargeting a PR onto main must still run the check.
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dco-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  dco:
+    name: dco
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Check that every commit is signed off
+        # The commit ids come in through the environment, never pasted into the script.
+        # The log prints commit ids only. Commit text and author names are never printed, so
+        # nothing in a commit can be read as a workflow command.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git cat-file -e "${BASE_SHA}^{commit}" || git fetch --no-tags --quiet origin "$BASE_SHA"
+          commits=$(git rev-list --no-merges "${BASE_SHA}..${HEAD_SHA}")
+          checked=0
+          missing=0
+          for sha in $commits; do
+            checked=$((checked + 1))
+            email=$(git log -1 --format='%ae' "$sha")
+            signoffs=$(git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$sha")
+            if [ -n "$email" ] && grep -Fqi -- "<${email}>" <<< "$signoffs"; then
+              echo "signed off      ${sha:0:12}"
+            else
+              echo "not signed off  ${sha:0:12}"
+              missing=$((missing + 1))
+            fi
+          done
+          echo "Checked ${checked} commits. ${missing} not signed off."
+          if [ "$missing" -gt 0 ]; then
+            echo "Each commit needs a Signed-off-by line with its author's name and email."
+            echo "To add it to every commit on the branch: git rebase --signoff origin/main"
+            echo "Then push with: git push --force-with-lease"
+            echo "See the DCO section in CONTRIBUTING.md."
+            exit 1
+          fi
