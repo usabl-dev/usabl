@@ -6,6 +6,7 @@
  */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { gitProcess } from '../deps/git-environment.js';
 
 export const MIN_GIT_VERSION = '2.30';
 const MIN_MAJOR = 2;
@@ -40,7 +41,9 @@ const execFileAsync = promisify(execFile);
 
 export async function probeGitVersion(): Promise<GitVersionProbe> {
   try {
-    const { stdout } = await execFileAsync('git', ['--version'], { encoding: 'utf8', timeout: 10_000 });
+    // The same git every other command runs, so doctor reports the version usabl uses.
+    const git = gitProcess(process.cwd());
+    const { stdout } = await execFileAsync(git.file, ['--version'], { encoding: 'utf8', timeout: 10_000, env: git.env });
     return { kind: 'output', text: stdout };
   } catch (error) {
     const code = error instanceof Error ? (error as { code?: unknown }).code : undefined;

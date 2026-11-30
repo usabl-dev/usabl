@@ -79,10 +79,12 @@ describe('install --branch-rule and doctor agree on the branch rule', () => {
     // A file made unreadable for a test must be readable again before it can be removed.
     await chmod(join(workspace, USABL_GATE_WORKFLOW_PATH), 0o755).catch(() => undefined);
     await rm(workspace, { recursive: true, force: true });
+    await rm(`${workspace}-fake-bin`, { recursive: true, force: true });
   });
 
   async function useGh(defaultBranch: string | null, protectedBranches: string[]): Promise<void> {
-    const bin = join(workspace, '.fake-bin');
+    // Outside the folder usabl runs in: usabl never runs a gh from inside it.
+    const bin = `${workspace}-fake-bin`;
     await mkdir(bin, { recursive: true });
     await writeFile(join(bin, 'gh'), fakeGhScript(defaultBranch, protectedBranches), { encoding: 'utf8', mode: 0o755 });
     vi.stubEnv('PATH', `${bin}${delimiter}${process.env['PATH'] ?? ''}`);
