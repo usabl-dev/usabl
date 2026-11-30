@@ -33,15 +33,21 @@ jobs:
 
       - name: Check that every commit is signed off
         # The commit ids come in through the environment, never pasted into the script.
-        # The log prints commit ids only. Commit text and author names are never printed, so
-        # nothing in a commit can be read as a workflow command.
+        # This step prints commit ids only, never commit text or author names, so nothing in
+        # a commit can start a line the runner reads as a workflow command.
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          git cat-file -e "${BASE_SHA}^{commit}" || git fetch --no-tags --quiet origin "$BASE_SHA"
-          commits=$(git rev-list --no-merges "${BASE_SHA}..${HEAD_SHA}")
+          git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --quiet origin "$BASE_SHA"
+          # Commits already on main are never the pull request's own, even when the event's
+          # base is older than a merge of main into the branch.
+          exclude=("^${BASE_SHA}")
+          if git rev-parse -q --verify "refs/remotes/origin/main^{commit}" > /dev/null; then
+            exclude+=("^refs/remotes/origin/main")
+          fi
+          commits=$(git rev-list --no-merges "$HEAD_SHA" "${exclude[@]}")
           checked=0
           missing=0
           for sha in $commits; do
@@ -58,8 +64,10 @@ jobs:
           echo "Checked ${checked} commits. ${missing} not signed off."
           if [ "$missing" -gt 0 ]; then
             echo "Each commit needs a Signed-off-by line with its author's name and email."
-            echo "To add it to every commit on the branch: git rebase --signoff origin/main"
-            echo "Then push with: git push --force-with-lease"
+            echo "To sign off your own commits on the branch, run: git fetch origin"
+            echo "then: git rebase --signoff origin/main"
+            echo "then: git push --force-with-lease"
+            echo "The rebase signs off as you. Each author signs off their own commits."
             echo "See the DCO section in CONTRIBUTING.md."
             exit 1
           fi
