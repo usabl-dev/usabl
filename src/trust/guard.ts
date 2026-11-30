@@ -8,6 +8,7 @@ import type { Deps, FsGlob, GitReader, PathKind, StoredEntry, TreeEntry, UsablCo
 import { holdsNodeGlobSyntax } from '../deps/fs-glob-reading.js';
 import { operatorText } from '../intake/config-error.js';
 import { braceRangeIn, countBraceExpansions, expandBraces, globMatcher, UNSUPPORTED_GLOB_CHARACTERS } from '../primitives/match-glob.js';
+import { foldName, nameToBytes, printableName } from '../primitives/tree-names.js';
 
 const CONFIG_PATH = 'usabl.config.json';
 const ALWAYS_GUARDED = [
@@ -663,7 +664,13 @@ async function firstNonFolder(kindOf: (path: string) => Promise<PathKind>, path:
  * first part that is a link, a file, or anything but a real folder is listed by its own name: the
  * entry itself when it is a file or a link, or a folder above it that is now a link or a file. A
  * path below a link reads as nothing on both sides, so without that part the guard would compare
- * nothing there. This costs one look per part, never a listing of the folder that holds the entry.
+ * nothing there.
+ *
+ * Each part is also matched against the names in its folder with case and accent forms folded
+ * (foldedWorkingParts), so on a file system that keeps case a link `POLICY`, or a folder `Policy`
+ * and every file under it, is listed for the entry `policy` too. A checkout that ignores case opens
+ * those for the entry, and the CI policy check finds them in the tree the same way. This lists
+ * each folder on the path once per entry, by its names only.
  *
  * Null when the reader cannot list a folder that way, or cannot look a path up, and the name holds
  * no glob syntax: the patterns then read the name as written. When the name does hold glob syntax,
@@ -682,33 +689,172 @@ async function literalEntryFiles(fs: FsGlob, path: string): Promise<string[] | n
     }
     return null;
   }
-  const [under, notFolder] = await Promise.all([globUnder.call(fs, path, EVERY_FILE_UNDER), firstNonFolder(kindOf, path)]);
-  const prefix = path + '/';
-  // Only the part below the entry is checked for `.git`, so an entry inside such a folder still
-  // lists its plain files, as its patterns did. Node lists the walk's start as `<path>/` when it is
-  // not a folder; the lookup by part finds it instead.
-  const files = under.filter(
-    (found) => found.startsWith(prefix) && found.length > prefix.length && !found.slice(prefix.length).split('/').includes('.git'),
+  const [under, notFolder, folded] = await Promise.all([
+    globUnder.call(fs, path, EVERY_FILE_UNDER),
+    firstNonFolder(kindOf, path),
+    foldedWorkingParts(fs, path),
+  ]);
+  // A folder whose name folds to the entry's is listed the same way, by its own name.
+  const twins = await filesUnderFolders(fs, folded.twins);
+  return [...new Set([...(notFolder === null ? [] : [notFolder]), ...filesBelow(path, under), ...folded.above, ...twins])].sort();
+}
+
+// The files a listing from a folder found below it. Only the part below the folder is checked for
+// `.git`, so an entry inside such a folder still lists its plain files, as its patterns did. Node
+// lists the walk's start as `<path>/` when it is not a folder; the lookup by part finds it instead.
+function filesBelow(folder: string, found: string[]): string[] {
+  const prefix = folder + '/';
+  return found.filter(
+    (path) => path.startsWith(prefix) && path.length > prefix.length && !path.slice(prefix.length).split('/').includes('.git'),
   );
-  return [...new Set([...(notFolder === null ? [] : [notFolder]), ...files])].sort();
+}
+
+// Every file under each folder, each listed from the folder itself, as a literal entry is.
+async function filesUnderFolders(fs: FsGlob, folders: readonly string[]): Promise<string[]> {
+  const globUnder = fs.globUnder;
+  if (folders.length === 0 || globUnder === undefined) {
+    return [];
+  }
+  const listed = await Promise.all(folders.map(async (folder) => filesBelow(folder, await globUnder.call(fs, folder, EVERY_FILE_UNDER))));
+  return listed.flat();
+}
+
+/**
+ * The most paths one lookup by folded names follows at a time. A repository that holds `a` and
+ * `A` at every part of a path doubles the paths at each part, so a crafted tree could make the
+ * lookup list a great many folders. Past this, the lookup throws: a guard that throws blocks the
+ * stop, and the CI policy check stops with an error. The CI side uses the same bound.
+ */
+export const MAX_FOLDED_PATHS = 64;
+
+function tooManyFoldedPaths(path: string): Error {
+  return new Error(
+    `usabl cannot look up the guarded path ${operatorText(printableName(path))}: more than ${String(MAX_FOLDED_PATHS)} paths ` +
+      'in the repository have names that differ from it only in letter case or in the form of an accent, so usabl ' +
+      'checked nothing. Rename those folders so each path is written one way.',
+  );
+}
+
+/**
+ * The working tree side of the lookup by folded names. The path is looked up one part at a time
+ * from the root, and at each part every name in the folder that folds to the part (foldName) is
+ * taken, so a file system that keeps case finds `POLICY` and `Policy` for `policy`, as a checkout
+ * that ignores case would open them, and as the CI policy check finds them in a tree. A link, a
+ * file, or anything but a real folder on the way is listed by its own name in `above`; nothing
+ * below it is looked up, as a path below a link reads as nothing. `twins` are the real folders the
+ * whole path folds to, other than the path itself. A name that is not valid UTF-8 is listed by its
+ * bytes. Nothing when the reader cannot list a folder.
+ */
+async function foldedWorkingParts(fs: FsGlob, path: string): Promise<{ above: string[]; twins: string[] }> {
+  const listFolder = fs.listFolder;
+  if (listFolder === undefined || path === '') {
+    return { above: [], twins: [] };
+  }
+  const above = new Set<string>();
+  let level = [''];
+  for (const part of path.split('/')) {
+    const key = foldName(part);
+    const next: string[] = [];
+    for (const folder of level) {
+      for (const found of (await listFolder.call(fs, folder)) ?? []) {
+        if (foldName(found.name) !== key) continue;
+        const named = folder === '' ? found.name : `${folder}/${found.name}`;
+        if (found.kind === 'folder') next.push(named);
+        else above.add(named);
+      }
+    }
+    if (next.length > MAX_FOLDED_PATHS) {
+      throw tooManyFoldedPaths(path);
+    }
+    level = next.sort();
+  }
+  return { above: [...above].sort(), twins: level.filter((folder) => folder !== path) };
+}
+
+/**
+ * The paths a working tree listing found, with each name that Node decoded to U+FFFD replaced by
+ * the names on disk it stands for. Node's glob gives a name that is not valid UTF-8 as text, with
+ * U+FFFD for each bad byte, which opens no file, or another file such as one an agent named with a
+ * real U+FFFD. Each folder on such a path is listed by bytes, and every name whose lossy text is the
+ * one found is taken, keyed as the git listings key it. The path as found is kept too.
+ */
+async function exactWorkingNames(fs: FsGlob, paths: string[]): Promise<string[]> {
+  const listFolder = fs.listFolder;
+  if (listFolder === undefined || !paths.some((path) => path.includes('�'))) {
+    return paths;
+  }
+  const exact = new Set(paths);
+  for (const path of paths.filter((candidate) => candidate.includes('�'))) {
+    let level = [''];
+    for (const part of path.split('/')) {
+      const next: string[] = [];
+      for (const folder of level) {
+        const join = (name: string): string => (folder === '' ? name : `${folder}/${name}`);
+        if (!part.includes('�')) {
+          next.push(join(part));
+          continue;
+        }
+        for (const found of (await listFolder.call(fs, folder)) ?? []) {
+          if (nameToBytes(found.name).toString('utf8') === part) next.push(join(found.name));
+        }
+      }
+      if (next.length > MAX_FOLDED_PATHS) {
+        throw tooManyFoldedPaths(path);
+      }
+      level = next.sort();
+    }
+    for (const found of level) exact.add(found);
+  }
+  return [...exact].sort();
+}
+
+/**
+ * What the working tree holds at the literal part of a glob entry, the folders before its first
+ * wildcard: the first part on the way that is a link, a file, or anything but a real folder, by
+ * its exact name and by every name that folds to it, and the files under each real folder whose
+ * name folds to the literal part, as the entry matches them. Without this, a link put above the
+ * literal part redirected every file the entry matches, and each read as nothing below the link.
+ */
+async function globEntryParts(fs: FsGlob, entry: GuardedEntry): Promise<string[]> {
+  const prefix = listingPrefix(entry);
+  if (prefix === '') {
+    return [];
+  }
+  const kindOf = kindReader(fs);
+  const [notFolder, folded] = await Promise.all([
+    kindOf === null ? Promise.resolve(null) : firstNonFolder(kindOf, prefix),
+    foldedWorkingParts(fs, prefix),
+  ]);
+  const matches = guardedEntryMatcher(entry);
+  // A file under a folder that folds to the literal part is matched as the same file under the
+  // literal part, and listed by its own path.
+  const twins = (
+    await Promise.all(
+      folded.twins.map(async (twin) =>
+        (await filesUnderFolders(fs, [twin])).filter((path) => matches(prefix + path.slice(twin.length))),
+      ),
+    )
+  ).flat();
+  return [...(notFolder === null ? [] : [notFolder]), ...folded.above, ...twins];
 }
 
 // What fs.glob finds for one entry. A literal entry is listed by its name. Any other entry gets the
-// plain listing as found, as before, joined with the dot listing less git's own data. Listing more
-// can only report more.
+// plain listing as found, as before, joined with the dot listing less git's own data, and the
+// lookup of its literal part. Listing more can only report more.
 async function workingTreeFiles(deps: Deps, entry: GuardedEntry): Promise<string[]> {
   if (!entry.glob && entry.path !== '') {
     const byName = await literalEntryFiles(deps.fs, entry.path);
     if (byName !== null) {
-      return byName;
+      return exactWorkingNames(deps.fs, byName);
     }
   }
   const dotGlobs = workingTreeDotGlobs(entry);
-  const [plain, dots] = await Promise.all([
+  const [plain, dots, parts] = await Promise.all([
     deps.fs.glob(workingTreeGlobs(entry)),
     dotGlobs.length === 0 ? Promise.resolve([]) : deps.fs.glob(dotGlobs),
+    entry.glob ? globEntryParts(deps.fs, entry) : Promise.resolve([]),
   ]);
-  return [...new Set([...plain, ...trackablePaths(dots)])].sort();
+  return exactWorkingNames(deps.fs, [...new Set([...plain, ...trackablePaths(dots), ...parts])].sort());
 }
 
 /**
