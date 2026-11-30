@@ -26,6 +26,8 @@ export interface FakeDepsSpec {
   changed: Array<{ code: string; path: string }>;
   diffNames?: string[];
   checkoutState?: Record<string, string>; // git.checkoutState; none means the default state
+  checkoutFacts?: string; // git.checkoutFacts; none means no facts, so any change is drift
+  checkoutDrift?: (start: string, now: string, names: readonly string[]) => Promise<string[]>; // none means every name drifts
   files: Record<string, string>; // working-tree contents by path
   headContents: Record<string, string>; // HEAD contents by path (for git.show)
   refContents?: Record<string, Record<string, string>>; // other refs by path
@@ -208,6 +210,8 @@ export function makeFakeDeps(overrides: Partial<FakeDepsSpec> = {}): Deps {
       statusZ: async () => spec.changed,
       diffNameOnly: async () => spec.diffNames ?? [],
       checkoutState: async () => ({ ...spec.checkoutState }),
+      checkoutFacts: async () => ({ state: { ...spec.checkoutState }, facts: spec.checkoutFacts ?? null }),
+      checkoutDrift: async (start, now, names) => (spec.checkoutDrift === undefined ? [...names].sort() : spec.checkoutDrift(start, now, names)),
       lsTree: async (_ref, paths) => {
         const blobs: Array<[string, string]> = [];
         for (const path of paths) {

@@ -594,5 +594,11 @@ export function makeGitReader(options: { cwd?: string; maxBuffer?: number } = {}
       // Read from the same repository and pattern file the working tree walk uses: see worktree.ts.
       return worktree.checkoutState();
     },
+    async checkoutFacts() {
+      return worktree.checkoutFacts();
+    },
+    async checkoutDrift(start, now, names) {
+      return worktree.checkoutDrift(start, now, names);
+    },
   };
 }

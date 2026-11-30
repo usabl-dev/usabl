@@ -1178,8 +1178,19 @@ export interface GitReader {
   // something else), for the repository and each submodule the walk reads. `.git/modules`: the
   // submodule folders that are empty, which statusZ reads as never set up. A name whose state is the
   // default (no sparse checkout and no pattern file, or no empty submodule folder) has no key. The
-  // Stop hook pins it with the guarded files, so a change during the session is drift.
+  // Stop hook pins it with the guarded files, and checkoutDrift decides whether a change during the
+  // session is drift.
   checkoutState(): Promise<Record<string, string>>;
+  // The same state from one read, with the facts the Stop hook stores at the first stop of a
+  // session: for each repository the walk reads, the commit it reads it against, the sparse
+  // settings and the pattern file's bytes, and what each submodule folder held. null when the
+  // reader keeps no facts, and then any change to the state is drift.
+  checkoutFacts(): Promise<{ state: Record<string, string>; facts: string | null }>;
+  // Of the checkout state names given, the ones whose change since `start` (facts from the first
+  // stop) can make more tracked files read as left out on purpose. `now` is the facts of this
+  // stop. Both sets of patterns are applied to the files the walk reads now. A name it does not
+  // know is drift, and it throws when it cannot decide.
+  checkoutDrift(start: string, now: string, names: readonly string[]): Promise<string[]>;
   // For each path at the ref, its mode and object id as `<mode> <id>`, such as `100644 <id>`. The
   // receipt policy hash is built from these, so a change of mode alone, such as an executable bit
   // or a file swapped for a symbolic link with the same text, changes the hash.

@@ -1666,6 +1666,8 @@ function makeDeps(): Deps {
       statusZ: async () => [],
       diffNameOnly: async () => [],
       checkoutState: async () => ({}),
+      checkoutFacts: async () => ({ state: {}, facts: null }),
+      checkoutDrift: async (_start, _now, names) => [...names],
       lsTree: async () => ({}),
       lsFiles: async () => [],
       lsFilesUnder: async () => [],
