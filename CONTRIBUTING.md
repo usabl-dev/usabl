@@ -36,19 +36,25 @@ Signed-off-by: Your Name <you@example.com>
 ```
 
 With it, you state that you agree to the
-[Developer Certificate of Origin 1.1](https://developercertificate.org/): you wrote the
-change, or you have the right to submit it under the project's license, and you
-understand that the contribution and your sign-off are kept in the public record.
+[Developer Certificate of Origin 1.1](https://developercertificate.org/). In short: you
+have the right to submit the change under the project's license, because you wrote it
+or because it comes from work under a compatible open source license, and you understand
+that the contribution and your sign-off are kept in the public record. Read the full text
+before your first sign-off.
 
 - **Add it with `git commit -s`.** Git takes the name and email from your Git settings.
   The email must match the commit's author email.
-- **Fix commits you already made** with `git rebase --signoff origin/main`, then push
-  with `git push --force-with-lease`.
+- **Fix commits you already made.** Run `git fetch origin` first, so `origin/main` is
+  current, then `git rebase --signoff origin/main` and `git push --force-with-lease`.
+  The rebase signs off as you, so use it only on your own commits. Each author signs off
+  their own commits.
 - **The `dco` check in CI** fails a pull request that has any commit without a sign-off
   from its author. Merge commits are not checked.
 - **Only a person signs off.** If an AI coding assistant helped with a commit, the
-  person who submits the change signs off and answers for all of it. Do not add a
-  sign-off or a co-author line for an AI tool.
+  person who submits the change signs off and answers for all of it. An assistant may
+  write that person's sign-off line, with their Git name and email, when it commits for
+  them; the person certifies the DCO when they review and submit the change. Do not add
+  a sign-off or a co-author line for an AI tool.
 
 ## How this project is developed
 

@@ -138,6 +138,6 @@ These apply to code comments, surface strings, docs, and commit messages:
   written in the template. Do not reword, shorten, or remove it.
 - Commit with `git commit -s`. Every commit needs a Developer Certificate of Origin
   sign-off, and the `dco` check in CI fails a pull request without it. The sign-off uses
-  the Git name and email of the person you work for, who answers for the change when they
-  submit it. See [CONTRIBUTING.md](CONTRIBUTING.md#developer-certificate-of-origin-dco).
+  the Git name and email of the person you work for. You write their sign-off for them;
+  they certify the DCO when they review and submit the change. See [CONTRIBUTING.md](CONTRIBUTING.md#developer-certificate-of-origin-dco).
 - Do not add co-author trailers or sign-offs for AI tools.
