@@ -846,8 +846,8 @@ describe('a commit-graph file that moves the merge base', { timeout: REAL_PROCES
   });
 });
 
-describe('honest checkout changes that block as drift', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
-  it('names the checkout state and says how to go on after a merge that adds a submodule', async () => {
+describe('a merge that adds a submodule, then a checkout change that blocks as drift', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('lets the merge through, then names the checkout state and says how to go on', async () => {
     const pins = memoryPinStore();
     const lib = join(home, 'lib-source');
     await mkdir(lib);
@@ -866,10 +866,16 @@ describe('honest checkout changes that block as drift', { timeout: REAL_PROCESS_
     git('update-ref', 'refs/remotes/origin/main', 'main');
     git('switch', '-q', 'feature');
     git('merge', '-q', '--no-edit', 'main');
-    await expectDrift(pins, '.git/modules');
+    // The new submodule's folder is empty, and it was not in the pins, so it hides nothing.
+    const merged = await stop(SESSION, pins);
+    expect(merged.stdout + merged.stderr).not.toMatch(/drift/u);
+    expect(blockOf(merged.stdout).decision).toBeUndefined();
+    git('config', 'core.sparseCheckout', 'true');
+    await write('.git/info/sparse-checkout', '/*\n');
+    await expectDrift(pins, '.git/info/sparse-checkout');
     const reason = blockOf((await stop(SESSION, pins)).stdout).reason ?? '';
     expect(reason).toMatch(/sparse checkout or submodule state changed/u);
-    expect(reason).toMatch(/git submodule update --init/u);
+    expect(reason).toMatch(/sparse checkout turned on/u);
     expect(reason).toMatch(/pin fix: /u);
     expect(reason).toMatch(/the user deletes the pin file/u);
     expect(reason).toMatch(/Do not delete the pin file or change the state yourself to clear this block\./u);

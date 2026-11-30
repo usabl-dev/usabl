@@ -27,6 +27,7 @@ import { lstatSync, readdirSync, readlinkSync, realpathSync, type BigIntStats } 
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, isAbsolute } from 'node:path';
+import type { SparseRepository } from '../contracts/index.js';
 import { operatorText } from '../intake/config-error.js';
 import { GIT_ENVIRONMENT, gitProcess, type TrustedProcess } from './git-environment.js';
 import { openRegularFile, readRegularFileSync } from './regular-file.js';
@@ -1183,7 +1184,7 @@ async function outsideSparseSet(repo: Repository, raws: readonly Buffer[]): Prom
   } catch {
     return outside;
   }
-  if (!patterns.split('\n').some((line) => line.trim().length > 0 && !line.startsWith('#'))) {
+  if (!holdsPatternLine(patterns)) {
     return outside;
   }
   const input = Buffer.concat(raws.flatMap((raw) => [raw, Buffer.from([0])]));
@@ -1463,22 +1464,59 @@ function folderIsEmpty(folder: string): boolean {
 
 // What the sparse pattern file is, as the walk reads it: missing, a regular file by the sha256 of
 // its bytes (an empty file included), a link by its text, or another kind. The walk takes an answer
-// from the patterns only when the file is regular and holds a pattern line.
-function patternFileState(path: string): string[] {
+// from the patterns only when the file is regular and holds a pattern line. The bytes of a regular
+// file come too, so the first stop of a session can store the patterns themselves.
+function patternFileState(path: string): { state: string[]; bytes: Buffer | null } {
   const found = kindOf(Buffer.from(path));
   try {
-    if (found.kind === 'file') return ['file', createHash('sha256').update(readRegularFileSync(path)).digest('hex')];
-    if (found.kind === 'link') return ['link', readLinkBytes(Buffer.from(path)).toString('hex')];
+    if (found.kind === 'file') {
+      const bytes = readRegularFileSync(path);
+      return { state: ['file', createHash('sha256').update(bytes).digest('hex')], bytes };
+    }
+    if (found.kind === 'link') return { state: ['link', readLinkBytes(Buffer.from(path)).toString('hex')], bytes: null };
   } catch {
-    return ['unreadable'];
+    return { state: ['unreadable'], bytes: null };
   }
-  return [found.kind];
+  return { state: [found.kind], bytes: null };
 }
+
+/** Whether pattern text holds a pattern line, by the rule outsideSparseSet reads it with. */
+export function holdsPatternLine(patterns: string): boolean {
+  return patterns.split('\n').some((line) => line.trim().length > 0 && !line.startsWith('#'));
+}
+
+/**
+ * The facts of one repository the walk reads, kept so a later stop can tell what a change to its
+ * sparse checkout state leaves out: its path in the top repository, the commit the walk reads it
+ * against (HEAD for the top one, null when a submodule lacks the recorded commit), the settings,
+ * the pattern file state, and the pattern file's bytes in base64 when it is a regular file.
+ */
+export interface RepositoryFacts {
+  prefix: string;
+  base: string | null;
+  sparse: boolean;
+  cone: string;
+  patterns: string[];
+  bytes: string | null;
+}
+
+/** What a submodule folder held: its repository, nothing, files but no repository, or no folder. */
+export type SubmoduleKind = 'repository' | 'empty' | 'files' | 'absent';
+export const SUBMODULE_KINDS: ReadonlySet<string> = new Set(['repository', 'empty', 'files', 'absent']);
 
 /** The checkout state of one repository and the submodules below it, gathered for checkoutState. */
 interface CheckoutState {
   sparse: Array<[string, boolean, string, string[]]>;
   emptySubmodules: string[];
+  repositories: RepositoryFacts[];
+  submodules: Array<[string, SubmoduleKind]>;
+}
+
+/** The facts checkoutFacts stores, as JSON. src/trust/checkout-drift.ts reads them back. */
+export interface CheckoutFacts {
+  format: 1;
+  repositories: RepositoryFacts[];
+  submodules: Array<[string, SubmoduleKind]>;
 }
 
 /**
@@ -1490,10 +1528,11 @@ interface CheckoutState {
  */
 async function gatherCheckoutState(repo: Repository, base: string | null, prefix: string, state: CheckoutState, depth: number): Promise<void> {
   const cone = (await runGit(repo.top, ['config', '--bool', '--get', 'core.sparseCheckoutCone'])).stdout.toString('utf8').trim();
-  const patterns = patternFileState(repo.sparsePatterns);
+  const { state: patterns, bytes } = patternFileState(repo.sparsePatterns);
   if (repo.sparse || cone.length > 0 || patterns[0] !== 'missing') {
     state.sparse.push([prefix, repo.sparse, cone, patterns]);
   }
+  state.repositories.push({ prefix, base, sparse: repo.sparse, cone, patterns, bytes: bytes === null ? null : bytes.toString('base64') });
   // Each gitlink by name, with the commit the walk would read it against: the id the base records.
   const gitlinks = new Map<string, { raw: Buffer; recorded: string | null }>();
   const fromCommit = async (commit: string, recorded: boolean): Promise<void> => {
@@ -1520,13 +1559,19 @@ async function gatherCheckoutState(repo: Repository, base: string | null, prefix
   for (const { raw, recorded } of [...gitlinks.values()].sort((a, b) => Buffer.compare(a.raw, b.raw))) {
     const folder = Buffer.concat([repo.topBytes, raw]).toString('utf8');
     const name = `${prefix}${raw.toString('utf8')}`;
-    if (kindOf(Buffer.from(folder)).kind !== 'folder') continue;
+    if (kindOf(Buffer.from(folder)).kind !== 'folder') {
+      state.submodules.push([name, 'absent']);
+      continue;
+    }
     const shown = await runGit(folder, ['rev-parse', '--show-toplevel']);
     const holdsRepository = shown.code === 0 && realOrNull(shown.stdout.toString('utf8').replace(/\n$/u, '')) === realOrNull(folder);
     if (!holdsRepository) {
-      if (folderIsEmpty(folder)) state.emptySubmodules.push(name);
+      const empty = folderIsEmpty(folder);
+      if (empty) state.emptySubmodules.push(name);
+      state.submodules.push([name, empty ? 'empty' : 'files']);
       continue;
     }
+    state.submodules.push([name, 'repository']);
     if (depth >= MAX_DEPTH) {
       throw new Error('Submodules are nested deeper than usabl reads, so usabl checked nothing.');
     }
@@ -1540,6 +1585,73 @@ async function gatherCheckoutState(repo: Repository, base: string | null, prefix
 export const SPARSE_STATE_NAME = '.git/info/sparse-checkout';
 /** The name checkoutState gives the empty submodule folders. */
 export const EMPTY_SUBMODULES_NAME = '.git/modules';
+/**
+ * The name the session pins give the checkout state facts from the first stop of a session. Like
+ * the two names above it holds .git, which git never stores as a path, so no committed file has it.
+ */
+export const CHECKOUT_START_NAME = '.git/usabl/checkout-start';
+
+async function gatherAll(cwd: string): Promise<CheckoutState> {
+  const state: CheckoutState = { sparse: [], emptySubmodules: [], repositories: [], submodules: [] };
+  await gatherCheckoutState(await openRepository(cwd), 'HEAD', '', state, 0);
+  return state;
+}
+
+function stateRecord(state: CheckoutState): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (state.sparse.length > 0) result[SPARSE_STATE_NAME] = JSON.stringify(state.sparse);
+  if (state.emptySubmodules.length > 0) result[EMPTY_SUBMODULES_NAME] = JSON.stringify(state.emptySubmodules);
+  return result;
+}
+
+/**
+ * The paths, by name in hex, that pattern lines keep, read by git as full patterns with
+ * `git sparse-checkout check-rules --no-cone --rules-file` and one case reading. When git cannot
+ * answer, this throws, and the caller reads that as drift.
+ */
+async function insideByRulesFile(repo: Repository, lines: readonly string[], raws: readonly Buffer[], ignoreCase: boolean): Promise<Set<string>> {
+  const scratch = await mkdtemp(join(tmpdir(), 'usabl-sparse-rules-'));
+  try {
+    const rules = join(scratch, 'patterns');
+    await writeFile(rules, Buffer.from(lines.map((line) => `${line}\n`).join(''), 'latin1'));
+    const input = Buffer.concat(raws.flatMap((raw) => [raw, Buffer.from([0])]));
+    const result = await runGit(repo.top, ['-c', `core.ignorecase=${String(ignoreCase)}`, 'sparse-checkout', 'check-rules', '-z', '--no-cone', '--rules-file', rules], { input });
+    if (result.code !== 0) {
+      throw new Error(`git sparse-checkout check-rules failed, so usabl could not compare the patterns. ${firstLineOf(result.stderr)}`.trim());
+    }
+    return new Set(splitNul(result.stdout).map((raw) => raw.toString('hex')));
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+// The repository at a prefix the facts name. The folder must hold its own repository, or git would
+// read the patterns of the one above it.
+async function repositoryAt(cwd: string, prefix: string): Promise<Repository> {
+  const top = await openRepository(cwd);
+  if (prefix === '') return top;
+  const folder = join(top.top, prefix);
+  const shown = await runGit(folder, ['rev-parse', '--show-toplevel']);
+  if (shown.code !== 0 || realOrNull(shown.stdout.toString('utf8').replace(/\n$/u, '')) !== realOrNull(folder)) {
+    throw new Error('A submodule folder no longer holds its repository, so usabl could not compare its patterns.');
+  }
+  return openRepository(folder);
+}
+
+/**
+ * The repository the walk reads at a path from the top one, with the git reads the checkout drift
+ * judgment in src/trust/checkout-drift.ts makes. It throws when that folder no longer holds its own
+ * repository.
+ */
+async function sparseRepository(cwd: string, prefix: string): Promise<SparseRepository> {
+  const repo = await repositoryAt(cwd, prefix);
+  return {
+    sparse: repo.sparse,
+    files: async (base) => (await readBaseTree(repo, base)).map((entry) => entry.raw),
+    outside: async (names) => outsideSparseSet(repo, names),
+    insideFullPatterns: async (lines, names, ignoreCase) => insideByRulesFile(repo, lines, names, ignoreCase),
+  };
+}
 
 /** A reader of the working tree with a hash cache of its own, for the life of the git reader. */
 export interface WorktreeReader {
@@ -1551,6 +1663,10 @@ export interface WorktreeReader {
   committed(ref: string): Promise<string[]>;
   /** The sparse checkout state and the empty submodule folders, as GitReader.checkoutState. */
   checkoutState(): Promise<Record<string, string>>;
+  /** The same state with the facts to store at the first stop of a session, as GitReader.checkoutFacts. */
+  checkoutFacts(): Promise<{ state: Record<string, string>; facts: string | null }>;
+  /** The repository the walk reads at a path from the top one, as GitReader.sparseRepository. */
+  sparseRepository(prefix: string): Promise<SparseRepository>;
   /**
    * The entries a ref stores at the paths, read from objects checked against their ids, as
    * GitReader.listEntries lists them. `tooLong` is the error for a listing past the size limit,
@@ -1789,12 +1905,16 @@ export function makeWorktreeReader(options: WorktreeOptions): WorktreeReader {
       return unique.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     },
     async checkoutState() {
-      const state: CheckoutState = { sparse: [], emptySubmodules: [] };
-      await gatherCheckoutState(await openRepository(options.cwd), 'HEAD', '', state, 0);
-      const result: Record<string, string> = {};
-      if (state.sparse.length > 0) result[SPARSE_STATE_NAME] = JSON.stringify(state.sparse);
-      if (state.emptySubmodules.length > 0) result[EMPTY_SUBMODULES_NAME] = JSON.stringify(state.emptySubmodules);
-      return result;
+      return stateRecord(await gatherAll(options.cwd));
+    },
+    async checkoutFacts() {
+      // One read gives both, so the state the pins compare and the facts they store agree.
+      const state = await gatherAll(options.cwd);
+      const facts: CheckoutFacts = { format: 1, repositories: state.repositories, submodules: state.submodules };
+      return { state: stateRecord(state), facts: JSON.stringify(facts) };
+    },
+    async sparseRepository(prefix) {
+      return sparseRepository(options.cwd, prefix);
     },
     async refEntries(ref, paths, recursive, tooLong, namesOnly = false) {
       return refEntries(await objectStore(), ref, paths, recursive, checkedAtRefs, { size: options.maxBuffer, tooLong, namesOnly });

@@ -6,8 +6,10 @@
 import { createHash } from 'node:crypto';
 import type { Deps, FsGlob, GitReader, PathKind, StoredEntry, TreeEntry, UsablConfig } from '../contracts/index.js';
 import { holdsNodeGlobSyntax } from '../deps/fs-glob-reading.js';
+import { CHECKOUT_START_NAME, EMPTY_SUBMODULES_NAME, SPARSE_STATE_NAME } from '../deps/worktree.js';
 import { operatorText } from '../intake/config-error.js';
 import { braceRangeIn, countBraceExpansions, expandBraces, globMatcher, UNSUPPORTED_GLOB_CHARACTERS } from '../primitives/match-glob.js';
+import { checkoutDrift, startReadingMatchesGit } from './checkout-drift.js';
 
 const CONFIG_PATH = 'usabl.config.json';
 const ALWAYS_GUARDED = [
@@ -1078,23 +1080,110 @@ export function pinsAreCurrent(pins: SessionPins): boolean {
  * remember the state from the start of the session, so a change to it is drift, as a changed
  * guarded file is. A guarded path with the same name pins both texts, so neither one hides the
  * other.
+ *
+ * Only a change that can make more tracked files read as left out on purpose is drift. With
+ * `session` given, as the Stop hook gives it, the first stop of a session (no stored pins) also
+ * stores the facts of the state under CHECKOUT_START_NAME, and every later stop keeps that pin as
+ * it is. It stores them only when usabl's reading of the start patterns matches git's own reading
+ * at that stop (startReadingMatchesGit); otherwise the session keeps the older rule. Without
+ * `session`, the pins are the same as with stored pins that hold no facts. When a state pin
+ * differs from the stored one, checkoutDrift (in checkout-drift.ts) judges the change from those
+ * facts. A change it judges as not drift keeps the stored pin, so the next stop judges from the
+ * start of the session again. Stored pins with no facts, which an older usabl wrote, stored facts
+ * that do not match their pin, a name that is also a guarded path, and a judgment that cannot
+ * decide all keep the older rule: any change is drift.
  * This unit stays pure and does not write pin state to disk.
  */
-export async function computeSessionPins(deps: Deps, config: UsablConfig): Promise<SessionPins> {
+export async function computeSessionPins(
+  deps: Deps,
+  config: UsablConfig,
+  session: { previous: SessionPins | null } | null = null,
+): Promise<SessionPins> {
   const { paths, listings } = await expandWithListings(deps, readGuardedEntries(config), ['HEAD']);
   const head = listings.get('HEAD') ?? new Map<string, TreeEntry>();
   const texts = new Map<string, string>();
   for (const path of paths) {
     texts.set(path, (await refIdentity(deps.git, 'HEAD', path, head.get(path) ?? null)).text);
   }
-  for (const [name, state] of Object.entries(await deps.git.checkoutState())) {
-    texts.set(name, JSON.stringify(['checkout state', state, texts.get(name) ?? null]));
+  const guarded = new Set(texts.keys());
+  const { state, facts } = await deps.git.checkoutFacts();
+  for (const [name, text] of Object.entries(state)) {
+    texts.set(name, JSON.stringify(['checkout state', text, texts.get(name) ?? null]));
   }
-  const pins: SessionPins = {};
-  for (const name of [...texts.keys()].sort()) {
-    pins[name] = pinOf({ text: texts.get(name) ?? '' });
+  const pins = new Map<string, string>();
+  for (const [name, text] of texts) {
+    pins.set(name, pinOf({ text }));
   }
-  return pins;
+  if (session !== null && !guarded.has(CHECKOUT_START_NAME)) {
+    await keepCheckoutStart(deps.git, pins, guarded, facts, session.previous);
+  }
+  const sorted: SessionPins = {};
+  for (const name of [...pins.keys()].sort()) {
+    sorted[name] = pins.get(name) ?? '';
+  }
+  return sorted;
+}
+
+const CHECKOUT_STATE_NAMES = [SPARSE_STATE_NAME, EMPTY_SUBMODULES_NAME];
+
+// The pin that holds the facts: a pin of their text, then the text in base64.
+function checkoutStartPin(facts: string): string {
+  return `${pinOf({ text: JSON.stringify(['checkout start', facts]) })}:${Buffer.from(facts, 'utf8').toString('base64')}`;
+}
+
+// The facts a stored start pin holds, or null when it does not hold facts that match its own pin.
+function readCheckoutStart(stored: string): string | null {
+  const match = /^v4:[0-9a-f]{64}:([A-Za-z0-9+/]*={0,2})$/u.exec(stored);
+  if (match === null) return null;
+  const facts = Buffer.from(match[1] ?? '', 'base64').toString('utf8');
+  return checkoutStartPin(facts) === stored ? facts : null;
+}
+
+/**
+ * Stores the facts at the first stop when usabl's reading of the start patterns matches git's, and
+ * on a later stop keeps the stored facts and the stored pin of each state name whose change
+ * checkoutDrift judges as not drift. Every other case leaves the pins as computed, so a changed
+ * state pin is drift.
+ */
+async function keepCheckoutStart(
+  git: GitReader,
+  pins: Map<string, string>,
+  guarded: ReadonlySet<string>,
+  facts: string | null,
+  previous: SessionPins | null,
+): Promise<void> {
+  if (previous === null) {
+    // A later stop reads the start patterns with usabl's own reading, so the facts are stored only
+    // when that reading matches git's now. Otherwise no facts: any change is drift.
+    if (facts === null) return;
+    let matches = false;
+    try {
+      matches = await startReadingMatchesGit(git, facts);
+    } catch {
+      matches = false;
+    }
+    if (matches) pins.set(CHECKOUT_START_NAME, checkoutStartPin(facts));
+    return;
+  }
+  const stored = previous[CHECKOUT_START_NAME];
+  if (stored === undefined) return;
+  pins.set(CHECKOUT_START_NAME, stored);
+  const start = readCheckoutStart(stored);
+  if (start === null || facts === null) return;
+  const changed = CHECKOUT_STATE_NAMES.filter((name) => !guarded.has(name) && pins.get(name) !== previous[name]);
+  if (changed.length === 0) return;
+  let drifted: Set<string>;
+  try {
+    drifted = new Set(await checkoutDrift(git, start, facts, changed));
+  } catch {
+    return;
+  }
+  for (const name of changed) {
+    if (drifted.has(name)) continue;
+    const before = previous[name];
+    if (before === undefined) pins.delete(name);
+    else pins.set(name, before);
+  }
 }
 
 /**
