@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { GitReader, TreeEntry } from '../contracts/index.js';
 import { operatorText } from '../intake/config-error.js';
-import { GIT_ENVIRONMENT, gitProcessEnvironment } from './git-environment.js';
+import { GIT_ENVIRONMENT, gitProcess } from './git-environment.js';
 import { makeWorktreeReader, MissingCommitError, NoHeadError } from './worktree.js';
 
 const execFileAsync = promisify(execFile);
@@ -218,11 +218,12 @@ async function runGit(
   env?: NodeJS.ProcessEnv,
   maxBuffer: number = DEFAULT_MAX_BUFFER,
 ): Promise<string> {
-  const { stdout } = await execFileAsync('git', args, {
+  const tool = gitProcess(cwd);
+  const { stdout } = await execFileAsync(tool.file, args, {
     cwd,
     encoding: 'utf8',
     maxBuffer,
-    env: { ...gitProcessEnvironment(), ...env, ...GIT_ENVIRONMENT },
+    env: { ...tool.env, ...env, ...GIT_ENVIRONMENT },
   });
   return stdout;
 }

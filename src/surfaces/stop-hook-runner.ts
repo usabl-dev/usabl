@@ -22,7 +22,7 @@ import type { MessagePort } from 'node:worker_threads';
 import type { Deps, Result, UsablConfig } from '../contracts/index.js';
 import { buildDeps } from '../deps/build.js';
 import { makeGitReader, NO_HEAD_MESSAGE } from '../deps/git.js';
-import { gitProcessEnvironment } from '../deps/git-environment.js';
+import { gitProcess, trustedProcess } from '../deps/git-environment.js';
 import { isNotRegularFile, readRegularFile, type ReadRefusals } from '../deps/regular-file.js';
 import { EMPTY_SUBMODULES_NAME, SPARSE_STATE_NAME } from '../deps/worktree.js';
 import { receiptFailureReasons, verifyReceipt } from '../evidence/receipt.js';
@@ -791,11 +791,12 @@ function errorMessage(err: unknown): string {
  */
 export function findRepositoryRoot(startDir: string, budget?: GitBudget): { root: string; inRepository: boolean } {
   try {
-    const out = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+    const git = gitProcess(startDir);
+    const out = execFileSync(git.file, ['rev-parse', '--show-toplevel'], {
       cwd: startDir,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
-      env: gitProcessEnvironment(),
+      env: git.env,
       ...gitTimeout(budget),
     });
     const root = out.replace(/\r?\n$/, '');
@@ -820,11 +821,12 @@ export function findRepositoryRoot(startDir: string, budget?: GitBudget): { root
 // The repository git finds from a folder, as a real path, or null when it finds none.
 function gitDirOf(folder: string, budget?: GitBudget): string | null {
   try {
-    const out = execFileSync('git', ['rev-parse', '--absolute-git-dir'], {
+    const git = gitProcess(folder);
+    const out = execFileSync(git.file, ['rev-parse', '--absolute-git-dir'], {
       cwd: folder,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
-      env: gitProcessEnvironment(),
+      env: git.env,
       ...gitTimeout(budget),
     });
     return realpathSync.native(out.replace(/\r?\n$/, ''));
@@ -893,7 +895,8 @@ async function readHeadConfig(root: string, inRepository: boolean): Promise<Head
     // in its own process and is waited for without holding this thread: a pipe in the git folder
     // can hold git, and a thread held in a call that waits for a process cannot be ended, so the
     // stop could not end after its deadline answered.
-    await execFileAsync('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd: root, env: gitProcessEnvironment() });
+    const git = gitProcess(root);
+    await execFileAsync(git.file, ['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd: root, env: git.env });
   } catch {
     return { status: 'missing' };
   }
@@ -979,12 +982,17 @@ function drained(stream: NodeJS.WriteStream): Promise<void> {
  * the git folder (a `.gitignore`, a ref) until something writes to it, so a git the stop started
  * could wait on after the stop ended. A browser that did not close in its wait ends here too.
  * The worker thread's children are this process's children, so one list holds them all.
+ *
+ * pgrep is found as git is, never in a node_modules/.bin folder or in the project, so a pgrep a
+ * process in the session wrote cannot choose what is killed.
  */
-function endChildProcesses(): void {
+function endChildProcesses(folders: readonly string[]): void {
   if (process.platform === 'win32') return;
   let listed = '';
   try {
-    listed = execFileSync('pgrep', ['-P', String(process.pid)], {
+    const pgrep = trustedProcess('pgrep', folders);
+    listed = execFileSync(pgrep.file, ['-P', String(process.pid)], {
+      env: pgrep.env,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 2_000,
@@ -1014,7 +1022,8 @@ function realDeadline(env: Record<string, string | undefined>): StopHookDeadline
     startTimer: startRealTimer,
     endProcess: async () => {
       await Promise.all([drained(process.stdout), drained(process.stderr)]);
-      endChildProcesses();
+      const projectDir = claudeProjectDir(env);
+      endChildProcesses(projectDir === null ? [process.cwd()] : [process.cwd(), projectDir]);
       process.exit(0);
     },
   };

@@ -28,7 +28,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, isAbsolute } from 'node:path';
 import { operatorText } from '../intake/config-error.js';
-import { GIT_ENVIRONMENT, gitProcessEnvironment } from './git-environment.js';
+import { GIT_ENVIRONMENT, gitProcess, type TrustedProcess } from './git-environment.js';
 import { openRegularFile, readRegularFileSync } from './regular-file.js';
 
 /** One changed path, from the repository root, with a status letter like git status prints. */
@@ -71,9 +71,17 @@ function runGit(
   options: { input?: Buffer; env?: Record<string, string>; maxBuffer?: number } = {},
 ): Promise<GitResult> {
   return new Promise((resolve) => {
-    const child = spawn('git', [...args], {
+    let tool: TrustedProcess;
+    try {
+      tool = gitProcess(cwd);
+    } catch (err) {
+      // A missing git gives the same result as a spawn that fails.
+      resolve({ code: null, stdout: Buffer.alloc(0), stderr: err instanceof Error ? err.message : String(err), overLimit: false });
+      return;
+    }
+    const child = spawn(tool.file, [...args], {
       cwd,
-      env: { ...gitProcessEnvironment(), ...options.env, ...GIT_ENVIRONMENT },
+      env: { ...tool.env, ...options.env, ...GIT_ENVIRONMENT },
       stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     });
     const chunks: Buffer[] = [];

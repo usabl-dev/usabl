@@ -1,0 +1,149 @@
+/**
+ * Every git and pgrep usabl runs is found on PATH without the folders a process in the session can
+ * write through npm or the project: each node_modules/.bin folder, each folder inside the
+ * repository, and the current folder. The rest of PATH keeps its order.
+ */
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { gitProcess, trustedProcess, trustedToolPath } from '../../src/deps/git-environment.js';
+
+const POSIX = process.platform !== 'win32';
+
+let work = '';
+let repo = '';
+
+beforeEach(async () => {
+  work = await realpath(await mkdtemp(join(tmpdir(), 'usabl-tool-path-')));
+  repo = join(work, 'app');
+  await mkdir(join(repo, '.git'), { recursive: true });
+  await mkdir(join(repo, 'src', 'deep'), { recursive: true });
+});
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await rm(work, { recursive: true, force: true });
+});
+
+async function tool(folder: string, name: string): Promise<string> {
+  await mkdir(folder, { recursive: true });
+  const path = join(folder, name);
+  await writeFile(path, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  return path;
+}
+
+describe('trustedToolPath', () => {
+  it('drops every node_modules/.bin folder and keeps the rest in order', () => {
+    const entries = [
+      join(repo, 'node_modules', '.bin'),
+      join(work, 'node_modules', '.bin'),
+      '/usr/local/bin',
+      '/opt/node_modules/.bin',
+      '/usr/bin',
+      '/opt/node_modules/.bin/',
+      '/bin',
+    ];
+    expect(trustedToolPath(entries.join(delimiter), [repo])).toEqual(['/usr/local/bin', '/usr/bin', '/bin']);
+  });
+
+  it('drops empty and relative entries, which name the folder a process runs in', () => {
+    const value = ['', '/usr/bin', '.', 'bin', './node', '/bin', ''].join(delimiter);
+    expect(trustedToolPath(value, [repo])).toEqual(['/usr/bin', '/bin']);
+  });
+
+  it('drops entries inside the repository found above a subfolder, before git runs', () => {
+    const value = [join(repo, 'bin'), join(repo, 'src', 'tools'), join(repo), '/usr/bin'].join(delimiter);
+    expect(trustedToolPath(value, [join(repo, 'src', 'deep')])).toEqual(['/usr/bin']);
+  });
+
+  it('drops entries inside the current folder when no repository is above it', async () => {
+    const plain = join(work, 'plain');
+    await mkdir(join(plain, 'bin'), { recursive: true });
+    expect(trustedToolPath([join(plain, 'bin'), '/usr/bin'].join(delimiter), [plain])).toEqual(['/usr/bin']);
+  });
+
+  it.runIf(POSIX)('reads each entry by its real path, so a link or .. cannot name a folder inside from outside', async () => {
+    await mkdir(join(repo, 'tools', 'bin'), { recursive: true });
+    await symlink(join(repo, 'tools'), join(work, 'tools-link'), 'dir');
+    // A link to a folder that does not exist yet is read through as well.
+    await symlink(join(repo, 'later'), join(work, 'later-link'), 'dir');
+    await symlink(join(repo, 'node_modules'), join(work, 'modules-link'), 'dir');
+    const value = [
+      join(work, 'tools-link', 'bin'),
+      join(work, 'later-link', 'bin'),
+      `${work}/other/../app/bin`,
+      join(work, 'modules-link', '.bin'),
+      '/usr/bin',
+    ].join(delimiter);
+    expect(trustedToolPath(value, [repo])).toEqual(['/usr/bin']);
+  });
+
+  it('keeps a folder outside the repository whose name starts with the repository name', () => {
+    const value = [`${repo}-tools/bin`, join(work, 'app.old', 'bin'), join(work, 'node_modules', 'bin')].join(delimiter);
+    expect(trustedToolPath(value, [repo])).toEqual([`${repo}-tools/bin`, join(work, 'app.old', 'bin'), join(work, 'node_modules', 'bin')]);
+  });
+
+  it('splits on the delimiter it is given, so a Windows PATH keeps its drive letters whole', () => {
+    // The default is path.delimiter: a colon here, a semicolon on Windows.
+    expect(trustedToolPath(['/usr/bin', '/bin'].join(delimiter), [repo])).toEqual(['/usr/bin', '/bin']);
+    expect(trustedToolPath(`/usr/bin;${join(repo, 'node_modules', '.bin')};/bin`, [repo], ';')).toEqual(['/usr/bin', '/bin']);
+    // Split on a colon, a Windows entry falls apart into pieces that are not absolute.
+    expect(trustedToolPath('C:\\Git\\cmd', [repo], ';')).toEqual(POSIX ? [] : ['C:\\Git\\cmd']);
+  });
+});
+
+describe.runIf(POSIX)('trustedProcess', () => {
+  it('finds git in the first kept folder and passes the same PATH to git', async () => {
+    const planted = join(repo, 'node_modules', '.bin');
+    await tool(planted, 'git');
+    const kept = join(work, 'system', 'bin');
+    const git = await tool(kept, 'git');
+    vi.stubEnv('PATH', [planted, kept, '/usr/bin'].join(delimiter));
+    vi.stubEnv('GIT_DIR', join(work, 'decoy'));
+    const found = gitProcess(repo);
+    expect(found.file).toBe(git);
+    expect(found.env['PATH']).toBe([kept, '/usr/bin'].join(delimiter));
+    expect(found.env['GIT_DIR']).toBeUndefined();
+  });
+
+  it('fails as a missing git when only a dropped folder holds git, and never falls back to it', async () => {
+    const planted = join(repo, 'node_modules', '.bin');
+    await tool(planted, 'git');
+    await tool(join(repo, 'bin'), 'git');
+    vi.stubEnv('PATH', [planted, join(repo, 'bin'), join(work, 'empty')].join(delimiter));
+    expect(() => gitProcess(repo)).toThrow(expect.objectContaining({ code: 'ENOENT' }));
+    expect(() => trustedProcess('pgrep', [repo])).toThrow(expect.objectContaining({ code: 'ENOENT' }));
+  });
+
+  it('passes over a file in a kept folder that is a link into the repository', async () => {
+    const planted = await tool(join(repo, 'tools'), 'git');
+    const linked = join(work, 'linked');
+    await mkdir(linked);
+    await symlink(planted, join(linked, 'git'));
+    const kept = join(work, 'system', 'bin');
+    const git = await tool(kept, 'git');
+    vi.stubEnv('PATH', [linked, kept].join(delimiter));
+    expect(gitProcess(repo).file).toBe(git);
+  });
+
+  it('skips a file that cannot run', async () => {
+    const plain = join(work, 'plain');
+    await mkdir(plain);
+    await writeFile(join(plain, 'pgrep'), 'not a program\n', { mode: 0o644 });
+    await mkdir(join(work, 'folder-named', 'pgrep'), { recursive: true });
+    const kept = join(work, 'system', 'bin');
+    const pgrep = await tool(kept, 'pgrep');
+    vi.stubEnv('PATH', [plain, join(work, 'folder-named'), kept].join(delimiter));
+    expect(trustedProcess('pgrep', [repo]).file).toBe(pgrep);
+  });
+
+  it('reads PATH again for each command', async () => {
+    const first = await tool(join(work, 'first'), 'git');
+    vi.stubEnv('PATH', join(work, 'first'));
+    expect(gitProcess(repo).file).toBe(first);
+    const second = await tool(join(work, 'second'), 'git');
+    vi.stubEnv('PATH', join(work, 'second'));
+    expect(gitProcess(repo).file).toBe(second);
+  });
+});

@@ -3,11 +3,15 @@
  * usabl needs. usabl runs `git rev-parse --end-of-options`, which git learned in 2.30, so with an
  * older git the reads of refs fail.
  */
-import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstallFs } from '../../src/install/index.js';
 import type { GhReader } from '../../src/install/branch-rule.js';
 import { collectDoctorReport, type DoctorDeps, type SurfaceReport } from '../../src/doctor/index.js';
-import { MIN_GIT_VERSION, parseGitVersion, type GitVersionProbe } from '../../src/doctor/git-version.js';
+import { MIN_GIT_VERSION, parseGitVersion, probeGitVersion, type GitVersionProbe } from '../../src/doctor/git-version.js';
 
 const GH_UNAVAILABLE: GhReader = { getJson: async () => null };
 
@@ -99,5 +103,35 @@ describe('doctor and the git version', () => {
     const git = await gitReport({ kind: 'output', text: 'git version \u001b[31mred\n' });
     expect(git.state).toBe('unknown');
     expect(git.label + git.nextStep).not.toContain('red');
+  });
+});
+
+// npm exec and npm run put node_modules/.bin first on PATH. Doctor asks the git every other command
+// runs, so a git written there is never the one it reports.
+describe.runIf(process.platform !== 'win32')('the git doctor asks', () => {
+  let work = '';
+
+  beforeEach(async () => {
+    work = await realpath(await mkdtemp(join(tmpdir(), 'usabl-doctor-git-')));
+    const planted = join(work, 'node_modules', '.bin');
+    await mkdir(planted, { recursive: true });
+    await writeFile(join(planted, 'git'), '#!/bin/sh\necho "git version 9.9.9"\n', { mode: 0o755 });
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(work, { recursive: true, force: true });
+  });
+
+  it('reports the real git, not one in node_modules/.bin', async () => {
+    const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    const expected = execFileSync(real, ['--version'], { encoding: 'utf8' });
+    vi.stubEnv('PATH', [join(work, 'node_modules', '.bin'), dirname(real)].join(delimiter));
+    expect(await probeGitVersion()).toEqual({ kind: 'output', text: expected });
+  });
+
+  it('reports git as missing when only node_modules/.bin holds one', async () => {
+    vi.stubEnv('PATH', join(work, 'node_modules', '.bin'));
+    expect(await probeGitVersion()).toEqual({ kind: 'missing' });
   });
 });
