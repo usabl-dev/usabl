@@ -16,7 +16,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { run } from './run.js';
-import type { Result, UsablConfig } from './contracts/index.js';
+import type { GitReader, Result, UsablConfig } from './contracts/index.js';
 import { buildDeps, readCoreVersions } from './deps/build.js';
 import { makeFsGlob, makeWorkflowReader } from './deps/fs.js';
 import { gitProcess } from './deps/git-environment.js';
@@ -33,6 +33,7 @@ import {
 import { runBaseline, type BaselineFs } from './baseline/index.js';
 import { runFloorPrune, type FloorPruneFs } from './floor/prune.js';
 import { makeGitReader } from './deps/git.js';
+import { depsAtCommit, gitReaderAtCommit } from './deps/pinned-ref.js';
 import { loadConfig, loadConfigWithBytes, parseConfigText } from './intake/load-config.js';
 import {
   branchScopeRefusal,
@@ -250,6 +251,12 @@ async function readRepositoryPermission(login: string): Promise<unknown> {
 }
 
 const execFileAsync = promisify(execFile);
+
+// The full commit id a trusted ref names, or null when it names no commit.
+async function commitOfRef(ref: string): Promise<string | null> {
+  const git = makeGitReader();
+  return git.commitOf === undefined ? null : git.commitOf(ref);
+}
 
 // The repository root, as real paths, so a path given to brief can be made relative to it. Outside
 // a git repository, or when git is missing, the working folder stands in for it, which is where
@@ -964,11 +971,20 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   // the same file. Taken before the config is read, so the answer is about the file that is read.
   const plannedWithRootConfig = await isRootConfig(opts.configPath);
 
+  // The commit the trusted ref names, read once, before anything else reads the ref. Every trusted
+  // read of this check is at that commit, so a ref that moves while the check runs cannot give the
+  // guard one commit and the waivers read another. The run still gets the name, so what it prints
+  // names the ref as typed. A name that names no commit is read as before, and its first read, the
+  // change listing, fails with git's error for it.
+  const trustedCommit = opts.trustedRef === null ? null : await commitOfRef(opts.trustedRef);
+  const atTrustedCommit = (git: GitReader): GitReader =>
+    opts.trustedRef === null || trustedCommit === null ? git : gitReaderAtCommit(git, opts.trustedRef, trustedCommit);
+
   // The judge's browser. The origins it may reach come from the trusted ref, and the build digest
   // it records comes from the workflow, checked again here.
   let judge: Extract<Awaited<ReturnType<typeof prepareJudge>>, { ok: true }> | null = null;
   if (opts.isolatedBrowser) {
-    const git = makeGitReader();
+    const git = atTrustedCommit(makeGitReader());
     const prepared = await prepareJudge({
       trustedRef: opts.trustedRef,
       configPath: opts.configPath,
@@ -1011,12 +1027,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   const built = await buildDeps(config, {
     // Static-only denies live checks as explicit capability gaps instead of silent omission.
     allowedCapabilities: opts.staticOnly ? [] : ['live'],
-    ...(opts.trustedRef === null ? {} : { trustedRef: opts.trustedRef }),
+    // buildDeps reads the trusted config and requirements itself, so it gets the commit.
+    ...(opts.trustedRef === null ? {} : { trustedRef: trustedCommit ?? opts.trustedRef }),
     ...(judge === null ? {} : { isolation: judge.isolation }),
   });
   // A CI run binds no local files into its receipt: CI has none to bind, and its Result is an
   // artifact others read, where a hash of a short secret in .env could be guessed offline.
-  const deps = opts.ci ? withoutLocalFileBinding(built) : built;
+  const unpinned = opts.ci ? withoutLocalFileBinding(built) : built;
+  const deps =
+    opts.trustedRef === null || trustedCommit === null ? unpinned : depsAtCommit(unpinned, opts.trustedRef, trustedCommit);
   try {
     let changedFiles: string[] | undefined;
     let baseRevision: string | null = null;
