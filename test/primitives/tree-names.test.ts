@@ -5,13 +5,25 @@
  * that ignores case, as macOS and Windows do by default, opens a name.
  */
 import { describe, expect, it } from 'vitest';
-import { foldName, isWellFormedName, nameFromBytes, nameToBytes, printableName } from '../../src/primitives/tree-names.js';
+import {
+  foldName,
+  isWellFormedName,
+  nameFromBytes,
+  nameToBytes,
+  printableName,
+  REPLACEMENT_CHARACTER,
+} from '../../src/primitives/tree-names.js';
 
 const bytes = (text: string): Buffer => Buffer.from(text, 'latin1');
+const cp = (...codes: number[]): string => String.fromCodePoint(...codes);
+
+const COMPOSED = `p${cp(0xf3)}licy`; // policy with o acute, one code point
+const DECOMPOSED = COMPOSED.normalize('NFD');
+const KELVIN = cp(0x212a);
 
 describe('nameFromBytes', () => {
   it('reads a valid UTF-8 name as its text', () => {
-    for (const name of ['policy', 'pólicy', 'pólicy'.normalize('NFD'), 'K', 'a b', '😀.json', '�']) {
+    for (const name of ['policy', COMPOSED, DECOMPOSED, KELVIN, 'a b', `${cp(0x1f600)}.json`, REPLACEMENT_CHARACTER]) {
       expect(nameFromBytes(Buffer.from(name, 'utf8'))).toBe(name);
     }
   });
@@ -20,17 +32,17 @@ describe('nameFromBytes', () => {
     const first = nameFromBytes(bytes('p\xff.json'));
     const second = nameFromBytes(bytes('p\xfe.json'));
     expect(first).not.toBe(second);
-    expect(first).not.toContain('�');
-    expect(Buffer.from(bytes('p\xff.json')).toString('utf8')).toBe(Buffer.from(bytes('p\xfe.json')).toString('utf8'));
+    expect(first).not.toContain(REPLACEMENT_CHARACTER);
+    expect(bytes('p\xff.json').toString('utf8')).toBe(bytes('p\xfe.json').toString('utf8'));
   });
 
   it('never reads a name that is not valid UTF-8 as a valid one', () => {
     // The bytes of U+FFFD, and a name with a bad byte, read differently.
-    expect(nameFromBytes(Buffer.from('p�', 'utf8'))).not.toBe(nameFromBytes(bytes('p\xff')));
-    // An encoded surrogate, an overlong form, and a cut sequence are not valid UTF-8.
+    expect(nameFromBytes(Buffer.from(`p${REPLACEMENT_CHARACTER}`, 'utf8'))).not.toBe(nameFromBytes(bytes('p\xff')));
+    // An encoded surrogate, an overlong form, a cut sequence, a code point past U+10FFFF, and a
+    // lone continuation byte are not valid UTF-8.
     for (const raw of ['\xed\xa0\x80', '\xc0\xaf', '\xe2\x82', '\xf4\x90\x80\x80', '\x80']) {
-      const name = nameFromBytes(bytes(raw));
-      expect(isWellFormedName(name)).toBe(false);
+      expect(isWellFormedName(nameFromBytes(bytes(raw)))).toBe(false);
     }
   });
 
@@ -62,8 +74,8 @@ describe('nameFromBytes', () => {
 describe('printableName', () => {
   it('escapes each byte that is not valid UTF-8 and keeps the rest', () => {
     expect(printableName(nameFromBytes(bytes('policy/p\xfe.json')))).toBe('policy/p\\xfe.json');
-    expect(printableName('pólicy/a.json')).toBe('pólicy/a.json');
-    expect(printableName(nameFromBytes(bytes('\xff\xfe')))).not.toContain('�');
+    expect(printableName(`${COMPOSED}/a.json`)).toBe(`${COMPOSED}/a.json`);
+    expect(printableName(nameFromBytes(bytes('\xff\xfe')))).not.toContain(REPLACEMENT_CHARACTER);
   });
 });
 
@@ -77,24 +89,24 @@ describe('foldName', () => {
   });
 
   it('folds the letters Unicode case folding joins', () => {
-    expect(same('k', 'K')).toBe(true); // Kelvin sign
-    expect(same('σ', 'ς')).toBe(true); // sigma and final sigma
-    expect(same('Σ', 'ς')).toBe(true);
-    expect(same('ß', 'ẞ')).toBe(true); // sharp s and capital sharp s
-    expect(same('Å', 'Å')).toBe(true); // A with ring and the angstrom sign
-    expect(same('Ꭰ', 'ꭰ')).toBe(true); // Cherokee
+    expect(same('k', KELVIN)).toBe(true);
+    expect(same(cp(0x3c3), cp(0x3c2))).toBe(true); // sigma and final sigma
+    expect(same(cp(0x3a3), cp(0x3c2))).toBe(true); // capital sigma and final sigma
+    expect(same(cp(0xdf), cp(0x1e9e))).toBe(true); // sharp s and capital sharp s
+    expect(same(cp(0xc5), cp(0x212b))).toBe(true); // A with ring and the angstrom sign
+    expect(same(cp(0x13a0), cp(0xab70))).toBe(true); // a Cherokee capital and small letter
   });
 
   it('reads the composed and the decomposed form of a name alike', () => {
-    expect(same('pólicy', 'pólicy'.normalize('NFD'))).toBe(true);
-    expect(same('PÓLICY', 'pólicy'.normalize('NFD'))).toBe(true);
+    expect(same(COMPOSED, DECOMPOSED)).toBe(true);
+    expect(same(COMPOSED.toUpperCase(), DECOMPOSED)).toBe(true);
   });
 
   it('keeps different names apart', () => {
     expect(same('policy', 'policies')).toBe(false);
     expect(same('a', 'b')).toBe(false);
     expect(same(nameFromBytes(bytes('p\xff')), nameFromBytes(bytes('p\xfe')))).toBe(false);
-    expect(same(nameFromBytes(bytes('p\xff')), 'p�')).toBe(false);
+    expect(same(nameFromBytes(bytes('p\xff')), `p${REPLACEMENT_CHARACTER}`)).toBe(false);
   });
 
   it('joins every pair that a case-insensitive regular expression joins, among cased letters', () => {

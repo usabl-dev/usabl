@@ -1233,20 +1233,15 @@ export interface FsGlob {
   // each part in turn. Null for nothing there and for a path below a file. Nothing is read from a
   // file. It is optional: the local guard given a reader without it uses readBytes.
   pathKind?(path: string): Promise<PathKind>;
-  // The names in a folder, each with what it is, never following a link. A name is keyed by its
-  // bytes, as nameFromBytes in primitives/tree-names.ts gives them, so a name that is not valid
-  // UTF-8 is listed apart from every other name, and the other reads open it by that key. The
-  // empty path is the root. Null when the path is not there or is not a folder; any other failure,
-  // such as a folder usabl may not read, is thrown. It is optional: the local guard given a reader
+  // The names in a folder. A name is keyed by its bytes, as nameFromBytes in
+  // primitives/tree-names.ts gives them, so a name that is not valid UTF-8 is listed apart from
+  // every other name, and readBytes and pathKind open it by that key. The empty path is the root.
+  // Null when the path is not there or is not a folder; any other failure, such as a folder usabl
+  // may not read, is thrown. Calls for one folder while a read of it is in flight may share that
+  // read and its list, so the list is read only. It is optional: the local guard given a reader
   // without it looks each path up by its exact name, so it cannot find a name in another case on a
   // file system that keeps case.
-  listFolder?(path: string): Promise<FolderEntry[] | null>;
-}
-
-/** A name in a folder and what it is. */
-export interface FolderEntry {
-  name: string;
-  kind: Exclude<PathKind, null>;
+  folderNames?(path: string): Promise<readonly string[] | null>;
 }
 
 /** What is at a path: a regular file, a symbolic link, a folder, anything else, or nothing. */

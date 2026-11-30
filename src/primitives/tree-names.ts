@@ -2,10 +2,15 @@
  * Names of files and folders as git and the file system store them: bytes, which need not be
  * valid UTF-8. A listing keys each name by nameFromBytes, so two names never share a key, and a
  * name is opened or looked up again by nameToBytes of its key. A lossy decoding reads every bad
- * byte as U+FFFD, so `p\xfe.json` and `p\xff.json` both read as `p�.json`, and a listing
- * keyed that way kept one of them.
+ * byte as U+FFFD, so `p\xfe.json` and `p\xff.json` both read as `p`, U+FFFD, `.json`, and a
+ * listing keyed that way kept one of them.
  */
 import { isUtf8 } from 'node:buffer';
+
+/** U+FFFD, the character a lossy UTF-8 decoding gives for each byte it cannot read. */
+export const REPLACEMENT_CHARACTER = String.fromCharCode(0xfffd);
+
+const ASCII_NAME = /^[\x00-\x7f]*$/u;
 
 // The lone surrogate a byte that is not part of valid UTF-8 reads as: U+DC80 to U+DCFF. A valid
 // UTF-8 sequence never decodes to a surrogate, so no valid name holds one.
@@ -109,8 +114,6 @@ export function printableName(name: string): string {
   return text;
 }
 
-const ASCII = /^[\x00-\x7f]*$/u;
-
 /**
  * The key under which a checkout that ignores case opens a name, as macOS and Windows do by
  * default. Two names with the same key can be one file there. It folds each character on its own,
@@ -121,7 +124,7 @@ const ASCII = /^[\x00-\x7f]*$/u;
  * fold is wide on purpose. Each byte that is not valid UTF-8 stays as it is.
  */
 export function foldName(name: string): string {
-  if (ASCII.test(name)) {
+  if (ASCII_NAME.test(name)) {
     return name.toLowerCase();
   }
   let folded = '';

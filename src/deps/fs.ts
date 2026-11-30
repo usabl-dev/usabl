@@ -9,7 +9,7 @@ import { glob, lstat, open, readdir, readlink } from 'node:fs/promises';
 import { relative, resolve, sep } from 'node:path';
 import type { FsGlob } from '../contracts/index.js';
 import { operatorText } from '../intake/config-error.js';
-import { isWellFormedName, nameFromBytes, nameToBytes, printableName } from '../primitives/tree-names.js';
+import { isWellFormedName, nameFromBytes, nameToBytes, printableName, REPLACEMENT_CHARACTER } from '../primitives/tree-names.js';
 import { NotRegularFileError, readRegularText, type ReadRefusals } from './regular-file.js';
 import { nodeGlobIgnoresCase, nodeGlobReading, trimTrailingSlashes } from './fs-glob-reading.js';
 
@@ -66,10 +66,29 @@ export function makeFsGlob(
   const nocase = nodeGlobIgnoresCase(platform);
   // The path on disk for a path from the root. A path keyed from a name that is not valid UTF-8
   // holds lone surrogates (see primitives/tree-names.ts), which Node would write as U+FFFD and so
-  // open another file, such as one an agent named `p�.json`. Such a path is opened by its
+  // open another file, such as one an agent named with a real U+FFFD. Such a path is opened by its
   // bytes.
   const onDisk = (path: string): string | Buffer =>
     isWellFormedName(path) ? resolve(cwd, path) : Buffer.concat([Buffer.from(`${resolve(cwd)}${sep}`, 'utf8'), nameToBytes(path)]);
+  // The names in a folder. Node lists names as text far faster than as bytes, so a folder is
+  // listed as text, and again by bytes only when a name holds U+FFFD, which is what Node gives for
+  // a name that is not valid UTF-8.
+  const readFolderNames = async (path: string): Promise<readonly string[] | null> => {
+    const folder = path === '' ? resolve(cwd) : onDisk(path);
+    try {
+      const names = await readdir(folder);
+      if (!names.some((name) => name.includes(REPLACEMENT_CHARACTER))) {
+        return Object.freeze(names);
+      }
+      return Object.freeze((await readdir(folder, { encoding: 'buffer' })).map((name) => nameFromBytes(name)));
+    } catch (err) {
+      const code = typeof err === 'object' && err !== null ? Reflect.get(err, 'code') : undefined;
+      // Nothing there, or not a folder. Any other error is thrown, as pathKind does.
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+      throw err;
+    }
+  };
+  const namesInFlight = new Map<string, Promise<readonly string[] | null>>();
 
   return {
     async readFile(path) {
@@ -252,19 +271,16 @@ export function makeFsGlob(
         throw err;
       }
     },
-    async listFolder(path) {
-      try {
-        const entries = await readdir(path === '' ? resolve(cwd) : onDisk(path), { withFileTypes: true, encoding: 'buffer' });
-        return entries.map((entry) => ({
-          name: nameFromBytes(entry.name),
-          kind: entry.isSymbolicLink() ? 'link' : entry.isDirectory() ? 'folder' : entry.isFile() ? 'file' : 'other',
-        }));
-      } catch (err) {
-        const code = typeof err === 'object' && err !== null ? Reflect.get(err, 'code') : undefined;
-        // Nothing there, or not a folder. Any other error is thrown, as pathKind does.
-        if (code === 'ENOENT' || code === 'ENOTDIR') return null;
-        throw err;
+    async folderNames(path) {
+      // Calls for one folder while a read of it is in flight share that read and its frozen list,
+      // so the guard's lookups for several entries list a large root folder once. A call after the
+      // read ends reads the folder again.
+      let read = namesInFlight.get(path);
+      if (read === undefined) {
+        read = readFolderNames(path).finally(() => namesInFlight.delete(path));
+        namesInFlight.set(path, read);
       }
+      return read;
     },
     async globUnder(folder, patterns) {
       // The folder is the walk's starting folder, so Node never parses its name. A folder that is
