@@ -447,25 +447,36 @@
 
 ### Fixed
 
-- Every read of a file or a listing at a ref checks its objects. `show` and `listEntries` read
-  the commit, every tree on the way, and each blob in Node, and check each one against its id.
+- Every read of a file or a listing at a ref in the git reader checks its objects: `show` (a
+  folder too), `listEntries`, `lsFiles`, `lsFilesUnder`, `lsTree` and `blobSize`. Each reads the
+  commit, every tree on the way, and each blob in Node, and checks each one against its id.
   `git cat-file blob` returned a blob as stored, and git checks no tree below the root, so a policy
   blob both sides share, such as an unchanged `.usabl-waivers.json`, overwritten in
   `.git/objects` with a live waiver, read as the new text at the trusted ref while every id the
   guard compared still matched. A real stop, with or without session pins, said VERIFIED over a
   REGRESSION, and `usabl check --trusted-ref` and `usabl check --branch-scope` exited 0. The same
   held for the floor, for an object in a pack or an alternate object store, and for a tree only
-  the trusted side holds, rewritten to name another real blob. Now the read stops with an error
-  that names the object and `git fsck`, and the local guard reads the ledgers and the requirement
-  files at the trusted ref before the run does. Gate effect: such a stop blocks as a guard
-  failure, and `usabl check` exits 4 with no verdict. The Stop hook's read of the config at HEAD
-  blocks the same way, where it would have failed open as a hook error. A file the run reads at
-  the trusted ref that the guard does not read first, such as a workspace manifest, ends the run
-  with no verdict if its object is damaged. Listing change: without recursion, a path is listed
-  even when another path asked for is below it, which `git ls-tree` left out. Cost, on this
-  repository at a load average near 7: a guard call took 150 to 160 ms against 70 to 80 ms, the
-  CI policy check 140 to 150 ms against 55 to 60 ms, and a stop that answers from a stored receipt
-  about 1.6 s against 1.5 s. Pins and receipts are the same.
+  the trusted side holds, rewritten to name another real blob. The run also listed the
+  requirement files with `git ls-tree`, so such a tree, rewritten after the guard read it and
+  before that listing, left a requirement file out, and a real stop said VERIFIED over NOT
+  COVERED. Now the read stops with an error that names the object and `git fsck`, a reader keeps
+  each tree it checked, and the commit a full commit id names, for its life, so a later swap never
+  reaches a listing, and the local guard reads the ledgers and the requirement files at the
+  trusted ref before the run does. An object of another type than its id was named as, or a
+  missing one, stops the read the same way. Gate effect: such a stop blocks as a guard failure,
+  and `usabl check` exits 4 with no verdict. The Stop hook's read of the config at HEAD blocks the
+  same way, for other bytes, another type, or a missing object, where it would have failed open as
+  a hook error; a config not yet committed reads as before. A file the run reads at the trusted
+  ref that the guard does not read first, such as a workspace manifest, ends the run with no
+  verdict if its object is damaged. Listing change: without recursion, a path is listed even when
+  another path asked for is below it, which `git ls-tree` left out; each path is read from the
+  root of the tree; and `lsFiles` lists the whole tree for an empty prefix, where git refused it.
+  Cost, on this repository, eight runs each at a load average of 2.6 to 3.9, leaving out the first
+  run: a guard call at HEAD took 89 to 102 ms against 47 to 64 ms, a guard call at the trusted
+  commit 71 to 81 ms against 52 to 62 ms, the session pins 161 to 178 ms against 140 to 193 ms,
+  and the CI policy check 79 to 96 ms against 31 to 62 ms. A stop that answers from a stored
+  receipt took 1.23 to 1.56 s at a load average of 3.6 to 5.2, against 1.09 to 1.55 s at 3.2 to
+  4.1. Pins and receipts are the same.
 - The CI policy check compares a link above a literal guarded entry. It looks up each part of the
   entry's path in the tree at both refs and compares the first part that is a link, a submodule,
   or a file, as a guarded link is compared. git stores nothing below a link, so a pull request
@@ -473,7 +484,10 @@
   base, passed the check, and after the merge `a/policy` resolved to the new file with no code
   owner's approval. A change in the folder a committed link points at passed the same way. Gate
   effect: those pull requests need approval. The same link with the same target on both sides is
-  no change. Cost: one more listing per ref.
+  no change. A committed link above a literal entry that does not resolve, because it points
+  outside the repository or into a loop, has no target to compare, so it reads as changed even
+  against itself and is reported on every pull request. That fails closed: each such pull request
+  needs a code owner's approval. Cost: one more listing per ref.
 - The local guard lists a literal guarded entry, such as the requirements folder, by its name on
   the working tree. It put the name into `fs.glob` patterns as text, and Node's glob has no
   escape, so a requirements folder named with a class, a brace group, or an extglob group, such as
@@ -490,8 +504,8 @@
   the files of the other folders its pattern matched, a glob entry keeps what it matched, and a
   link committed above a literal entry is reported on every check: in a repository that keeps
   one, every local stop blocks for approval and `usabl check` exits 2, while the CI policy check
-  reports the link only when the link or the folder it points at changes, so name the real folder
-  the link points at in the entry instead. A file reader that cannot list
+  reports the link only when the link or the folder it points at changes, or when the link does
+  not resolve, so name the real folder the link points at in the entry instead. A file reader that cannot list
   a folder by name or look a path up lists a name with no glob syntax as before and throws for a
   name with glob syntax, which blocks the stop as a guard failure. Cost: one `lstat` for each part
   of an entry's path, and no listing of the folder that holds it. On this repository (15 literal
