@@ -11,23 +11,16 @@ import { promisify } from 'node:util';
 import type { GitReader, TreeEntry } from '../contracts/index.js';
 import { operatorText } from '../intake/config-error.js';
 import { GIT_ENVIRONMENT, gitProcess } from './git-environment.js';
-import { makeWorktreeReader, MissingCommitError, NoHeadError } from './worktree.js';
+import {
+  makeWorktreeReader,
+  MissingCommitError,
+  MissingObjectError,
+  NoHeadError,
+  type RefEntry,
+  type WorktreeReader,
+} from './worktree.js';
 
 const execFileAsync = promisify(execFile);
-const NUL = '\0';
-const MISSING_SHOW_PATTERNS = [
-  /does not exist in/i,
-  /exists on disk, but not in/i,
-  /pathspec .* did not match/i,
-];
-
-function readErrorCode(err: unknown): number | null {
-  if (typeof err !== 'object' || err === null) {
-    return null;
-  }
-  const code = Reflect.get(err, 'code');
-  return typeof code === 'number' ? code : null;
-}
 
 function readErrorStderr(err: unknown): string {
   if (typeof err !== 'object' || err === null) {
@@ -37,24 +30,10 @@ function readErrorStderr(err: unknown): string {
   return typeof stderr === 'string' ? stderr : '';
 }
 
-function isMissingShow(stderr: string): boolean {
-  return MISSING_SHOW_PATTERNS.some((pattern) => pattern.test(stderr));
-}
-
 /** The error for a repository with no last commit, such as a new one or an orphan branch. */
 export const NO_HEAD_MESSAGE =
   'git cannot read HEAD. If this repository has no commits yet, make a first commit, then run ' +
   'usabl again. usabl compares policy files with the last commit.';
-
-// The ref itself does not exist. Still an error, never a missing file: reading no policy at all
-// as "no policy" would let a run pass against nothing. The message names the fix, because a new
-// repository with no commits and a CI checkout without the trusted ref both land here.
-async function missingRefError(ref: string, stderr: string, listRemotes: () => Promise<string[]>, cwd: string): Promise<Error | null> {
-  if (!/invalid object name/i.test(stderr)) {
-    return null;
-  }
-  return refNotFoundError(ref, listRemotes, cwd);
-}
 
 /**
  * The error for HEAD resolving to a commit git cannot read. git rejects a commit or tree object
@@ -79,7 +58,8 @@ async function headResolves(cwd: string): Promise<boolean> {
 // commit id.
 async function refNotFoundError(ref: string, listRemotes: () => Promise<string[]>, cwd: string): Promise<Error> {
   if (ref === 'HEAD') {
-    return new Error((await headResolves(cwd)) ? DAMAGED_HEAD_MESSAGE : NO_HEAD_MESSAGE);
+    // HEAD names an id git cannot read as a commit: the object is missing or damaged.
+    return (await headResolves(cwd)) ? new MissingObjectError(DAMAGED_HEAD_MESSAGE) : new Error(NO_HEAD_MESSAGE);
   }
   if (COMMIT_ID.test(ref)) {
     return new Error(
@@ -174,37 +154,16 @@ function firstCommitError(): Error {
   );
 }
 
-// Every listing runs with -z. Without it git quotes and escapes a name that holds a byte above
-// 0x7f, a newline, a tab, or a double quote, and a quoted name matches no glob, so a changed
-// screen could read as nothing to check. Names are split on NUL and never trimmed: a name may
-// start or end with a space, and it is still the file git stores.
-function splitNul(output: string): string[] {
-  return output.split(NUL).filter((entry) => entry.length > 0);
-}
-
-// `git ls-tree -z` prints "MODE TYPE SHA\tNAME\0". The name is everything after the first tab.
-// Each name maps to "MODE SHA": the mode is kept next to the id, so an executable bit or a file
-// swapped for a symbolic link with the same text, which keeps the id, still changes the policy
-// hash. The names are collected in a Map, and Object.fromEntries defines each one as its own key.
-// An assignment on a plain object would drop a file named __proto__ at the repository root, and
-// that file would fall out of the policy hash.
-function parseLsTree(output: string): Record<string, string> {
-  const blobs = new Map<string, string>();
-  for (const entry of splitNul(output)) {
-    const tab = entry.indexOf('\t');
-    if (tab < 0) {
-      continue;
-    }
-    const [mode, , sha] = entry.slice(0, tab).split(' ');
-    if (mode !== undefined && sha !== undefined) {
-      blobs.set(entry.slice(tab + 1), `${mode} ${sha}`);
-    }
-  }
-  return Object.fromEntries(blobs);
-}
-
-function parseLsFiles(output: string): string[] {
-  return [...new Set(splitNul(output))].sort();
+// Each lsTree path maps to "MODE ID": the mode is kept next to the id, so an executable bit or a
+// file swapped for a symbolic link with the same text, which keeps the id, still changes the policy
+// hash. The paths are in the order git ls-tree printed them, the byte order of the whole path with a
+// folder read as its name and a slash. Object.fromEntries defines each path as its own key: an
+// assignment on a plain object would drop a file named __proto__ at the repository root, and that
+// file would fall out of the policy hash.
+function modesAndIds(entries: Map<string, RefEntry>): Record<string, string> {
+  const key = ([path, entry]: [string, RefEntry]): Buffer => Buffer.from(entry.type === 'tree' ? `${path}/` : path, 'utf8');
+  const ordered = [...entries].sort((a, b) => Buffer.compare(key(a), key(b)));
+  return Object.fromEntries(ordered.map(([path, entry]) => [path, `${entry.mode} ${entry.id}`]));
 }
 
 const DEFAULT_MAX_BUFFER = 10 * 1024 * 1024;
@@ -226,10 +185,6 @@ async function runGit(
     env: { ...tool.env, ...env, ...GIT_ENVIRONMENT },
   });
   return stdout;
-}
-
-function isMaxBufferError(err: unknown): boolean {
-  return typeof err === 'object' && err !== null && Reflect.get(err, 'code') === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
 }
 
 // The remote names, for a fetch hint only. A failure gives no names, and the hint then gives both
@@ -257,25 +212,8 @@ const GUARDED_LISTING_ADVICE =
   '**/x.json, lists every file in the repository. Start the entry with a folder name, such as ' +
   'policy/**/x.json, then run usabl again.';
 
-// A listing longer than the buffer makes execFile throw with a terse message. usabl then cannot
-// know which files changed, so the run must stop with an error a person can act on. It never
-// reads a cut-off list as the whole list.
-async function runListing(
-  cwd: string,
-  args: string[],
-  maxBuffer: number,
-  advice: string = CHANGED_FILES_ADVICE,
-): Promise<string> {
-  try {
-    return await runGit(cwd, args, undefined, maxBuffer);
-  } catch (err) {
-    if (isMaxBufferError(err)) {
-      throw listingTooLongError(args[0] ?? '', advice);
-    }
-    throw err;
-  }
-}
-
+// A listing longer than the limit stops with an error a person can act on. usabl then cannot know
+// which files there are, and it never reads a cut-off list as the whole list.
 function listingTooLongError(command: string, advice: string): Error {
   return new Error(
     `git ${command} printed more than usabl reads, so usabl could not list the files it needs ` +
@@ -294,29 +232,6 @@ function tooLargeToReadError(path: string, ref: string, maxBuffer: number): Erro
   );
 }
 
-// True when the ref names a commit in this repository. With --verify --quiet, git exits 1 and
-// prints nothing when it does not. Any other failure is not an answer, so it is thrown.
-async function namesCommit(cwd: string, ref: string): Promise<boolean> {
-  try {
-    await runGit(cwd, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
-    return true;
-  } catch (err) {
-    if (readErrorCode(err) === 1) {
-      return false;
-    }
-    throw err;
-  }
-}
-
-// The type git gives the object, such as blob or tree, or null when git cannot say.
-async function objectType(cwd: string, object: string): Promise<string | null> {
-  try {
-    return (await runGit(cwd, ['cat-file', '-t', '--end-of-options', object])).trim();
-  } catch {
-    return null;
-  }
-}
-
 // How show reads a submodule path: this prefix, then the commit id the tree records for it. It
 // starts with a lone surrogate (U+D800). Decoding bytes as UTF-8 never gives one, so no file read
 // can return this text. A hash of the UTF-8 bytes does not keep this apart: encoding turns the lone
@@ -324,81 +239,49 @@ async function objectType(cwd: string, object: string): Promise<string | null> {
 // text. The guard reads guarded paths with listEntries, where a submodule has its own mode.
 const SUBMODULE_READ_PREFIX = '\ud800submodule commit ';
 
-// What a failed `cat-file blob` read means: nothing at the path, a folder, or a submodule. Any
-// other failure is thrown, so a read usabl could not make never passes as an absent file.
-async function readFailedBlob(
+// A read at a ref. A ref git cannot read is the same error for every read at a ref, never an empty
+// listing that would read as no guarded files.
+async function atRef<T>(cwd: string, ref: string, read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (err) {
+    if (err instanceof MissingCommitError) {
+      throw await refNotFoundError(ref, () => listRemotes(cwd), cwd);
+    }
+    throw err;
+  }
+}
+
+/**
+ * What a ref stores at the paths, from checked objects. Every listing at a ref reads this way: git
+ * ls-tree checks the root tree but no tree below it, so a tree overwritten after the guard read it
+ * changed what a later listing found. A tree read once is kept for the life of the reader, so every
+ * listing reads the bytes that were checked. `namesOnly` caps the listing at what git ls-tree
+ * --name-only printed, and `advice` is the step its error gives.
+ */
+function readAtRef(
+  worktree: WorktreeReader,
   cwd: string,
   ref: string,
-  path: string,
-  err: unknown,
-): Promise<{ kind: 'absent' } | { kind: 'folder' } | { kind: 'submodule'; commit: string }> {
-  const code = readErrorCode(err);
-  const stderr = readErrorStderr(err);
-  if (code !== null && isMissingShow(stderr)) {
-    // For a full commit id git gives the missing-file text even when the commit itself is
-    // not in the repository, as in a shallow clone. The file is absent only when the ref
-    // names a commit here. Otherwise usabl could not read the ref at all.
-    if (await namesCommit(cwd, ref)) {
-      return { kind: 'absent' };
-    }
-    throw await refNotFoundError(ref, () => listRemotes(cwd), cwd);
-  }
-  // cat-file blob refuses a folder and a submodule entry. So the guard reads a policy file that
-  // became a folder, or the reverse, as a change an approval can clear.
-  if (code !== null && /bad file/i.test(stderr)) {
-    if ((await objectType(cwd, `${ref}:${path}`)) === 'tree') {
-      return { kind: 'folder' };
-    }
-    const commit = await submoduleCommit(cwd, ref, path);
-    if (commit !== null) {
-      return { kind: 'submodule', commit };
-    }
-  }
-  throw (await missingRefError(ref, stderr, () => listRemotes(cwd), cwd)) ?? err;
+  paths: readonly string[],
+  recursive: boolean,
+  listing: { namesOnly?: boolean; advice?: string } = {},
+): Promise<Map<string, RefEntry>> {
+  const advice = listing.advice ?? GUARDED_LISTING_ADVICE;
+  return atRef(cwd, ref, () =>
+    worktree.refEntries(ref, paths, recursive, () => listingTooLongError('ls-tree', advice), listing.namesOnly ?? false),
+  );
 }
 
-const FULL_OBJECT_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+const FOLDER_MODE = '040000';
 
-// `git ls-tree -z` entries as a Map by name, so a name such as __proto__ is kept as its own key.
-// With `only`, just the entries with one of those exact names. With GIT_LITERAL_PATHSPECS each
-// path after -- is its exact name, never a pattern or pathspec magic.
-function parseTreeEntries(output: string, only?: ReadonlySet<string>): Map<string, TreeEntry> {
-  const entries = new Map<string, TreeEntry>();
-  for (const line of splitNul(output)) {
-    const tab = line.indexOf('\t');
-    if (tab < 0) continue;
-    const name = line.slice(tab + 1);
-    if (only !== undefined && !only.has(name)) continue;
-    const [mode, type, id] = line.slice(0, tab).split(' ');
-    if (mode !== undefined && type !== undefined && id !== undefined && FULL_OBJECT_ID.test(id)) {
-      entries.set(name, { mode, type, id });
-    }
-  }
-  return entries;
-}
-
-// The commit id the tree at the ref records for a submodule at the path, or null when the path is
-// not a submodule there. ls-tree reads the tree entry only, so the answer is the same whether or not
-// the submodule's commit is in the repository, which it usually is not, and it does not depend on
-// the working tree. ls-tree matches each path given after -- by its exact name, never as a pattern.
-// --full-tree reads the path from the root of the tree, as <ref>:<path> does. Without it, ls-tree
-// run from a subfolder reads the path under that subfolder.
-async function submoduleCommit(cwd: string, ref: string, path: string): Promise<string | null> {
-  let output: string;
-  try {
-    output = await runGit(cwd, ['ls-tree', '-z', '--full-tree', '--end-of-options', ref, '--', path]);
-  } catch {
-    return null;
-  }
-  for (const entry of splitNul(output)) {
-    const tab = entry.indexOf('\t');
-    if (tab < 0 || entry.slice(tab + 1) !== path) continue;
-    const [mode, type, id] = entry.slice(0, tab).split(' ');
-    if (mode === '160000' && type === 'commit' && id !== undefined && FULL_OBJECT_ID.test(id)) {
-      return id;
-    }
-  }
-  return null;
+// A folder as git show <ref>:<path> prints it: "tree <ref>:<path>", an empty line, and each name
+// in the tree, a folder's with a slash after it. It is read from the checked tree, never by the
+// path at the ref again, so it comes from the same trees as the listing that found it.
+async function folderText(worktree: WorktreeReader, cwd: string, ref: string, path: string, id: string | null): Promise<string> {
+  const folder = await atRef(cwd, ref, () => worktree.refFolder(ref, id));
+  const lines = folder.entries.map(({ name, mode }) => Buffer.concat([name, Buffer.from(mode === FOLDER_MODE ? '/\n' : '\n')]));
+  return Buffer.concat([Buffer.from(`tree ${ref}:${path}\n\n`, 'utf8'), ...lines]).toString('utf8');
 }
 
 export function makeGitReader(options: { cwd?: string; maxBuffer?: number } = {}): GitReader {
@@ -434,29 +317,27 @@ export function makeGitReader(options: { cwd?: string; maxBuffer?: number } = {}
     },
     async show(ref, path) {
       assertReadableRef(ref);
-      try {
-        // cat-file reads objects only. git show reads <ref>:<path> as a path when it names no
-        // object and a working tree file has that exact name, so a file a pull request commits
-        // could stand in for a trusted read. --end-of-options keeps a ref that starts with a dash
-        // from being read as an option.
-        const output = await runGit(cwd, ['cat-file', 'blob', '--end-of-options', `${ref}:${path}`], undefined, maxBuffer);
-        return output;
-      } catch (err) {
-        if (isMaxBufferError(err)) {
-          throw tooLargeToReadError(path, ref, maxBuffer);
-        }
-        const failed = await readFailedBlob(cwd, ref, path, err);
-        if (failed.kind === 'absent') {
-          return null;
-        }
-        // git show prints a folder's listing, which is never the bytes of a file. The closing --
-        // makes git read the argument as an object name only, so a working tree file with that
-        // name is never read in its place.
-        if (failed.kind === 'folder') {
-          return runGit(cwd, ['show', '--end-of-options', `${ref}:${path}`, '--']);
-        }
-        return `${SUBMODULE_READ_PREFIX}${failed.commit}\n`;
+      // The ref and every object on the path are read by id and checked against it: see
+      // worktree.ts. git reads only objects here, never a working tree file named <ref>:<path>,
+      // and the ref reaches git only on standard input, so it is never read as an option.
+      const named = path.split('/').some((part) => part.length > 0);
+      const entry = named ? [...(await readAtRef(worktree, cwd, ref, [path], false)).values()][0] ?? null : null;
+      if (named && entry === null) {
+        return null;
       }
+      // A folder reads as git show prints it, which is never the bytes of a file. It is never
+      // parsed as policy. A path with no name reads the root.
+      if (entry === null || entry.type === 'tree') {
+        return folderText(worktree, cwd, ref, path, entry?.id ?? null);
+      }
+      if (entry.type === 'commit') {
+        return `${SUBMODULE_READ_PREFIX}${entry.id}\n`;
+      }
+      const bytes = (await worktree.refBlobs(ref, [entry.id])).get(entry.id) ?? null;
+      if (bytes === null) {
+        throw tooLargeToReadError(path, ref, maxBuffer);
+      }
+      return bytes.toString('utf8');
     },
     async commitOf(ref) {
       assertReadableRef(ref);
@@ -470,52 +351,40 @@ export function makeGitReader(options: { cwd?: string; maxBuffer?: number } = {}
     },
     async blobSize(ref, path) {
       assertReadableRef(ref);
-      try {
-        // cat-file reads objects only, as in show, and -s prints the stored size without the bytes.
-        const output = await runGit(cwd, ['cat-file', '-s', '--end-of-options', `${ref}:${path}`]);
-        const size = Number(output.trim());
-        return Number.isSafeInteger(size) && size >= 0 ? size : null;
-      } catch {
-        return null;
-      }
+      // The id comes from the checked listing, as in show, and git prints the size it stores for
+      // that id without the bytes. The size only picks the limit: the text read after it is
+      // checked against the same id, and a size past the limit refuses the file.
+      const named = path.split('/').some((part) => part.length > 0);
+      const id = named
+        ? ([...(await readAtRef(worktree, cwd, ref, [path], false)).values()][0]?.id ?? null)
+        : (await atRef(cwd, ref, () => worktree.refFolder(ref, null))).id;
+      return id === null ? null : worktree.objectSize(id);
     },
     async listEntries(ref, paths, { recursive, text = 'none' }) {
-      // One ls-tree for every path, so a ref is read once. The mode and the object id say what the
-      // ref stores, so no file content is read. --full-tree reads each path from the root of the
-      // tree, whatever folder usabl runs in.
+      // One read of the ref for every path. The mode and the object id say what the ref stores, and
+      // each path is read from the root of the tree, whatever folder usabl runs in. The commit and
+      // every tree on the way are checked against their ids: see worktree.ts.
       assertReadableRef(ref);
       if (paths.length === 0) {
         return new Map();
       }
-      const unique = [...new Set(paths)].sort();
-      const args = ['ls-tree', '-z', '--full-tree', ...(recursive ? ['-r'] : []), '--end-of-options', ref];
-      if (!(recursive && unique.includes(''))) {
-        args.push('--', ...unique);
-      }
-      let output: string;
-      try {
-        output = await runListing(cwd, args, maxBuffer, GUARDED_LISTING_ADVICE);
-      } catch (err) {
-        // A ref git cannot read is the same error show gives for it, never an empty listing that
-        // would read as no guarded files.
-        if (/not a valid object name|invalid object name|not a tree object|bad object/i.test(readErrorStderr(err))) {
-          throw await refNotFoundError(ref, () => listRemotes(cwd), cwd);
-        }
-        throw err;
-      }
-      // Without recursion, ls-tree also lists what is in a folder named with a trailing slash, so
-      // only the exact names asked for are kept.
-      const entries = parseTreeEntries(output, recursive ? undefined : new Set(unique));
+      const entries: Map<string, TreeEntry> = await readAtRef(worktree, cwd, ref, [...new Set(paths)].sort(), recursive);
       // Text is read by the id this listing gave, never by <ref>:<path> again, so it comes from the
-      // same tree as the mode and the id even if the ref moves in between.
-      for (const [path, entry] of entries) {
-        if (entry.type === 'blob' && (text === 'blobs' || (text === 'links' && entry.mode === '120000'))) {
-          try {
-            entry.text = await runGit(cwd, ['cat-file', 'blob', entry.id], undefined, maxBuffer);
-          } catch (err) {
-            throw isMaxBufferError(err) ? tooLargeToReadError(path, ref, maxBuffer) : err;
-          }
+      // same tree as the mode and the id even if the ref moves in between. Each blob is checked
+      // against its id too.
+      const read = [...entries].filter(
+        ([, entry]) => entry.type === 'blob' && (text === 'blobs' || (text === 'links' && entry.mode === '120000')),
+      );
+      const blobs = await worktree.refBlobs(
+        ref,
+        read.map(([, entry]) => entry.id),
+      );
+      for (const [path, entry] of read) {
+        const bytes = blobs.get(entry.id) ?? null;
+        if (bytes === null) {
+          throw tooLargeToReadError(path, ref, maxBuffer);
         }
+        entry.text = bytes.toString('utf8');
       }
       return entries;
     },
@@ -529,35 +398,29 @@ export function makeGitReader(options: { cwd?: string; maxBuffer?: number } = {}
       }
     },
     async lsTree(ref, paths) {
+      // Each path's own entry, from checked objects, as listEntries reads it without recursion.
       assertReadableRef(ref);
       if (paths.length === 0) {
         return {};
       }
-      const output = await runListing(cwd, ['ls-tree', '-z', '--end-of-options', ref, '--', ...paths], maxBuffer);
-      return parseLsTree(output);
+      return modesAndIds(await readAtRef(worktree, cwd, ref, [...new Set(paths)].sort(), false, { advice: CHANGED_FILES_ADVICE }));
     },
     async lsFiles(ref, prefix) {
+      // Every file, link and submodule at the prefix or under it, from checked objects. An empty
+      // prefix stands for the whole tree.
       assertReadableRef(ref);
-      const output = await runListing(
-        cwd,
-        ['ls-tree', '-r', '--name-only', '-z', '--end-of-options', ref, '--', prefix],
-        maxBuffer,
-      );
-      return parseLsFiles(output);
+      const entries = await readAtRef(worktree, cwd, ref, [prefix], true, { namesOnly: true, advice: CHANGED_FILES_ADVICE });
+      return [...entries.keys()].sort();
     },
     async lsFilesUnder(ref, prefixes) {
       // One listing for every prefix, so a ref is read once however many guarded entries share it.
-      // ls-tree matches each prefix as a path or a folder, never as a pattern.
+      // Each prefix is read as a path or a folder, never as a pattern, from checked objects.
       assertReadableRef(ref);
       if (prefixes.length === 0) {
         return [];
       }
-      const unique = [...new Set(prefixes)].sort();
-      const args = ['ls-tree', '-r', '--name-only', '-z', '--end-of-options', ref];
-      if (!unique.includes('')) {
-        args.push('--', ...unique);
-      }
-      return parseLsFiles(await runListing(cwd, args, maxBuffer, GUARDED_LISTING_ADVICE));
+      const entries = await readAtRef(worktree, cwd, ref, [...new Set(prefixes)].sort(), true, { namesOnly: true });
+      return [...entries.keys()].sort();
     },
     async writeTree() {
       // The tree of the bytes on disk, as the checks read them: see worktree.ts.

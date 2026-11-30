@@ -839,6 +839,7 @@ export async function checkGuard(deps: Deps, trustedRef = 'HEAD'): Promise<strin
   // same commit as unchanged.
   const { paths, listings } = await expandWithListings(deps, readGuardedEntries(scope), [trustedRef, 'HEAD']);
   const trustedEntries = listings.get(trustedRef) ?? new Map<string, TreeEntry>();
+  await readPolicyTextAtRef(deps.git, trustedRef, scope, trustedEntries);
   const diverged: string[] = [];
   for (const path of paths) {
     const working = await reads.readBytes(path);
@@ -849,6 +850,33 @@ export async function checkGuard(deps: Deps, trustedRef = 'HEAD'): Promise<strin
     }
   }
   return diverged.sort();
+}
+
+// The requirement files the loader reads under the requirements folder.
+const REQUIREMENT_FILE = /\.ya?ml$/u;
+
+/**
+ * Reads the policy text the run reads at the trusted ref: the ledgers, and the requirement files
+ * under the requirements folder, as the trusted listing names them. The git reader checks every
+ * object it reads at a ref against its id and throws on a mismatch. The ids the guard compares stay
+ * equal when the agent overwrites the stored object of a file both sides share, so only a read of
+ * the bytes finds it. Read here, the error stops the guard and the Stop hook blocks; read first in
+ * the run, it ends the run with no verdict, which does not block the stop. Nothing read here
+ * changes the guard's answer.
+ */
+async function readPolicyTextAtRef(
+  git: EntryReader,
+  ref: string,
+  scope: GuardConfigSource,
+  listed: ReadonlyMap<string, TreeEntry>,
+): Promise<void> {
+  const roots = scope.requirements === undefined ? [] : readGuardedEntry(scope.requirements, true).map((entry) => entry.path);
+  const underRequirements = (path: string): boolean =>
+    roots.some((root) => root === '' || path === root || path.startsWith(`${root}/`)) && REQUIREMENT_FILE.test(path);
+  const texts = [...listed.keys()].filter((path) => ALWAYS_GUARDED.includes(path) || underRequirements(path)).sort();
+  if (texts.length > 0) {
+    await git.listEntries(ref, texts, { recursive: false, text: 'blobs' });
+  }
 }
 
 // The local guard for a file reader without a byte read, such as one a test builds: both sides
@@ -929,16 +957,25 @@ export async function guardScopeAtRefs(
   const entries = readGuardedEntries(scope);
   const readWide = [...new Set(entries.filter((entry) => entry.readWide !== null).map(readWideNotice))];
   const prefixes = listingPrefixes(entries);
-  const [trustedEntries, workingEntries] = await Promise.all([
+  const parts = literalEntryParts(entries);
+  const [trustedEntries, workingEntries, trustedParts, workingParts] = await Promise.all([
     reader.listEntries(trustedRef, prefixes, { recursive: true, text: 'links' }),
     reader.listEntries(workingRef, prefixes, { recursive: true, text: 'links' }),
+    partEntriesAt(reader, trustedRef, parts),
+    partEntriesAt(reader, workingRef, parts),
   ]);
-  const expanded = selectGuarded(entries, [...trustedEntries.keys(), ...workingEntries.keys()]);
+  // The first part of a literal entry that is not a folder, at either ref, is compared too.
+  const aboveByEntry = entries.map((entry) =>
+    isLiteralEntry(entry)
+      ? [firstNonTree(entry.path, trustedParts), firstNonTree(entry.path, workingParts)].filter((path): path is string => path !== null)
+      : [],
+  );
+  const expanded = selectGuarded(entries, [...trustedEntries.keys(), ...workingEntries.keys()], aboveByEntry);
 
   const diverged: string[] = [];
   for (const path of expanded) {
-    const working = workingEntries.get(path) ?? null;
-    const trusted = trustedEntries.get(path) ?? null;
+    const working = workingEntries.get(path) ?? workingParts.get(path) ?? null;
+    const trusted = trustedEntries.get(path) ?? trustedParts.get(path) ?? null;
     if (working === null && trusted === null) {
       continue;
     }
@@ -951,6 +988,52 @@ export async function guardScopeAtRefs(
     }
   }
   return { diverged: diverged.sort(), readWide };
+}
+
+// A literal entry names a path, so each part of it can be looked up. The whole tree has no part.
+function isLiteralEntry(entry: GuardedEntry): boolean {
+  return !entry.glob && entry.path !== '';
+}
+
+// Every part of every literal entry's path, from the root: `a`, `a/b` and `a/b/policy` for
+// `a/b/policy`.
+function literalEntryParts(entries: readonly GuardedEntry[]): string[] {
+  const parts = new Set<string>();
+  for (const entry of entries) {
+    if (!isLiteralEntry(entry)) continue;
+    const segments = entry.path.split('/');
+    for (let end = 1; end <= segments.length; end += 1) {
+      parts.add(segments.slice(0, end).join('/'));
+    }
+  }
+  return [...parts].sort();
+}
+
+// What a ref stores at each part, folders included, in one listing, with a link's text.
+async function partEntriesAt(reader: EntryReader, ref: string, parts: readonly string[]): Promise<Map<string, TreeEntry>> {
+  return parts.length === 0 ? new Map() : reader.listEntries(ref, parts, { recursive: false, text: 'links' });
+}
+
+/**
+ * The first part of the path, from the root, that the ref stores as something other than a
+ * folder: a link, a submodule, or a file. git stores nothing below one of those, so a listing
+ * under the entry finds nothing there at that ref, though a link redirects the entry once it is
+ * checked out. This is the ref side of the lookup the local guard makes on the working tree. Null
+ * when every part is a folder, or when a part is not there, since nothing is then below it.
+ */
+function firstNonTree(path: string, stored: ReadonlyMap<string, TreeEntry>): string | null {
+  const segments = path.split('/');
+  for (let end = 1; end <= segments.length; end += 1) {
+    const above = segments.slice(0, end).join('/');
+    const entry = stored.get(above);
+    if (entry === undefined) {
+      return null;
+    }
+    if (entry.type !== 'tree') {
+      return above;
+    }
+  }
+  return null;
 }
 
 // Two refs store the same thing at a path. A link that does not resolve is never the same.
