@@ -5,6 +5,7 @@
  */
 import type { CoverageGap, Finding, Result } from '../contracts/index.js';
 import { neutralize } from '../primitives/neutralize.js';
+import { printableName } from '../primitives/tree-names.js';
 import { isJudgeDisclosure, judgeLine } from '../judge/disclosure.js';
 import {
   discloseGaps,
@@ -457,8 +458,9 @@ export function formatSummary(result: Result, verdictNote?: string): string {
   lines.push(...renderBrowserSandbox(result));
   if (result.dirtyGuardedPaths.length > 0) {
     // A guarded file name comes from the repository and can hold an escape byte, so each name is
-    // neutralized and bounded like every other printed path.
-    const guarded = result.dirtyGuardedPaths.map((path) => boundField(neutralizePrintedText(path), 'gapRef'));
+    // neutralized and bounded like every other printed path. A name that is not valid UTF-8 is
+    // printed with each bad byte escaped, never as U+FFFD.
+    const guarded = result.dirtyGuardedPaths.map((path) => boundField(neutralizePrintedText(printableName(path)), 'gapRef'));
     lines.push(`  guarded paths changed: ${guarded.join(', ')}`);
   }
   if (result.verdict === 'approval_required') {

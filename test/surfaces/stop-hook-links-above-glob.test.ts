@@ -265,8 +265,11 @@ describe('a guarded name that is not valid UTF-8', { timeout: REAL_PROCESS_BUDGE
     });
     await verifiedStop();
     await writeRaw('policy', Buffer.from('p\xfe.json', 'latin1'), '{"weaker":true}\n');
-    await expectGuardedBlock('policy/p');
+    // The name is printed with its byte escaped, never as U+FFFD.
+    await expectGuardedBlock('policy/p\\xfe.json');
     expect(await checkExit(), printed.join('')).toBe(2);
+    expect(printed.join('')).toContain('policy/p\\xfe.json');
+    expect(printed.join('')).not.toContain('�');
   });
 
   linuxOnly('blocks the next stop for an edit to it', async () => {
