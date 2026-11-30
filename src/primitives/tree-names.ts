@@ -93,17 +93,21 @@ export function nameToBytes(name: string): Buffer {
 
 /**
  * A key as a person reads it: each byte that is not valid UTF-8 as `\x` and two hex digits, such
- * as `p\xfe.json`, never as U+FFFD, so two such names never print the same. A name that is valid
- * UTF-8 prints as it is, so a real name that holds the text `\xfe` prints the same as the byte.
+ * as `p\xfe.json`, never as U+FFFD, and each backslash in the name itself as `\x5c`. So every
+ * backslash printed starts an escape, and two different names never print the same: a real name
+ * that holds the text `\xfe` prints as `p\x5cxfe.json`. A name with no backslash and no bad byte
+ * prints as it is.
  */
 export function printableName(name: string): string {
-  if (isWellFormedName(name)) {
+  if (isWellFormedName(name) && !name.includes('\\')) {
     return name;
   }
   let text = '';
   for (const character of name) {
     const code = character.charCodeAt(0);
-    if (character.length === 1 && code >= 0xd800 && code <= 0xdfff) {
+    if (character === '\\') {
+      text += '\\x5c';
+    } else if (character.length === 1 && code >= 0xd800 && code <= 0xdfff) {
       text += code >= FIRST_ESCAPE && code <= LAST_ESCAPE
         ? `\\x${(code - ESCAPE_BASE).toString(16).padStart(2, '0')}`
         : `\\u${code.toString(16).padStart(4, '0')}`;

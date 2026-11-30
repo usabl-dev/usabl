@@ -539,6 +539,20 @@ describe('names that are not valid UTF-8', { timeout: REAL_PROCESS_BUDGET_MS }, 
     expect(await check()).toBe(2);
   });
 
+  linuxOnly('names a byte name and a real name that holds the same text as two paths', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['policy'] }, async () => {
+      await writeRaw('policy', Buffer.from('p\xfe.json', 'latin1'), '{"strict":true}\n');
+      await write('policy/p\\xfe.json', '{"strict":true}\n');
+    });
+    await writeRaw('policy', Buffer.from('p\xfe.json', 'latin1'), '{"weaker":true}\n');
+    await write('policy/p\\xfe.json', '{"weaker":true}\n');
+    await commitAll('weaken both policy files');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    // The backslash in the real name is escaped, so the two names print apart.
+    expect(approvalPaths(ci.message)).toEqual(['policy/p\\x5cxfe.json', 'policy/p\\xfe.json']);
+  });
+
   linuxOnly('needs no approval when such a name is unchanged', async () => {
     await setUp({ ...baseConfig, guardedPaths: ['policy'] }, async () => {
       await writeRaw('policy', Buffer.from('p\xff.json', 'latin1'), '{"strict":true}\n');

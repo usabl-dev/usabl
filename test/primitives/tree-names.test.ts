@@ -77,6 +77,33 @@ describe('printableName', () => {
     expect(printableName(`${COMPOSED}/a.json`)).toBe(`${COMPOSED}/a.json`);
     expect(printableName(nameFromBytes(bytes('\xff\xfe')))).not.toContain(REPLACEMENT_CHARACTER);
   });
+
+  it('prints a real name that holds the text of an escape apart from the byte it names', () => {
+    const byteName = nameFromBytes(bytes('policy/p\xfe.json'));
+    const realName = 'policy/p\\xfe.json';
+    expect(printableName(realName)).toBe('policy/p\\x5cxfe.json');
+    expect(printableName(realName)).not.toBe(printableName(byteName));
+  });
+
+  it('prints every name in a set of look-alike names differently', () => {
+    const names = [
+      nameFromBytes(bytes('p\xfe.json')),
+      'p\\xfe.json',
+      'p\\x5cxfe.json',
+      nameFromBytes(bytes('p\\\xfe.json')),
+      'p\\\\xfe.json',
+      `p${String.fromCharCode(0xd800)}.json`,
+      'p\\ud800.json',
+      'p.json',
+    ];
+    const printed = names.map(printableName);
+    expect(new Set(printed).size).toBe(names.length);
+  });
+
+  it('keeps a name with no backslash and no bad byte as it is', () => {
+    expect(printableName('a/b c/d.json')).toBe('a/b c/d.json');
+    expect(printableName(`${DECOMPOSED}/a.json`)).toBe(`${DECOMPOSED}/a.json`);
+  });
 });
 
 describe('foldName', () => {
