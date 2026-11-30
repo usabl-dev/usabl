@@ -102,7 +102,11 @@ re-baseline to green.
   other. The default state (no sparse checkout, no pattern file, no empty submodule folder) adds no
   pin. A pin file written before this change lacks those names, so in a repository with sparse
   checkout or an empty submodule folder, the first stop after the upgrade reads as drift for the
-  rest of that session.
+  rest of that session. The first stop of a session also stores the facts of that state under
+  `.git/usabl/checkout-start`, as `v4:`, the hash of the facts, a colon, and the facts in base64.
+  Every later stop keeps that pin as it is. Facts that do not match their own hash are read as no
+  facts. A pin file with no facts, which a release before the narrower drift rule wrote, keeps the
+  older rule for the rest of its session: any change to the state is drift.
 - A pin file written by an earlier release holds bare hashes with no version. Those say nothing
   this usabl can compare, so usabl cannot tell whether policy was weakened and committed earlier
   in the session. A full check would then run under that weaker policy and could pass, and
@@ -606,9 +610,31 @@ passing bundle from another run.
   repository and each submodule the walk reads, and which submodule folders are empty. A
   submodule's own submodules are taken from the commit the outer repository records, as the walk
   reads them, as well as from its HEAD and index, so a nested submodule dropped from the
-  submodule's own commit and emptied is still named. A change to any of it at a later stop is
-  session drift, as a changed guarded file is: the stop blocks and names
-  `.git/info/sparse-checkout` or `.git/modules`.
+  submodule's own commit and emptied is still named. A change at a later stop that can make more
+  tracked files read as left out on purpose is session drift, as a changed guarded file is: the
+  stop blocks and names `.git/info/sparse-checkout` or `.git/modules`.
+- That decision is made from facts the first stop stored, never from the working tree at the later
+  stop alone. The facts hold, for each repository the walk reads, whether sparse checkout is on,
+  cone mode, the pattern file state and its bytes, and for each submodule folder whether it held
+  its repository, nothing, files, or no folder. Still drift:
+  - sparse checkout turned on in any repository the walk reads, a submodule set up during the
+    session included;
+  - patterns that leave out a file they did not leave out at the start. Both sets of patterns are
+    applied to the same files, every file of the commit the walk reads each repository against
+    now, by `git sparse-checkout check-rules --no-cone --rules-file` with both case readings. git
+    reads cone patterns as the same full patterns. If that reading of the current patterns is not
+    what git's own reading gives, the result is drift too;
+  - a pattern file that is not a regular file with a pattern line now, or was not at the start,
+    while sparse checkout is on: emptied, a folder, a link, or unreadable;
+  - a submodule folder that held its repository, files, or no folder at the start and is empty now;
+  - any facts or state usabl cannot read, a git that cannot answer, or a reader that throws.
+- Not drift: sparse checkout turned off, patterns that only select more (`git sparse-checkout add`,
+  or `set` with the same folders and more), pattern text that changes but selects the same files,
+  `git submodule update --init` of a folder empty at the start, and a submodule a merge, pull,
+  rebase, or branch switch brings in whose folder is empty and that was not in the facts. A change
+  that is not drift keeps the stored pin and the stored facts, so every later stop judges from the
+  start of the session again: a pattern that leaves out a folder no tracked file is in yet is not
+  drift on that stop, and is drift on the first stop after a commit puts a file there.
 - `core.ignorecase` changes what `git sparse-checkout check-rules` answers: with it true, a
   pattern `!/docs/` also matched `Docs/Page.tsx`, so a screen file inside the honest patterns,
   flagged skip-worktree and deleted, read as left out on purpose. Now a missing file is left out
@@ -617,17 +643,15 @@ passing bundle from another run.
   tell case apart, git checks out honestly with it true, and a pattern that differs from a path only
   in case selects that path. The cost is a false change, never a false green: in such a checkout,
   a file left out only under the case-blind reading is listed as deleted.
-- Honest commands change that state too, and any change counts: `git sparse-checkout set` or
-  `add`, `git submodule update --init` of a submodule that was not set up, `git submodule deinit`,
-  and a merge, pull, rebase, or branch switch that adds or removes a submodule. Each of these during
-  a session blocks the next stop as drift. Pins are kept on drift, so every later stop of that
-  session blocks the same way (once each, as for any drift) until the state is put back, the pin
-  file is deleted, or a new session starts. The drift message says that the sparse checkout or
-  submodule state changed, lists those commands, and tells the agent to have the user review
-  what changed since the session started: if the change was meant, the user deletes the pin file
-  it names under "pin fix", and the next stop records new pins. It tells the agent not to delete
-  the pin file or change the state itself to clear the block. It no longer calls the state
-  guarded files.
+- Some honest commands still block: `git sparse-checkout set` with fewer folders, turning sparse
+  checkout on, and `git submodule deinit` of a submodule set up at the start. Pins are kept on
+  drift, so every later stop of that session blocks the same way (once each, as for any drift)
+  until the state is put back, the pin file is deleted, or a new session starts. The drift message
+  says that the sparse checkout or submodule state changed, lists which changes are drift, and
+  tells the agent to have the user review what changed since the session started: if the change
+  was meant, the user deletes the pin file it names under "pin fix", and the next stop records new
+  pins. It tells the agent not to delete the pin file or change the state itself to clear the
+  block. It does not call the state guarded files.
 - Limits of the pin, stated plainly:
   - the pins are recorded at the first stop, so a change made before it is not seen (the tree
     still moves, so no stored receipt answers);
@@ -638,7 +662,17 @@ passing bundle from another run.
     (see Threat 1);
   - the pin does not hold the skip-worktree flags, so in an honest sparse checkout a file outside
     the patterns that is still on disk, which git normally removes, can be flagged and deleted and
-    reads as left out on purpose.
+    reads as left out on purpose;
+  - the stored facts sit in the pin file, so anyone who can write that file can write other facts,
+    as anyone who can delete it can start a new baseline;
+  - a submodule that is not in the facts and whose folder is empty reads as never set up. That
+    includes one a commit moves to a new path: the commit lists the old and new gitlink paths in
+    the changed list, not the files inside;
+  - a folder empty at the start that is set up and emptied again during the session is not drift,
+    because it holds what the start held;
+  - after a change that is not drift, each later stop applies both sets of patterns again. On a
+    repository of 20,000 files with cone sparse checkout, that took about 1.3 to 1.5 seconds a stop
+    at a load of about 9. A state that does not change adds no git call to the stop.
 - A submodule's files are walked by the same rule, against the commit the outer repository
   records, and are listed by their paths in the outer repository, so an edit inside one moves the
   tree and is planned. A submodule that was never set up is an empty folder, and the tree keeps the
