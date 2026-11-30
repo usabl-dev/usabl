@@ -1,7 +1,8 @@
 /**
  * The program and the environment every git command usabl runs gets. It keeps git's answers to what
- * the repository stores, whatever a local setting asks for, and keeps git's own messages in English.
- * The same place finds the `pgrep` the Stop hook runs.
+ * the repository stores, whatever a local setting asks for, keeps git's own messages in English, and
+ * keeps git from starting any program the repository names. The same place finds the `pgrep` the
+ * Stop hook runs.
  */
 import { accessSync, constants, lstatSync, readlinkSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { basename, delimiter as pathDelimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -206,7 +207,8 @@ function pathKeys(env: NodeJS.ProcessEnv): string[] {
  * The tool to run from the folders a command runs in, as an absolute path, with this process's
  * environment. The tool is found only in the PATH entries trustedToolPath keeps, and a file there
  * that is a link into a dropped folder is passed over. The environment carries the same PATH, so a
- * program git starts in turn is found the same way. When no entry holds the tool, this throws the
+ * program git starts by name, such as `sh`, is found in the same folders. gitProcess also turns
+ * off every program the repository names. When no entry holds the tool, this throws the
  * error Node gives for a missing program, and it never falls back to a dropped folder.
  *
  * Nothing is kept between calls, so each command reads PATH and the folders as they are when it
@@ -240,13 +242,93 @@ export function trustedProcess(tool: TrustedTool, folders: readonly string[]): T
   return { file, env };
 }
 
+// Every hook name git knows, as of git 2.56. git runs a hook only for one of these names.
+const HOOK_NAMES = [
+  'applypatch-msg',
+  'commit-msg',
+  'fsmonitor-watchman',
+  'p4-changelist',
+  'p4-post-changelist',
+  'p4-pre-submit',
+  'p4-prepare-changelist',
+  'post-applypatch',
+  'post-checkout',
+  'post-commit',
+  'post-index-change',
+  'post-merge',
+  'post-receive',
+  'post-rewrite',
+  'post-update',
+  'pre-applypatch',
+  'pre-auto-gc',
+  'pre-commit',
+  'pre-merge-commit',
+  'pre-push',
+  'pre-rebase',
+  'pre-receive',
+  'prepare-commit-msg',
+  'proc-receive',
+  'push-to-checkout',
+  'reference-transaction',
+  'sendemail-validate',
+  'update',
+] as const;
+
+/**
+ * Settings that keep git from starting a program the repository names. The agent can write
+ * `.git/config`, every file it includes, `.git/hooks`, `.git/info/attributes`, and
+ * `.gitattributes`. An fsmonitor program set there ran inside usabl's tree read: it put clean bytes
+ * on disk for the scan and loaded the honest tree into usabl's temporary index, so a stop over a
+ * change with accessibility barriers said VERIFIED. git reads these as command line settings, after
+ * every config file and every file a config file includes, so they win over the repository's own.
+ *
+ * - core.fsmonitor empty: git asks no fsmonitor program which files changed.
+ * - core.hooksPath=/dev/null: git looks for each hook file in a folder that cannot exist.
+ * - hook.<name>.enabled=false for every hook name: git runs no hook set in config with
+ *   hook.<friendly-name>.command, which core.hooksPath does not turn off.
+ * - gc.auto=0 and maintenance.auto=false: no command starts a collection or maintenance on its own.
+ *
+ * They go in GIT_CONFIG_PARAMETERS in the form git 2.30 reads, and newer git reads too. Every other
+ * way git starts a program is reached only by a command usabl never runs, or turned off by
+ * PROGRAMS_OFF_ENVIRONMENT below. The docs list each one (ground truth, section 8).
+ */
+const PROGRAMS_OFF_SETTINGS: ReadonlyArray<readonly [string, string]> = [
+  ['core.fsmonitor', ''],
+  ['core.hooksPath', '/dev/null'],
+  ...HOOK_NAMES.map((name) => [`hook.${name}.enabled`, 'false'] as const),
+  ['gc.auto', '0'],
+  ['maintenance.auto', 'false'],
+];
+
+/**
+ * The environment every git usabl runs gets, on top of the settings above.
+ *
+ * - GIT_ALLOW_PROTOCOL=none: git uses no transport (none has that name), whatever
+ *   protocol.<name>.allow the repository sets. In a partial clone, a read of an object the clone
+ *   does not have asked the remote for it, and that ran the programs a fetch runs: core.sshCommand,
+ *   remote.<name>.uploadpack, core.gitProxy, an ext:: command, a credential helper. No git usabl
+ *   runs uses the network, so such a read fails instead.
+ * - GIT_NO_LAZY_FETCH=1: git 2.45 and later do not try that fetch at all.
+ * - GIT_PAGER=cat: git reads cat as no pager, over core.pager and pager.<command>.
+ * - GIT_EDITOR=: : git reads ":" as no editor, over core.editor.
+ */
+const PROGRAMS_OFF_ENVIRONMENT = {
+  GIT_CONFIG_PARAMETERS: PROGRAMS_OFF_SETTINGS.map(([key, value]) => `'${key}=${value}'`).join(' '),
+  GIT_ALLOW_PROTOCOL: 'none',
+  GIT_NO_LAZY_FETCH: '1',
+  GIT_PAGER: 'cat',
+  GIT_EDITOR: ':',
+} as const;
+
 /**
  * git for a command run in the folder, with this process's environment without the variables that
- * point git elsewhere. Callers add their own settings to the environment after it, and the fixed
- * settings last. Throws as a missing git when no trusted PATH entry holds git.
+ * point git elsewhere, and with PROGRAMS_OFF_ENVIRONMENT, so git starts no program the repository
+ * names. Callers add their own settings to the environment after it, and the fixed settings last;
+ * none of them sets these variables. Throws as a missing git when no trusted PATH entry holds git.
  */
 export function gitProcess(folder: string): TrustedProcess {
-  return trustedProcess('git', [folder]);
+  const tool = trustedProcess('git', [folder]);
+  return { file: tool.file, env: { ...tool.env, ...PROGRAMS_OFF_ENVIRONMENT } };
 }
 
 /**

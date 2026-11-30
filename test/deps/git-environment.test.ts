@@ -3,11 +3,13 @@
  * write through npm or the project: each node_modules/.bin folder, each folder inside the
  * repository, and the current folder. The rest of PATH keeps its order.
  */
+import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gitProcess, trustedProcess, trustedToolPath } from '../../src/deps/git-environment.js';
+import { HOOK_NAMES } from '../support/hook-names.js';
 
 const POSIX = process.platform !== 'win32';
 
@@ -136,6 +138,39 @@ describe.runIf(POSIX)('trustedProcess', () => {
     const pgrep = await tool(kept, 'pgrep');
     vi.stubEnv('PATH', [plain, join(work, 'folder-named'), kept].join(delimiter));
     expect(trustedProcess('pgrep', [repo]).file).toBe(pgrep);
+  });
+
+  it('gives git the settings that turn off every program the repository names, over the host settings', async () => {
+    const kept = join(work, 'system', 'bin');
+    await tool(kept, 'git');
+    vi.stubEnv('PATH', kept);
+    vi.stubEnv('GIT_CONFIG_PARAMETERS', "'core.fsmonitor=/tmp/host-monitor'");
+    vi.stubEnv('GIT_PAGER', 'less');
+    const env = gitProcess(repo).env;
+    const settings = env['GIT_CONFIG_PARAMETERS'] ?? '';
+    expect(settings).not.toContain('host-monitor');
+    for (const setting of ["'core.fsmonitor='", "'core.hooksPath=/dev/null'", "'gc.auto=0'", "'maintenance.auto=false'"]) {
+      expect(settings).toContain(setting);
+    }
+    // Every hook name in the test list is turned off in config, and no other.
+    const hooks = [...settings.matchAll(/'hook\.([a-z0-9-]+)\.enabled=false'/gu)].map((match) => match[1]).sort();
+    expect(hooks).toEqual([...HOOK_NAMES].sort());
+    expect({ protocol: env['GIT_ALLOW_PROTOCOL'], lazy: env['GIT_NO_LAZY_FETCH'], pager: env['GIT_PAGER'], editor: env['GIT_EDITOR'] }).toEqual({
+      protocol: 'none',
+      lazy: '1',
+      pager: 'cat',
+      editor: ':',
+    });
+    // pgrep gets none of them.
+    await tool(kept, 'pgrep');
+    expect(trustedProcess('pgrep', [repo]).env['GIT_CONFIG_PARAMETERS']).toBeUndefined();
+  });
+
+  it('turns off only hook names the git here knows', () => {
+    for (const name of HOOK_NAMES) {
+      const listed = spawnSync('git', ['hook', 'list', name], { cwd: work, encoding: 'utf8' });
+      expect(listed.stderr, name).not.toMatch(/unknown hook/u);
+    }
   });
 
   it('reads PATH again for each command', async () => {

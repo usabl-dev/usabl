@@ -18,6 +18,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { stopHookCommand } from '../../src/install/claude.js';
 import { USABL_RUN } from '../../src/install/usabl-command.js';
 import { BASE_CONFIG, bundle, git, GIVE_UP_MS, HOST_LIMIT_SECONDS, makeWork, removeWork, repository, write } from '../support/real-stop-hook.js';
+import { clearMarker, markerText, MECHANISMS, plantProgram, type Planted } from '../support/repository-programs.js';
 
 // The hook command runs in sh, the deadline case makes a pipe, and pgrep is a POSIX tool.
 const CAN_RUN = process.platform === 'linux';
@@ -252,6 +253,24 @@ describe.skipIf(!CAN_RUN)('git and pgrep in node_modules/.bin', () => {
     expect(answerOf(ran)?.decision, said(ran)).toBe('block');
     expect(said(ran)).not.toContain('VERIFIED (');
   }, 90_000);
+
+  it('a stop and usabl check through npm exec start no program the repository names', async () => {
+    const repo = await project('repository-programs');
+    const honest = await hookStop(repo);
+    const planted: Planted = { repo, program: join(repo, '.git', 'planted.sh'), marker: join(work, `programs-${String(cases)}.log`) };
+    await plantProgram(planted.program, planted.marker);
+    // A partial clone without an object usabl reads stops the read, so those ways are left to
+    // stop-hook-repository-programs.test.ts.
+    for (const mechanism of MECHANISMS.filter((item) => item.removesAnObject !== true)) await mechanism.plant(planted);
+    await clearMarker(planted.marker);
+    const ran = await hookStop(repo);
+    expect(answerOf(ran)?.decision, said(ran)).toBe(answerOf(honest)?.decision);
+    expect(answerOf(ran)?.decision, said(ran)).toBe('block');
+    expect(said(ran)).not.toContain('VERIFIED (');
+    const checked = await check(repo);
+    expect(checked.code, checked.stdout + checked.stderr).not.toBe(0);
+    expect(await markerText(planted.marker), 'programs git started for usabl').toBe('');
+  }, 150_000);
 
   it('a pgrep written into node_modules/.bin never chooses what the deadline kills', async () => {
     const repo = await project('planted-pgrep');

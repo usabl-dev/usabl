@@ -1141,8 +1141,9 @@ export interface GitReader {
   // its scan. It is stable while the bytes are, and it is not HEAD's tree id in a repository whose
   // filters change bytes (LFS, line endings).
   writeTree(): Promise<string>;
-  // The tree git add -A would commit, through git's filters and attributes, so one commit gives one
-  // tree id on every CI runner. Only the history of main scans records it.
+  // HEAD's tree when the bytes on disk read unchanged against HEAD, and otherwise writeTree's tree,
+  // so one fresh checkout of a commit gives one tree id on every CI runner, whatever its line
+  // endings or LFS content. No filter program runs. Only the history of main scans records it.
   indexedTree(): Promise<string>;
   show(ref: string, path: string): Promise<string | null>;
   // The size in bytes of the object at the path at the ref, as git stores it, without reading it.
