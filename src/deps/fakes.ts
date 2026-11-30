@@ -26,6 +26,7 @@ export interface FakeDepsSpec {
   changed: Array<{ code: string; path: string }>;
   diffNames?: string[];
   checkoutState?: Record<string, string>; // git.checkoutState; none means the default state
+  checkoutFacts?: string; // git.checkoutFacts; none means no facts, so any change is drift
   files: Record<string, string>; // working-tree contents by path
   headContents: Record<string, string>; // HEAD contents by path (for git.show)
   refContents?: Record<string, Record<string, string>>; // other refs by path
@@ -208,6 +209,11 @@ export function makeFakeDeps(overrides: Partial<FakeDepsSpec> = {}): Deps {
       statusZ: async () => spec.changed,
       diffNameOnly: async () => spec.diffNames ?? [],
       checkoutState: async () => ({ ...spec.checkoutState }),
+      checkoutFacts: async () => ({ state: { ...spec.checkoutState }, facts: spec.checkoutFacts ?? null }),
+      // The fake has no repository to read, so a judgment that needs one cannot decide: drift.
+      sparseRepository: async () => {
+        throw new Error('The fake git reader has no repository to read.');
+      },
       lsTree: async (_ref, paths) => {
         const blobs: Array<[string, string]> = [];
         for (const path of paths) {
