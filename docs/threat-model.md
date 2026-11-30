@@ -1830,8 +1830,18 @@ hoping to make a pull request pass. Or a pull request edits a history file in it
 - In the generated workflow, the job that runs application code reads only. The job that writes
   runs only the trusted engine and pushes without force.
 
-**What stays open:** a forged history can still lower counts and block pull requests (denial of
-service, not a false green). A ruleset on `usabl/history` that blocks force pushes and deletion and
+**What stays open:** on a local run, the history is only what the local `origin/usabl/history`
+ref and its objects hold, and an agent in the working copy can change both. Rewinding or deleting
+that ref, or overwriting a record's object in `.git/objects`, removes records. A removed record
+that closed a slot gives the slot back, so a new barrier with that identity reads as carried, and
+a Stop hook or `usabl check` run can say VERIFIED where CI says REGRESSION. A rewound ref gives no
+notice; a deleted ref or an unreadable record turns tracking off with a one-line notice. CI
+fetches the ref and checks every object it fetches, so it is not affected. Pinning the history
+head in the session pins and reading it with the checked reader would close this; it is not
+built.
+
+A forged history can also still lower counts and block pull requests (denial of service, not a
+false green). A ruleset on `usabl/history` that blocks force pushes and deletion and
 allows updates only from the default-branch job closes most of that, and signing records with the
 workflow identity would close the rest. Both are optional hardening, not built.
 
@@ -2431,8 +2441,8 @@ the same `usabl-engine` job, and both later jobs fetch the archive with usabl's 
 check it against `engine_digest`, and check the unpacked tree before each engine run. Its scan
 job runs the default branch's own application, which was merged through the gate, so it does not
 get the judge split. The record it uploads goes through the same fetcher, so its zip cannot write outside its
-directory, and its content is believed, which is safe for the reason Threat 13 gives: the history
-can only make a run stricter, never greener.
+directory, and its content is believed, which is safe for the reason Threat 13 gives: a record it
+adds can only make a run stricter, never greener.
 
 **Status:** [x] The generated gates run the judge split, with no engine token, and forks run
 them. [ ] A live run on GitHub of the hostile cases and a fork pull request. [ ] An

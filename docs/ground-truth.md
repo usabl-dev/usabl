@@ -2020,8 +2020,10 @@ at HEAD. A stop that answers from a stored receipt took 1.23 to 1.56 s at a load
 to 5.2, against 1.09 to 1.55 s at 3.2 to 4.1. Pins and receipts are the same.
 
 Other git reads at a ref read no gate policy through the git reader. The debt history reads the
-history branch with `git ls-tree` and `git cat-file blob`, and a record there can only lower the
-debt a run accepts (see the threat model). `usabl ledger` reads the floor's history with
+history branch with `git ls-tree` and `git cat-file blob`. A record added there can only lower the
+debt a run accepts. On a local run, though, a record removed, or a history ref rewound or deleted,
+gives a closed slot back, so it can make a run greener; the threat model states this as open
+(Threat 13). `usabl ledger` reads the floor's history with
 `git log` and `git cat-file blob` for a report that decides no verdict. The Stop hook's search
 for a trusted branch reads root trees with `git ls-tree`, which checks a root tree, and the
 config on other branches of origin, which only tells a stale trusted branch apart. `usabl
