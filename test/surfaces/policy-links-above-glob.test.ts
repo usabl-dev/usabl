@@ -675,8 +675,8 @@ describe('an honest pull request', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
   });
 
   // A repository that holds a and A on purpose: both are guarded, in CI and locally. An edit
-  // under either needs approval. The local guard reads the twin from the working tree only, so it
-  // reports it on every check, as it does a link above an entry.
+  // under either needs approval. The local guard compares each file in the twin with the trusted
+  // ref at its own path, so an unchanged twin is no change.
   caseKeeping('needs no CI approval when folders that differ only in case are unchanged', async () => {
     await setUp({ ...baseConfig, guardedPaths: ['a/policy'] }, async () => {
       await write('a/policy/p.json', '{"strict":true}\n');
@@ -685,7 +685,7 @@ describe('an honest pull request', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
     await write('src/App.tsx', 'export const App = 2;\n');
     await commitAll('change the screen');
     await expect(ciPolicy()).resolves.toEqual({ exitCode: 0, message: 'no policy change' });
-    expect(await check()).toBe(2);
+    expect(await check()).toBe(0);
   });
 
   caseKeeping('needs approval for an edit in the folder that differs only in case', async () => {
