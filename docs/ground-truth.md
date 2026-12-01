@@ -4190,15 +4190,18 @@ The two places select from different lists:
   files under it, is listed for the entry `policy`, as a checkout that ignores case opens them and
   as the CI policy check finds them in the tree. A repository that holds two names that differ only
   in case, such as `a/policy` and `A/policy`, on purpose: both are guarded, locally and in CI, and
-  an edit under either needs approval. The local guard reads the folder in the other case from the
-  working tree only, so it reports every file there on every check, while the CI policy check
-  reports only a change. An entry whose case differs from its folder's guards that folder the same
-  way, and so does an entry in composed form (NFC) over a folder in decomposed form (NFD), as a
-  tree committed without composing names holds it: such as `Policy/*.json` for the folder
-  `policy`. The local guard reports every file in that folder on every check, so every local stop
-  blocks as approval required and `usabl check` exits 2, where before they verified, while the CI
-  policy check reports only a change. The message names the folder's own path, which can look the
-  same as the entry. Write the entry the way the folder is written.
+  an edit under either needs approval. The local guard finds the folder in the other case on the
+  working tree, and looks up each file there at the trusted ref and at HEAD by its own exact path,
+  so an unchanged twin is no change and an honest stop verifies, while a new file, an edit, or a
+  deletion there needs approval. An entry whose case differs from its folder's guards that folder
+  the same way, and so does an entry in composed form (NFC) over a folder in decomposed form (NFD),
+  as a tree committed without composing names holds it, such as `Policy/*.json` for the folder
+  `policy`: an honest stop verifies as before, and a change there needs approval. Before the
+  lookup by exact path, the local guard read nothing at the trusted ref for those files, so each
+  read as changed on every check and every local stop blocked. The limit that remains: a message
+  names such a file by the folder's own path, and a name in decomposed form prints as it is, so it
+  can look the same as an entry in composed form. It is not escaped, because the CI policy check
+  matches CODEOWNERS rules against the printed name. Write the entry the way the folder is written.
 - The CI policy check makes that lookup in the tree at each ref, with names folded, and compares
   each part that is a link, a submodule, or a file as a guarded link is compared: its text, the
   path it resolves to, and what is there. git stores nothing below a link, so before, a pull

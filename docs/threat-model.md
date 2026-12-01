@@ -1326,15 +1326,20 @@ the tool errored, not because the page is accessible.
   all 1,545 such pairs) and a few more, such as `ss` and the sharp s, so it can only guard more.
   A repository that holds two names that differ only in case, such as `a/policy` and `A/policy`,
   on purpose: both are guarded, locally and in CI, and an edit under either needs approval. The
-  local guard reads the folder in the other case from the working tree only, so it reports every
-  file there on every check, as it does a committed link above an entry, while the CI policy
-  check reports only a change. Name one folder, or rename the other. The same holds for an entry
-  whose letter case differs from its folder's, such as `Policy/*.json` for the folder `policy`,
-  and for an entry in composed form (NFC) over a folder in decomposed form (NFD), as a tree
-  committed without composing names holds it: the folder is guarded now, and the local guard
-  reports every file there on every check, so every local stop blocks as approval required and
-  `usabl check` exits 2 where before they verified, while the CI policy check reports only a
-  change. The message names the folder's own path, which can look the same as the entry. Write
+  local guard finds the folder in the other case on the working tree, and looks up each file
+  there at the trusted ref and at HEAD by its own exact path, so it compares that file with what
+  the ref stores there, as it compares any guarded file. An unchanged twin is no change, and an
+  honest stop verifies; a new file, an edit, or a deletion there needs approval, locally and in
+  CI. The same holds for an entry whose letter case differs from its folder's, such as
+  `Policy/*.json` for the folder `policy`, and for an entry in composed form (NFC) over a folder
+  in decomposed form (NFD), as a tree committed without composing names holds it: the folder is
+  guarded now, an honest stop verifies as it did before, and a change there needs approval. Before
+  this lookup by exact path, the local guard read nothing at the trusted ref for those files, so
+  each one read as changed on every check and every local stop blocked.
+  Known limit: a message names such a file by the folder's own path, and a name in decomposed
+  form prints as it is, so `pólicy/p.json` in NFD can look the same as the entry `pólicy` in NFC.
+  The printed name is not escaped for this, because the CI policy check matches CODEOWNERS rules
+  against the printed name, and a rule written in decomposed form would then stop matching. Write
   the entry the way the folder is written.
   The CI policy check makes the same lookup at both refs, for literal and glob entries, with names
   folded. git stores nothing below a link, so the listing under the entry found nothing at
