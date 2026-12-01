@@ -447,6 +447,14 @@
 
 ### Fixed
 
+- In a partial clone (one made with `git clone --filter`, such as a blobless or treeless clone), a
+  read of an object the clone left on the remote said to run `git fsck`. `git fsck` finds nothing
+  wrong there, so that advice led nowhere. The error now says the clone is partial, that usabl
+  never fetches, and how to fetch what is missing: `git fetch <remote> <id>` for the one object, or
+  `git fetch --refetch --no-filter <remote>` for every object the clone left out. A full clone
+  with a missing object keeps the `git fsck` advice. The Stop hook's lookup of the starting commit
+  tells a partial clone apart with the same config read. Gate effect: none; the read still fails
+  closed.
 - git starts no program the repository names. An fsmonitor program set in `.git/config`, which
   the agent can write, ran inside the receipt tree read: it put a clean screen file on disk for the
   scan and loaded the honest tree into usabl's temporary index, so a stop over a change with

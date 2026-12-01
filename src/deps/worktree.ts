@@ -30,6 +30,7 @@ import { join, relative, isAbsolute } from 'node:path';
 import type { SparseRepository } from '../contracts/index.js';
 import { operatorText } from '../intake/config-error.js';
 import { GIT_ENVIRONMENT, gitProcess, type TrustedProcess } from './git-environment.js';
+import { PARTIAL_CLONE_KEYS, promisorRemote } from './partial-clone.js';
 import { openRegularFile, readRegularFileSync } from './regular-file.js';
 
 /** One changed path, from the repository root, with a status letter like git status prints. */
@@ -172,6 +173,9 @@ interface Repository extends ObjectStore {
 interface ObjectStore {
   top: string;
   format: 'sha1' | 'sha256';
+  // The remote a partial clone leaves objects on, or null in a full clone. Read only after git
+  // finds an object missing, so it is not set until then.
+  promisor?: string | null;
 }
 
 const ELSEWHERE_MESSAGE =
@@ -383,6 +387,9 @@ async function readObjectsUpTo(repo: ObjectStore, names: readonly string[], what
   if (objects.length !== names.length) {
     throw new Error(`git cat-file printed less than usabl asked for, so usabl could not read ${what}.`);
   }
+  if (objects.includes(null)) {
+    await notePartialClone(repo);
+  }
   return objects;
 }
 
@@ -405,16 +412,37 @@ export class ObjectMismatchError extends Error {
 
 /**
  * Thrown when git cannot find an object that a checked tree or commit names. The id was read from
- * checked bytes, so the object should be there: it was deleted or moved out of .git/objects.
+ * checked bytes, so the object should be there. In a full clone it was deleted or moved out of
+ * .git/objects. In a partial clone it may be on the remote by design: usabl never fetches it, and
+ * git fsck finds nothing wrong there, so the message says how to fetch it instead.
  */
 export class MissingObjectError extends Error {
   override name = 'MissingObjectError';
 }
 
-function missingObjectError(what: string, holds = 'what the commits it compares hold'): MissingObjectError {
+/**
+ * Reads whether the repository is a partial clone, once, after git found an object missing. A
+ * read that fails leaves the full clone advice.
+ */
+async function notePartialClone(repo: ObjectStore): Promise<void> {
+  if (repo.promisor !== undefined) return;
+  const listed = await runGit(repo.top, ['config', '--get-regexp', PARTIAL_CLONE_KEYS]);
+  repo.promisor = listed.code === 0 ? promisorRemote(listed.stdout.toString('utf8')) : null;
+}
+
+function missingObjectError(repo: ObjectStore, what: string, holds = 'what the commits it compares hold'): MissingObjectError {
+  const missing = `git cannot find the object ${what} in .git/objects, so usabl cannot tell ${holds} and checked nothing.`;
+  if (typeof repo.promisor !== 'string') {
+    return new MissingObjectError(`${missing} Run git fsck to find the missing or damaged objects, then run usabl again.`);
+  }
+  const remote = operatorText(repo.promisor);
+  const fetchAll = `git fetch --refetch --no-filter ${remote}`;
+  const fetch = FULL_OBJECT_ID.test(what)
+    ? `Fetch this object with git fetch ${remote} ${what}, or every object the clone left out with ${fetchAll}`
+    : `Fetch every object the clone left out with ${fetchAll}`;
   return new MissingObjectError(
-    `git cannot find the object ${what} in .git/objects, so usabl cannot tell ${holds} and checked nothing. ` +
-      'Run git fsck to find the missing or damaged objects, then run usabl again.',
+    `${missing} This is a partial clone, which leaves some objects on the remote ${remote} until git needs them, ` +
+      `and usabl never fetches. ${fetch}, then run usabl again.`,
   );
 }
 
@@ -428,7 +456,7 @@ function verified(
   holds?: string,
 ): { id: string; bytes: Buffer } {
   if (object === null) {
-    throw missingObjectError(what, holds);
+    throw missingObjectError(repo, what, holds);
   }
   if (object.type !== type) {
     throw new ObjectMismatchError(object.id, holds, { found: object.type, named: type });
@@ -893,10 +921,13 @@ async function checkedBlobs(repo: ObjectStore, ids: readonly string[], limit: nu
     throw new Error(`git cat-file failed, so usabl could not read ${REF_READING}. ${firstLineOf(sized.stderr)}`.trim());
   }
   const lines = sized.stdout.toString('latin1').split('\n');
+  if (lines.some((line) => line.endsWith(' missing'))) {
+    await notePartialClone(repo);
+  }
   const small = unique.filter((id, index) => {
     const [shownId, type, size] = (lines[index] ?? '').split(' ');
     if (shownId === id && type === 'missing' && size === undefined) {
-      throw missingObjectError(id, holds);
+      throw missingObjectError(repo, id, holds);
     }
     if (shownId !== id || type === undefined || !/^[a-z]+$/u.test(type) || size === undefined || !/^(0|[1-9][0-9]*)$/u.test(size)) {
       throw new Error(`git could not read the blob ${id}, so usabl could not read ${REF_READING}.`);

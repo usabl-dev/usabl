@@ -13,6 +13,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { GitReader } from '../contracts/index.js';
 import { STORED_OBJECTS_ENVIRONMENT, gitProcess } from '../deps/git-environment.js';
+import { PARTIAL_CLONE_KEYS, promisorRemote } from '../deps/partial-clone.js';
 import { boundField } from '../output/bounded-text.js';
 import { isSafeBranchName } from '../primitives/branch-name.js';
 import { firstLine } from '../primitives/first-line.js';
@@ -370,18 +371,14 @@ async function whyTreesMissing(git: ScopeGit, items: readonly { commit: string; 
     commits.push(item);
   }
   // A commit is there and its tree is not. Only a partial clone leaves a tree on origin.
-  const partial = await git(['config', '--get-regexp', '^(extensions\\.partialclone|remote\\..*\\.promisor)$']);
+  const partial = await git(['config', '--get-regexp', PARTIAL_CLONE_KEYS]);
   if (partial.code === 1) {
     return failure(`git cannot read the tree of ${commits[0]?.commit ?? ''}, and this is not a partial clone`);
   }
   if (partial.code !== 0) {
     return null;
   }
-  const promisor = partial.stdout
-    .split('\n')
-    .filter((line) => line.length > 0)
-    .some((line) => !line.endsWith(' false'));
-  if (!promisor) {
+  if (promisorRemote(partial.stdout) === null) {
     return failure(`git cannot read the tree of ${commits[0]?.commit ?? ''}, and this is not a partial clone`);
   }
   return { notInClone: commits.map((item) => item.name) };
