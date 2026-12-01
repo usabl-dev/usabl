@@ -52,7 +52,8 @@ before your first sign-off.
   their own commits.
 - **The `dco` check in CI** fails a contributor's pull request that has any commit without a
   sign-off from its author. Merge commits are not checked, and neither are pull requests
-  opened by the maintainer.
+  opened by the maintainer. The maintainer answers for every commit in a pull request they
+  open, including commits taken from a contributor, and checks those sign-offs by hand.
 - **Only a person signs off.** If an AI coding assistant helped with a commit, the
   person who submits the change signs off and answers for all of it. Do not add a
   sign-off or a co-author line for an AI tool.

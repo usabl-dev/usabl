@@ -1,7 +1,7 @@
 # Developer Certificate of Origin (DCO) check.
 # Every commit in a pull request from a contributor must carry a `Signed-off-by:` line with its
-# author's email, which `git commit -s` adds. A pull request opened by a maintainer (an owner or
-# member of the organization) is not checked. CONTRIBUTING.md states the rule and how to fix a commit.
+# author's email, which `git commit -s` adds. A pull request opened by the maintainer is not
+# checked. CONTRIBUTING.md states the rule and how to fix a commit.
 # The job runs only git on the pull request's commits. It runs no code from the pull request.
 
 name: dco
@@ -39,17 +39,20 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
+          PR_AUTHOR_ID: ${{ github.event.pull_request.user.id }}
         run: |
           set -euo pipefail
-          # GitHub sets the association; the pull request cannot change it. The job still runs
-          # and passes, so a required `dco` check reports success, never "skipped".
-          case "$AUTHOR_ASSOCIATION" in
-            OWNER | MEMBER)
-              echo "Opened by a maintainer (${AUTHOR_ASSOCIATION}). Maintainers do not sign off."
+          # The maintainer is matched by GitHub account id, which a pull request cannot change and
+          # which survives a rename. The association field cannot be used: it reads CONTRIBUTOR
+          # for a member whose membership is private. The job still runs and passes, so a
+          # required `dco` check reports success, never "skipped".
+          maintainer_ids=(12956496) # eparenti
+          for id in "${maintainer_ids[@]}"; do
+            if [ "$PR_AUTHOR_ID" = "$id" ]; then
+              echo "Opened by the maintainer. The maintainer does not sign off."
               exit 0
-              ;;
-          esac
+            fi
+          done
           git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --quiet origin "$BASE_SHA"
           # Commits already on main are never the pull request's own, even when the event's
           # base is older than a merge of main into the branch.
