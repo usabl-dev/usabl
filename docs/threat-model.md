@@ -1335,7 +1335,10 @@ the tool errored, not because the page is accessible.
   in decomposed form (NFD), as a tree committed without composing names holds it: the folder is
   guarded now, an honest stop verifies as it did before, and a change there needs approval. Before
   this lookup by exact path, the local guard read nothing at the trusted ref for those files, so
-  each one read as changed on every check and every local stop blocked.
+  each one read as changed on every check and every local stop blocked. A link found this way,
+  above an entry or inside such a folder, is not looked up at the ref: the guard would have to
+  follow its chain there, and a link above an entry is reported on every check anyway. So a link
+  inside such a folder is still reported locally on every check.
   Known limit: a message names such a file by the folder's own path, and a name in decomposed
   form prints as it is, so `pólicy/p.json` in NFD can look the same as the entry `pólicy` in NFC.
   The printed name is not escaped for this, because the CI policy check matches CODEOWNERS rules

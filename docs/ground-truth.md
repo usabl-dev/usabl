@@ -4198,7 +4198,9 @@ The two places select from different lists:
   as a tree committed without composing names holds it, such as `Policy/*.json` for the folder
   `policy`: an honest stop verifies as before, and a change there needs approval. Before the
   lookup by exact path, the local guard read nothing at the trusted ref for those files, so each
-  read as changed on every check and every local stop blocked. The limit that remains: a message
+  read as changed on every check and every local stop blocked. A link found this way is not looked
+  up at the ref, so the guard never follows its chain there; a link inside such a folder is still
+  reported locally on every check, as a link above an entry is. The limit that remains: a message
   names such a file by the folder's own path, and a name in decomposed form prints as it is, so it
   can look the same as an entry in composed form. It is not escaped, because the CI policy check
   matches CODEOWNERS rules against the printed name. Write the entry the way the folder is written.
