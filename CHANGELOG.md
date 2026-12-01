@@ -482,14 +482,16 @@
   each backslash in it as `\x5c`, so two names never print the same. Gate effect: each route needs
   approval in the CI policy check, the stop blocks as approval required, and `usabl check` exits
   2, or exits 4 with no verdict when the link leads to a folder that holds no file its walk
-  hashes. An honest repository that keeps a link committed above a glob entry, a link whose text
-  has a `..` after a name, or folders that differ only in case such as `a/policy` and `A/policy`,
-  now blocks every local stop as approval required while the CI policy check reports only a
-  change, as a committed link above a literal entry already did; name the real folder, or one
-  folder, in the entry. An entry whose case differs from its folder's, such as `Policy/*.json` for
-  `policy`, or an entry in NFC over a folder in NFD, now guards that folder, and every local stop
-  blocks and `usabl check` exits 2 where they verified; the message names the folder's path, which
-  can look the same as the entry, so write the entry as the folder is written. An honest
+  hashes. An honest repository that keeps a link committed above a glob entry, or a link whose
+  text has a `..` after a name, now blocks every local stop as approval required while the CI
+  policy check reports only a change, as a committed link above a literal entry already did; name
+  the real folder in the entry. Folders that differ only in case, such as `a/policy` and
+  `A/policy`, an entry whose case differs from its folder's, such as `Policy/*.json` for `policy`,
+  and an entry in NFC over a folder in NFD are all guarded now: the local guard looks up each file
+  in such a folder at the trusted ref by its own path, so an honest stop verifies and a change
+  there needs approval. A message names such a file by the folder's path, and a name in NFD is not
+  escaped, so it can look the same as an entry in NFC; write the entry as the folder is written.
+  An honest
   repository with a guarded name that is not valid UTF-8 now verifies, where every stop blocked.
   The CI policy check now also names the files a link above an entry leads to. Pins and the
   receipt policy hash change only in a repository with one of these shapes, once, which reads as
