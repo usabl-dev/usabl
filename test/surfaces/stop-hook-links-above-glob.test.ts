@@ -306,6 +306,51 @@ describe('a name in another case for a part of an entry, where the file system k
   });
 });
 
+// An entry whose case or accent form differs from its folder's guards that folder, and each file
+// there is compared with the trusted ref at its exact path, so an honest stop verifies.
+describe('an entry that differs from its folder only in case or accent form', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  const composed = `p${String.fromCodePoint(0xf3)}licy`;
+  const decomposed = composed.normalize('NFD');
+
+  caseKeeping('verifies an honest stop for an entry in another case', async () => {
+    await setUp(['Policy/*.json'], async () => {
+      await write('policy/p.json', '{"strict":true}\n');
+    });
+    await verifiedStop();
+    const next = await stop();
+    expect(next.stderr).toContain(FAST_PATH);
+  });
+
+  caseKeeping('blocks the next stop for an edit in that folder', async () => {
+    await setUp(['Policy/*.json'], async () => {
+      await write('policy/p.json', '{"strict":true}\n');
+    });
+    await verifiedStop();
+    await write('policy/p.json', '{"weaker":true}\n');
+    await expectGuardedBlock('policy/p.json');
+    expect(await checkExit(), printed.join('')).toBe(2);
+  });
+
+  posixOnly('verifies an honest stop for an entry in NFC over a folder in NFD', async () => {
+    await setUp([composed], async () => {
+      await write(`${decomposed}/p.json`, '{"strict":true}\n');
+    });
+    await verifiedStop();
+    const next = await stop();
+    expect(next.stderr).toContain(FAST_PATH);
+  });
+
+  posixOnly('blocks the next stop for an edit in the folder in NFD', async () => {
+    await setUp([composed], async () => {
+      await write(`${decomposed}/p.json`, '{"strict":true}\n');
+    });
+    await verifiedStop();
+    await write(`${decomposed}/p.json`, '{"weaker":true}\n');
+    await expectGuardedBlock('p.json');
+    expect(await checkExit(), printed.join('')).toBe(2);
+  });
+});
+
 describe('a guarded name that is not valid UTF-8', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
   linuxOnly('verifies an honest stop', async () => {
     await setUp(['policy'], async () => {

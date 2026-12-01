@@ -983,11 +983,22 @@ async function expandWithListings(
     Promise.all(unique.map((ref) => deps.git.listEntries(ref, prefixes, { recursive: true, text: 'links' }))),
     Promise.all(entries.map((entry) => workingTreeFiles(deps, entry))),
   ]);
-  const listings = new Map(unique.map((ref, index) => [ref, refListings[index] ?? new Map<string, TreeEntry>()]));
   const paths = selectGuarded(
     entries,
     refListings.flatMap((listing) => [...listing.keys()]),
     workingByEntry,
+  );
+  // The working tree lookup adds paths outside every listed prefix: a link or a file above an
+  // entry, and the files of a folder whose name differs from the entry's only in case or accent
+  // form. Each is looked up at each ref by its exact path, so it is compared with what that ref
+  // stores there, as any other guarded file is, and an unchanged one is no change.
+  const outside = paths.filter((path) => !isUnder(path, prefixes));
+  const exact =
+    outside.length === 0
+      ? unique.map(() => new Map<string, TreeEntry>())
+      : await Promise.all(unique.map((ref) => deps.git.listEntries(ref, outside, { recursive: false, text: 'links' })));
+  const listings = new Map(
+    unique.map((ref, index) => [ref, new Map([...(refListings[index] ?? new Map<string, TreeEntry>()), ...(exact[index] ?? new Map<string, TreeEntry>())])]),
   );
   return { paths, listings };
 }

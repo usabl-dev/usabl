@@ -700,6 +700,54 @@ describe('an honest pull request', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
     expect(approvalPaths(ci.message)).toEqual(['A/policy/q.json']);
   });
 
+  // An entry whose case or accent form differs from its folder's guards that folder. Each file
+  // there is compared with what the trusted ref holds at that exact path, so an unchanged one is
+  // no change, locally as in CI.
+  caseKeeping('needs no approval for an entry whose case differs from its folder', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['Policy/*.json'] }, async () => {
+      await write('policy/p.json', '{"strict":true}\n');
+    });
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    await expect(ciPolicy()).resolves.toEqual({ exitCode: 0, message: 'no policy change' });
+    expect(await check()).toBe(0);
+  });
+
+  caseKeeping('needs approval for an edit in a folder whose case differs from the entry', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['Policy/*.json'] }, async () => {
+      await write('policy/p.json', '{"strict":true}\n');
+    });
+    await write('policy/p.json', '{"weaker":true}\n');
+    await commitAll('weaken the policy');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['policy/p.json']);
+    expect(await check()).toBe(2);
+  });
+
+  posixOnly('needs no approval for an entry in NFC over a folder in NFD', async () => {
+    await setUp({ ...baseConfig, guardedPaths: [`${COMPOSED}/*.json`] }, async () => {
+      await write(`${COMPOSED.normalize('NFD')}/p.json`, '{"strict":true}\n');
+    });
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    await expect(ciPolicy()).resolves.toEqual({ exitCode: 0, message: 'no policy change' });
+    expect(await check()).toBe(0);
+  });
+
+  posixOnly('needs approval for an edit in a folder in NFD under an entry in NFC', async () => {
+    const decomposed = COMPOSED.normalize('NFD');
+    await setUp({ ...baseConfig, guardedPaths: [`${COMPOSED}/*.json`] }, async () => {
+      await write(`${decomposed}/p.json`, '{"strict":true}\n');
+    });
+    await write(`${decomposed}/p.json`, '{"weaker":true}\n');
+    await commitAll('weaken the policy');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual([`${decomposed}/p.json`]);
+    expect(await check()).toBe(2);
+  });
+
   it('needs no approval for plain ASCII names', async () => {
     await setUp({ ...baseConfig, guardedPaths: ['policy', 'rules/*.json'] }, async () => {
       await write('policy/p.json', '{"strict":true}\n');
