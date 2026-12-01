@@ -23,11 +23,13 @@ Contributions will open later. This file will say when.
 
 - Everyone who takes part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 - usabl is licensed under [Apache-2.0](LICENSE).
-- Every commit is signed off under the Developer Certificate of Origin. See below.
+- Every commit from a contributor is signed off under the Developer Certificate of Origin.
+  See below.
 
 ## Developer Certificate of Origin (DCO)
 
-Every commit to usabl must be signed off. This applies to the maintainer's commits too.
+Every commit in a pull request from a contributor must be signed off. Pull requests opened
+by the maintainer are not checked.
 
 A sign-off is a line at the end of the commit message:
 
@@ -48,13 +50,12 @@ before your first sign-off.
   current, then `git rebase --signoff origin/main` and `git push --force-with-lease`.
   The rebase signs off as you, so use it only on your own commits. Each author signs off
   their own commits.
-- **The `dco` check in CI** fails a pull request that has any commit without a sign-off
-  from its author. Merge commits are not checked.
+- **The `dco` check in CI** fails a contributor's pull request that has any commit without a
+  sign-off from its author. Merge commits are not checked, and neither are pull requests
+  opened by the maintainer.
 - **Only a person signs off.** If an AI coding assistant helped with a commit, the
-  person who submits the change signs off and answers for all of it. An assistant may
-  write that person's sign-off line, with their Git name and email, when it commits for
-  them; the person certifies the DCO when they review and submit the change. Do not add
-  a sign-off or a co-author line for an AI tool.
+  person who submits the change signs off and answers for all of it. Do not add a
+  sign-off or a co-author line for an AI tool.
 
 ## How this project is developed
 
