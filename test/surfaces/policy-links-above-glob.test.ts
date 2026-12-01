@@ -23,7 +23,7 @@ import { makeFakeDeps } from '../../src/deps/fakes.js';
 import { makeFsGlob } from '../../src/deps/fs.js';
 import { makeGitReader } from '../../src/deps/git.js';
 import { REPLACEMENT_CHARACTER } from '../../src/primitives/tree-names.js';
-import { MAX_WALK_STEPS } from '../../src/trust/guard.js';
+import { checkGuard, MAX_WALK_STEPS } from '../../src/trust/guard.js';
 import { folderIgnoresCase } from '../support/case-insensitive-folder.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
@@ -402,6 +402,26 @@ describe('a chain of links longer than the walk follows', { timeout: REAL_PROCES
     expect(ci.exitCode).toBe(2);
     expect(approvalPaths(ci.message)).toEqual(['policy/p.json']);
     expect(await check()).toBe(2);
+  });
+
+  // Locally, a link above an entry is reported on every check without being followed, so a long
+  // chain costs the local guard no lookups at a ref.
+  posixOnly('reports a link above an entry locally without following its chain', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['e/policy/*.json'] }, deepChain);
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    const reader = makeGitReader({ cwd: repo });
+    let listings = 0;
+    const counting = {
+      ...reader,
+      listEntries: (...args: Parameters<typeof reader.listEntries>) => {
+        listings += 1;
+        return reader.listEntries(...args);
+      },
+    };
+    const deps: Deps = { ...makeFakeDeps(), git: counting, fs: makeFsGlob({ cwd: repo }) };
+    await expect(checkGuard(deps, 'origin/main')).resolves.toEqual(['e']);
+    expect(listings).toBeLessThan(10);
   });
 
   posixOnly('still follows a shorter chain to the end', async () => {
