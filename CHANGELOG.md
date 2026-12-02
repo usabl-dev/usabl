@@ -482,7 +482,10 @@
   over a folder it may not read when git ignores it. Any other folder there that it may not read
   fails the guard, which blocks the stop, with a message that names the folder and says to make it
   readable or add it to `.gitignore`. A name prints with each bad byte as `\x` and two hex digits,
-  and each backslash in it as `\x5c`, so two names never print the same. Gate effect: each route needs
+  and each backslash in it as `\x5c`, so two names never print the same. For such a name, a
+  CODEOWNERS rule with a wildcard is tried against each way GitHub may read each escape, and when
+  the readings disagree, as for `/policy/a?b.json` and `policy/a\b.json`, the CI policy check says
+  it cannot tell which rule matches and stops with exit 2. Gate effect: each route needs
   approval in the CI policy check, the stop blocks as approval required, and `usabl check` exits
   2, or exits 4 with no verdict when the link leads to a folder that holds no file its walk
   hashes. An honest repository that keeps a link committed above a glob entry, or a link whose
@@ -505,10 +508,7 @@
   CI policy check 2.65 to 4.12 s against 2.00 to 3.07 s; with 20 glob entries each behind 8 links
   of 62 parts, the CI policy check takes 12.9 to 14.3 s (5.5 to 6.5 s with commit ids) against
   0.10 to 0.19 s, and reports every entry. Not covered: the local guard looks up a link above an
-  entry on the working tree only, so its removal is reported by the CI policy check only. A
-  CODEOWNERS rule with `?` never matches a printed name with a backslash or a bad byte at that
-  place, so the CI policy check asks for the owner of the last rule that does match, where it
-  stopped before; write such a rule with `*`. A link inside
+  entry on the working tree only, so its removal is reported by the CI policy check only. A link inside
   the glob part of an entry is not followed, locally or in CI: for `policies/**/*.json`, a pull
   request that adds `policies/sub -> ../evil` and `evil/p.json` still passes, because the link's
   own path does not match the entry. Until that is fixed, guard the folders such links point at
