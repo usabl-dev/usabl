@@ -30,6 +30,7 @@ import { join, relative, isAbsolute } from 'node:path';
 import type { SparseRepository } from '../contracts/index.js';
 import { operatorText } from '../intake/config-error.js';
 import { GIT_ENVIRONMENT, gitProcess, type TrustedProcess } from './git-environment.js';
+import { PARTIAL_CLONE_KEYS, type PromisorDetails, REMOTE_DETAIL_KEYS, promisorDetails, promisorRemote } from './partial-clone.js';
 import { openRegularFile, readRegularFileSync } from './regular-file.js';
 
 /** One changed path, from the repository root, with a status letter like git status prints. */
@@ -172,6 +173,9 @@ interface Repository extends ObjectStore {
 interface ObjectStore {
   top: string;
   format: 'sha1' | 'sha256';
+  // What the advice may say about the remote a partial clone leaves objects on, or null in a full
+  // clone. Read only after git finds an object missing, so it is not set until then.
+  promisor?: PromisorDetails | null;
 }
 
 const ELSEWHERE_MESSAGE =
@@ -383,6 +387,9 @@ async function readObjectsUpTo(repo: ObjectStore, names: readonly string[], what
   if (objects.length !== names.length) {
     throw new Error(`git cat-file printed less than usabl asked for, so usabl could not read ${what}.`);
   }
+  if (objects.includes(null)) {
+    await notePartialClone(repo);
+  }
   return objects;
 }
 
@@ -405,17 +412,57 @@ export class ObjectMismatchError extends Error {
 
 /**
  * Thrown when git cannot find an object that a checked tree or commit names. The id was read from
- * checked bytes, so the object should be there: it was deleted or moved out of .git/objects.
+ * checked bytes, so the object should be there. In a full clone it was deleted or moved out of
+ * .git/objects. In a partial clone it may be on the remote by design: usabl never fetches it, and
+ * git fsck finds nothing wrong there, so the message says how to fetch it instead.
  */
 export class MissingObjectError extends Error {
   override name = 'MissingObjectError';
 }
 
-function missingObjectError(what: string, holds = 'what the commits it compares hold'): MissingObjectError {
-  return new MissingObjectError(
-    `git cannot find the object ${what} in .git/objects, so usabl cannot tell ${holds} and checked nothing. ` +
-      'Run git fsck to find the missing or damaged objects, then run usabl again.',
-  );
+/**
+ * Reads whether the repository is a partial clone, once, after git found an object missing, and
+ * what the advice may say about its remote. A read that fails leaves the full clone advice. When
+ * the remote's url and filter cannot be read, the advice names no remote.
+ */
+async function notePartialClone(repo: ObjectStore): Promise<void> {
+  if (repo.promisor !== undefined) return;
+  const listed = await runGit(repo.top, ['config', '-z', '--get-regexp', PARTIAL_CLONE_KEYS]);
+  const remote = listed.code === 0 ? promisorRemote(listed.stdout.toString('utf8')) : null;
+  if (remote === null) {
+    repo.promisor = null;
+    return;
+  }
+  const details = await runGit(repo.top, ['config', '-z', '--get-regexp', REMOTE_DETAIL_KEYS]);
+  repo.promisor = promisorDetails(remote, details.code === 0 ? details.stdout.toString('utf8') : '');
+}
+
+function missingObjectError(repo: ObjectStore, type: string, what: string, holds = 'what the commits it compares hold'): MissingObjectError {
+  const missing = `git cannot find the object ${what} in .git/objects, so usabl cannot tell ${holds} and checked nothing.`;
+  const promisor = repo.promisor;
+  if (promisor === undefined || promisor === null) {
+    return new MissingObjectError(`${missing} Run git fsck to find the missing or damaged objects, then run usabl again.`);
+  }
+  // A name the advice may not print stays out of every command, and <remote> stands in for it.
+  const remote = promisor.remote ?? '<remote>';
+  const on = promisor.remote === null ? 'its remote' : `the remote ${remote}`;
+  const where = `This is a partial clone, which leaves some objects on ${on} until git needs them, and usabl never fetches.`;
+  const fetchAll = `git fetch --refetch --no-filter ${remote}`;
+  const fetchOne = `git fetch ${remote} ${what}`;
+  let fetch: string;
+  if (!FULL_OBJECT_ID.test(what)) {
+    fetch = `Fetch every object the clone left out with ${fetchAll}, then run usabl again.`;
+  } else if (promisor.treeless && type === 'tree') {
+    // A treeless clone fetches the one tree asked for and none below it, so each folder level
+    // would take its own fetch and run.
+    fetch =
+      `Fetch every object the clone left out with ${fetchAll}, then run usabl again. This clone leaves out folders, ` +
+      `so ${fetchOne} fetches this one folder only, and may need repeating for each folder level below it.`;
+  } else {
+    fetch = `Fetch this object with ${fetchOne}, or every object the clone left out with ${fetchAll}, then run usabl again.`;
+  }
+  const named = promisor.remote === null ? ' In these commands, <remote> is the name of the remote this clone was made from.' : '';
+  return new MissingObjectError(`${missing} ${where} ${fetch}${named}`);
 }
 
 // An object of the type asked for whose bytes hash to its id. Anything else stops the read: a
@@ -428,7 +475,7 @@ function verified(
   holds?: string,
 ): { id: string; bytes: Buffer } {
   if (object === null) {
-    throw missingObjectError(what, holds);
+    throw missingObjectError(repo, type, what, holds);
   }
   if (object.type !== type) {
     throw new ObjectMismatchError(object.id, holds, { found: object.type, named: type });
@@ -893,10 +940,13 @@ async function checkedBlobs(repo: ObjectStore, ids: readonly string[], limit: nu
     throw new Error(`git cat-file failed, so usabl could not read ${REF_READING}. ${firstLineOf(sized.stderr)}`.trim());
   }
   const lines = sized.stdout.toString('latin1').split('\n');
+  if (lines.some((line) => line.endsWith(' missing'))) {
+    await notePartialClone(repo);
+  }
   const small = unique.filter((id, index) => {
     const [shownId, type, size] = (lines[index] ?? '').split(' ');
     if (shownId === id && type === 'missing' && size === undefined) {
-      throw missingObjectError(id, holds);
+      throw missingObjectError(repo, 'blob', id, holds);
     }
     if (shownId !== id || type === undefined || !/^[a-z]+$/u.test(type) || size === undefined || !/^(0|[1-9][0-9]*)$/u.test(size)) {
       throw new Error(`git could not read the blob ${id}, so usabl could not read ${REF_READING}.`);
@@ -1657,6 +1707,11 @@ async function sparseRepository(cwd: string, prefix: string): Promise<SparseRepo
 export interface WorktreeReader {
   /** The tree id of the bytes on disk, hashed fresh on every call. */
   tree(): Promise<string>;
+  /**
+   * HEAD's tree when the bytes on disk read unchanged against HEAD, and otherwise tree()'s tree.
+   * Both the answer and the tree come from one walk hashed fresh, never from the cache.
+   */
+  recordedTree(): Promise<string>;
   /** The paths whose content on disk is not what HEAD holds, from the repository root, sorted. */
   changes(): Promise<WorktreeChange[]>;
   /** The files that differ between the merge base of the ref and HEAD, and HEAD, sorted. */
@@ -1781,6 +1836,32 @@ function expectedListing(records: readonly TreeRecord[]): Buffer {
   return Buffer.concat(sorted.flatMap((record) => [Buffer.from(`${record.mode} ${record.id} 0\t`, 'latin1'), record.raw, Buffer.from([0])]));
 }
 
+/**
+ * The changed list of one walk, sorted. A link whose target the walk does not hash stops it with
+ * UnboundLinkError. HEAD holds only the text of a link to a file outside the hashed files, so
+ * nothing says its target is the file checked before. Such a link is always in the list.
+ */
+function changeList(result: Walk, targets: readonly LinkTarget[]): WorktreeChange[] {
+  const unbound = result.links.filter((_, index) => targets[index]?.kind === 'unbound');
+  if (unbound.length > 0) {
+    const first = unbound.map((link) => link.raw).sort(Buffer.compare)[0] ?? Buffer.alloc(0);
+    throw new UnboundLinkError(first.toString('utf8'));
+  }
+  const linkChanges = result.links.flatMap((link, index) =>
+    targets[index]?.kind === 'file' ? [{ code: link.tracked ? 'M' : '??', raw: link.raw }] : [],
+  );
+  const seen = new Set<string>();
+  const changes: WorktreeChange[] = [];
+  for (const change of [...result.changes, ...linkChanges]) {
+    const key = change.raw.toString('latin1');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    changes.push({ code: change.code, path: change.raw.toString('utf8') });
+  }
+  // Plain code-unit order, so the list never depends on the order the reads finished in.
+  return changes.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
 export function makeWorktreeReader(options: WorktreeOptions): WorktreeReader {
   const cache: HashCache = new Map();
   // Trees read at a ref and checked against their ids, and the commits of refs that are full ids.
@@ -1803,64 +1884,76 @@ export function makeWorktreeReader(options: WorktreeOptions): WorktreeReader {
     });
     return read;
   };
+  // A tree a receipt binds or a record holds is hashed fresh, never from the cache. A write through
+  // a memory map can change a file's bytes and keep both of its times, so only the changed list,
+  // which decides what to check and binds nothing, reads the cache. A fresh walk still fills it.
+  const writeOnly: CacheView = {
+    get: () => undefined,
+    set: (key, value) => cache.set(key, value),
+  };
+  // The tree id of the bytes one walk read.
+  const treeOfWalk = async (repo: Repository, result: Walk, targets: LinkTarget[]): Promise<string> => {
+    if (targets.some((target) => target.kind === 'unbound')) {
+      // changes(), which every stop and check reads, names the link. No receipt answers here.
+      return neverRepeatingTree(repo);
+    }
+    // A link to a file outside the hashed files is recorded by its text and the file's bytes,
+    // hashed fresh on every read and never taken from the cache.
+    const outside = result.links.flatMap((link, index) => {
+      const target = targets[index];
+      return target?.kind === 'file' ? [{ raw: link.raw, target: target.target }] : [];
+    });
+    if (outside.length > 0) {
+      const ids = await rawIds(repo, outside.map((link) => link.target));
+      const byName = new Map(outside.map((link, index) => [link.raw.toString('latin1'), ids[index] ?? null]));
+      for (const record of result.records) {
+        if (record.mode !== LINK_MODE || !byName.has(record.raw.toString('latin1'))) continue;
+        const id = byName.get(record.raw.toString('latin1')) ?? null;
+        record.id = id === null ? unreadableId(repo) : blobId(repo, Buffer.from(`usabl: link ${record.id} to a file ${id}`));
+      }
+    }
+    const scratch = await mkdtemp(join(tmpdir(), 'usabl-index-'));
+    try {
+      const env = { GIT_INDEX_FILE: join(scratch, 'index') };
+      const input = Buffer.concat(result.records.flatMap((record) => [Buffer.from(`${record.mode} ${record.id}\t`), record.raw, Buffer.from([0])]));
+      const built = await runGit(repo.top, ['update-index', '-z', '--index-info'], { input, env });
+      if (built.code !== 0) {
+        throw new Error(`git update-index failed, so usabl could not read the working tree. ${firstLineOf(built.stderr)}`.trim());
+      }
+      const listed = await runGit(repo.top, ['ls-files', '-s', '-z'], { env });
+      if (listed.code !== 0) {
+        throw new Error(`git ls-files failed, so usabl could not read the working tree. ${firstLineOf(listed.stderr)}`.trim());
+      }
+      // git update-index --index-info skips a name it will not store, such as a folder named GIT~1
+      // or .GIT, prints a line, and exits 0. It also drops a record that clashes with another one.
+      // So the index must hold exactly the records sent, name by name, with each mode and id.
+      if (built.stderr.trim().length > 0 || !listed.stdout.equals(expectedListing(result.records))) {
+        return neverRepeatingTree(repo);
+      }
+      // Only tree objects are written. No blob is added to the repository.
+      const written = await runGit(repo.top, ['write-tree', '--missing-ok'], { env });
+      if (written.code !== 0) {
+        throw new Error(`git write-tree failed, so usabl could not read the working tree. ${firstLineOf(written.stderr)}`.trim());
+      }
+      return written.stdout.toString('latin1').trim();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  };
   return {
     async tree() {
       const repo = await openRepository(options.cwd);
-      // The tree a receipt binds is hashed fresh, never from the cache. A write through a memory map
-      // can change a file's bytes and keep both of its times, so only the changed list, which
-      // decides what to check and binds nothing, reads the cache. The tree read still fills it.
-      const writeOnly: CacheView = {
-        get: () => undefined,
-        set: (key, value) => cache.set(key, value),
-      };
+      const result = await walk(repo, 'HEAD', Buffer.alloc(0), writeOnly, options, 0);
+      return treeOfWalk(repo, result, linkTargets(repo, result));
+    },
+    async recordedTree() {
+      const repo = await openRepository(options.cwd);
       const result = await walk(repo, 'HEAD', Buffer.alloc(0), writeOnly, options, 0);
       const targets = linkTargets(repo, result);
-      if (targets.some((target) => target.kind === 'unbound')) {
-        // changes(), which every stop and check reads, names the link. No receipt answers here.
-        return neverRepeatingTree(repo);
+      if (changeList(result, targets).length > 0) {
+        return treeOfWalk(repo, result, targets);
       }
-      // A link to a file outside the hashed files is recorded by its text and the file's bytes,
-      // hashed fresh on every read and never taken from the cache.
-      const outside = result.links.flatMap((link, index) => {
-        const target = targets[index];
-        return target?.kind === 'file' ? [{ raw: link.raw, target: target.target }] : [];
-      });
-      if (outside.length > 0) {
-        const ids = await rawIds(repo, outside.map((link) => link.target));
-        const byName = new Map(outside.map((link, index) => [link.raw.toString('latin1'), ids[index] ?? null]));
-        for (const record of result.records) {
-          if (record.mode !== LINK_MODE || !byName.has(record.raw.toString('latin1'))) continue;
-          const id = byName.get(record.raw.toString('latin1')) ?? null;
-          record.id = id === null ? unreadableId(repo) : blobId(repo, Buffer.from(`usabl: link ${record.id} to a file ${id}`));
-        }
-      }
-      const scratch = await mkdtemp(join(tmpdir(), 'usabl-index-'));
-      try {
-        const env = { GIT_INDEX_FILE: join(scratch, 'index') };
-        const input = Buffer.concat(result.records.flatMap((record) => [Buffer.from(`${record.mode} ${record.id}\t`), record.raw, Buffer.from([0])]));
-        const built = await runGit(repo.top, ['update-index', '-z', '--index-info'], { input, env });
-        if (built.code !== 0) {
-          throw new Error(`git update-index failed, so usabl could not read the working tree. ${firstLineOf(built.stderr)}`.trim());
-        }
-        const listed = await runGit(repo.top, ['ls-files', '-s', '-z'], { env });
-        if (listed.code !== 0) {
-          throw new Error(`git ls-files failed, so usabl could not read the working tree. ${firstLineOf(listed.stderr)}`.trim());
-        }
-        // git update-index --index-info skips a name it will not store, such as a folder named GIT~1
-        // or .GIT, prints a line, and exits 0. It also drops a record that clashes with another one.
-        // So the index must hold exactly the records sent, name by name, with each mode and id.
-        if (built.stderr.trim().length > 0 || !listed.stdout.equals(expectedListing(result.records))) {
-          return neverRepeatingTree(repo);
-        }
-        // Only tree objects are written. No blob is added to the repository.
-        const written = await runGit(repo.top, ['write-tree', '--missing-ok'], { env });
-        if (written.code !== 0) {
-          throw new Error(`git write-tree failed, so usabl could not read the working tree. ${firstLineOf(written.stderr)}`.trim());
-        }
-        return written.stdout.toString('latin1').trim();
-      } finally {
-        await rm(scratch, { recursive: true, force: true });
-      }
+      return (await refFolder(await objectStore(), 'HEAD', null, checkedAtRefs)).id;
     },
     async changes() {
       const repo = await openRepository(options.cwd);
@@ -1872,27 +1965,7 @@ export function makeWorktreeReader(options: WorktreeOptions): WorktreeReader {
         if (!(err instanceof NoHeadError)) throw err;
         result = await walk(repo, null, Buffer.alloc(0), cache, options, 0);
       }
-      const targets = linkTargets(repo, result);
-      const unbound = result.links.filter((_, index) => targets[index]?.kind === 'unbound');
-      if (unbound.length > 0) {
-        const first = unbound.map((link) => link.raw).sort(Buffer.compare)[0] ?? Buffer.alloc(0);
-        throw new UnboundLinkError(first.toString('utf8'));
-      }
-      // HEAD holds only the text of a link to a file outside the hashed files, so nothing says its
-      // target is the file checked before. Such a link is always in the list.
-      const linkChanges = result.links.flatMap((link, index) =>
-        targets[index]?.kind === 'file' ? [{ code: link.tracked ? 'M' : '??', raw: link.raw }] : [],
-      );
-      const seen = new Set<string>();
-      const changes: WorktreeChange[] = [];
-      for (const change of [...result.changes, ...linkChanges]) {
-        const key = change.raw.toString('latin1');
-        if (seen.has(key)) continue;
-        seen.add(key);
-        changes.push({ code: change.code, path: change.raw.toString('utf8') });
-      }
-      // Plain code-unit order, so the list never depends on the order the reads finished in.
-      return changes.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      return changeList(result, linkTargets(repo, result));
     },
     async committed(ref) {
       const repo = await openRepository(options.cwd);

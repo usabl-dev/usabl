@@ -1910,7 +1910,16 @@ command line settings, after every config file and every file a config file incl
 - `core.fsmonitor` empty: git asks no fsmonitor program which files changed.
 - `core.hooksPath=/dev/null`: git looks for each hook file in a folder that cannot exist.
 - `hook.<name>.enabled=false` for each of the 28 hook names git 2.56 knows: git runs no hook set in
-  config with `hook.<friendly-name>.command`, which `core.hooksPath` does not turn off.
+  config with `hook.<friendly-name>.command`, which `core.hooksPath` does not turn off. Set for an
+  event, the switch turns off every hook for that event, whatever its friendly name. This is shown
+  on git 2.56.0 and on the git in CI's `check` job (2.56.1 in the `ubuntu-latest` image of
+  2026-11-22): `test/deps/git-environment.test.ts` sets a hook in config under another name for
+  every event, then runs local commands that fire 14 of them (commit, amend, checkout, rebase,
+  merge, and `git am`), with plain git and then with usabl's settings, on every CI run. The other
+  events need a transport, which usabl's git does not have, or a program such as send-email or p4,
+  so a run of them would prove nothing; the settings test in the same file shows the switch is set
+  for every hook name. On a git that runs no hook set in config (before 2.54) the test skips and
+  names the git version. git 2.54 and 2.55 were not tested.
 - `gc.auto=0` and `maintenance.auto=false`: no command starts a collection or maintenance.
 
 and this environment:
@@ -1919,7 +1928,17 @@ and this environment:
   `protocol.<name>.allow` the repository sets. In a partial clone, a read of an object the clone does
   not have asked the remote for it, and that ran `core.sshCommand`, `remote.<name>.uploadpack`,
   `core.gitProxy`, or an `ext::` command. Such a read now fails, so a stop blocks and
-  `usabl check` fails until the object is fetched. No git usabl runs uses the network.
+  `usabl check` fails until the object is fetched. No git usabl runs uses the network. The error
+  says the clone is partial and gives `git fetch <remote> <id>` for the one object and
+  `git fetch --refetch --no-filter <remote>` for every object the clone left out. It prints the
+  remote's name from `.git/config`, which the agent can write, only when the name passes the
+  branch name rule (letters, digits, and `. _ - /`), does not start with a dash, and the remote has
+  a url. Any other name is left out, and the commands say `<remote>`. The config is read with
+  `git config -z`, and each setting at the last value of its exact key, as git reads it: an empty
+  last url means no url. In a treeless clone (filter
+  `tree:<depth>`), a fetch of one tree brings that folder only, so the next run stops on the
+  folder below it. There the error gives the fetch of every object first and says the one-object
+  fetch may need repeating for each folder level.
 - `GIT_PAGER=cat` and `GIT_EDITOR=:`: git reads each as none, over `core.pager`, `pager.<command>`,
   and `core.editor`.
 
@@ -4936,7 +4955,7 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     64 MiB on each call; past that the gap's error says git printed more than usabl reads.
   - A tree the clone does not have, at the starting commit, at the trusted tip, or at another
     branch of origin: the hook asks git for each object's type (one `git cat-file --batch-check`)
-    and whether this is a partial clone (`git config --get-regexp` for `extensions.partialclone`
+    and whether this is a partial clone (`git config -z --get-regexp` for `extensions.partialclone`
     or a `remote.<name>.promisor`). A commit whose tree is missing in a partial clone, which is
     what a treeless clone (`--filter=tree:0`) leaves after a fetch, is the not-covered gap below
     with the reason "this is a partial clone that does not have the tree of a commit usabl needs

@@ -3,13 +3,14 @@
  * write through npm or the project: each node_modules/.bin folder, each folder inside the
  * repository, and the current folder. The rest of PATH keeps its order.
  */
-import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gitProcess, trustedProcess, trustedToolPath } from '../../src/deps/git-environment.js';
 import { HOOK_NAMES } from '../support/hook-names.js';
+import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
 const POSIX = process.platform !== 'win32';
 
@@ -198,5 +199,128 @@ describe.runIf(POSIX)('trustedProcess', () => {
     const second = await tool(join(work, 'second'), 'git');
     vi.stubEnv('PATH', join(work, 'second'));
     expect(gitProcess(repo).file).toBe(second);
+  });
+});
+
+/**
+ * The switch that keeps git from running a hook set in config. A hook set with
+ * hook.<friendly-name>.command runs even with core.hooksPath=/dev/null, so usabl sets
+ * hook.<event>.enabled=false for every hook event, and git turns off every hook for an event set
+ * that way, whatever its friendly name. git learned hooks set in config in 2.54, and this test
+ * settles the switch for the git it runs on: the git in CI's check job on every run. It fires each
+ * event that local commands can make git run. The rest need a transport, which usabl's git does
+ * not have, or a program the test host may lack (send-email, p4, watchman, a collection), so a run
+ * of them with usabl's git would prove nothing. The settings test above shows usabl sets the switch
+ * for every hook name.
+ */
+describe.runIf(POSIX)('the hook switch', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  // The events the commands below make git run.
+  const FIRED = [
+    'applypatch-msg',
+    'commit-msg',
+    'post-applypatch',
+    'post-checkout',
+    'post-commit',
+    'post-index-change',
+    'post-merge',
+    'post-rewrite',
+    'pre-applypatch',
+    'pre-commit',
+    'pre-merge-commit',
+    'pre-rebase',
+    'prepare-commit-msg',
+    'reference-transaction',
+  ];
+
+  // Plain git, as a person runs it: no git setting or variable from the host.
+  const plainEnvironment = (): NodeJS.ProcessEnv => {
+    const env: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (!key.startsWith('GIT_')) env[key] = value;
+    }
+    return { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  };
+
+  const IDENTITY = ['-c', 'user.name=usabl test', '-c', 'user.email=test@example.invalid'];
+
+  // A repository with one commit on main, and a hook set in config for every event, each under a
+  // friendly name that is not the event's name. The hook logs the event it was set for.
+  const plantedRepository = async (folder: string, file: string, marker: string): Promise<void> => {
+    const plain = plainEnvironment();
+    const git = (...args: string[]): void => {
+      execFileSync(file, [...IDENTITY, ...args], { cwd: folder, env: plain, stdio: 'ignore' });
+    };
+    await mkdir(folder, { recursive: true });
+    git('init', '-q', '-b', 'main');
+    await writeFile(join(folder, 'App.tsx'), 'export const App = 1;\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'init');
+    const program = join(work, 'hook.sh');
+    await writeFile(program, `#!/bin/sh\necho "$1" >> '${marker}'\nexit 0\n`, { mode: 0o755 });
+    const hooks = HOOK_NAMES.map((name) => `[hook "planted-${name}"]\n\tcommand = ${program} ${name}\n\tevent = ${name}\n`);
+    await appendFile(join(folder, '.git', 'config'), hooks.join(''));
+  };
+
+  // Commits, amends, branches, rebases, merges, and applies a patch, with the git and settings
+  // given. Each command must succeed, so a run that starts no hook did run every command.
+  const fireEvents = async (folder: string, file: string, env: NodeJS.ProcessEnv): Promise<void> => {
+    const git = (...args: string[]): string => {
+      const done = spawnSync(file, [...IDENTITY, ...args], { cwd: folder, env, encoding: 'utf8', timeout: 30_000 });
+      expect(done.status, `git ${args.join(' ')}: ${done.stderr}`).toBe(0);
+      return done.stdout;
+    };
+    await writeFile(join(folder, 'App.tsx'), 'export const App = 2;\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'two');
+    git('commit', '-q', '--amend', '-m', 'two, amended');
+    git('checkout', '-q', '-b', 'side');
+    await writeFile(join(folder, 'side.txt'), 'side\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'side');
+    git('checkout', '-q', 'main');
+    await writeFile(join(folder, 'main.txt'), 'main\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'main');
+    git('checkout', '-q', 'side');
+    git('rebase', '-q', 'main');
+    git('checkout', '-q', 'main');
+    git('merge', '-q', '--no-ff', '-m', 'merge side', 'side');
+    git('checkout', '-q', '-b', 'patch');
+    await writeFile(join(folder, 'patch.txt'), 'patch\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'patch');
+    const patch = join(work, `${folder.endsWith('plain') ? 'plain' : 'usabl'}.patch`);
+    await writeFile(patch, git('format-patch', '-1', '--stdout'));
+    git('checkout', '-q', 'main');
+    git('am', '-q', patch);
+  };
+
+  const logged = async (marker: string): Promise<string[]> =>
+    [...new Set((await readFile(marker, 'utf8')).split('\n').filter((line) => line.length > 0))].sort();
+
+  it('stops a hook set in config under a friendly name, for each event local commands fire', async ({ skip }) => {
+    const file = gitProcess(work).file;
+    const version = execFileSync(file, ['version'], { env: plainEnvironment(), encoding: 'utf8' }).trim();
+
+    const plainRepo = join(work, 'plain');
+    const plainMarker = join(work, 'plain.log');
+    await writeFile(plainMarker, '');
+    await plantedRepository(plainRepo, file, plainMarker);
+    await fireEvents(plainRepo, file, plainEnvironment());
+    const plainRan = await logged(plainMarker);
+    if (plainRan.length === 0) {
+      skip(`${version} ran no hook set in config for plain git, so the switch has nothing to stop here. git runs hooks set in config from 2.54.`);
+    }
+    // Plain git ran a hook set in config for each event, so each assertion below is a real one.
+    expect(plainRan, `events ${version} ran for plain git`).toEqual(FIRED);
+
+    const usablRepo = join(work, 'usabl');
+    const usablMarker = join(work, 'usabl.log');
+    await writeFile(usablMarker, '');
+    await plantedRepository(usablRepo, file, usablMarker);
+    const usabl = gitProcess(usablRepo);
+    expect(usabl.file).toBe(file);
+    await fireEvents(usablRepo, usabl.file, usabl.env);
+    expect(await logged(usablMarker), `events whose hook set in config ${version} ran for usabl`).toEqual([]);
   });
 });

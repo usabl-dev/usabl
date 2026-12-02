@@ -4,12 +4,13 @@
  * no change against HEAD, and otherwise the tree of the bytes on disk, and no git command converts a
  * file, so no filter program runs.
  */
-import { execFileSync } from 'node:child_process';
-import { chmod, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { execFileSync, spawn } from 'node:child_process';
+import { chmod, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { makeGitReader } from '../../src/deps/git.js';
+import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
 let repo = '';
 
@@ -74,6 +75,80 @@ describe('indexedTree', { timeout: 30_000 }, () => {
       await expect(makeGitReader({ cwd: empty }).indexedTree()).rejects.toThrow(/Make a first commit/u);
     } finally {
       await rm(empty, { recursive: true, force: true });
+    }
+  });
+});
+
+// A python3 that can map a file, for the memory map test. Without one the test is skipped.
+const hasPython = ((): boolean => {
+  try {
+    execFileSync('python3', ['-c', 'import mmap'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+const withMemoryMap = process.platform === 'win32' || !hasPython ? it.skip : it;
+
+describe('the tree indexedTree records', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  // The changed list keeps a hash by the file's times. A write through a memory map to a page that
+  // is already dirty moves neither time, so the cached hash says the file is unchanged when its
+  // bytes changed. The recorded tree must come from the bytes, never from that cache.
+  withMemoryMap('is the tree of the bytes on disk when a stale cached hash reads the file unchanged', async () => {
+    const path = join(repo, 'Mapped.tsx');
+    await writeFile(path, 'A'.repeat(4096));
+    git('add', 'Mapped.tsx');
+    git('commit', '-q', '-m', 'a mapped file');
+    const headTree = git('rev-parse', 'HEAD^{tree}');
+    // Maps the file and writes one byte at an offset for each line "<offset> <letter>" on stdin.
+    const mapper = spawn(
+      'python3',
+      [
+        '-c',
+        'import mmap,os,sys\nfd=os.open(sys.argv[1],os.O_RDWR)\nm=mmap.mmap(fd,4096)\nfor line in sys.stdin:\n  at,letter=line.split()\n  m[int(at):int(at)+1]=letter.encode()\n  print("ok",flush=True)',
+        path,
+      ],
+      { stdio: ['pipe', 'pipe', 'ignore'] },
+    );
+    const lines: string[] = [];
+    mapper.stdout.on('data', (chunk: Buffer) => lines.push(...chunk.toString('utf8').split('\n').filter((line) => line.length > 0)));
+    const mapWrite = async (at: number, letter: string): Promise<void> => {
+      mapper.stdin.write(`${String(at)} ${letter}\n`);
+      await new Promise<void>((resolve) => {
+        const check = (): void => {
+          if (lines.shift() !== undefined) resolve();
+          else setTimeout(check, 20);
+        };
+        check();
+      });
+    };
+    try {
+      let shown = false;
+      // The kernel can write the page back between the two writes, which moves the times. Then
+      // the case did not happen, so it is tried again on another byte.
+      for (let attempt = 0; attempt < 3 && !shown; attempt += 1) {
+        // The same byte again: the page is dirty and the bytes still match HEAD.
+        await mapWrite(attempt, 'A');
+        // Past the two-second window, so the changed list keeps the hash in its cache.
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+        const reader = makeGitReader({ cwd: repo });
+        expect(await reader.statusZ()).toEqual([]);
+        const times = await stat(path, { bigint: true });
+        await mapWrite(attempt, 'C');
+        const after = await stat(path, { bigint: true });
+        if (after.mtimeNs !== times.mtimeNs || after.ctimeNs !== times.ctimeNs) {
+          await mapWrite(attempt, 'A');
+          continue;
+        }
+        shown = true;
+        const recorded = await reader.indexedTree();
+        expect(recorded).not.toBe(headTree);
+        expect(recorded).toBe(await makeGitReader({ cwd: repo }).writeTree());
+      }
+      expect(shown, 'a second write through the map kept both file times in one of three tries').toBe(true);
+    } finally {
+      mapper.stdin.end();
+      mapper.kill();
     }
   });
 });
