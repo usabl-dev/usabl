@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { constants, type Dirent } from 'node:fs';
 import { glob, lstat, open, readdir, readlink } from 'node:fs/promises';
 import { relative, resolve, sep } from 'node:path';
-import type { FsGlob, PathKind } from '../contracts/index.js';
+import type { FolderWalkOptions, FsGlob, PathKind } from '../contracts/index.js';
 import { operatorText } from '../intake/config-error.js';
 import { isWellFormedName, nameFromBytes, nameToBytes, printableName, REPLACEMENT_CHARACTER } from '../primitives/tree-names.js';
 import { NotRegularFileError, readRegularText, type ReadRefusals } from './regular-file.js';
@@ -105,41 +105,60 @@ export function makeFsGlob(
     }
   };
   const below = (folder: string, name: string): string => (folder === '' ? name : `${folder}/${name}`);
-  // Every path below a folder, each name read by its bytes, less `.git` folders. A link is listed
-  // and never followed.
-  const everyPathByBytes = async (folder: string, found: string[]): Promise<void> => {
-    for (const name of (await readFolderNames(folder)) ?? []) {
+  // One read of a folder for filesGlobCannotList. A folder that is gone reads as null. A folder the
+  // walk may not read is passed over when the caller says it may, and otherwise stops the walk
+  // with a message that names it and says what to do, so no caller reads it as empty.
+  const readForWalk = async <T>(folder: string, options: FolderWalkOptions, read: () => Promise<T>): Promise<T | null> => {
+    try {
+      return await read();
+    } catch (err) {
+      const code = typeof err === 'object' && err !== null ? Reflect.get(err, 'code') : undefined;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+      if (options.passUnreadable !== undefined && (await options.passUnreadable(folder))) return null;
+      const reason = typeof code === 'string' ? ` (${code})` : '';
+      throw new Error(
+        `usabl cannot read the folder ${operatorText(printableName(folder === '' ? '.' : folder))}${reason}, which a guarded ` +
+          'entry covers, so it checked nothing. Make the folder readable, or add it to .gitignore if git should not track it.',
+        { cause: err },
+      );
+    }
+  };
+  // Every path below a folder, each name read by its bytes, less `.git` folders and the folders
+  // the caller does not let the walk enter. A link is listed and never followed.
+  const everyPathByBytes = async (folder: string, found: string[], options: FolderWalkOptions): Promise<void> => {
+    for (const name of (await readForWalk(folder, options, () => readFolderNames(folder))) ?? []) {
       if (name === '.git') continue;
       const path = below(folder, name);
       const kind = await kindAt(path);
-      if (kind === 'folder') await everyPathByBytes(path, found);
-      else if (kind !== null) found.push(path);
+      if (kind === 'folder') {
+        if (options.enter === undefined || options.enter(path)) await everyPathByBytes(path, found, options);
+      } else if (kind !== null) {
+        found.push(path);
+      }
     }
   };
   // The walk for filesGlobCannotList. Each folder is listed as text, which is fast, and a folder
   // whose names hold U+FFFD is listed again by bytes: each name there that is not valid UTF-8 and
   // is a folder is listed by bytes in full, and each real name that holds U+FFFD, which Node can
-  // open, is walked on.
-  const walkForUnlistable = async (folder: string, found: string[]): Promise<void> => {
-    let entries: Dirent[];
-    try {
-      entries = await readdir(folder === '' ? resolve(cwd) : onDisk(folder), { withFileTypes: true });
-    } catch (err) {
-      const code = typeof err === 'object' && err !== null ? Reflect.get(err, 'code') : undefined;
-      if (code === 'ENOENT' || code === 'ENOTDIR') return;
-      throw err;
-    }
+  // open, is walked on. The walk enters only the folders the caller lets it enter.
+  const walkForUnlistable = async (folder: string, found: string[], options: FolderWalkOptions): Promise<void> => {
+    const enters = (path: string): boolean => options.enter === undefined || options.enter(path);
+    const entries = await readForWalk(folder, options, () =>
+      readdir(folder === '' ? resolve(cwd) : onDisk(folder), { withFileTypes: true }),
+    );
+    if (entries === null) return;
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name === '.git' || entry.name.includes(REPLACEMENT_CHARACTER)) continue;
-      await walkForUnlistable(below(folder, entry.name), found);
+      const path = below(folder, entry.name);
+      if (enters(path)) await walkForUnlistable(path, found, options);
     }
-    if (!entries.some((entry) => entry.name.includes(REPLACEMENT_CHARACTER))) return;
-    for (const name of (await readFolderNames(folder)) ?? []) {
+    if (!entries.some((entry: Dirent) => entry.name.includes(REPLACEMENT_CHARACTER))) return;
+    for (const name of (await readForWalk(folder, options, () => readFolderNames(folder))) ?? []) {
       if (!name.includes(REPLACEMENT_CHARACTER) && isWellFormedName(name)) continue;
       const path = below(folder, name);
-      if ((await kindAt(path)) !== 'folder') continue;
-      if (isWellFormedName(name)) await walkForUnlistable(path, found);
-      else await everyPathByBytes(path, found);
+      if ((await kindAt(path)) !== 'folder' || !enters(path)) continue;
+      if (isWellFormedName(name)) await walkForUnlistable(path, found, options);
+      else await everyPathByBytes(path, found, options);
     }
   };
 
@@ -313,9 +332,9 @@ export function makeFsGlob(
     async pathKind(path) {
       return kindAt(path);
     },
-    async filesGlobCannotList(folder) {
+    async filesGlobCannotList(folder, options = {}) {
       const found: string[] = [];
-      await walkForUnlistable(trimTrailingSlashes(folder), found);
+      await walkForUnlistable(trimTrailingSlashes(folder), found, options);
       return found.sort();
     },
     async folderNames(path) {

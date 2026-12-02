@@ -4,7 +4,7 @@
  * It must never mint a verdict or hide unguarded policy edits.
  */
 import { createHash } from 'node:crypto';
-import type { Deps, FsGlob, GitReader, PathKind, StoredEntry, TreeEntry, UsablConfig } from '../contracts/index.js';
+import type { Deps, FolderWalkOptions, FsGlob, GitReader, PathKind, StoredEntry, TreeEntry, UsablConfig } from '../contracts/index.js';
 import { holdsNodeGlobSyntax } from '../deps/fs-glob-reading.js';
 import { CHECKOUT_START_NAME, EMPTY_SUBMODULES_NAME, SPARSE_STATE_NAME } from '../deps/worktree.js';
 import { operatorText } from '../intake/config-error.js';
@@ -700,7 +700,7 @@ async function firstNonFolder(kindOf: (path: string) => Promise<PathKind>, path:
  * no pattern can name it, so this throws rather than list another folder. A guard that throws
  * blocks the stop.
  */
-async function literalEntryFiles(fs: FsGlob, path: string): Promise<string[] | null> {
+async function literalEntryFiles(fs: FsGlob, path: string, walk: FolderWalkOptions = {}): Promise<string[] | null> {
   const globUnder = fs.globUnder;
   const kindOf = kindReader(fs);
   if (globUnder === undefined || kindOf === null) {
@@ -716,10 +716,10 @@ async function literalEntryFiles(fs: FsGlob, path: string): Promise<string[] | n
     globUnder.call(fs, path, EVERY_FILE_UNDER),
     firstNonFolder(kindOf, path),
     foldedWorkingParts(fs, path),
-    filesGlobMissed(fs, path),
+    filesGlobMissed(fs, path, walk),
   ]);
   // A folder whose name folds to the entry's is listed the same way, by its own name.
-  const twins = await filesUnderFolders(fs, folded.twins);
+  const twins = await filesUnderFolders(fs, folded.twins, () => walk);
   return [
     ...new Set([...(notFolder === null ? [] : [notFolder]), ...filesBelow(path, under), ...missed, ...folded.above, ...twins]),
   ].sort();
@@ -727,11 +727,32 @@ async function literalEntryFiles(fs: FsGlob, path: string): Promise<string[] | n
 
 // The files below a folder that Node's glob cannot list, because a folder on the way has a name
 // that is not valid UTF-8, by their bytes (filesGlobCannotList). Node lists nothing below such a
-// folder and gives no error, so a new file there read as no change. A folder the reader may not
-// read throws, and a guard that throws blocks the stop. Nothing when the reader has no such listing.
-async function filesGlobMissed(fs: FsGlob, folder: string): Promise<string[]> {
+// folder and gives no error, so a new file there read as no change. The walk goes where `walk`
+// lets it (walkFor). A folder there that the reader may not read, and that git does not ignore,
+// throws, and a guard that throws blocks the stop. Nothing when the reader has no such listing.
+async function filesGlobMissed(fs: FsGlob, folder: string, walk: FolderWalkOptions): Promise<string[]> {
   const list = fs.filesGlobCannotList;
-  return list === undefined ? [] : list.call(fs, folder);
+  return list === undefined ? [] : list.call(fs, folder, walk);
+}
+
+/**
+ * Where the walk for folders Node's glob cannot open goes for one entry. A literal entry, the
+ * whole tree, and a pattern with `**` can match a file at any depth, so the walk enters every
+ * folder. Any other pattern matches a file only as deep as it has parts, or below a folder the
+ * pattern itself matches, so the walk enters a folder only above that depth or when the entry
+ * matches it. That keeps a folder no file the entry matches can be in, such as a database's data
+ * folder next to `*.json`, out of the walk. A folder it may not read is passed over only when git
+ * ignores it: git never carries a file there, and usabl cannot read one there either.
+ */
+function walkFor(git: GitReader, entry: GuardedEntry): FolderWalkOptions {
+  const ignores = git.ignores;
+  const passUnreadable = ignores === undefined ? {} : { passUnreadable: (path: string) => ignores.call(git, path) };
+  const parts = entry.path.split('/');
+  if (!entry.glob || entry.path === '' || parts.some((part) => part.includes('**'))) {
+    return passUnreadable;
+  }
+  const matches = guardedEntryMatcher(entry);
+  return { ...passUnreadable, enter: (path) => path.split('/').length < parts.length || matches(path) };
 }
 
 // The files a listing from a folder found below it. Only the part below the folder is checked for
@@ -744,8 +765,13 @@ function filesBelow(folder: string, found: string[]): string[] {
   );
 }
 
-// Every file under each folder, each listed from the folder itself, as a literal entry is.
-async function filesUnderFolders(fs: FsGlob, folders: readonly string[]): Promise<string[]> {
+// Every file under each folder, each listed from the folder itself, as a literal entry is. The
+// walk for folders Node's glob cannot open goes where `walk` gives for each folder.
+async function filesUnderFolders(
+  fs: FsGlob,
+  folders: readonly string[],
+  walk: (folder: string) => FolderWalkOptions,
+): Promise<string[]> {
   const globUnder = fs.globUnder;
   if (folders.length === 0 || globUnder === undefined) {
     return [];
@@ -753,7 +779,7 @@ async function filesUnderFolders(fs: FsGlob, folders: readonly string[]): Promis
   const listed = await Promise.all(
     folders.map(async (folder) => [
       ...filesBelow(folder, await globUnder.call(fs, folder, EVERY_FILE_UNDER)),
-      ...(await filesGlobMissed(fs, folder)),
+      ...(await filesGlobMissed(fs, folder, walk(folder))),
     ]),
   );
   return listed.flat();
@@ -881,7 +907,7 @@ async function exactWorkingNames(fs: FsGlob, paths: string[]): Promise<string[]>
  * name folds to the literal part, as the entry matches them. Without this, a link put above the
  * literal part redirected every file the entry matches, and each read as nothing below the link.
  */
-async function globEntryParts(fs: FsGlob, entry: GuardedEntry): Promise<string[]> {
+async function globEntryParts(fs: FsGlob, entry: GuardedEntry, walk: FolderWalkOptions): Promise<string[]> {
   const prefix = listingPrefix(entry);
   if (prefix === '') {
     return [];
@@ -893,11 +919,15 @@ async function globEntryParts(fs: FsGlob, entry: GuardedEntry): Promise<string[]
   ]);
   const matches = guardedEntryMatcher(entry);
   // A file under a folder that folds to the literal part is matched as the same file under the
-  // literal part, and listed by its own path.
+  // literal part, and listed by its own path. The walk enters a folder in the twin when it would
+  // enter the same folder under the literal part.
+  const enter = walk.enter;
+  const twinWalk = (twin: string): FolderWalkOptions =>
+    enter === undefined ? walk : { ...walk, enter: (path) => enter(prefix + path.slice(twin.length)) };
   const twins = (
     await Promise.all(
       folded.twins.map(async (twin) =>
-        (await filesUnderFolders(fs, [twin])).filter((path) => matches(prefix + path.slice(twin.length))),
+        (await filesUnderFolders(fs, [twin], twinWalk)).filter((path) => matches(prefix + path.slice(twin.length))),
       ),
     )
   ).flat();
@@ -908,8 +938,9 @@ async function globEntryParts(fs: FsGlob, entry: GuardedEntry): Promise<string[]
 // plain listing as found, as before, joined with the dot listing less git's own data, and the
 // lookup of its literal part. Listing more can only report more.
 async function workingTreeFiles(deps: Deps, entry: GuardedEntry): Promise<string[]> {
+  const walk = walkFor(deps.git, entry);
   if (!entry.glob && entry.path !== '') {
-    const byName = await literalEntryFiles(deps.fs, entry.path);
+    const byName = await literalEntryFiles(deps.fs, entry.path, walk);
     if (byName !== null) {
       return exactWorkingNames(deps.fs, byName);
     }
@@ -918,8 +949,8 @@ async function workingTreeFiles(deps: Deps, entry: GuardedEntry): Promise<string
   const [plain, dots, parts, missed] = await Promise.all([
     deps.fs.glob(workingTreeGlobs(entry)),
     dotGlobs.length === 0 ? Promise.resolve([]) : deps.fs.glob(dotGlobs),
-    entry.glob ? globEntryParts(deps.fs, entry) : Promise.resolve([]),
-    filesGlobMissed(deps.fs, listingPrefix(entry)),
+    entry.glob ? globEntryParts(deps.fs, entry, walk) : Promise.resolve([]),
+    filesGlobMissed(deps.fs, listingPrefix(entry), walk),
   ]);
   // A file below a folder Node's glob cannot open is taken when the entry matches it.
   const matches = guardedEntryMatcher(entry);

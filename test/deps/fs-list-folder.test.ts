@@ -127,6 +127,61 @@ describe('filesGlobCannotList', () => {
       await chmod(join(root, 'policy/locked'), 0o755);
     }
   });
+
+  posixOnly('names the folder it may not read and says what to do', async () => {
+    if (process.getuid?.() === 0) return;
+    const root = await folder();
+    await mkdir(join(root, 'policy/locked'), { recursive: true });
+    await chmod(join(root, 'policy/locked'), 0o000);
+    try {
+      const walk = makeFsGlob({ cwd: root }).filesGlobCannotList!('policy');
+      await expect(walk).rejects.toThrow(/usabl cannot read the folder policy\/locked \(EACCES\)/u);
+      await expect(makeFsGlob({ cwd: root }).filesGlobCannotList!('policy')).rejects.toThrow(
+        /so it checked nothing\. Make the folder readable, or add it to \.gitignore/u,
+      );
+    } finally {
+      await chmod(join(root, 'policy/locked'), 0o755);
+    }
+  });
+
+  posixOnly('passes over a folder it may not read when the caller says it may', async () => {
+    if (process.getuid?.() === 0) return;
+    const root = await folder();
+    await mkdir(join(root, 'pgdata'), { recursive: true });
+    await chmod(join(root, 'pgdata'), 0o000);
+    const asked: string[] = [];
+    try {
+      const found = await makeFsGlob({ cwd: root }).filesGlobCannotList!('', {
+        passUnreadable: async (path) => {
+          asked.push(path);
+          return path === 'pgdata';
+        },
+      });
+      expect(found).toEqual([]);
+      expect(asked).toEqual(['pgdata']);
+    } finally {
+      await chmod(join(root, 'pgdata'), 0o755);
+    }
+  });
+
+  linuxOnly('walks only into the folders the caller lets it enter', async () => {
+    const root = await folder();
+    await mkdir(rawPath(root, 'skip/\xff'), { recursive: true });
+    await writeFile(rawPath(root, 'skip/\xff/q.json'), 'one');
+    await mkdir(rawPath(root, 'keep/\xff'), { recursive: true });
+    await writeFile(rawPath(root, 'keep/\xff/r.json'), 'two');
+    await mkdir(rawPath(root, '\xfe'), { recursive: true });
+    await writeFile(rawPath(root, '\xfe/s.json'), 'three');
+    const entered: string[] = [];
+    const found = await makeFsGlob({ cwd: root }).filesGlobCannotList!('', {
+      enter: (path) => {
+        entered.push(path);
+        return !path.startsWith('skip') && path !== nameFromBytes(raw('\xfe'));
+      },
+    });
+    expect(found).toEqual([nameFromBytes(raw('keep/\xff/r.json'))]);
+    expect(entered).toContain('skip');
+  });
 });
 
 describe('a path that holds a name that is not valid UTF-8', () => {

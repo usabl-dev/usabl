@@ -1225,6 +1225,11 @@ export interface GitReader {
   // stands for the whole tree. No prefixes lists nothing.
   lsFilesUnder(ref: string, prefixes: readonly string[]): Promise<string[]>;
   headRef(): Promise<string>;
+  // Whether git ignores the path, from the repository root, as .gitignore and the other exclude
+  // files say. False for a path git tracks, the root, a name that is not valid UTF-8, and any
+  // failure, so a caller that passes over what git ignores passes over nothing it cannot prove.
+  // It is optional: a reader without it ignores nothing.
+  ignores?(path: string): Promise<boolean>;
   // Whether git reads the executable bit of working tree files: core.fileMode, true when unset.
   // With false, git keeps the mode it has recorded and ignores the bit on disk, so the local guard
   // does the same.
@@ -1275,11 +1280,20 @@ export interface FsGlob {
   // The files, links and anything else under a folder that Node's glob cannot list: those below a
   // folder whose name is not valid UTF-8. Node reads that name as U+FFFD text, cannot open the
   // folder, and lists nothing below it, with no error. Each path is from the repository root and
-  // keyed by its bytes, as folderNames keys a name. `.git` folders are skipped. Nothing for a path
-  // that is not there or is not a folder; a folder usabl may not read is thrown, so a caller never
-  // reads it as empty. It is optional: the local guard given a reader without it lists such a folder
-  // as Node's glob does.
-  filesGlobCannotList?(folder: string): Promise<string[]>;
+  // keyed by its bytes, as folderNames keys a name. `.git` folders are skipped, and so is every
+  // folder the options do not let the walk enter. Nothing for a path that is not there or is not a
+  // folder. A folder usabl may not read is passed over only when the options say it may; otherwise
+  // it is thrown with a message that names it, so a caller never reads it as empty. It is optional:
+  // the local guard given a reader without it lists such a folder as Node's glob does.
+  filesGlobCannotList?(folder: string, options?: FolderWalkOptions): Promise<string[]>;
+}
+
+/** Where the walk of filesGlobCannotList goes. Each path is from the repository root. */
+export interface FolderWalkOptions {
+  // Whether the walk enters a folder below its start. Absent: every folder.
+  enter?: (path: string) => boolean;
+  // Whether a folder the walk may not read can be passed over, such as one git ignores. Absent: none.
+  passUnreadable?: (path: string) => Promise<boolean>;
 }
 
 /** What is at a path: a regular file, a symbolic link, a folder, anything else, or nothing. */

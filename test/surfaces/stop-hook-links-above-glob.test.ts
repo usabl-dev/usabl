@@ -422,6 +422,7 @@ describe('a guarded name that is not valid UTF-8', { timeout: REAL_PROCESS_BUDGE
       expect(next.stderr).not.toContain(FAST_PATH);
       expect(blockOf(next.stdout).decision).toBe('block');
       expect(next.stderr + blockOf(next.stdout).reason).toContain('EACCES');
+      expect(next.stderr + blockOf(next.stdout).reason).toContain('usabl cannot read the folder policy/locked');
     } finally {
       await chmod(join(repo, 'policy/locked'), 0o755);
     }
@@ -435,5 +436,71 @@ describe('a guarded name that is not valid UTF-8', { timeout: REAL_PROCESS_BUDGE
     await writeRaw('policy', Buffer.from('p\xff.json', 'latin1'), '{"weaker":true}\n');
     await expectGuardedBlock('policy/p');
     expect(await checkExit(), printed.join('')).toBe(2);
+  });
+});
+
+// The walk for folders Node's glob cannot open goes only where the entry can match a file, and
+// passes over a folder git ignores, which holds no file a commit carries. A folder it may not
+// read anywhere else, such as a database's data folder, is not a guarded folder.
+describe('an unreadable folder outside what an entry can match', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  async function lockedFolder(name: string, ignored: boolean): Promise<void> {
+    await write('.gitignore', ignored ? `.usabl/\n${name}/\n` : '.usabl/\n');
+    await write(`${name}/PG_VERSION`, '16\n');
+  }
+
+  async function withLocked<T>(name: string, run: () => Promise<T>): Promise<T> {
+    await chmod(join(repo, name), 0o000);
+    try {
+      return await run();
+    } finally {
+      await chmod(join(repo, name), 0o755);
+    }
+  }
+
+  for (const entry of ['*.json', '**/*.json']) {
+    posixOnly(`verifies a stop with an ignored folder it may not read, under ${entry}`, async () => {
+      if (process.getuid?.() === 0) return;
+      await setUp([entry], async () => {
+        await write('policy.json', '{"strict":true}\n');
+        await lockedFolder('pgdata', true);
+      });
+      await withLocked('pgdata', async () => {
+        await verifiedStop();
+        const next = await stop();
+        expect(next.stderr).toContain(FAST_PATH);
+      });
+    });
+  }
+
+  posixOnly('verifies a stop with a folder it may not read below where *.json can match', async () => {
+    if (process.getuid?.() === 0) return;
+    await setUp(['*.json'], async () => {
+      await write('policy.json', '{"strict":true}\n');
+      await lockedFolder('pgdata', true);
+    });
+    await write('.gitignore', '.usabl/\n');
+    await withLocked('pgdata', async () => {
+      await verifiedStop();
+      const next = await stop();
+      expect(next.stderr).toContain(FAST_PATH);
+    });
+  });
+
+  posixOnly('blocks a stop with a folder it may not read where **/*.json can match, and says what to do', async () => {
+    if (process.getuid?.() === 0) return;
+    await setUp(['**/*.json'], async () => {
+      await write('policy.json', '{"strict":true}\n');
+      await lockedFolder('pgdata', true);
+    });
+    await verifiedStop();
+    await write('.gitignore', '.usabl/\n');
+    await withLocked('pgdata', async () => {
+      const next = await stop();
+      expect(next.stderr).not.toContain(FAST_PATH);
+      expect(blockOf(next.stdout).decision).toBe('block');
+      const said = next.stderr + (blockOf(next.stdout).reason ?? '');
+      expect(said).toContain('usabl cannot read the folder pgdata');
+      expect(said).toContain('add it to .gitignore');
+    });
   });
 });

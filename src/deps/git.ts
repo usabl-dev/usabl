@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { GitReader, TreeEntry } from '../contracts/index.js';
 import { operatorText } from '../intake/config-error.js';
+import { isWellFormedName } from '../primitives/tree-names.js';
 import { GIT_ENVIRONMENT, gitProcess } from './git-environment.js';
 import {
   makeWorktreeReader,
@@ -377,6 +378,28 @@ export function makeGitReader(options: { cwd?: string; maxBuffer?: number } = {}
         entry.text = bytes.toString('utf8');
       }
       return entries;
+    },
+    async ignores(path) {
+      // check-ignore exits 0 for an ignored path and 1 for one that is not; it never reports a
+      // tracked path. It reads the path from the root, whatever folder usabl runs in. It refuses
+      // the literal pathspec setting every other command here gets, so that one setting is off for
+      // it, and a path that starts with `:`, which git would read as pathspec magic, reads as not
+      // ignored. Any other outcome reads as not ignored.
+      if (path === '' || path.startsWith(':') || !isWellFormedName(path)) {
+        return false;
+      }
+      try {
+        const top = (await runGit(cwd, ['rev-parse', '--show-toplevel'])).trim();
+        const tool = gitProcess(top);
+        await execFileAsync(tool.file, ['check-ignore', '--quiet', '--', path], {
+          cwd: top,
+          encoding: 'utf8',
+          env: { ...tool.env, ...GIT_ENVIRONMENT, GIT_LITERAL_PATHSPECS: '0' },
+        });
+        return true;
+      } catch {
+        return false;
+      }
     },
     async tracksFileMode() {
       // git exits 1 when the setting is not there, and then reads the executable bit. Any other
