@@ -895,6 +895,11 @@ passing bundle from another run.
   instead of fetching it, so a stop blocks and `usabl check` fails until the object is fetched.
   The hook names are the ones git 2.56 knows. A later git that adds a hook name could run a hook
   set in config for it, until usabl lists the name; `core.hooksPath` still covers hook files.
+  That `hook.<name>.enabled=false` for an event turns off a hook set in config under any other
+  name for that event is shown on git 2.56.0 and on the git in CI's `check` job (2.56.1 in the
+  `ubuntu-latest` image of 2026-11-22), which runs the test on every run. git 2.54 and 2.55 also
+  run hooks set in config and were not tested. On a git whose switch covers only a hook of the
+  same name, such a hook could run inside usabl's reads.
 - Limit, stated plainly: a `git`, `pgrep`, or `gh` the agent writes into a PATH folder outside the
   repository, such as `~/.local/bin` or `~/bin` in the user's home, is outside what usabl checks.
   A process that can write there can also change what any shell the person opens runs. The same

@@ -1910,7 +1910,13 @@ command line settings, after every config file and every file a config file incl
 - `core.fsmonitor` empty: git asks no fsmonitor program which files changed.
 - `core.hooksPath=/dev/null`: git looks for each hook file in a folder that cannot exist.
 - `hook.<name>.enabled=false` for each of the 28 hook names git 2.56 knows: git runs no hook set in
-  config with `hook.<friendly-name>.command`, which `core.hooksPath` does not turn off.
+  config with `hook.<friendly-name>.command`, which `core.hooksPath` does not turn off. Set for an
+  event, the switch turns off every hook for that event, whatever its friendly name. This is shown
+  on git 2.56.0 and on the git in CI's `check` job (2.56.1 in the `ubuntu-latest` image of
+  2026-11-22): `test/deps/git-environment.test.ts` runs a hook set in config under another name for
+  every event, with plain git and then with usabl's settings, on every CI run. On a git that runs
+  no hook set in config (before 2.54) it skips and names the git version. git 2.54 and 2.55 were
+  not tested.
 - `gc.auto=0` and `maintenance.auto=false`: no command starts a collection or maintenance.
 
 and this environment:

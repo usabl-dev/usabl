@@ -3,8 +3,8 @@
  * write through npm or the project: each node_modules/.bin folder, each folder inside the
  * repository, and the current folder. The rest of PATH keeps its order.
  */
-import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -198,5 +198,62 @@ describe.runIf(POSIX)('trustedProcess', () => {
     const second = await tool(join(work, 'second'), 'git');
     vi.stubEnv('PATH', join(work, 'second'));
     expect(gitProcess(repo).file).toBe(second);
+  });
+});
+
+/**
+ * The switch that keeps git from running a hook set in config. A hook set with
+ * hook.<friendly-name>.command runs even with core.hooksPath=/dev/null, so usabl sets
+ * hook.<event>.enabled=false for every hook event, and git turns off every hook for an event set
+ * that way, whatever its friendly name. git learned hooks set in config in 2.54, and this test
+ * settles the switch for the git it runs on: the git in CI's check job on every run.
+ */
+describe.runIf(POSIX)('the hook switch', () => {
+  // Plain git, as a person runs it: no git setting or variable from the host.
+  const plainEnvironment = (): NodeJS.ProcessEnv => {
+    const env: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (!key.startsWith('GIT_')) env[key] = value;
+    }
+    return { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  };
+
+  // Writes an index and moves a ref, which runs the post-index-change and reference-transaction
+  // hooks. Exit codes do not matter, only what git starts.
+  const writeIndexAndRef = (file: string, env: NodeJS.ProcessEnv): void => {
+    const run = (args: string[]): void => {
+      spawnSync(file, args, { cwd: repo, env: { ...env, GIT_INDEX_FILE: join(repo, '.git', 'switch-index') }, stdio: 'ignore', timeout: 30_000 });
+    };
+    run(['read-tree', 'HEAD']);
+    run(['update-ref', 'refs/usabl-switch', 'HEAD']);
+  };
+
+  it('stops a hook set in config under a friendly name, for every hook event', async ({ skip }) => {
+    const plain = plainEnvironment();
+    const git = (...args: string[]): string => execFileSync('git', args, { cwd: repo, env: plain, encoding: 'utf8' }).trim();
+    // The folder beforeEach makes holds an empty .git folder, which is no repository.
+    await rm(repo, { recursive: true, force: true });
+    await mkdir(repo);
+    const version = git('version');
+    git('init', '-q', '-b', 'main');
+    await writeFile(join(repo, 'App.tsx'), 'export const App = 1;\n');
+    git('add', '-A');
+    git('-c', 'user.name=usabl test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'init');
+    const marker = join(work, 'hook.log');
+    const program = join(work, 'hook.sh');
+    await writeFile(program, `#!/bin/sh\necho "$*" >> '${marker}'\nexit 0\n`, { mode: 0o755 });
+    git('config', 'hook.planted.command', `${program} config-hook`);
+    for (const name of HOOK_NAMES) git('config', '--add', 'hook.planted.event', name);
+
+    await writeFile(marker, '');
+    writeIndexAndRef('git', plain);
+    if ((await readFile(marker, 'utf8')) === '') {
+      skip(`${version} ran no hook set in config for plain git, so the switch has nothing to stop here. git runs hooks set in config from 2.54.`);
+    }
+
+    await writeFile(marker, '');
+    const usabl = gitProcess(repo);
+    writeIndexAndRef(usabl.file, usabl.env);
+    expect(await readFile(marker, 'utf8'), `hooks set in config that ${version} ran for usabl`).toBe('');
   });
 });
