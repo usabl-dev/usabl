@@ -12,6 +12,7 @@
 - [ ] `npm run check` passes.
 - [ ] Docs are updated for any change in behavior or commands.
 - [ ] No secrets, tokens, or session data in code, tests, fixtures, or output.
+- [ ] Every commit is signed off (`git commit -s`), unless the maintainer opened this pull request.
 
 ## AI assistance
 

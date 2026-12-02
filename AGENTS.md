@@ -136,4 +136,6 @@ These apply to code comments, surface strings, docs, and commit messages:
 - One outcome per pull request.
 - Fill in `.github/pull_request_template.md`. Keep the AI assistance section exactly as
   written in the template. Do not reword, shorten, or remove it.
-- Do not add co-author trailers for AI tools.
+- When you commit for the maintainer, do not add `Signed-off-by:` lines; the maintainer
+  does not sign off. A contributor signs off their own commits; see [CONTRIBUTING.md](CONTRIBUTING.md#developer-certificate-of-origin-dco).
+- Do not add co-author trailers or sign-offs for AI tools.
