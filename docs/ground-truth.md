@@ -4191,16 +4191,18 @@ The two places select from different lists:
   as the CI policy check finds them in the tree. A repository that holds two names that differ only
   in case, such as `a/policy` and `A/policy`, on purpose: both are guarded, locally and in CI, and
   an edit under either needs approval. The local guard finds the folder in the other case on the
-  working tree, and looks up each file there at the trusted ref and at HEAD by its own exact path,
-  so an unchanged twin is no change and an honest stop verifies, while a new file, an edit, or a
-  deletion there needs approval. An entry whose case differs from its folder's guards that folder
+  working tree, and lists each entry's literal part at the trusted ref with names folded, so it
+  also finds each file the ref holds in such a folder. It compares each file there with what the
+  trusted ref stores at its own exact path, so an unchanged twin is no change and an honest stop
+  verifies, while a new file, an edit, or a deletion there needs approval, and so does removing
+  the whole folder from disk. An entry whose case differs from its folder's guards that folder
   the same way, and so does an entry in composed form (NFC) over a folder in decomposed form (NFD),
   as a tree committed without composing names holds it, such as `Policy/*.json` for the folder
   `policy`: an honest stop verifies as before, and a change there needs approval. Before the
   lookup by exact path, the local guard read nothing at the trusted ref for those files, so each
-  read as changed on every check and every local stop blocked. A link found this way is not looked
-  up at the ref, so the guard never follows its chain there; a link inside such a folder is still
-  reported locally on every check, as a link above an entry is. The limit that remains: a message
+  read as changed on every check and every local stop blocked. A link inside such a folder is in
+  the folded listing, so it is compared as any guarded link is. A link above an entry is not looked
+  up at the ref, so the guard never follows its chain there. The limit that remains: a message
   names such a file by the folder's own path, and a name in decomposed form prints as it is, so it
   can look the same as an entry in composed form. It is not escaped, because the CI policy check
   matches CODEOWNERS rules against the printed name. Write the entry the way the folder is written.
@@ -4231,9 +4233,10 @@ The two places select from different lists:
   walk stops, the entry's literal part is reported as changed, and the check's message names the
   entry and says why. Each listing is read once per check. The parts of every entry are read in one folded
   listing per ref, and a link or a name in another case that leads elsewhere adds a listing per
-  ref. The local guard makes these lookups on the working tree only, so a link above an entry or a
-  folder in another case that the trusted ref holds and the working tree no longer does is not
-  reported locally; the CI policy check reports its removal. Node's glob has no escape, so a name such as `reqs[1]` put into a pattern would
+  ref. The local guard looks up a link above an entry on the working tree only, so such a link
+  that the trusted ref holds and the working tree no longer does is not reported locally; the CI
+  policy check reports its removal. A folder in another case is also listed at the trusted ref, so
+  its removal is reported locally. Node's glob has no escape, so a name such as `reqs[1]` put into a pattern would
   list `reqs1`, and a name past the glob reading bound would list nothing. A file reader that
   cannot list a folder that way, or cannot look a path up, lists a name with no glob syntax
   through the patterns, and throws for a name with glob syntax, so the guard fails closed. An
@@ -4318,10 +4321,19 @@ it as changed on every run. Node's glob lists such a name as U+FFFD text, and th
 lists the folders on that path again by bytes and takes each name whose lossy text matches.
 Node's glob cannot open a folder whose name is not valid UTF-8 and lists nothing below it, with no
 error, so the local guard walks each guarded folder for such folders and lists every file below
-them by bytes; a guarded folder it may not read makes the guard fail, which blocks the stop. A
-name is printed with each bad byte as `\x` and two hex digits, and each backslash in the name as
-`\x5c`, in the CI policy check, the summary, and the Stop hook message, so two different names
-never print the same.
+them by bytes. For a pattern without `**`, such as `*.json`, the walk enters a folder only above
+the pattern's depth or when the pattern matches the folder, since no file the entry matches can be
+anywhere else; a literal entry, the whole tree, and a pattern with `**` walk every folder below
+them. A folder the walk may not read is passed over when git ignores it, as `git check-ignore`
+says, since git carries no file there; any failure of that question reads as not ignored. Any
+other folder it may not read makes the guard fail, which blocks the stop, with a message that
+names the folder, says usabl checked nothing, and says to make the folder readable or add it to
+`.gitignore`. A name is printed with each bad byte as `\x` and two hex digits, and each backslash
+in the name as `\x5c`, in the CI policy check, the summary, and the Stop hook message, so two
+different names never print the same. The CI policy check matches CODEOWNERS rules against the
+printed name. `*` matches either form, but a `?` matches one character and an escape is four, so
+a `?` rule never matches a name with a backslash or a bad byte at that place, and the check asks
+for the owner of the last rule that does match. That is a known limit (see the threat model).
 
 A guarded file of any size is compared. A text read of a file over 10 MiB, such as a config that
 large, stops with a refusal that names the file and says to keep it under that size.

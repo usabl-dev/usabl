@@ -108,13 +108,29 @@ re-baseline to green.
   whose lossy text is the one found. Node's glob also cannot open a folder whose name is not valid
   UTF-8, and lists nothing below it with no error, so before, a new untracked file in such a
   folder inside a guarded folder gave a verified stop. The local guard now walks each guarded
-  folder for such folders and lists every file below them by bytes, and a guarded folder it may
-  not read makes the guard fail, which blocks the stop. A name is printed with each bad byte as
+  folder for such folders and lists every file below them by bytes. For a pattern without `**`,
+  such as `*.json`, the walk enters a folder only above the pattern's depth or when the pattern
+  matches the folder, since no file the entry matches can be anywhere else; a literal entry, the
+  whole tree, and a pattern with `**` walk every folder below them. A folder the walk may not read
+  is passed over when git ignores it (asked with `git check-ignore`; any failure reads as not
+  ignored), since git carries no file there. Any other folder it may not read makes the guard
+  fail, which blocks the stop, with a message that names the folder, says usabl checked nothing,
+  and says to make the folder readable or add it to `.gitignore`. Before, with the entry `*.json`,
+  an ignored database folder the user may not read failed every stop. A name is printed with each bad byte as
   `\x` and two hex digits, never as U+FFFD, and with each backslash in the name as `\x5c`, in the
   CI policy check, the summary, and the Stop hook message. So every printed backslash starts an
   escape, and two names never print the same: a real name that holds the text `\xfe` prints as
   `p\x5cxfe.json`. The CI policy check matches CODEOWNERS rules against the printed name; a rule
-  cannot hold a backslash (CODEOWNERS parsing refuses one), and `*` matches either form. The pins
+  cannot hold a backslash (CODEOWNERS parsing refuses one), and `*` matches either form. Known
+  limit: a `?` in a rule matches one character, and an escape is four, so a `?` rule never matches
+  the printed name of a file whose real name it would match at that place, such as
+  `/policy/a?b.json` for `policy/a\b.json` or `/policy/p?.json` for a name with one bad byte.
+  Before, the CI policy check stopped there, because it cannot tell whether such a rule matches;
+  now it reads the rule as no match and asks for the owner of the last rule that does match, such
+  as `*`. A code owner's approval is still needed, but it can be the wrong owner's. It needs a `?`
+  rule in the trusted CODEOWNERS and a guarded name with a backslash or a byte that is not valid
+  UTF-8. Until it is fixed, write such a rule with `*`, which matches either form, or keep such
+  names out of guarded folders. The pins
   and the receipt policy hash of a repository with such a name change once, which reads as drift
   once and makes a stored receipt stop matching once. That is the safe direction.
 - A guarded file of any size is compared, at refs by its id and on the working tree by hashing
@@ -1326,19 +1342,22 @@ the tool errored, not because the page is accessible.
   all 1,545 such pairs) and a few more, such as `ss` and the sharp s, so it can only guard more.
   A repository that holds two names that differ only in case, such as `a/policy` and `A/policy`,
   on purpose: both are guarded, locally and in CI, and an edit under either needs approval. The
-  local guard finds the folder in the other case on the working tree, and looks up each file
-  there at the trusted ref and at HEAD by its own exact path, so it compares that file with what
-  the ref stores there, as it compares any guarded file. An unchanged twin is no change, and an
-  honest stop verifies; a new file, an edit, or a deletion there needs approval, locally and in
-  CI. The same holds for an entry whose letter case differs from its folder's, such as
+  local guard finds the folder in the other case on the working tree, and lists each entry's
+  literal part at the trusted ref with names folded, so it also finds the files the ref holds in
+  such a folder. It compares each such file with what the ref stores at its own path, as it
+  compares any guarded file. An unchanged twin is no change, and an honest stop verifies; a new
+  file, an edit, or a deletion there needs approval, locally and in CI, and so does removing the
+  whole folder from disk. Before the folded listing at the ref, a file the ref held in such a
+  folder and the working tree lacked was never compared, so a deletion there passed `usabl check`
+  and any stop before a session's first pin. The same holds for an entry whose letter case differs from its folder's, such as
   `Policy/*.json` for the folder `policy`, and for an entry in composed form (NFC) over a folder
   in decomposed form (NFD), as a tree committed without composing names holds it: the folder is
   guarded now, an honest stop verifies as it did before, and a change there needs approval. Before
   this lookup by exact path, the local guard read nothing at the trusted ref for those files, so
-  each one read as changed on every check and every local stop blocked. A link found this way,
-  above an entry or inside such a folder, is not looked up at the ref: the guard would have to
-  follow its chain there, and a link above an entry is reported on every check anyway. So a link
-  inside such a folder is still reported locally on every check.
+  each one read as changed on every check and every local stop blocked. A link inside such a
+  folder is in the folded listing, so it is compared as any guarded link is, and an unchanged one
+  is no change. A link above an entry is not looked up at the ref: the guard would have to follow
+  its chain there, and such a link is reported on every check anyway.
   Known limit: a message names such a file by the folder's own path, and a name in decomposed
   form prints as it is, so `pólicy/p.json` in NFD can look the same as the entry `pólicy` in NFC.
   The printed name is not escaped for this, because the CI policy check matches CODEOWNERS rules
@@ -1381,17 +1400,16 @@ the tool errored, not because the page is accessible.
   message names the entry and says why; past 128 lookups to follow one guarded link, the link
   reads as unresolved. Each listing is read once per check. The lookup costs one folded listing
   of the entry parts per ref, and one more listing per ref only when a link or a name in another
-  case leads somewhere else. Cost, measured as interleaved runs of this change, of the change
-  before this round, and of main, after a warm-up: on this repository, at a load average of 4 to
-  5, a guard call took 125 to 137 ms against 125 to 207 ms at main, and the CI policy check 127 to
-  193 ms against 123 to 165 ms, with the same results. On a repository with 100,000 committed
-  files at its root and four entries, at a load average of 4 to 6, a guard call took 1.04 to 1.41 s
-  against 0.98 to 1.15 s at main, and the CI policy check 2.25 to 2.44 s against 1.61 to 1.79 s;
-  most of it is reading the root tree, which both pay. On a repository with 20 glob entries, each
-  behind 8 links whose texts are 62 parts long, the CI check took 7.3 to 7.4 s with ref names (3.1
-  to 3.2 s with commit ids) at a load average near 3.5 and reports every entry, against 0.06 to
-  0.09 s at main, which follows none of these links; the change before this round did not finish
-  in 110 s with ref names and took 21 s with commit ids.
+  case leads somewhere else. Cost, measured as interleaved runs of this change and of main after a
+  warm-up, on a shared 8-core machine at a load average of 6.5 to 11.4, so the spread is wide: on
+  this repository, a guard call took 206 to 249 ms against 160 to 195 ms at main, and the CI
+  policy check 211 to 271 ms against 189 to 335 ms, with the same results. On a repository with
+  100,000 committed files at its root and four entries, a guard call took 1.51 to 2.70 s against
+  1.06 to 2.07 s at main, and the CI policy check 2.65 to 4.12 s against 2.00 to 3.07 s; most of
+  it is reading the root tree, which both pay. On a repository with 20 glob entries, each behind 8
+  links whose texts are 62 parts long, the CI check took 12.9 to 14.3 s with ref names (5.5 to
+  6.5 s with commit ids) and reports every entry, against 0.10 to 0.19 s at main, which follows
+  none of these links; before the bound of 128 lookups, it did not finish in 110 s.
   Node's glob has no escape, so before, a
   requirements folder named `reqs[1]` put into a pattern listed `reqs1`, a name past the glob
   reading bound listed nothing, and a new untracked file in that folder was not seen until it was
@@ -1433,10 +1451,11 @@ the tool errored, not because the page is accessible.
   it as guarding nothing.
 
 - Known limit: the local guard compares the working tree with the trusted ref, and it looks up
-  links above an entry and names in another case on the working tree only. A link above an entry,
-  or a folder in another case, that the trusted ref holds and the working tree no longer does is
-  not reported locally, though the CI policy check reports its removal on the pull request. No
-  local reader reads through what is gone, and the CI check is the authority there.
+  links above an entry on the working tree only. A link above an entry that the trusted ref holds
+  and the working tree no longer does is not reported locally, though the CI policy check reports
+  its removal on the pull request. No local reader reads through what is gone, and the CI check is
+  the authority there. A folder in another case that the working tree no longer holds is reported
+  locally, since the guard lists such folders at the trusted ref with names folded.
 
 - Known limit: a link inside the glob part of an entry is not followed, locally or in CI. The
   guard looks up only the literal part of an entry, the folders before its first wildcard, and
