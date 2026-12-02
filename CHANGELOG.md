@@ -472,11 +472,13 @@
   PATH, outside the work folder. With a logging `gh` first on PATH, the doctor, install, and judge
   tests start it 0 times.
 - A test now shows on the git it runs on that `hook.<event>.enabled=false` turns off a hook set in
-  config under another name for every event: plain git runs it, and git with usabl's settings
-  does not. It runs in CI's `check` job, so every CI run settles the switch for CI's git. On a git
-  that runs no hook set in config it skips and names the git version. The threat model and the
-  ground truth name the versions shown: git 2.56.0, and 2.56.1 in CI's `ubuntu-latest` image of
-  2026-11-22.
+  config under another name, for each of the 14 events local commands fire (commit, amend,
+  checkout, rebase, merge, and `git am`): plain git runs each one, and git with usabl's settings
+  runs none. The other events need a transport, which usabl's git does not have, or a program such
+  as send-email or p4; the settings test shows the switch is set for every hook name. It runs in
+  CI's `check` job, so every CI run settles the switch for CI's git. On a git that runs no hook
+  set in config it skips and names the git version. The threat model and the ground truth name the
+  versions shown: git 2.56.0, and 2.56.1 in CI's `ubuntu-latest` image of 2026-11-22.
 - git starts no program the repository names. An fsmonitor program set in `.git/config`, which
   the agent can write, ran inside the receipt tree read: it put a clean screen file on disk for the
   scan and loaded the honest tree into usabl's temporary index, so a stop over a change with

@@ -1913,10 +1913,13 @@ command line settings, after every config file and every file a config file incl
   config with `hook.<friendly-name>.command`, which `core.hooksPath` does not turn off. Set for an
   event, the switch turns off every hook for that event, whatever its friendly name. This is shown
   on git 2.56.0 and on the git in CI's `check` job (2.56.1 in the `ubuntu-latest` image of
-  2026-11-22): `test/deps/git-environment.test.ts` runs a hook set in config under another name for
-  every event, with plain git and then with usabl's settings, on every CI run. On a git that runs
-  no hook set in config (before 2.54) it skips and names the git version. git 2.54 and 2.55 were
-  not tested.
+  2026-11-22): `test/deps/git-environment.test.ts` sets a hook in config under another name for
+  every event, then runs local commands that fire 14 of them (commit, amend, checkout, rebase,
+  merge, and `git am`), with plain git and then with usabl's settings, on every CI run. The other
+  events need a transport, which usabl's git does not have, or a program such as send-email or p4,
+  so a run of them would prove nothing; the settings test in the same file shows the switch is set
+  for every hook name. On a git that runs no hook set in config (before 2.54) the test skips and
+  names the git version. git 2.54 and 2.55 were not tested.
 - `gc.auto=0` and `maintenance.auto=false`: no command starts a collection or maintenance.
 
 and this environment:
