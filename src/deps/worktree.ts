@@ -30,7 +30,7 @@ import { join, relative, isAbsolute } from 'node:path';
 import type { SparseRepository } from '../contracts/index.js';
 import { operatorText } from '../intake/config-error.js';
 import { GIT_ENVIRONMENT, gitProcess, type TrustedProcess } from './git-environment.js';
-import { PARTIAL_CLONE_KEYS, promisorRemote } from './partial-clone.js';
+import { PARTIAL_CLONE_KEYS, type PromisorDetails, REMOTE_DETAIL_KEYS, promisorDetails, promisorRemote } from './partial-clone.js';
 import { openRegularFile, readRegularFileSync } from './regular-file.js';
 
 /** One changed path, from the repository root, with a status letter like git status prints. */
@@ -173,9 +173,9 @@ interface Repository extends ObjectStore {
 interface ObjectStore {
   top: string;
   format: 'sha1' | 'sha256';
-  // The remote a partial clone leaves objects on, or null in a full clone. Read only after git
-  // finds an object missing, so it is not set until then.
-  promisor?: string | null;
+  // What the advice may say about the remote a partial clone leaves objects on, or null in a full
+  // clone. Read only after git finds an object missing, so it is not set until then.
+  promisor?: PromisorDetails | null;
 }
 
 const ELSEWHERE_MESSAGE =
@@ -421,29 +421,48 @@ export class MissingObjectError extends Error {
 }
 
 /**
- * Reads whether the repository is a partial clone, once, after git found an object missing. A
- * read that fails leaves the full clone advice.
+ * Reads whether the repository is a partial clone, once, after git found an object missing, and
+ * what the advice may say about its remote. A read that fails leaves the full clone advice. When
+ * the remote's url and filter cannot be read, the advice names no remote.
  */
 async function notePartialClone(repo: ObjectStore): Promise<void> {
   if (repo.promisor !== undefined) return;
   const listed = await runGit(repo.top, ['config', '--get-regexp', PARTIAL_CLONE_KEYS]);
-  repo.promisor = listed.code === 0 ? promisorRemote(listed.stdout.toString('utf8')) : null;
+  const remote = listed.code === 0 ? promisorRemote(listed.stdout.toString('utf8')) : null;
+  if (remote === null) {
+    repo.promisor = null;
+    return;
+  }
+  const details = await runGit(repo.top, ['config', '--get-regexp', REMOTE_DETAIL_KEYS]);
+  repo.promisor = promisorDetails(remote, details.code === 0 ? details.stdout.toString('utf8') : '');
 }
 
-function missingObjectError(repo: ObjectStore, what: string, holds = 'what the commits it compares hold'): MissingObjectError {
+function missingObjectError(repo: ObjectStore, type: string, what: string, holds = 'what the commits it compares hold'): MissingObjectError {
   const missing = `git cannot find the object ${what} in .git/objects, so usabl cannot tell ${holds} and checked nothing.`;
-  if (typeof repo.promisor !== 'string') {
+  const promisor = repo.promisor;
+  if (promisor === undefined || promisor === null) {
     return new MissingObjectError(`${missing} Run git fsck to find the missing or damaged objects, then run usabl again.`);
   }
-  const remote = operatorText(repo.promisor);
+  // A name the advice may not print stays out of every command, and <remote> stands in for it.
+  const remote = promisor.remote ?? '<remote>';
+  const on = promisor.remote === null ? 'its remote' : `the remote ${remote}`;
+  const where = `This is a partial clone, which leaves some objects on ${on} until git needs them, and usabl never fetches.`;
   const fetchAll = `git fetch --refetch --no-filter ${remote}`;
-  const fetch = FULL_OBJECT_ID.test(what)
-    ? `Fetch this object with git fetch ${remote} ${what}, or every object the clone left out with ${fetchAll}`
-    : `Fetch every object the clone left out with ${fetchAll}`;
-  return new MissingObjectError(
-    `${missing} This is a partial clone, which leaves some objects on the remote ${remote} until git needs them, ` +
-      `and usabl never fetches. ${fetch}, then run usabl again.`,
-  );
+  const fetchOne = `git fetch ${remote} ${what}`;
+  let fetch: string;
+  if (!FULL_OBJECT_ID.test(what)) {
+    fetch = `Fetch every object the clone left out with ${fetchAll}, then run usabl again.`;
+  } else if (promisor.treeless && type === 'tree') {
+    // A treeless clone fetches the one tree asked for and none below it, so each folder level
+    // would take its own fetch and run.
+    fetch =
+      `Fetch every object the clone left out with ${fetchAll}, then run usabl again. This clone leaves out folders, ` +
+      `so ${fetchOne} fetches this one folder only, and may need repeating for each folder level below it.`;
+  } else {
+    fetch = `Fetch this object with ${fetchOne}, or every object the clone left out with ${fetchAll}, then run usabl again.`;
+  }
+  const named = promisor.remote === null ? ' In these commands, <remote> is the name of the remote this clone was made from.' : '';
+  return new MissingObjectError(`${missing} ${where} ${fetch}${named}`);
 }
 
 // An object of the type asked for whose bytes hash to its id. Anything else stops the read: a
@@ -456,7 +475,7 @@ function verified(
   holds?: string,
 ): { id: string; bytes: Buffer } {
   if (object === null) {
-    throw missingObjectError(repo, what, holds);
+    throw missingObjectError(repo, type, what, holds);
   }
   if (object.type !== type) {
     throw new ObjectMismatchError(object.id, holds, { found: object.type, named: type });
@@ -927,7 +946,7 @@ async function checkedBlobs(repo: ObjectStore, ids: readonly string[], limit: nu
   const small = unique.filter((id, index) => {
     const [shownId, type, size] = (lines[index] ?? '').split(' ');
     if (shownId === id && type === 'missing' && size === undefined) {
-      throw missingObjectError(repo, id, holds);
+      throw missingObjectError(repo, 'blob', id, holds);
     }
     if (shownId !== id || type === undefined || !/^[a-z]+$/u.test(type) || size === undefined || !/^(0|[1-9][0-9]*)$/u.test(size)) {
       throw new Error(`git could not read the blob ${id}, so usabl could not read ${REF_READING}.`);

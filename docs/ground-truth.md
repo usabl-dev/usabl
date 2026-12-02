@@ -1925,7 +1925,15 @@ and this environment:
   `protocol.<name>.allow` the repository sets. In a partial clone, a read of an object the clone does
   not have asked the remote for it, and that ran `core.sshCommand`, `remote.<name>.uploadpack`,
   `core.gitProxy`, or an `ext::` command. Such a read now fails, so a stop blocks and
-  `usabl check` fails until the object is fetched. No git usabl runs uses the network.
+  `usabl check` fails until the object is fetched. No git usabl runs uses the network. The error
+  says the clone is partial and gives `git fetch <remote> <id>` for the one object and
+  `git fetch --refetch --no-filter <remote>` for every object the clone left out. It prints the
+  remote's name from `.git/config`, which the agent can write, only when the name passes the
+  branch name rule (letters, digits, and `. _ - /`), does not start with a dash, and the remote has
+  a url. Any other name is left out, and the commands say `<remote>`. In a treeless clone (filter
+  `tree:<depth>`), a fetch of one tree brings that folder only, so the next run stops on the
+  folder below it. There the error gives the fetch of every object first and says the one-object
+  fetch may need repeating for each folder level.
 - `GIT_PAGER=cat` and `GIT_EDITOR=:`: git reads each as none, over `core.pager`, `pager.<command>`,
   and `core.editor`.
 

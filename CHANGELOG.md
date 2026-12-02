@@ -451,10 +451,14 @@
   read of an object the clone left on the remote said to run `git fsck`. `git fsck` finds nothing
   wrong there, so that advice led nowhere. The error now says the clone is partial, that usabl
   never fetches, and how to fetch what is missing: `git fetch <remote> <id>` for the one object, or
-  `git fetch --refetch --no-filter <remote>` for every object the clone left out. A full clone
-  with a missing object keeps the `git fsck` advice. The Stop hook's lookup of the starting commit
-  tells a partial clone apart with the same config read. Gate effect: none; the read still fails
-  closed.
+  `git fetch --refetch --no-filter <remote>` for every object the clone left out. The remote's
+  name comes from `.git/config`, which the agent can write, so it is printed only when it is a
+  plain name (the branch name rule, with no leading dash) and the remote has a url; otherwise the
+  commands say `<remote>`. In a treeless clone a one-tree fetch brings one folder only, so there
+  the error gives the fetch of every object first and says the one-object fetch may need repeating
+  for each folder level. A full clone with a missing object keeps the `git fsck` advice. The Stop
+  hook's lookup of the starting commit tells a partial clone apart with the same config read. Gate
+  effect: none; the read still fails closed.
 - The tree a history record holds no longer depends on the changed list's hash cache. That cache
   keeps a file's hash by its size and times, and a write through a memory map can change the bytes
   and keep both times, so a stale entry could read a changed file as unchanged and record HEAD's

