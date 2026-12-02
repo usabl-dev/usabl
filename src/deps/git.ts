@@ -448,15 +448,13 @@ export function makeGitReader(options: { cwd?: string; maxBuffer?: number } = {}
     },
     async indexedTree() {
       // HEAD's tree when the walk reads no change against HEAD, and otherwise the tree of the bytes
-      // on disk. Only the history of main scans records it, from a CI checkout. A fresh checkout
-      // reads unchanged on every runner, whatever its line endings or LFS content, so one commit
-      // keeps one tree id. No git command here converts a file, so no clean filter program runs:
-      // git add -A ran the one the repository named. The receipt and the changed list never read it.
+      // on disk, both from one walk hashed fresh: the changed list's cache never decides it. Only
+      // the history of main scans records it, from a CI checkout. A fresh checkout reads unchanged
+      // on every runner, whatever its line endings or LFS content, so one commit keeps one tree id.
+      // No git command here converts a file, so no clean filter program runs: git add -A ran the
+      // one the repository named. The receipt and the changed list never read it.
       try {
-        if ((await worktree.changes()).length > 0) {
-          return await worktree.tree();
-        }
-        return (await worktree.refFolder('HEAD', null)).id;
+        return await worktree.recordedTree();
       } catch (err) {
         if (err instanceof NoHeadError) {
           throw firstCommitError();

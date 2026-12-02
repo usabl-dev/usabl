@@ -1,0 +1,86 @@
+# Developer Certificate of Origin (DCO) check.
+# Every commit in a pull request from a contributor must carry a `Signed-off-by:` line with its
+# author's email, which `git commit -s` adds. A pull request opened by the maintainer is not
+# checked. CONTRIBUTING.md states the rule and how to fix a commit.
+# The job runs only git on the pull request's commits. It runs no code from the pull request.
+
+name: dco
+
+on:
+  pull_request:
+    branches: [main]
+    # Default types omit `edited`. Retargeting a PR onto main must still run the check.
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dco-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  dco:
+    name: dco
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Check that every commit is signed off
+        # The commit ids come in through the environment, never pasted into the script.
+        # This step prints commit ids only, never commit text or author names, so nothing in
+        # a commit can start a line the runner reads as a workflow command.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR_ID: ${{ github.event.pull_request.user.id }}
+        run: |
+          set -euo pipefail
+          # The maintainer is matched by GitHub account id, which a pull request cannot change and
+          # which survives a rename. The association field cannot be used: it reads CONTRIBUTOR
+          # for a member whose membership is private. The job still runs and passes, so a
+          # required `dco` check reports success, never "skipped".
+          maintainer_ids=(12956496) # eparenti
+          for id in "${maintainer_ids[@]}"; do
+            if [ "$PR_AUTHOR_ID" = "$id" ]; then
+              echo "Opened by the maintainer. The maintainer does not sign off."
+              exit 0
+            fi
+          done
+          git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --quiet origin "$BASE_SHA"
+          # Commits already on main are never the pull request's own, even when the event's
+          # base is older than a merge of main into the branch.
+          exclude=("^${BASE_SHA}")
+          if git rev-parse -q --verify "refs/remotes/origin/main^{commit}" > /dev/null; then
+            exclude+=("^refs/remotes/origin/main")
+          fi
+          commits=$(git rev-list --no-merges "$HEAD_SHA" "${exclude[@]}")
+          checked=0
+          missing=0
+          for sha in $commits; do
+            checked=$((checked + 1))
+            email=$(git log -1 --format='%ae' "$sha")
+            signoffs=$(git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$sha")
+            if [ -n "$email" ] && grep -Fqi -- "<${email}>" <<< "$signoffs"; then
+              echo "signed off      ${sha:0:12}"
+            else
+              echo "not signed off  ${sha:0:12}"
+              missing=$((missing + 1))
+            fi
+          done
+          echo "Checked ${checked} commits. ${missing} not signed off."
+          if [ "$missing" -gt 0 ]; then
+            echo "Each commit needs a Signed-off-by line with its author's name and email."
+            echo "To sign off your own commits on the branch, run: git fetch origin"
+            echo "then: git rebase --signoff origin/main"
+            echo "then: git push --force-with-lease"
+            echo "The rebase signs off as you. Each author signs off their own commits."
+            echo "See the DCO section in CONTRIBUTING.md."
+            exit 1
+          fi

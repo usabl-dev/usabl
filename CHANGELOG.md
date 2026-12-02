@@ -514,6 +514,40 @@
   own path does not match the entry. Until that is fixed, guard the folders such links point at
   too, or keep links out of guarded folders.
 
+- In a partial clone (one made with `git clone --filter`, such as a blobless or treeless clone), a
+  read of an object the clone left on the remote said to run `git fsck`. `git fsck` finds nothing
+  wrong there, so that advice led nowhere. The error now says the clone is partial, that usabl
+  never fetches, and how to fetch what is missing: `git fetch <remote> <id>` for the one object, or
+  `git fetch --refetch --no-filter <remote>` for every object the clone left out. The remote's
+  name comes from `.git/config`, which the agent can write, so it is printed only when it is a
+  plain name (the branch name rule, with no leading dash) and the remote has a url; otherwise the
+  commands say `<remote>`. usabl reads the config with `git config -z` and takes the last value of
+  the exact `remote.<name>.url` key, as git does, so another key, a newline inside a value, or an
+  empty url that clears the one before it cannot pass for a url. In a treeless clone a one-tree fetch brings one folder only, so there
+  the error gives the fetch of every object first and says the one-object fetch may need repeating
+  for each folder level. A full clone with a missing object keeps the `git fsck` advice. The Stop
+  hook's lookup of the starting commit tells a partial clone apart with the same config read. Gate
+  effect: none; the read still fails closed.
+- The tree a history record holds no longer depends on the changed list's hash cache. That cache
+  keeps a file's hash by its size and times, and a write through a memory map can change the bytes
+  and keep both times, so a stale entry could read a changed file as unchanged and record HEAD's
+  tree. The choice between HEAD's tree and the tree of the bytes on disk now comes from one walk
+  hashed fresh, the walk the receipt's tree uses. Measured on a 20,000 file tree at a load average
+  of 1.5 to 5.4 on 8 cores: 1.3 to 1.9 s for the fresh walk, where the cached changed list and
+  HEAD's tree took 0.9 to 2.0 s. A changed checkout now walks once instead of twice. Gate effect:
+  none; only the history of main scans records this tree.
+- The `usabl doctor` command tests started the real `gh` with the person's gh login, 12 times,
+  because doctor always reads the branch rule. They now put a `gh` that logs and fails first on
+  PATH, outside the work folder. With a logging `gh` first on PATH, the doctor, install, and judge
+  tests start it 0 times.
+- A test now shows on the git it runs on that `hook.<event>.enabled=false` turns off a hook set in
+  config under another name, for each of the 14 events local commands fire (commit, amend,
+  checkout, rebase, merge, and `git am`): plain git runs each one, and git with usabl's settings
+  runs none. The other events need a transport, which usabl's git does not have, or a program such
+  as send-email or p4; the settings test shows the switch is set for every hook name. It runs in
+  CI's `check` job, so every CI run settles the switch for CI's git. On a git that runs no hook
+  set in config it skips and names the git version. The threat model and the ground truth name the
+  versions shown: git 2.56.0, and 2.56.1 in CI's `ubuntu-latest` image of 2026-11-22.
 - git starts no program the repository names. An fsmonitor program set in `.git/config`, which
   the agent can write, ran inside the receipt tree read: it put a clean screen file on disk for the
   scan and loaded the honest tree into usabl's temporary index, so a stop over a change with
