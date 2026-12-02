@@ -340,6 +340,48 @@ describe('an entry that differs from its folder only in case or accent form', { 
     expect(next.stderr).toContain(FAST_PATH);
   });
 
+  // A file the trusted ref holds in such a folder and the working tree lacks is compared too, so a
+  // deletion blocks whether it came before the first stop or after it.
+  caseKeeping('blocks every stop for a deletion in that folder made before the first stop', async () => {
+    await setUp(['Policy/*.json'], async () => {
+      await write('policy/p.json', '{"strict":true}\n');
+      await write('policy/q.json', '{"strict":true}\n');
+    });
+    await rm(join(repo, 'policy/q.json'));
+    expect(await checkExit(), printed.join('')).toBe(2);
+    await expectGuardedBlock('policy/q.json');
+  });
+
+  caseKeeping('blocks the next stop for a deletion in that folder after a verified stop', async () => {
+    await setUp(['Policy/*.json'], async () => {
+      await write('policy/p.json', '{"strict":true}\n');
+      await write('policy/q.json', '{"strict":true}\n');
+    });
+    await verifiedStop();
+    await rm(join(repo, 'policy/q.json'));
+    await expectGuardedBlock('policy/q.json');
+  });
+
+  posixOnly('blocks every stop for a deletion in the folder in NFD made before the first stop', async () => {
+    await setUp([composed], async () => {
+      await write(`${decomposed}/p.json`, '{"strict":true}\n');
+      await write(`${decomposed}/q.json`, '{"strict":true}\n');
+    });
+    await rm(join(repo, `${decomposed}/q.json`));
+    expect(await checkExit(), printed.join('')).toBe(2);
+    await expectGuardedBlock('q.json');
+  });
+
+  posixOnly('blocks the next stop for a deletion in the folder in NFD after a verified stop', async () => {
+    await setUp([composed], async () => {
+      await write(`${decomposed}/p.json`, '{"strict":true}\n');
+      await write(`${decomposed}/q.json`, '{"strict":true}\n');
+    });
+    await verifiedStop();
+    await rm(join(repo, `${decomposed}/q.json`));
+    await expectGuardedBlock('q.json');
+  });
+
   posixOnly('blocks the next stop for an edit in the folder in NFD', async () => {
     await setUp([composed], async () => {
       await write(`${decomposed}/p.json`, '{"strict":true}\n');

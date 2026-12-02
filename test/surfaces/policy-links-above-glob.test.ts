@@ -768,6 +768,85 @@ describe('an honest pull request', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
     expect(await check()).toBe(2);
   });
 
+  // A file the trusted ref holds in such a folder and the working tree lacks is compared too, so a
+  // deletion there needs approval locally as in CI.
+  caseKeeping('needs approval for a deletion in a folder whose case differs from the entry', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['Policy/*.json'] }, async () => {
+      await write('policy/p.json', '{"strict":true}\n');
+      await write('policy/q.json', '{"strict":true}\n');
+    });
+    git('rm', '-q', 'policy/q.json');
+    await commitAll('delete a policy file');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['policy/q.json']);
+    expect(await check()).toBe(2);
+  });
+
+  caseKeeping('needs approval for an uncommitted deletion in a folder whose case differs from a literal entry', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['Policy'] }, async () => {
+      await write('policy/p.json', '{"strict":true}\n');
+      await write('policy/q.json', '{"strict":true}\n');
+    });
+    await rm(join(repo, 'policy/q.json'));
+    expect(await check()).toBe(2);
+  });
+
+  caseKeeping('needs approval for a deletion in the folder that differs only in case from a second folder', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['a/policy'] }, async () => {
+      await write('a/policy/p.json', '{"strict":true}\n');
+      await write('A/policy/r.json', '{"strict":true}\n');
+    });
+    git('rm', '-q', 'A/policy/r.json');
+    await commitAll('delete the twin file');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['A/policy/r.json']);
+    expect(await check()).toBe(2);
+  });
+
+  posixOnly('needs approval for a deletion in a folder in NFD under an entry in NFC', async () => {
+    const decomposed = COMPOSED.normalize('NFD');
+    await setUp({ ...baseConfig, guardedPaths: [`${COMPOSED}/*.json`] }, async () => {
+      await write(`${decomposed}/p.json`, '{"strict":true}\n');
+      await write(`${decomposed}/q.json`, '{"strict":true}\n');
+    });
+    git('rm', '-q', `${decomposed}/q.json`);
+    await commitAll('delete a policy file');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual([`${decomposed}/q.json`]);
+    expect(await check()).toBe(2);
+  });
+
+  // A link inside such a folder is in the folded listing at each ref, so it is compared as any
+  // guarded link is: by its text and by what it resolves to.
+  caseKeeping('needs no approval for an unchanged link inside a folder whose case differs from the entry', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['Policy'] }, async () => {
+      await write('shared/p.json', '{"strict":true}\n');
+      await mkdir(join(repo, 'policy'), { recursive: true });
+      await symlink('../shared/p.json', join(repo, 'policy/p.json'));
+    });
+    await write('src/App.tsx', 'export const App = 2;\n');
+    await commitAll('change the screen');
+    await expect(ciPolicy()).resolves.toEqual({ exitCode: 0, message: 'no policy change' });
+    expect(await check()).toBe(0);
+  });
+
+  caseKeeping('needs approval for an edit behind a link inside a folder whose case differs from the entry', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['Policy'] }, async () => {
+      await write('shared/p.json', '{"strict":true}\n');
+      await mkdir(join(repo, 'policy'), { recursive: true });
+      await symlink('../shared/p.json', join(repo, 'policy/p.json'));
+    });
+    await write('shared/p.json', '{"weaker":true}\n');
+    await commitAll('weaken the shared policy');
+    const ci = await ciPolicy();
+    expect(ci.exitCode).toBe(2);
+    expect(approvalPaths(ci.message)).toEqual(['policy/p.json']);
+    expect(await check()).toBe(2);
+  });
+
   it('needs no approval for plain ASCII names', async () => {
     await setUp({ ...baseConfig, guardedPaths: ['policy', 'rules/*.json'] }, async () => {
       await write('policy/p.json', '{"strict":true}\n');

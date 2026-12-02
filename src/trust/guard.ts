@@ -1010,14 +1010,20 @@ async function expandWithListings(
 ): Promise<{ paths: string[]; listings: Map<string, Map<string, TreeEntry>> }> {
   const prefixes = listingPrefixes(entries);
   const unique = [...new Set(refs)];
+  // Each prefix is listed with names folded, so the listing also holds every folder at the ref
+  // whose name differs from the prefix only in case or accent form, and the files under it.
   const [refListings, workingByEntry] = await Promise.all([
-    Promise.all(unique.map((ref) => deps.git.listEntries(ref, prefixes, { recursive: true, text: 'links' }))),
+    Promise.all(unique.map((ref) => deps.git.listEntries(ref, prefixes, { recursive: true, text: 'links', fold: true }))),
     Promise.all(entries.map((entry) => workingTreeFiles(deps, entry))),
   ]);
+  const listed = [...new Set(refListings.flatMap((listing) => [...listing.keys()]))].sort();
+  // A file a ref holds in such a folder is guarded when the entry matches it under the entry's own
+  // spelling, as the working tree lookup takes it, so a file the ref holds and the working tree
+  // lacks is compared, and its deletion is reported.
   const paths = selectGuarded(
     entries,
-    refListings.flatMap((listing) => [...listing.keys()]),
-    workingByEntry,
+    listed,
+    entries.map((entry, index) => [...(workingByEntry[index] ?? []), ...foldedTwinFiles(entry, listed)]),
   );
   // The working tree lookup adds paths outside every listed prefix: a link or a file above an
   // entry, and the files of a folder whose name differs from the entry's only in case or accent
@@ -1037,6 +1043,28 @@ async function expandWithListings(
     unique.map((ref, index) => [ref, new Map([...(refListings[index] ?? new Map<string, TreeEntry>()), ...notLinks(exact[index])])]),
   );
   return { paths, listings };
+}
+
+// The listed paths under a folder whose name differs from the entry's literal part only in case or
+// accent form, that the entry matches when that folder is spelled as the literal part. The literal
+// part's own spelling is left to the matcher.
+function foldedTwinFiles(entry: GuardedEntry, listed: readonly string[]): string[] {
+  const prefix = listingPrefix(entry);
+  if (prefix === '') {
+    return [];
+  }
+  const depth = prefix.split('/').length;
+  const key = foldName(prefix);
+  const matches = guardedEntryMatcher(entry);
+  const found: string[] = [];
+  for (const path of listed) {
+    const parts = path.split('/');
+    if (parts.length < depth) continue;
+    const head = parts.slice(0, depth).join('/');
+    if (head === prefix || foldName(head) !== key) continue;
+    if (matches([prefix, ...parts.slice(depth)].join('/'))) found.push(path);
+  }
+  return found;
 }
 
 // The scope config, or null when the config the guard must read from does not parse. With the
