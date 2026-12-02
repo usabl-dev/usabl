@@ -21,6 +21,7 @@
  *
  * This unit reports repository facts only and never decides coverage or verdicts.
  */
+import { isAscii } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readlinkSync, realpathSync, type BigIntStats } from 'node:fs';
@@ -785,7 +786,10 @@ async function refEntries(
   const commit = await refCommit(repo, ref, cache);
   const root: WantedNames = { exact: false, below: new Map() };
   const keyOfPart = (part: string): string => (fold ? foldName(part) : nameToBytes(part).toString('latin1'));
-  const keyOfItem = (name: Buffer): string => (fold ? foldName(nameFromBytes(name)) : name.toString('latin1'));
+  // An ASCII name folds to its lower case, as foldName gives it, read here without decoding it, so
+  // a large folder listed with fold costs little more than one listed without.
+  const keyOfItem = (name: Buffer): string =>
+    !fold ? name.toString('latin1') : isAscii(name) ? name.toString('latin1').toLowerCase() : foldName(nameFromBytes(name));
   let whole = false;
   for (const path of paths) {
     const parts = path.split('/').filter((part) => part.length > 0);
