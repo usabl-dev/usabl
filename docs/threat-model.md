@@ -120,17 +120,20 @@ re-baseline to green.
   `\x` and two hex digits, never as U+FFFD, and with each backslash in the name as `\x5c`, in the
   CI policy check, the summary, and the Stop hook message. So every printed backslash starts an
   escape, and two names never print the same: a real name that holds the text `\xfe` prints as
-  `p\x5cxfe.json`. The CI policy check matches CODEOWNERS rules against the printed name; a rule
-  cannot hold a backslash (CODEOWNERS parsing refuses one), and `*` matches either form. Known
-  limit: a `?` in a rule matches one character, and an escape is four, so a `?` rule never matches
-  the printed name of a file whose real name it would match at that place, such as
-  `/policy/a?b.json` for `policy/a\b.json` or `/policy/p?.json` for a name with one bad byte.
-  Before, the CI policy check stopped there, because it cannot tell whether such a rule matches;
-  now it reads the rule as no match and asks for the owner of the last rule that does match, such
-  as `*`. A code owner's approval is still needed, but it can be the wrong owner's. It needs a `?`
-  rule in the trusted CODEOWNERS and a guarded name with a backslash or a byte that is not valid
-  UTF-8. Until it is fixed, write such a rule with `*`, which matches either form, or keep such
-  names out of guarded folders. The pins
+  `p\x5cxfe.json`. The CI policy check matches CODEOWNERS rules against the printed name, but
+  GitHub reads the real name, and a rule with a wildcard may match one and not the other: a `?`
+  matches one character and an escape is four, so `/policy/a?b.json` owns `policy/a\b.json` and
+  does not match its printed name. A rule cannot hold a backslash (CODEOWNERS parsing refuses
+  one). So for a name with an escape, each rule with a wildcard, or with a character that is not
+  ASCII, is tried against each way GitHub may read each escape: as printed, as the real character
+  (a backslash, or U+FFFD for a bad byte), and as one, two, or three characters of any kind. When
+  the readings disagree, the check cannot tell which rule matches last, and it stops with that
+  reason and exit 2, as it does for any rule it cannot read; a code owner fixes the rule or the
+  name. A rule that cannot match the name even with each `?` read as `*` stays no match, and one
+  every reading matches, such as `/policy/*.json` or `/policy/`, routes as before. A rule with `?`
+  over a name with more than four escapes is not tried, and also stops the check. Before, a `?`
+  rule read as no match for such a name, and the check asked for the owner of an earlier rule,
+  such as `*`, where the main branch had stopped. The pins
   and the receipt policy hash of a repository with such a name change once, which reads as drift
   once and makes a stored receipt stop matching once. That is the safe direction.
 - A guarded file of any size is compared, at refs by its id and on the working tree by hashing

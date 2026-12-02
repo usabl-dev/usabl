@@ -4331,9 +4331,12 @@ names the folder, says usabl checked nothing, and says to make the folder readab
 `.gitignore`. A name is printed with each bad byte as `\x` and two hex digits, and each backslash
 in the name as `\x5c`, in the CI policy check, the summary, and the Stop hook message, so two
 different names never print the same. The CI policy check matches CODEOWNERS rules against the
-printed name. `*` matches either form, but a `?` matches one character and an escape is four, so
-a `?` rule never matches a name with a backslash or a bad byte at that place, and the check asks
-for the owner of the last rule that does match. That is a known limit (see the threat model).
+printed name, and GitHub reads the real name, so for a name with an escape it tries each rule with
+a wildcard, or with a character that is not ASCII, against each way GitHub may read each escape:
+as printed, as the real character, and as one, two, or three characters of any kind. When those
+readings disagree, as for `/policy/a?b.json` and `policy/a\b.json`, it cannot tell which rule
+matches last, and it stops with exit 2. A rule that no reading matches, or that every reading
+matches, routes as before (see the threat model).
 
 A guarded file of any size is compared. A text read of a file over 10 MiB, such as a config that
 large, stops with a refusal that names the file and says to keep it under that size.
