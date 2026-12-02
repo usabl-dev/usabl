@@ -454,7 +454,9 @@
   `git fetch --refetch --no-filter <remote>` for every object the clone left out. The remote's
   name comes from `.git/config`, which the agent can write, so it is printed only when it is a
   plain name (the branch name rule, with no leading dash) and the remote has a url; otherwise the
-  commands say `<remote>`. In a treeless clone a one-tree fetch brings one folder only, so there
+  commands say `<remote>`. usabl reads the config with `git config -z` and takes the last value of
+  the exact `remote.<name>.url` key, as git does, so another key, a newline inside a value, or an
+  empty url that clears the one before it cannot pass for a url. In a treeless clone a one-tree fetch brings one folder only, so there
   the error gives the fetch of every object first and says the one-object fetch may need repeating
   for each folder level. A full clone with a missing object keeps the `git fsck` advice. The Stop
   hook's lookup of the starting commit tells a partial clone apart with the same config read. Gate

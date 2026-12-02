@@ -200,6 +200,45 @@ describe('a promisor remote name the advice cannot print', { timeout: REAL_PROCE
   });
 });
 
+describe('the url check on the promisor remote', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  // A blobless clone whose promisor remote is r, a plain name, with the config given added. The
+  // advice names r only when git reads a url for r.
+  async function advice(name: string, ...config: string[][]): Promise<{ message: string; blob: string }> {
+    const clone = await cloneOf(await bareRepository(), name, 'blob:none');
+    await git(clone, 'config', 'extensions.partialclone', 'r');
+    await git(clone, 'config', 'remote.r.promisor', 'true');
+    for (const entry of config) await git(clone, 'config', ...entry);
+    const blob = await idAt(clone, 'trusted', WAIVERS);
+    const err = await failure(makeGitReader({ cwd: clone }).show('trusted', WAIVERS));
+    return { message: err.message, blob };
+  }
+
+  function expectWithheld({ message, blob }: { message: string; blob: string }): void {
+    expect(message).toContain(`git fetch <remote> ${blob}`);
+    expect(message).toContain('git fetch --refetch --no-filter <remote>');
+    expect(message).not.toContain('git fetch r ');
+    expect(message).not.toMatch(/--no-filter r\b/u);
+  }
+
+  it('names r when it has a url', async () => {
+    const { message, blob } = await advice('r-url', ['remote.r.url', 'https://example.invalid/app.git']);
+    expect(message).toContain(`git fetch r ${blob}`);
+    expect(message).toContain('git fetch --refetch --no-filter r,');
+  });
+
+  it('does not read the url of a remote whose name starts with r.url as the url of r', async () => {
+    expectWithheld(await advice('r-key', ['remote.r.url x.url', 'v']));
+  });
+
+  it('does not read a newline inside another value as a url line for r', async () => {
+    expectWithheld(await advice('r-newline', ['remote.q.url', 'v\nremote.r.url fake']));
+  });
+
+  it('reads an empty url after another as no url, as git does', async () => {
+    expectWithheld(await advice('r-reset', ['--add', 'remote.r.url', 'u'], ['--add', 'remote.r.url', '']));
+  });
+});
+
 describe('a read of an object deleted from a full clone', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
   it('keeps the git fsck advice', async () => {
     const bare = await bareRepository();

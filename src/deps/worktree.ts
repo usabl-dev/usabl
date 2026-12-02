@@ -427,13 +427,13 @@ export class MissingObjectError extends Error {
  */
 async function notePartialClone(repo: ObjectStore): Promise<void> {
   if (repo.promisor !== undefined) return;
-  const listed = await runGit(repo.top, ['config', '--get-regexp', PARTIAL_CLONE_KEYS]);
+  const listed = await runGit(repo.top, ['config', '-z', '--get-regexp', PARTIAL_CLONE_KEYS]);
   const remote = listed.code === 0 ? promisorRemote(listed.stdout.toString('utf8')) : null;
   if (remote === null) {
     repo.promisor = null;
     return;
   }
-  const details = await runGit(repo.top, ['config', '--get-regexp', REMOTE_DETAIL_KEYS]);
+  const details = await runGit(repo.top, ['config', '-z', '--get-regexp', REMOTE_DETAIL_KEYS]);
   repo.promisor = promisorDetails(remote, details.code === 0 ? details.stdout.toString('utf8') : '');
 }
 

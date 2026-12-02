@@ -371,7 +371,7 @@ async function whyTreesMissing(git: ScopeGit, items: readonly { commit: string; 
     commits.push(item);
   }
   // A commit is there and its tree is not. Only a partial clone leaves a tree on origin.
-  const partial = await git(['config', '--get-regexp', PARTIAL_CLONE_KEYS]);
+  const partial = await git(['config', '-z', '--get-regexp', PARTIAL_CLONE_KEYS]);
   if (partial.code === 1) {
     return failure(`git cannot read the tree of ${commits[0]?.commit ?? ''}, and this is not a partial clone`);
   }
