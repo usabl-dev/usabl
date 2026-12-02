@@ -5,6 +5,7 @@
  * GitHub review lookup is injected. `run()` stays GitHub-free.
  */
 import { compileCodeownersPattern, readCodeownersLine, type CodeownersMatch } from '../primitives/match-codeowners.js';
+import { REPLACEMENT_CHARACTER } from '../primitives/tree-names.js';
 import type { GitReader, Result } from '../contracts/index.js';
 import { guardScopeAtRefs } from '../trust/guard.js';
 import { InputRefusedError } from '../intake/input-refusal.js';
@@ -252,6 +253,83 @@ interface CodeownersRule {
   // match an email to a login, so it cannot tell who may approve a path this rule owns.
   namesTeamOrEmail: boolean;
   state: (path: string) => CodeownersMatch;
+  // The same rule with each `?` read as `*`, which owns at least every path the rule owns under
+  // any reading of a name. Null when the rule has no wildcard or holds a character that is not
+  // ASCII. See ruleState.
+  loose: ((path: string) => CodeownersMatch) | null;
+}
+
+// An escape in a name as the CI policy check prints it (see printableName in
+// primitives/tree-names.ts): each backslash starts one, and it stands for one character of the
+// real name, a backslash (`\x5c`) or a byte that is not valid UTF-8.
+const PRINTED_ESCAPE = /\\(?:x[0-9a-f]{2}|u[0-9a-f]{4})/u;
+const PRINTED_ESCAPES = new RegExp(PRINTED_ESCAPE.source, 'gu');
+// Past this many escapes in one name, a rule with `?` that may match it is read as unknown,
+// without trying every mix of readings.
+const MAX_READ_ESCAPES = 4;
+// A character no CODEOWNERS rule names, standing for a character of unknown width.
+const STAND_IN = '\u0001';
+
+// The ways GitHub may read one escape: as printed, as the real character (a backslash, or U+FFFD
+// for a byte that is not valid UTF-8), and as one, two, or three characters of any kind.
+function escapeReadings(escape: string): string[] {
+  return [escape, escape === '\\x5c' ? '\\' : REPLACEMENT_CHARACTER, STAND_IN, STAND_IN.repeat(2), STAND_IN.repeat(3)];
+}
+
+/**
+ * Whether a rule owns a guarded path, as the CI policy check prints it. A name with no escape is
+ * matched as it is. A name with an escape is matched against its printed form, but GitHub reads
+ * the real name, and a rule with a wildcard, or with a character that is not ASCII, may match one
+ * and not the other: `/policy/a?b.json` owns `policy/a\b.json`, which prints as `a\x5cb.json`.
+ * So such a rule is tried against each reading of each escape, and when the readings disagree, or
+ * the name holds too many escapes to try, the match is unknown, and the check stops as it does for
+ * any rule it cannot read. A rule that cannot match the name even with each `?` read as `*` owns
+ * it under no reading, so it stays no match, and a rule every reading matches stays a match.
+ */
+function ruleState(rule: CodeownersRule, path: string): CodeownersMatch {
+  if (!PRINTED_ESCAPE.test(path) || !/[*?]|[^\x00-\x7f]/u.test(rule.pattern)) {
+    return rule.state(path);
+  }
+  if (rule.loose !== null && rule.loose(path) === 'none') {
+    return 'none';
+  }
+  const pieces = path.split(PRINTED_ESCAPES);
+  const escapes = path.match(PRINTED_ESCAPES) ?? [];
+  let readings: string[];
+  if (!rule.pattern.includes('?')) {
+    // With `*` as its only wildcard, a rule's literal characters, which are never a backslash, can
+    // match only the text between escapes, or the letters of a printed escape, and `*` takes a run
+    // of any width. So reading every escape the same way, each way, tells the same as every mix.
+    readings = [0, 1, 2, 3, 4].map((way) =>
+      pieces.map((piece, index) => piece + (index < escapes.length ? (escapeReadings(escapes[index] ?? '')[way] ?? '') : '')).join(''),
+    );
+  } else if (escapes.length > MAX_READ_ESCAPES) {
+    return 'unknown';
+  } else {
+    // A `?` takes one character, so the width of each escape matters on its own: every mix of
+    // readings is tried, at most 5 to the 4th, or 625, names.
+    readings = [pieces[0] ?? ''];
+    escapes.forEach((escape, index) => {
+      const rest = pieces[index + 1] ?? '';
+      readings = readings.flatMap((text) => escapeReadings(escape).map((reading) => text + reading + rest));
+    });
+  }
+  const states = new Set(readings.map((reading) => rule.state(reading)));
+  const [only] = states;
+  return states.size === 1 && only !== undefined ? only : 'unknown';
+}
+
+// The rule with each `?` read as `*`, which matches the one character `?` matches, the `?` itself,
+// and any run of characters an escape may stand for. Only the last segment of a rule usabl reads
+// may hold a wildcard, and the readings of where it matches stay the same. Null when the rule has
+// no wildcard, or holds a character that is not ASCII, which a name's bad byte might equal.
+function looseState(pattern: string): ((path: string) => CodeownersMatch) | null {
+  if (!/[*?]/u.test(pattern) || /[^\x00-\x7f]/u.test(pattern)) {
+    return null;
+  }
+  // A run of `*` in one segment matches what one `*` matches, and `**` is a form usabl refuses.
+  const compiled = compileCodeownersPattern(pattern.replaceAll('?', '*').replace(/\*+/gu, '*'));
+  return compiled.ok ? compiled.state : null;
 }
 
 const OWNER_EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -298,7 +376,7 @@ function parseCodeowners(raw: string): { ok: true; rules: CodeownersRule[] } | {
         };
       }
     }
-    rules.push({ pattern, users, namesTeamOrEmail, state: compiled.state });
+    rules.push({ pattern, users, namesTeamOrEmail, state: compiled.state, loose: looseState(pattern) });
   }
   return { ok: true, rules };
 }
@@ -334,8 +412,8 @@ export function readCodeownersLimits(raw: string, paths: readonly string[]): Cod
   for (const path of [...new Set(paths)].sort()) {
     // GitHub last-match-wins: a later rule for the same path replaces earlier owners. A later rule
     // that may or may not match makes the last match unknown.
-    const rule = parsed.rules.filter((candidate) => candidate.state(path) !== 'none').pop();
-    if (rule !== undefined && rule.state(path) === 'unknown') {
+    const rule = parsed.rules.filter((candidate) => ruleState(candidate, path) !== 'none').pop();
+    if (rule !== undefined && ruleState(rule, path) === 'unknown') {
       unknown.push(path);
       unknownPatterns.add(rule.pattern);
     } else if (rule === undefined) {

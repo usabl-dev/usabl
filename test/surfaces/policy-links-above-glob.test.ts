@@ -122,14 +122,14 @@ async function commitAll(message: string): Promise<void> {
 
 // The CI policy check, as `usabl enforce policy` runs it: the head commit against the trusted ref,
 // with no review on the pull request.
-async function ciPolicy(): Promise<{ exitCode: number; message: string }> {
+async function ciPolicy(approvedBy: readonly string[] = []): Promise<{ exitCode: number; message: string }> {
   const reader = makeGitReader({ cwd: repo });
   const headSha = git('rev-parse', 'HEAD').trim();
   const outcome = await enforcePolicy(verified, {
     trustedRef: 'origin/main',
     pr: { authorLogin: 'author', headSha },
     git: reader,
-    listReviews: async () => [],
+    listReviews: async () => approvedBy.map((userLogin) => ({ userLogin, state: 'APPROVED', commitId: headSha })),
     readPermission: async () => ({ permission: 'write' }),
   });
   return { exitCode: outcome.exitCode, message: outcome.message };
@@ -633,6 +633,75 @@ describe('names that are not valid UTF-8', { timeout: REAL_PROCESS_BUDGET_MS }, 
     expect(ci.exitCode).toBe(2);
     // The backslash in the real name is escaped, so the two names print apart.
     expect(approvalPaths(ci.message)).toEqual(['policy/p\\x5cxfe.json', 'policy/p\\xfe.json']);
+  });
+
+  // The CI policy check matches CODEOWNERS rules against the printed name, where a backslash or a
+  // bad byte is an escape of four characters. A rule with a wildcard may match the real name and
+  // not the printed one, so for such a name it cannot tell which rule matches last, and it stops.
+  linuxOnly('cannot tell whether a ? rule matches a name with a byte that is not valid UTF-8', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['policy'] }, async () => {
+      await write('.github/CODEOWNERS', '* @owner\n/policy/p?.json @security\n');
+      await writeRaw('policy', Buffer.from('p\xfe.json', 'latin1'), '{"strict":true}\n');
+    });
+    await writeRaw('policy', Buffer.from('p\xfe.json', 'latin1'), '{"weaker":true}\n');
+    await commitAll('weaken the policy file');
+    const ci = await ciPolicy(['owner']);
+    expect(ci.exitCode).toBe(2);
+    expect(ci.message).toContain('usabl cannot tell which CODEOWNERS rule matches policy/p\\xfe.json last');
+  });
+
+  posixOnly('cannot tell whether a ? rule matches a name with a backslash', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['policy'] }, async () => {
+      await write('.github/CODEOWNERS', '* @owner\n/policy/a?b.json @security\n');
+      await write('policy/a\\b.json', '{"strict":true}\n');
+    });
+    await write('policy/a\\b.json', '{"weaker":true}\n');
+    await commitAll('weaken the policy file');
+    const ci = await ciPolicy(['owner']);
+    expect(ci.exitCode).toBe(2);
+    expect(ci.message).toContain('usabl cannot tell which CODEOWNERS rule matches policy/a\\x5cb.json last');
+  });
+
+  linuxOnly('routes such a name to the owner of a rule that holds its folder', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['policy'] }, async () => {
+      await write('.github/CODEOWNERS', '* @owner\n/policy/ @security\n');
+      await writeRaw('policy', Buffer.from('p\xfe.json', 'latin1'), '{"strict":true}\n');
+    });
+    await writeRaw('policy', Buffer.from('p\xfe.json', 'latin1'), '{"weaker":true}\n');
+    await commitAll('weaken the policy file');
+    expect((await ciPolicy(['owner'])).exitCode).toBe(2);
+    await expect(ciPolicy(['security'])).resolves.toEqual({ exitCode: 0, message: 'policy owner approved current head' });
+  });
+
+  linuxOnly('routes such a name past a wildcard rule that cannot match its folder', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['policy'] }, async () => {
+      await write('.github/CODEOWNERS', '/policy/ @security\n/docs/*.md @writer\n');
+      await writeRaw('policy', Buffer.from('p\xfe.json', 'latin1'), '{"strict":true}\n');
+    });
+    await writeRaw('policy', Buffer.from('p\xfe.json', 'latin1'), '{"weaker":true}\n');
+    await commitAll('weaken the policy file');
+    await expect(ciPolicy(['security'])).resolves.toEqual({ exitCode: 0, message: 'policy owner approved current head' });
+  });
+
+  linuxOnly('routes such a name to a * rule that matches it however the byte is read', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['policy'] }, async () => {
+      await write('.github/CODEOWNERS', '* @owner\n/policy/*.json @security\n');
+      await writeRaw('policy', Buffer.from('p\xfe.json', 'latin1'), '{"strict":true}\n');
+    });
+    await writeRaw('policy', Buffer.from('p\xfe.json', 'latin1'), '{"weaker":true}\n');
+    await commitAll('weaken the policy file');
+    expect((await ciPolicy(['owner'])).exitCode).toBe(2);
+    await expect(ciPolicy(['security'])).resolves.toEqual({ exitCode: 0, message: 'policy owner approved current head' });
+  });
+
+  linuxOnly('routes a plain name under a ? rule as before', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['policy'] }, async () => {
+      await write('.github/CODEOWNERS', '* @owner\n/policy/p?.json @security\n');
+      await write('policy/q.json', '{"strict":true}\n');
+    });
+    await write('policy/q.json', '{"weaker":true}\n');
+    await commitAll('weaken the policy file');
+    await expect(ciPolicy(['owner'])).resolves.toEqual({ exitCode: 0, message: 'policy owner approved current head' });
   });
 
   linuxOnly('needs no approval when such a name is unchanged', async () => {
