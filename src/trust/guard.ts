@@ -1027,11 +1027,12 @@ async function expandWithListings(
   );
   // The working tree lookup adds paths outside every listed prefix: a link or a file above an
   // entry, and the files of a folder whose name differs from the entry's only in case or accent
-  // form. Each is looked up at each ref by its exact path, so it is compared with what that ref
-  // stores there, as any other guarded file is, and an unchanged one is no change. A link found
-  // that way is left out: the local guard reports a link above an entry on every check anyway,
-  // since it resolves to a folder, and leaving it out keeps the guard from following its chain at
-  // the ref. It then reads as absent there, which compares as changed, as before.
+  // form, which the folded listing above already holds. Each is looked up at each ref by its exact
+  // path, so it is compared with what that ref stores there, as any other guarded file is, and an
+  // unchanged one is no change. A link found only that way, above an entry, is left out: the local
+  // guard reports a link above an entry on every check anyway, since it resolves to a folder, and
+  // leaving it out keeps the guard from following its chain at the ref. It then reads as absent
+  // there, which compares as changed, as before.
   const outside = paths.filter((path) => !isUnder(path, prefixes));
   const exact =
     outside.length === 0

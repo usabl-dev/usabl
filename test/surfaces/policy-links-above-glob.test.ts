@@ -805,6 +805,15 @@ describe('an honest pull request', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
     expect(await check()).toBe(2);
   });
 
+  caseKeeping('needs approval when the folder that differs only in case is removed from the working tree', async () => {
+    await setUp({ ...baseConfig, guardedPaths: ['a/policy'] }, async () => {
+      await write('a/policy/p.json', '{"strict":true}\n');
+      await write('A/policy/r.json', '{"strict":true}\n');
+    });
+    await rm(join(repo, 'A'), { recursive: true });
+    expect(await check()).toBe(2);
+  });
+
   posixOnly('needs approval for a deletion in a folder in NFD under an entry in NFC', async () => {
     const decomposed = COMPOSED.normalize('NFD');
     await setUp({ ...baseConfig, guardedPaths: [`${COMPOSED}/*.json`] }, async () => {
