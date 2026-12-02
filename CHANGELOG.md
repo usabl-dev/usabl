@@ -477,9 +477,12 @@
   name by its bytes. A link it cannot follow, outside the repository, to its root, past 8 links,
   past 128 lookups, or with a `..` after a name taken from its text, is reported on every pull
   request. A walk that passes 128 lookups for one entry reports the entry and says why. The local
-  guard lists a folder Node's glob cannot open by its bytes, and fails, which blocks the stop, on a
-  guarded folder it may not read. A name prints with each bad byte as `\x` and two hex digits, and
-  each backslash in it as `\x5c`, so two names never print the same. Gate effect: each route needs
+  guard lists a folder Node's glob cannot open by its bytes. That walk goes only where the entry
+  can match a file, so for `*.json` it reads the root and enters no folder there, and it passes
+  over a folder it may not read when git ignores it. Any other folder there that it may not read
+  fails the guard, which blocks the stop, with a message that names the folder and says to make it
+  readable or add it to `.gitignore`. A name prints with each bad byte as `\x` and two hex digits,
+  and each backslash in it as `\x5c`, so two names never print the same. Gate effect: each route needs
   approval in the CI policy check, the stop blocks as approval required, and `usabl check` exits
   2, or exits 4 with no verdict when the link leads to a folder that holds no file its walk
   hashes. An honest repository that keeps a link committed above a glob entry, or a link whose
@@ -487,21 +490,25 @@
   policy check reports only a change, as a committed link above a literal entry already did; name
   the real folder in the entry. Folders that differ only in case, such as `a/policy` and
   `A/policy`, an entry whose case differs from its folder's, such as `Policy/*.json` for `policy`,
-  and an entry in NFC over a folder in NFD are all guarded now: the local guard looks up each file
-  in such a folder at the trusted ref by its own path, so an honest stop verifies and a change
-  there needs approval. A message names such a file by the folder's path, and a name in NFD is not
-  escaped, so it can look the same as an entry in NFC; write the entry as the folder is written.
-  An honest
-  repository with a guarded name that is not valid UTF-8 now verifies, where every stop blocked.
+  and an entry in NFC over a folder in NFD are all guarded now: the local guard lists such a folder
+  at the trusted ref with names folded and compares each file there by its own path, so an honest
+  stop verifies, and a new file, an edit, or a deletion there needs approval. A message names such
+  a file by the folder's path, and a name in NFD is not escaped, so it can look the same as an
+  entry in NFC; write the entry as the folder is written. An honest repository with a guarded name
+  that is not valid UTF-8 now verifies, where every stop blocked.
   The CI policy check now also names the files a link above an entry leads to. Pins and the
   receipt policy hash change only in a repository with one of these shapes, once, which reads as
   drift once and makes a stored receipt stop matching once. Cost, interleaved with main after a
-  warm-up: on this repository at a load average of 4 to 5, a guard call takes 125 to 137 ms
-  against 125 to 207 ms and the CI policy check 127 to 193 ms against 123 to 165 ms; with 100,000
-  committed files at the root at a load average of 4 to 6, a guard call takes 1.04 to 1.41 s
-  against 0.98 to 1.15 s and the CI policy check 2.25 to 2.44 s against 1.61 to 1.79 s. Not
-  covered: the local guard looks these up on the working tree only, so the removal of a link above
-  an entry or of a folder in another case is reported by the CI policy check only. A link inside
+  warm-up at a load average of 6.5 to 11.4: on this repository a guard call takes 206 to 249 ms
+  against 160 to 195 ms and the CI policy check 211 to 271 ms against 189 to 335 ms; with 100,000
+  committed files at the root, a guard call takes 1.51 to 2.70 s against 1.06 to 2.07 s and the
+  CI policy check 2.65 to 4.12 s against 2.00 to 3.07 s; with 20 glob entries each behind 8 links
+  of 62 parts, the CI policy check takes 12.9 to 14.3 s (5.5 to 6.5 s with commit ids) against
+  0.10 to 0.19 s, and reports every entry. Not covered: the local guard looks up a link above an
+  entry on the working tree only, so its removal is reported by the CI policy check only. A
+  CODEOWNERS rule with `?` never matches a printed name with a backslash or a bad byte at that
+  place, so the CI policy check asks for the owner of the last rule that does match, where it
+  stopped before; write such a rule with `*`. A link inside
   the glob part of an entry is not followed, locally or in CI: for `policies/**/*.json`, a pull
   request that adds `policies/sub -> ../evil` and `evil/p.json` still passes, because the link's
   own path does not match the entry. Until that is fixed, guard the folders such links point at
