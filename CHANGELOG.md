@@ -455,6 +455,14 @@
   with a missing object keeps the `git fsck` advice. The Stop hook's lookup of the starting commit
   tells a partial clone apart with the same config read. Gate effect: none; the read still fails
   closed.
+- The tree a history record holds no longer depends on the changed list's hash cache. That cache
+  keeps a file's hash by its size and times, and a write through a memory map can change the bytes
+  and keep both times, so a stale entry could read a changed file as unchanged and record HEAD's
+  tree. The choice between HEAD's tree and the tree of the bytes on disk now comes from one walk
+  hashed fresh, the walk the receipt's tree uses. Measured on a 20,000 file tree at a load average
+  of 1.5 to 5.4 on 8 cores: 1.3 to 1.9 s for the fresh walk, where the cached changed list and
+  HEAD's tree took 0.9 to 2.0 s. A changed checkout now walks once instead of twice. Gate effect:
+  none; only the history of main scans records this tree.
 - git starts no program the repository names. An fsmonitor program set in `.git/config`, which
   the agent can write, ran inside the receipt tree read: it put a clean screen file on disk for the
   scan and loaded the honest tree into usabl's temporary index, so a stop over a change with

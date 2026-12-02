@@ -1688,6 +1688,11 @@ async function sparseRepository(cwd: string, prefix: string): Promise<SparseRepo
 export interface WorktreeReader {
   /** The tree id of the bytes on disk, hashed fresh on every call. */
   tree(): Promise<string>;
+  /**
+   * HEAD's tree when the bytes on disk read unchanged against HEAD, and otherwise tree()'s tree.
+   * Both the answer and the tree come from one walk hashed fresh, never from the cache.
+   */
+  recordedTree(): Promise<string>;
   /** The paths whose content on disk is not what HEAD holds, from the repository root, sorted. */
   changes(): Promise<WorktreeChange[]>;
   /** The files that differ between the merge base of the ref and HEAD, and HEAD, sorted. */
@@ -1812,6 +1817,32 @@ function expectedListing(records: readonly TreeRecord[]): Buffer {
   return Buffer.concat(sorted.flatMap((record) => [Buffer.from(`${record.mode} ${record.id} 0\t`, 'latin1'), record.raw, Buffer.from([0])]));
 }
 
+/**
+ * The changed list of one walk, sorted. A link whose target the walk does not hash stops it with
+ * UnboundLinkError. HEAD holds only the text of a link to a file outside the hashed files, so
+ * nothing says its target is the file checked before. Such a link is always in the list.
+ */
+function changeList(result: Walk, targets: readonly LinkTarget[]): WorktreeChange[] {
+  const unbound = result.links.filter((_, index) => targets[index]?.kind === 'unbound');
+  if (unbound.length > 0) {
+    const first = unbound.map((link) => link.raw).sort(Buffer.compare)[0] ?? Buffer.alloc(0);
+    throw new UnboundLinkError(first.toString('utf8'));
+  }
+  const linkChanges = result.links.flatMap((link, index) =>
+    targets[index]?.kind === 'file' ? [{ code: link.tracked ? 'M' : '??', raw: link.raw }] : [],
+  );
+  const seen = new Set<string>();
+  const changes: WorktreeChange[] = [];
+  for (const change of [...result.changes, ...linkChanges]) {
+    const key = change.raw.toString('latin1');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    changes.push({ code: change.code, path: change.raw.toString('utf8') });
+  }
+  // Plain code-unit order, so the list never depends on the order the reads finished in.
+  return changes.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
 export function makeWorktreeReader(options: WorktreeOptions): WorktreeReader {
   const cache: HashCache = new Map();
   // Trees read at a ref and checked against their ids, and the commits of refs that are full ids.
@@ -1834,64 +1865,76 @@ export function makeWorktreeReader(options: WorktreeOptions): WorktreeReader {
     });
     return read;
   };
+  // A tree a receipt binds or a record holds is hashed fresh, never from the cache. A write through
+  // a memory map can change a file's bytes and keep both of its times, so only the changed list,
+  // which decides what to check and binds nothing, reads the cache. A fresh walk still fills it.
+  const writeOnly: CacheView = {
+    get: () => undefined,
+    set: (key, value) => cache.set(key, value),
+  };
+  // The tree id of the bytes one walk read.
+  const treeOfWalk = async (repo: Repository, result: Walk, targets: LinkTarget[]): Promise<string> => {
+    if (targets.some((target) => target.kind === 'unbound')) {
+      // changes(), which every stop and check reads, names the link. No receipt answers here.
+      return neverRepeatingTree(repo);
+    }
+    // A link to a file outside the hashed files is recorded by its text and the file's bytes,
+    // hashed fresh on every read and never taken from the cache.
+    const outside = result.links.flatMap((link, index) => {
+      const target = targets[index];
+      return target?.kind === 'file' ? [{ raw: link.raw, target: target.target }] : [];
+    });
+    if (outside.length > 0) {
+      const ids = await rawIds(repo, outside.map((link) => link.target));
+      const byName = new Map(outside.map((link, index) => [link.raw.toString('latin1'), ids[index] ?? null]));
+      for (const record of result.records) {
+        if (record.mode !== LINK_MODE || !byName.has(record.raw.toString('latin1'))) continue;
+        const id = byName.get(record.raw.toString('latin1')) ?? null;
+        record.id = id === null ? unreadableId(repo) : blobId(repo, Buffer.from(`usabl: link ${record.id} to a file ${id}`));
+      }
+    }
+    const scratch = await mkdtemp(join(tmpdir(), 'usabl-index-'));
+    try {
+      const env = { GIT_INDEX_FILE: join(scratch, 'index') };
+      const input = Buffer.concat(result.records.flatMap((record) => [Buffer.from(`${record.mode} ${record.id}\t`), record.raw, Buffer.from([0])]));
+      const built = await runGit(repo.top, ['update-index', '-z', '--index-info'], { input, env });
+      if (built.code !== 0) {
+        throw new Error(`git update-index failed, so usabl could not read the working tree. ${firstLineOf(built.stderr)}`.trim());
+      }
+      const listed = await runGit(repo.top, ['ls-files', '-s', '-z'], { env });
+      if (listed.code !== 0) {
+        throw new Error(`git ls-files failed, so usabl could not read the working tree. ${firstLineOf(listed.stderr)}`.trim());
+      }
+      // git update-index --index-info skips a name it will not store, such as a folder named GIT~1
+      // or .GIT, prints a line, and exits 0. It also drops a record that clashes with another one.
+      // So the index must hold exactly the records sent, name by name, with each mode and id.
+      if (built.stderr.trim().length > 0 || !listed.stdout.equals(expectedListing(result.records))) {
+        return neverRepeatingTree(repo);
+      }
+      // Only tree objects are written. No blob is added to the repository.
+      const written = await runGit(repo.top, ['write-tree', '--missing-ok'], { env });
+      if (written.code !== 0) {
+        throw new Error(`git write-tree failed, so usabl could not read the working tree. ${firstLineOf(written.stderr)}`.trim());
+      }
+      return written.stdout.toString('latin1').trim();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  };
   return {
     async tree() {
       const repo = await openRepository(options.cwd);
-      // The tree a receipt binds is hashed fresh, never from the cache. A write through a memory map
-      // can change a file's bytes and keep both of its times, so only the changed list, which
-      // decides what to check and binds nothing, reads the cache. The tree read still fills it.
-      const writeOnly: CacheView = {
-        get: () => undefined,
-        set: (key, value) => cache.set(key, value),
-      };
+      const result = await walk(repo, 'HEAD', Buffer.alloc(0), writeOnly, options, 0);
+      return treeOfWalk(repo, result, linkTargets(repo, result));
+    },
+    async recordedTree() {
+      const repo = await openRepository(options.cwd);
       const result = await walk(repo, 'HEAD', Buffer.alloc(0), writeOnly, options, 0);
       const targets = linkTargets(repo, result);
-      if (targets.some((target) => target.kind === 'unbound')) {
-        // changes(), which every stop and check reads, names the link. No receipt answers here.
-        return neverRepeatingTree(repo);
+      if (changeList(result, targets).length > 0) {
+        return treeOfWalk(repo, result, targets);
       }
-      // A link to a file outside the hashed files is recorded by its text and the file's bytes,
-      // hashed fresh on every read and never taken from the cache.
-      const outside = result.links.flatMap((link, index) => {
-        const target = targets[index];
-        return target?.kind === 'file' ? [{ raw: link.raw, target: target.target }] : [];
-      });
-      if (outside.length > 0) {
-        const ids = await rawIds(repo, outside.map((link) => link.target));
-        const byName = new Map(outside.map((link, index) => [link.raw.toString('latin1'), ids[index] ?? null]));
-        for (const record of result.records) {
-          if (record.mode !== LINK_MODE || !byName.has(record.raw.toString('latin1'))) continue;
-          const id = byName.get(record.raw.toString('latin1')) ?? null;
-          record.id = id === null ? unreadableId(repo) : blobId(repo, Buffer.from(`usabl: link ${record.id} to a file ${id}`));
-        }
-      }
-      const scratch = await mkdtemp(join(tmpdir(), 'usabl-index-'));
-      try {
-        const env = { GIT_INDEX_FILE: join(scratch, 'index') };
-        const input = Buffer.concat(result.records.flatMap((record) => [Buffer.from(`${record.mode} ${record.id}\t`), record.raw, Buffer.from([0])]));
-        const built = await runGit(repo.top, ['update-index', '-z', '--index-info'], { input, env });
-        if (built.code !== 0) {
-          throw new Error(`git update-index failed, so usabl could not read the working tree. ${firstLineOf(built.stderr)}`.trim());
-        }
-        const listed = await runGit(repo.top, ['ls-files', '-s', '-z'], { env });
-        if (listed.code !== 0) {
-          throw new Error(`git ls-files failed, so usabl could not read the working tree. ${firstLineOf(listed.stderr)}`.trim());
-        }
-        // git update-index --index-info skips a name it will not store, such as a folder named GIT~1
-        // or .GIT, prints a line, and exits 0. It also drops a record that clashes with another one.
-        // So the index must hold exactly the records sent, name by name, with each mode and id.
-        if (built.stderr.trim().length > 0 || !listed.stdout.equals(expectedListing(result.records))) {
-          return neverRepeatingTree(repo);
-        }
-        // Only tree objects are written. No blob is added to the repository.
-        const written = await runGit(repo.top, ['write-tree', '--missing-ok'], { env });
-        if (written.code !== 0) {
-          throw new Error(`git write-tree failed, so usabl could not read the working tree. ${firstLineOf(written.stderr)}`.trim());
-        }
-        return written.stdout.toString('latin1').trim();
-      } finally {
-        await rm(scratch, { recursive: true, force: true });
-      }
+      return (await refFolder(await objectStore(), 'HEAD', null, checkedAtRefs)).id;
     },
     async changes() {
       const repo = await openRepository(options.cwd);
@@ -1903,27 +1946,7 @@ export function makeWorktreeReader(options: WorktreeOptions): WorktreeReader {
         if (!(err instanceof NoHeadError)) throw err;
         result = await walk(repo, null, Buffer.alloc(0), cache, options, 0);
       }
-      const targets = linkTargets(repo, result);
-      const unbound = result.links.filter((_, index) => targets[index]?.kind === 'unbound');
-      if (unbound.length > 0) {
-        const first = unbound.map((link) => link.raw).sort(Buffer.compare)[0] ?? Buffer.alloc(0);
-        throw new UnboundLinkError(first.toString('utf8'));
-      }
-      // HEAD holds only the text of a link to a file outside the hashed files, so nothing says its
-      // target is the file checked before. Such a link is always in the list.
-      const linkChanges = result.links.flatMap((link, index) =>
-        targets[index]?.kind === 'file' ? [{ code: link.tracked ? 'M' : '??', raw: link.raw }] : [],
-      );
-      const seen = new Set<string>();
-      const changes: WorktreeChange[] = [];
-      for (const change of [...result.changes, ...linkChanges]) {
-        const key = change.raw.toString('latin1');
-        if (seen.has(key)) continue;
-        seen.add(key);
-        changes.push({ code: change.code, path: change.raw.toString('utf8') });
-      }
-      // Plain code-unit order, so the list never depends on the order the reads finished in.
-      return changes.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      return changeList(result, linkTargets(repo, result));
     },
     async committed(ref) {
       const repo = await openRepository(options.cwd);
