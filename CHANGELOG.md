@@ -465,8 +465,17 @@
   before, and 20 submodules bumped at once took 1.2 seconds against 0.09, about 55 ms each. A CI
   checkout without the submodule, or with a shallow submodule clone, and an honest submodule that
   has not fetched the commit HEAD records now read as not covered until those commits are fetched.
-  Known limit: a gitlink that a commit adds where the merge base holds none still lists only its
-  path, so a screen file the new submodule brings is not planned, and a stop can say VERIFIED.
+- A submodule that a commit adds has its screens planned. After the first stop,
+  `git submodule add` of a repository holding a screen file at `lib`, and a commit, listed
+  `.gitmodules`, `lib` and the other changed files, so a real stop said VERIFIED and scanned only
+  the other screens. Now a gitlink HEAD holds and the merge base does not lists every file of the
+  commit it records, read from checked objects in the submodule's repository, a nested submodule
+  included, and the new path of a moved submodule is listed the same way. When no repository in the
+  clone holds that commit, the path with a slash after it makes the run NOT COVERED (exit 3): a CI
+  checkout without the submodule, or a branch that adds a submodule the clone never set up, reads
+  as not covered until `git submodule update --init`. Cost: none when no gitlink is added; one
+  added submodule of 1,000 files took about 0.2 to 0.3 seconds for the committed list against 0.1,
+  and one of 20,000 files took about 0.5 seconds against 0.1.
 - A submodule that a change removes, moves, or replaces with a file, a folder or a link has its
   screens planned. After the first stop, `git rm lib` (an initialized submodule holding
   `lib/ui/Lib.tsx`, a screen file) and a commit listed `.gitmodules`, `lib` and the other changed
