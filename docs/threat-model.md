@@ -648,6 +648,25 @@ passing bundle from another run.
   names it and `git fsck`: the stop blocks, and `usabl check` fails. No diff setting applies any
   more, so `diff.ignoreSubmodules=all` in `.git/config` no longer hides a committed submodule
   move. A committed rename is listed by both names.
+- A submodule that a change removes, moves, or replaces with a file, a folder or a link took its
+  files away without one of them in the changed list. After the first stop, `git rm lib` (an
+  initialized submodule holding a screen file) and a commit listed `.gitmodules`, `lib` and the
+  other changed files. `lib` matched no UI glob, so the stop said VERIFIED and checked only the
+  other screens. `git mv lib third_party/lib` to a folder outside the UI globs, a commit, and the
+  new folder emptied did the same. Now a gitlink the merge base holds and HEAD does not hold as a
+  gitlink at the same path, and a HEAD gitlink whose folder is gone or is no longer a folder in the
+  working tree, is listed with every file of the commit it recorded, read from checked objects in
+  the submodule's repository under `.git/modules` (a linked worktree's own git folder first). The
+  screens those files map to are planned. When usabl cannot read that commit, because the clone
+  lacks it or the submodule was never set up, the old path is listed with a slash after it, and the
+  planner makes it a gap: NOT COVERED (exit 3), never VERIFIED. That includes a CI checkout without
+  the submodule's history, so a pull request that removes a submodule there is not covered until
+  someone checks its screens. Known limit: a gitlink that moves to a new commit at the same path is
+  listed by its path alone, so the files that differ between the two recorded commits are not
+  listed. A submodule bumped to a commit that changes or deletes a screen file, or removed with
+  another repository then added at the same path, does not plan that screen, and a stop can check
+  only the other screens and say VERIFIED. A submodule folder replaced in the working tree by a
+  repository that lacks the recorded commit is the same limit (see the walk below).
 - git reads commit parents from `.git/objects/info/commit-graph` when that file exists, and does
   not check the file when it reads it. A patched file that gave a commit only the trusted side holds
   HEAD as its parent made HEAD the merge base, with no object changed, so a committed screen edit
@@ -850,9 +869,9 @@ passing bundle from another run.
     reads as left out on purpose;
   - the stored facts sit in the pin file, so anyone who can write that file can write other facts,
     as anyone who can delete it can start a new baseline;
-  - a submodule that is not in the facts and whose folder is empty reads as never set up. That
-    includes one a commit moves to a new path: the commit lists the old and new gitlink paths in
-    the changed list, not the files inside;
+  - a submodule that is not in the facts and whose folder is empty reads as never set up, such as
+    one a merge brings in. A submodule a commit moves to a new path is no longer in this limit:
+    the files of the commit it recorded are listed under the old path, or the move is a gap;
   - a folder empty at the start that is set up and emptied again during the session is not drift,
     because it holds what the start held;
   - after a change that is not drift, each later stop applies both sets of patterns again. Cone
@@ -878,10 +897,14 @@ passing bundle from another run.
     it reads, and the git reads it asks for, come from the git reader in `src/deps/worktree.ts`,
     which is not guarded, as the walk itself is not.
 - A submodule's files are walked by the same rule, against the commit the outer repository
-  records, and are listed by their paths in the outer repository, so an edit inside one moves the
-  tree and is planned. A submodule that was never set up is an empty folder, and the tree keeps the
-  recorded commit. A submodule folder that holds files but no repository cannot be compared, so the
-  read stops with an error.
+  records, and are listed by their paths in the outer repository, so an uncommitted edit inside one
+  moves the tree and is planned. A submodule that was never set up is an empty folder, and the tree
+  keeps the recorded commit. A submodule folder that holds files but no repository cannot be
+  compared, so the read stops with an error. Known limit: a submodule folder that holds a
+  repository without the recorded commit, such as one replaced by a fresh `git init`, is walked as
+  all new files, so no file of the recorded commit is listed as deleted. A screen file that was
+  there is not planned, and a stop can check only the other screens and say VERIFIED. This is the
+  working tree form of a gitlink moved to a new commit, above.
 - The reader refuses a work tree other than the repository it runs in. With `core.worktree` in
   `.git/config`, git reads the files of another folder: a copy of the committed files in a sibling
   folder kept the tree and the list unchanged while the served files changed, and the stop answered

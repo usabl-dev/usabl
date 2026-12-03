@@ -447,6 +447,25 @@
 
 ### Fixed
 
+- A submodule that a change removes, moves, or replaces with a file, a folder or a link has its
+  screens planned. After the first stop, `git rm lib` (an initialized submodule holding
+  `lib/ui/Lib.tsx`, a screen file) and a commit listed `.gitmodules`, `lib` and the other changed
+  files, so a real stop said VERIFIED and scanned only the other screens.
+  `git mv lib third_party/lib` to a folder outside `uiFileGlobs`, a commit, and the new folder
+  emptied did the same. Now the committed list and the working tree list hold every file of the
+  commit the gitlink recorded, under its old path, read from checked objects in the submodule's
+  repository under `.git/modules`, or under a linked worktree's own git folder when that worktree
+  set it up. When usabl cannot read that commit, because the clone lacks it or the submodule was
+  never set up, the old path is listed with a slash after it, and the planner makes it a coverage
+  gap: NOT COVERED (exit 3). A move into `uiFileGlobs` stays NOT COVERED and now also plans the old
+  screens. The Stop hook, `usabl check` and the CI scan share these lists. Cost: none when no
+  gitlink is removed; each removed submodule adds about 60 ms, so removing 100 in one change took
+  about 6 seconds for either list. A CI checkout without the submodule's history reads a pull
+  request that removes a submodule as not covered. Known limit: a gitlink that moves to a new commit
+  at the same path still lists only its path, so a submodule bumped to a commit that changes or
+  deletes a screen file, a submodule removed and another repository added at the same path, or a
+  submodule folder replaced by a repository without the recorded commit does not plan that screen,
+  and a stop can say VERIFIED.
 - The guard looks up the literal part of every guarded entry, follows links inside the
   repository, matches names in another case, and keeps names by their bytes. Four routes changed
   what a guarded entry reads after the merge and passed the CI policy check with no approval:
