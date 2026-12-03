@@ -661,12 +661,21 @@ passing bundle from another run.
   lacks it or the submodule was never set up, the old path is listed with a slash after it, and the
   planner makes it a gap: NOT COVERED (exit 3), never VERIFIED. That includes a CI checkout without
   the submodule's history, so a pull request that removes a submodule there is not covered until
-  someone checks its screens. Known limit: a gitlink that moves to a new commit at the same path is
-  listed by its path alone, so the files that differ between the two recorded commits are not
-  listed. A submodule bumped to a commit that changes or deletes a screen file, or removed with
-  another repository then added at the same path, does not plan that screen, and a stop can check
-  only the other screens and say VERIFIED. A submodule folder replaced in the working tree by a
-  repository that lacks the recorded commit is the same limit (see the walk below).
+  someone checks its screens.
+- A submodule that a change moves to another commit at the same path changed its files without one
+  of them in the changed list. After the first stop, a bump of `lib` to a commit that edits or
+  deletes its screen file, and a commit, listed `lib` and the other changed files, so the stop said
+  VERIFIED and checked only the other screens. `git rm lib`, a commit, another repository added at
+  `lib`, and a commit did the same. Now a gitlink both sides hold at the same path with another
+  commit is listed with every file that differs between the two recorded commits, each read from
+  checked objects in the submodule repository that holds it, so a re-add compares the two
+  repositories. A gitlink inside that moves is listed by the same rule. When usabl cannot read one
+  of the two commits, the files of the one it can read are listed with the path and a slash after
+  it, and the planner makes that a gap: NOT COVERED (exit 3), never VERIFIED. That includes a CI
+  checkout without the submodule or with a shallow submodule clone, so a pull request that bumps a
+  submodule there is not covered until someone checks its screens. Known limit: a gitlink that a
+  commit adds where the merge base holds none is listed by its path alone, so a screen file the new
+  submodule brings is not planned, and a stop can check only the other screens and say VERIFIED.
 - git reads commit parents from `.git/objects/info/commit-graph` when that file exists, and does
   not check the file when it reads it. A patched file that gave a commit only the trusted side holds
   HEAD as its parent made HEAD the merge base, with no object changed, so a committed screen edit
@@ -870,8 +879,8 @@ passing bundle from another run.
   - the stored facts sit in the pin file, so anyone who can write that file can write other facts,
     as anyone who can delete it can start a new baseline;
   - a submodule that is not in the facts and whose folder is empty reads as never set up, such as
-    one a merge brings in. A submodule a commit moves to a new path is no longer in this limit:
-    the files of the commit it recorded are listed under the old path, or the move is a gap;
+    one a merge brings in. A submodule a commit moves to a new path or to another commit is no
+    longer in this limit: the files of the commits it recorded are listed, or the move is a gap;
   - a folder empty at the start that is set up and emptied again during the session is not drift,
     because it holds what the start held;
   - after a change that is not drift, each later stop applies both sets of patterns again. Cone
@@ -900,11 +909,13 @@ passing bundle from another run.
   records, and are listed by their paths in the outer repository, so an uncommitted edit inside one
   moves the tree and is planned. A submodule that was never set up is an empty folder, and the tree
   keeps the recorded commit. A submodule folder that holds files but no repository cannot be
-  compared, so the read stops with an error. Known limit: a submodule folder that holds a
-  repository without the recorded commit, such as one replaced by a fresh `git init`, is walked as
-  all new files, so no file of the recorded commit is listed as deleted. A screen file that was
-  there is not planned, and a stop can check only the other screens and say VERIFIED. This is the
-  working tree form of a gitlink moved to a new commit, above.
+  compared, so the read stops with an error. A submodule folder that holds a repository without
+  the recorded commit, such as one replaced by a fresh `git init`, is walked as all new files.
+  That listed no file of the recorded commit as deleted, so a screen file that was there was not
+  planned, and a stop said VERIFIED after checking only the other screens. Now the recorded
+  commit's files are listed as deleted, read from the submodule's repository under the outer git
+  folder, or the path is a gap when that repository lacks the commit too. An honest submodule that
+  has not fetched the commit HEAD records is then a gap until `git submodule update --init`.
 - The reader refuses a work tree other than the repository it runs in. With `core.worktree` in
   `.git/config`, git reads the files of another folder: a copy of the committed files in a sibling
   folder kept the tree and the list unchanged while the served files changed, and the stop answered

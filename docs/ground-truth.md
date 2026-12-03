@@ -1788,9 +1788,10 @@ for a quoted name, is an `unresolved` gap that says why, never a file outside th
 file name of that shape is a gap too, and the reason says to rename it. A name such as `"draft".md`
 does not have that shape and is read as the file it names. A changed path that ends with a slash
 names a folder, never a file, so it is an `unresolved` gap whatever the globs say, and the run is
-NOT COVERED (exit 3). The git reader lists a removed or moved submodule this way, beside its
-gitlink path, when it cannot read the commit the submodule recorded (see "Submodules a change
-removes or moves"), and only then does the reason speak of a submodule. For any other such path,
+NOT COVERED (exit 3). The git reader lists a submodule a change removes, moves, or moves to
+another commit this way, beside its gitlink path, when it cannot read a commit the submodule
+recorded (see "Submodules a change removes or moves" and "Submodules a change moves to another
+commit"), and only then does the reason speak of a submodule. For any other such path,
 such as a folder given to `usabl brief --files`, the reason says it names a folder and asks for
 each changed file by its own path. The same listing reads the trusted requirement files and the
 guarded files at a ref, so a file there with such a name is read too.
@@ -1861,7 +1862,10 @@ asked to convert bytes for that answer:
    was never set up is an empty folder, and the tree keeps the recorded commit. A submodule folder
    that holds files but no repository stops the read with an error. A HEAD gitlink the walk lists
    as deleted or changed, because its folder is gone or is now a file or a link, is listed with
-   every file of the commit it recorded (see "Submodules a change removes or moves").
+   every file of the commit it recorded (see "Submodules a change removes or moves"). So is a HEAD
+   gitlink whose folder holds a repository that lacks the recorded commit, such as a fresh
+   `git init` or another repository put there: the walk reads every file in it as new, and the
+   recorded commit's files are listed as deleted.
 7. The tree is built from the records in a temporary index (`git update-index -z --index-info`,
    then `git write-tree --missing-ok`), and the index is read back (`git ls-files -s -z`). It must
    hold exactly the records sent, name by name, with each mode and id, because `--index-info`
@@ -1872,29 +1876,54 @@ asked to convert bytes for that answer:
 
 **Submodules a change removes or moves.** A gitlink records one commit of the submodule. When a
 change removes the gitlink, moves it to another path, or puts a file, a folder or a link in its
-place, every file of that commit leaves the old path. So the changed list holds each of those
-files under the old path, and the planner plans the screens they map to. The committed list does
-this for a gitlink the merge base holds and HEAD does not hold as a gitlink at the same path. The
-working tree list does it for a HEAD gitlink whose folder is gone or is no longer a folder. The
-commit is read from the submodule's own repository, `modules/<name>`, under the outer
-repository's own git folder first and then its common git folder, by each name the outer commit's
-`.gitmodules` gives that path and by the path itself. The two folders differ in a linked
-worktree, which keeps a submodule it set up under its own git folder. git is pointed at that
-folder with `--git-dir` and `--work-tree`, because its `core.worktree` names a folder that is
-gone. The commit and every tree are read in Node and checked against their ids, as every other
-read at a ref. A gitlink inside that commit is listed by the same rule, to the same depth as the
-walk. When no such repository holds the commit (the clone lacks it, or the submodule was never
-set up here), the list holds the old path with a slash after it, and the planner makes that a
-gap: NOT COVERED (exit 3), never VERIFIED. A gitlink that only moves to a new commit at the same
-path is listed by its path alone, as before, which leaves a false green (see the known limit
-below). The Stop hook, `usabl check`, `usabl check --branch-scope`, and the CI scan all read
-these lists, so they plan the same screens. Cost: none when no gitlink is removed, because
-nothing more is read. Each `.gitmodules` is read once for each commit, and each removed submodule
-then adds about 60 ms of git reads: removing 100 submodules of 20 files in one change took 5.9 to
-6.1 seconds for the committed list and 5.9 to 6.2 seconds for the working tree list, at a load
-average near 6, against about 0.1 and 0.6 seconds before the removed files were read. One removed
-submodule of 20,000 files in 2,000 folders took 0.53 to 0.55 seconds for the committed list and
-0.61 to 0.69 seconds for the working tree list, at a load average near 10.
+place, every file of that commit leaves the old path. So the changed list holds each of those files
+under the old path, and the planner plans the screens they map to. The committed list does this for
+a gitlink the merge base holds and HEAD does not hold as a gitlink at the same path. The working
+tree list does it for a HEAD gitlink whose folder is gone or is no longer a folder, and for one
+whose folder holds a repository that lacks the recorded commit. The commit is read from the
+submodule's own repository, `modules/<name>`, under the outer repository's own git folder first and
+then its common git folder, by each name the outer commit's `.gitmodules` gives that path and by the
+path itself. The two folders differ in a linked worktree, which keeps a submodule it set up under
+its own git folder. git is pointed at that folder with `--git-dir` and `--work-tree`, because its
+`core.worktree` names a folder that is gone. The commit and every tree are read in Node and checked
+against their ids, as every other read at a ref. A gitlink inside that commit is listed by the same
+rule, to the same depth as the walk. When no such repository holds the commit (the clone lacks it,
+or the submodule was never set up here), the list holds the old path with a slash after it, and the
+planner makes that a gap: NOT COVERED (exit 3), never VERIFIED. That includes an honest submodule
+whose repository has not fetched the commit HEAD records, such as after a pull without
+`git submodule update`, until `git submodule update --init` fetches it. A gitlink that moves to
+another commit at the same path is read as the next paragraph says. The Stop hook, `usabl check`,
+`usabl check --branch-scope`, and the CI scan all read these lists, so they plan the same
+screens. Cost: none when no gitlink is removed, because nothing more is read. Each `.gitmodules` is
+read once for each commit, and each removed submodule then adds about 60 ms of git reads: removing
+100 submodules of 20 files in one change took 5.9 to 6.1 seconds for the committed list and 5.9 to
+6.2 seconds for the working tree list, at a load average near 6, against about 0.1 and 0.6 seconds
+before the removed files were read. One removed submodule of 20,000 files in 2,000 folders took 0.53
+to 0.55 seconds for the committed list and 0.61 to 0.69 seconds for the working tree list, at a load
+average near 10.
+
+**Submodules a change moves to another commit.** A gitlink that both sides hold at the same path
+with another commit changes every file that differs between the two recorded commits. That covers
+a submodule bumped to another commit, and a submodule removed with another repository added at the
+same path. The committed list holds each of those files under the path: added, edited, deleted,
+and both names of a rename, as `git diff --name-only` lists them between the two commits. The
+planner plans the screens they map to. Each commit is read from the submodule repository that
+holds it, found as above: the old one by the names the merge base's `.gitmodules` gives the path,
+the new one by the names HEAD's `.gitmodules` gives it, with the old one's repository asked first.
+So a submodule removed and another repository added at its path is compared across the two
+repositories. The commits and every tree are read in Node and checked against their ids. A gitlink
+inside that moves too is listed by the same rule, and one removed inside by the rule above. When
+usabl cannot read one of the two commits, which files differ is not known. The list then holds
+every file of the commit it can read and the path with a slash after it, so the run is NOT
+COVERED (exit 3), never VERIFIED. That happens in a clone that never fetched the commit, such as a
+CI checkout without the submodule or with a shallow submodule clone, and for a gitlink that names
+a commit no repository holds. The working tree list reads a submodule's files against the commit
+HEAD records, so a submodule checked out at another commit and not committed lists the files that
+differ on disk, as before. Cost: none when no gitlink moves. Each bump reads both commits and the
+folders whose ids differ: one submodule bumped with all 1,000 of its files changed, in 50 folders,
+took 0.21 to 0.22 seconds for the committed list against 0.08 to 0.09 seconds before the changed
+files were read, and 20 submodules of 20 files bumped in one change took 1.18 to 1.23 seconds
+against 0.09 seconds, about 55 ms for each bumped submodule, at a load average near 3.
 
 A HEAD that `git rev-parse --verify -q HEAD` resolves but git cannot read, such as a commit object
 overwritten with other bytes, is a damaged object, never a repository with no commits: the reads
@@ -2078,25 +2107,24 @@ Known limits:
 - An agent can write the sparse patterns too. A file it leaves out of the set and deletes reads as
   left out on purpose, so the deletion is not in the changed list. The same holds for a submodule
   whose folder the agent empties, its `.git` included: it reads as never set up, so its files'
-  deletion is not listed. The Stop hook pins that state for the session (see "Session pinning"),
-  so a change to it after the first stop that can hide a deletion blocks as drift. What remains: a
+  deletion is not listed. The Stop hook pins that state for the session (see "Session pinning"), so
+  a change to it after the first stop that can hide a deletion blocks as drift. What remains: a
   change made before the first stop; a stop with no usable session id; a pin file deleted or
   rewritten, by anyone who can write it, the agent included, which starts a new baseline with no
   message, after which the agent's patterns hide a deletion again; in an honest sparse checkout, a
   file outside the patterns that is still on disk and that the agent flags skip-worktree and
   deletes; and a submodule that is not in the stored facts whose folder is empty, such as one a
-  merge brings in. A submodule a change removes or moves is not in this list: its files are listed
-  from the commit it recorded, or the change is a gap. The tree moves in each of these, so no
-  stored receipt answers, but a stop can check only the other screens and say VERIFIED.
-- A gitlink that moves to a new commit at the same path is listed by its path alone. The files
-  that differ between the two recorded commits are not listed, so a screen file changed or
-  deleted inside the submodule is not planned, and a stop can check only the other screens and
-  say VERIFIED. That covers a submodule bumped to a new commit, a submodule removed and another
-  repository added at the same path, and, in the working tree, a submodule folder replaced by a
-  repository that lacks the recorded commit (a fresh `git init` included): the walk then reads
-  every file there as new and lists none of the recorded commit's files as deleted. A submodule
-  removed, moved, or replaced by a file, a folder or a link is planned (see "Submodules a change
-  removes or moves").
+  merge brings in. A submodule a change removes, moves, or moves to another commit is not in this
+  list: its files are listed from the commits it recorded, or the change is a gap. The tree moves in
+  each of these, so no stored receipt answers, but a stop can check only the other screens and say
+  VERIFIED.
+- A gitlink that a commit adds where the merge base holds none is listed by its path alone. The
+  files of the commit it records are not listed, so a screen file the new submodule brings is not
+  planned, and a stop can check only the other screens and say VERIFIED. Before the commit, the
+  working tree list holds each of those files as new and plans them. A submodule removed, moved,
+  moved to another commit, or replaced by a file, a folder, a link or a repository without the
+  recorded commit is planned (see "Submodules a change removes or moves" and "Submodules a change
+  moves to another commit").
 - `git sparse-checkout check-rules` decides which missing skip-worktree files are left out on
   purpose. usabl runs it twice, with `core.ignorecase` false and true, and a file is left out only
   when both say it is outside the patterns. With the agent's `core.ignorecase=true`, `!/docs/` also
@@ -2190,7 +2218,9 @@ with the same tree id hold the same files, so a folder is read only where the id
 is listed when its mode or its id differs, or when one side lacks it; every file of a folder only
 one side has is listed; and a name a tree holds twice is listed with everything under it. A
 gitlink that the merge base holds and HEAD does not hold as a gitlink at the same path is listed
-with every file of the commit it recorded (see "Submodules a change removes or moves"). An
+with every file of the commit it recorded (see "Submodules a change removes or moves"). A gitlink
+both hold at the same path with another commit is listed with every file that differs between
+the two commits (see "Submodules a change moves to another commit"). An
 object whose bytes do not hash to its id stops the read with an error that names it and
 `git fsck`. `git diff` read trees as stored, so a tree only the trusted side holds, rewritten to
 list a committed edit, hid the edit, and a stop said VERIFIED after checking only the other
