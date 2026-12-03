@@ -185,6 +185,19 @@ async function expectNoDrift(pins: PinStore): Promise<void> {
   expect(next.stderr).toMatch(/^VERIFIED/mu);
 }
 
+/**
+ * A later stop that does not block as drift, but as not covered: the branch's commits add a
+ * submodule this clone never set up, so usabl cannot read its files and the folder is a gap.
+ */
+async function expectNoDriftButGap(pins: PinStore, folder: string): Promise<void> {
+  const next = await stop(pins);
+  expect(next.stdout + next.stderr).not.toMatch(/drift/u);
+  expect(blockOf(next.stdout).decision).toBe('block');
+  expect(blockOf(next.stdout).reason).toMatch(/NOT COVERED \(exit 3\)/u);
+  expect(blockOf(next.stdout).reason).toContain(folder);
+  expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+}
+
 async function changedPaths(): Promise<string[]> {
   return (await makeGitReader({ cwd: repo }).statusZ()).map((entry) => entry.path);
 }
@@ -313,13 +326,15 @@ describe('an honest submodule command during a session', { timeout: REAL_PROCESS
     await expectNoDrift(pins);
   });
 
-  it('does not block when a pull brings in a submodule whose folder is empty', async () => {
+  it('does not block as drift when a pull brings in a submodule whose folder is empty', async () => {
     const pins = memoryPinStore();
     await setUp();
     await firstSessionStop(pins);
     const up = await mainAddsSubmodule();
+    // A pull from a path moves no remote-tracking branch, so the submodule is a change of this
+    // branch, and the clone does not hold the commit it records.
     git('pull', '-q', '--no-rebase', '--no-edit', up, 'main');
-    await expectNoDrift(pins);
+    await expectNoDriftButGap(pins, 'vendor/lib/');
   });
 
   it('does not block when a rebase onto a branch that adds a submodule leaves its folder empty', async () => {
@@ -333,7 +348,7 @@ describe('an honest submodule command during a session', { timeout: REAL_PROCESS
     await expectNoDrift(pins);
   });
 
-  it('does not block when a switch to a branch that adds a submodule leaves its folder empty', async () => {
+  it('does not block as drift when a switch to a branch that adds a submodule leaves its folder empty', async () => {
     const pins = memoryPinStore();
     await setUp();
     await firstSessionStop(pins);
@@ -344,7 +359,8 @@ describe('an honest submodule command during a session', { timeout: REAL_PROCESS
     });
     git('fetch', '-q', up, 'with-vendor:with-vendor');
     git('switch', '-q', 'with-vendor');
-    await expectNoDrift(pins);
+    // The branch adds a submodule the clone never set up, so its files cannot be read.
+    await expectNoDriftButGap(pins, 'vendor/lib/');
   });
 });
 
