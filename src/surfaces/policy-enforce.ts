@@ -408,14 +408,22 @@ export function readCodeownersLimits(raw: string, paths: readonly string[]): Cod
   const teamOrEmail: string[] = [];
   const unknown: string[] = [];
   const unknownPatterns = new Set<string>();
+  const unknownByEscape: string[] = [];
+  const unknownByEscapePatterns = new Set<string>();
   const userOwners = new Map<string, Set<string>>();
   for (const path of [...new Set(paths)].sort()) {
     // GitHub last-match-wins: a later rule for the same path replaces earlier owners. A later rule
     // that may or may not match makes the last match unknown.
     const rule = parsed.rules.filter((candidate) => ruleState(candidate, path) !== 'none').pop();
     if (rule !== undefined && ruleState(rule, path) === 'unknown') {
-      unknown.push(path);
-      unknownPatterns.add(rule.pattern);
+      // The rule's own readings decide the printed name, so the escape is what leaves it open.
+      if (rule.state(path) !== 'unknown') {
+        unknownByEscape.push(path);
+        unknownByEscapePatterns.add(rule.pattern);
+      } else {
+        unknown.push(path);
+        unknownPatterns.add(rule.pattern);
+      }
     } else if (rule === undefined) {
       unmatched.push(path);
     } else if (rule.namesTeamOrEmail) {
@@ -441,6 +449,11 @@ export function readCodeownersLimits(raw: string, paths: readonly string[]): Cod
   if (unknown.length > 0) {
     reasons.push(
       `usabl cannot tell which CODEOWNERS rule matches ${unknown.join(', ')} last, because GitHub's documentation does not say whether ${[...unknownPatterns].join(', ')} matches it`,
+    );
+  }
+  if (unknownByEscape.length > 0) {
+    reasons.push(
+      `usabl cannot tell which CODEOWNERS rule matches ${unknownByEscape.join(', ')} last: each such name holds a character usabl prints as an escape, a backslash or a byte that is not valid UTF-8, and ${[...unknownByEscapePatterns].join(', ')} may match the real name differently, so usabl cannot tell which owner GitHub requires. Write a CODEOWNERS rule for that path without a wildcard, or rename the file`,
     );
   }
   return { ok: true, reasons, userOwners };

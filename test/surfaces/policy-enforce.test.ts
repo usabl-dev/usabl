@@ -980,6 +980,26 @@ describe('readCodeownersLimits for a printed name with an escape', () => {
   };
   const cannotTell = /^usabl cannot tell which CODEOWNERS rule matches /u;
 
+  it('says the escape is the cause, and what to do, when it cannot tell for an escaped name', () => {
+    expect(ownersOf('* @owner\n/policy/a?b.json @security\n', 'policy/a\\x5cb.json')).toBe(
+      'usabl cannot tell which CODEOWNERS rule matches policy/a\\x5cb.json last: each such name holds a character ' +
+        'usabl prints as an escape, a backslash or a byte that is not valid UTF-8, and /policy/a?b.json may match ' +
+        'the real name differently, so usabl cannot tell which owner GitHub requires. Write a CODEOWNERS rule for ' +
+        'that path without a wildcard, or rename the file',
+    );
+  });
+
+  it('keeps the reason about the documentation when that is the cause, beside the escape reason', () => {
+    const limits = readCodeownersLimits('* @owner\n/policy/a?b.json @security\n', ['policy/a\\x5cb.json', 'policy/axb.json']);
+    expect(limits.ok && limits.reasons).toEqual([
+      "usabl cannot tell which CODEOWNERS rule matches policy/axb.json last, because GitHub's documentation does not say whether /policy/a?b.json matches it",
+      'usabl cannot tell which CODEOWNERS rule matches policy/a\\x5cb.json last: each such name holds a character ' +
+        'usabl prints as an escape, a backslash or a byte that is not valid UTF-8, and /policy/a?b.json may match ' +
+        'the real name differently, so usabl cannot tell which owner GitHub requires. Write a CODEOWNERS rule for ' +
+        'that path without a wildcard, or rename the file',
+    ]);
+  });
+
   it('cannot tell whether a ? rule matches a backslash or a bad byte', () => {
     expect(ownersOf('* @owner\n/policy/a?b.json @security\n', 'policy/a\\x5cb.json')).toMatch(cannotTell);
     expect(ownersOf('* @owner\n/policy/p?.json @security\n', 'policy/p\\xfe.json')).toMatch(cannotTell);
