@@ -67,4 +67,38 @@ describe('readHistory', () => {
     if (read.kind !== 'on') return;
     expect(read.records.map((record) => record.commit)).toEqual([COMMIT_A, COMMIT_B]);
   });
+
+  it('asks a reader that can answer for many commits once, with each record commit once', async () => {
+    const store = makeFakeHistory({
+      refs: { 'origin/usabl/history': 'h1', 'origin/main': COMMIT_B },
+      main: { [COMMIT_B]: [COMMIT_A] },
+      commits: {
+        h1: {
+          '2026-10.jsonl': lines(
+            run(2, { commit: COMMIT_A, time: '2026-10-01T00:00:00.000Z' }),
+            run(1, { commit: COMMIT_C, time: '2026-10-02T00:00:00.000Z' }),
+            run(1, { commit: COMMIT_A, time: '2026-10-03T00:00:00.000Z' }),
+          ),
+        },
+      },
+    });
+    const asked: Array<{ commits: string[]; of: string }> = [];
+    const reader = {
+      ...store.writer,
+      isAncestor: async () => {
+        throw new Error('a reader that answers for many commits is not asked one at a time');
+      },
+      ancestorsAmong: async (commits: readonly string[], of: string) => {
+        asked.push({ commits: [...commits], of });
+        return new Set(commits.filter((commit) => commit === of || commit === COMMIT_A));
+      },
+    };
+
+    const read = await readHistory(reader, 'origin/main');
+
+    expect(asked).toEqual([{ commits: [COMMIT_A, COMMIT_C], of: COMMIT_B }]);
+    expect(read.kind).toBe('on');
+    if (read.kind !== 'on') return;
+    expect(read.records.map((record) => record.time)).toEqual(['2026-10-01T00:00:00.000Z', '2026-10-03T00:00:00.000Z']);
+  });
 });

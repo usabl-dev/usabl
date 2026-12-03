@@ -1334,6 +1334,10 @@ export interface HistoryReader {
   readFile(commit: string, path: string): Promise<string | null>;
   // Whether `commit` is `of` or one of its ancestors.
   isAncestor(commit: string, of: string): Promise<boolean>;
+  // The commits among `commits` that are `of` or one of its ancestors: the same answer isAncestor
+  // gives for each, from one walk that ends once every one of them is found. Optional; a reader
+  // without it is asked one commit at a time.
+  ancestorsAmong?(commits: readonly string[], of: string): Promise<Set<string>>;
   // History commits by full id, each read from objects checked against their ids, with the
   // parents their bytes store. Throws when one cannot be read or does not check. The Stop hook
   // walks the history with it; a reader without it makes every move of the history head drift.

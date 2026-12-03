@@ -72,6 +72,36 @@ describe('makeHistoryGit', () => {
     expect(await port.isAncestor(head!, head!)).toBe(true);
   });
 
+  // A run asks which record commits are on main's line in one walk, and the walk ends once it has
+  // found every one of them, so it does not read the rest of main.
+  it('answers which commits are ancestors in one walk, as isAncestor answers each', async () => {
+    const port = makeHistoryGit({ cwd: repo });
+    const head = (await port.resolveCommit('HEAD'))!;
+    const parent = (await port.resolveCommit('HEAD~1'))!;
+    const other = 'e'.repeat(40);
+    expect(port.ancestorsAmong).toBeDefined();
+    expect(await port.ancestorsAmong!([parent, head, other], head)).toEqual(new Set([parent, head]));
+    expect(await port.ancestorsAmong!([head], parent)).toEqual(new Set());
+    expect(await port.ancestorsAmong!([], head)).toEqual(new Set());
+  });
+
+  it('ends the walk once every commit it asks about is found', async () => {
+    for (const text of ['three', 'four']) {
+      await writeFile(join(repo, 'app.tsx'), `${text}\n`, 'utf8');
+      await git(repo, ['commit', '-am', text]);
+    }
+    const port = makeHistoryGit({ cwd: repo });
+    const head = (await port.resolveCommit('HEAD'))!;
+    const parent = (await port.resolveCommit('HEAD~1'))!;
+    // The root commit is gone, so a walk of all of main fails when it reaches it.
+    const root = await git(repo, ['rev-parse', 'HEAD~3']);
+    await rm(join(repo, '.git/objects', root.slice(0, 2), root.slice(2)), { force: true });
+    await expect(makeHistoryGit({ cwd: repo }).isAncestor(head, head)).rejects.toThrow();
+    expect(await port.ancestorsAmong!([head, parent], head)).toEqual(new Set([head, parent]));
+    // A commit that is not there makes it walk all of main, and the failure is reported as before.
+    await expect(port.ancestorsAmong!([head, 'e'.repeat(40)], head)).rejects.toThrow();
+  });
+
   // The debt command resolves its base ref here. git resolves ^main to main and HEAD:pol^{commit}
   // to a blob id when a file has that name, so a value that names no commit could resolve.
   it('refuses a value it cannot use as a ref before it calls git', async () => {

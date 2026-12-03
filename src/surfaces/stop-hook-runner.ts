@@ -436,7 +436,7 @@ function driftMessage(
  * and gives no verdict.
  */
 function historyAtHead(history: HistoryReader, head: string | null): HistoryReader {
-  const { commitParents, listCommits } = history;
+  const { ancestorsAmong, commitParents, listCommits } = history;
   return {
     ref: history.ref,
     resolveCommit: async (name) => {
@@ -451,6 +451,7 @@ function historyAtHead(history: HistoryReader, head: string | null): HistoryRead
     listFiles: (commit) => history.listFiles(commit),
     readFile: (commit, path) => history.readFile(commit, path),
     isAncestor: (commit, of) => history.isAncestor(commit, of),
+    ...(ancestorsAmong === undefined ? {} : { ancestorsAmong: (commits: readonly string[], of: string) => ancestorsAmong.call(history, commits, of) }),
     ...(commitParents === undefined ? {} : { commitParents: (commits: readonly string[]) => commitParents.call(history, commits) }),
     ...(listCommits === undefined ? {} : { listCommits: (commit: string, limit: number) => listCommits.call(history, commit, limit) }),
   };

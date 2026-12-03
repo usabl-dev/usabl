@@ -75,6 +75,58 @@ function exitCodeOf(err: unknown): number | null {
 }
 
 /**
+ * The commits among `commits` that `git rev-list <of>` lists, read as git lists them and ended once
+ * every one is found. The walk reads main from the base back, and records name commits near the
+ * base, so it seldom reads all of main. When one is not on the line, it reads all of main, as
+ * isAncestor does. The commit-graph file is not read, as in isAncestor.
+ */
+function ancestorsIn(cwd: string, commits: readonly string[], of: string): Promise<Set<string>> {
+  const wanted = new Set(commits);
+  const found = new Set<string>();
+  if (wanted.size === 0) return Promise.resolve(found);
+  return new Promise((resolve, reject) => {
+    const tool = gitProcess(cwd);
+    const child = spawn(tool.file, ['-c', 'core.commitGraph=false', 'rev-list', of], {
+      cwd,
+      env: { ...tool.env, ...STORED_OBJECTS_ENVIRONMENT },
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    let settled = false;
+    let rest = '';
+    const take = (line: string): void => {
+      if (wanted.has(line)) found.add(line);
+    };
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      if (settled) return;
+      const lines = (rest + chunk).split('\n');
+      rest = lines.pop() ?? '';
+      for (const line of lines) take(line);
+      if (found.size === wanted.size) {
+        settled = true;
+        child.kill();
+        resolve(found);
+      }
+    });
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      if (code !== 0) {
+        reject(new Error(`git rev-list exited ${code ?? 'without a code'}`));
+        return;
+      }
+      take(rest);
+      resolve(found);
+    });
+  });
+}
+
+/**
  * `ref` is where the history is read from, as a run names it, for example "origin/usabl/history".
  */
 export function makeHistoryGit(options: { cwd?: string; ref?: string } = {}): HistoryWriter {
@@ -143,6 +195,9 @@ export function makeHistoryGit(options: { cwd?: string; ref?: string } = {}): Hi
         ancestors.set(of, set);
       }
       return (await set).has(commit);
+    },
+    ancestorsAmong(commits, of) {
+      return ancestorsIn(cwd, commits, of);
     },
     async commitFile(parent, path, contents, message) {
       const blob = (await gitWithInput(cwd, ['hash-object', '-w', '--stdin'], contents)).trim();

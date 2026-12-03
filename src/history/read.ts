@@ -56,21 +56,23 @@ export async function readHistory(reader: HistoryReader | undefined, baseRef: st
       if (text === null) return off('unreadable', head, `${file} is listed but could not be read`);
       records.push(...parseHistoryFile(text, file));
     }
-    const applies = new Map<string, boolean>();
-    const applicable: HistoryRecord[] = [];
-    for (const record of records) {
-      let ok = applies.get(record.commit);
-      if (ok === undefined) {
-        ok = await reader.isAncestor(record.commit, base);
-        applies.set(record.commit, ok);
-      }
-      if (ok) applicable.push(record);
-    }
-    return { kind: 'on', head, base, records: applicable };
+    const applies = await ancestorsAmong(reader, [...new Set(records.map((record) => record.commit))], base);
+    return { kind: 'on', head, base, records: records.filter((record) => applies.has(record.commit)) };
   } catch (err) {
     if (err instanceof HistoryRefusedError) return off('unreadable', head, err.message);
     return off('unreadable', head, readFailure(err) ?? `git could not read ${reader.ref}`);
   }
+}
+
+// The record commits on the base's line. A reader that answers for many commits walks main once and
+// stops once it has found them all; any other is asked one commit at a time.
+async function ancestorsAmong(reader: HistoryReader, commits: string[], base: string): Promise<Set<string>> {
+  if (reader.ancestorsAmong !== undefined) return reader.ancestorsAmong(commits, base);
+  const found = new Set<string>();
+  for (const commit of commits) {
+    if (await reader.isAncestor(commit, base)) found.add(commit);
+  }
+  return found;
 }
 
 /**
