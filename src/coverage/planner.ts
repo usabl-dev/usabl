@@ -80,12 +80,12 @@ const FOLDER_PATH_START =
 // The git reader lists the gitlink path itself beside the folder path, so a folder path with its
 // gitlink in the same list is a submodule usabl could not read. Any other folder path came from
 // somewhere else, such as a list a person gave, and the reason does not guess where.
+// Every surface a person reads cuts a gap reason at 400 characters, so the steps come first and
+// the whole reason fits.
 const SUBMODULE_FOLDER_REASON =
-  `${FOLDER_PATH_START} usabl lists a submodule that a change removes, moves, or moves to another commit this ` +
-  'way when it cannot read a commit the submodule recorded: this clone does not have that commit, or the ' +
-  'submodule was never set up here. Check those screens by hand, or run git submodule update --init on a ' +
-  "checkout that has the submodule and fetch the submodule's history, so the clone holds the commits both " +
-  'sides record, then run usabl again.';
+  'Run git submodule update --init --recursive, or git submodule absorbgitdirs if its .git folder is inside ' +
+  'it, then run usabl again. In CI, check out submodules with full history. usabl could not read a commit ' +
+  'this submodule records, so it cannot tell which files in it changed and did not check their screens.';
 
 const FOLDER_PATH_REASON =
   `${FOLDER_PATH_START} List each changed file by its own path, or check the screens of that folder by hand, ` +
