@@ -136,7 +136,10 @@ export function makeHistoryGit(options: { cwd?: string; ref?: string } = {}): Hi
     async isAncestor(commit, of) {
       let set = ancestors.get(of);
       if (set === undefined) {
-        set = git(cwd, ['rev-list', of]).then((out) => new Set(out.split('\n').filter((line) => line.length > 0)));
+        // A commit-graph file is not read: git takes parents from it before the commit objects, so
+        // a file written elsewhere could cut the scanned commits off main. A shallow file is still
+        // read, so an honestly shallow clone keeps working; see Threat 13 in the threat model.
+        set = git(cwd, ['-c', 'core.commitGraph=false', 'rev-list', of]).then((out) => new Set(out.split('\n').filter((line) => line.length > 0)));
         ancestors.set(of, set);
       }
       return (await set).has(commit);

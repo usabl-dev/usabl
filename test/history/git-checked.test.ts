@@ -6,7 +6,7 @@
  * history fails (no verdict) instead of turning tracking off. No history at all stays tracking off.
  */
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
@@ -123,5 +123,34 @@ describe('the history read from checked objects', () => {
     const tracking = await loadDebtTracking(reader(), FLOOR, 'main');
     expect(tracking.read).toMatchObject({ kind: 'off', cause: 'no-history' });
     expect(tracking.effectiveFloor).toEqual(FLOOR);
+  });
+});
+
+describe('which records apply to the base', () => {
+  it('reads the ancestry of the base from commits, not from a commit-graph file', async () => {
+    // main gains two commits after the scanned one, so the records apply through the middle one.
+    git('commit', '-q', '--allow-empty', '-m', 'middle');
+    const middle = git('rev-parse', 'main');
+    git('commit', '-q', '--allow-empty', '-m', 'last');
+    // A commit-graph written in a copy where the middle commit has no parent, then copied in. git
+    // reads parents from that file before the commit objects.
+    const copy = await realpath(await mkdtemp(join(tmpdir(), 'usabl-history-graph-')));
+    try {
+      await cp(join(repo, '.git'), join(copy, '.git'), { recursive: true });
+      const body = git('cat-file', 'commit', middle).replace(/\nparent [0-9a-f]+/u, '');
+      const object = join(copy, '.git/objects', middle.slice(0, 2), middle.slice(2));
+      await chmod(object, 0o644);
+      await writeFile(object, deflateSync(Buffer.concat([Buffer.from(`commit ${String(body.length + 1)}\0`), Buffer.from(`${body}\n`)])));
+      execFileSync('git', ['-c', 'core.commitGraph=true', 'commit-graph', 'write', '--reachable'], { cwd: copy, stdio: 'ignore' });
+      await mkdir(join(repo, '.git/objects/info'), { recursive: true });
+      await cp(join(copy, '.git/objects/info/commit-graph'), join(repo, '.git/objects/info/commit-graph'));
+    } finally {
+      await rm(copy, { recursive: true, force: true });
+    }
+    // The precondition: git, reading the file, no longer reaches the scanned commit from main.
+    expect(git('rev-list', '--count', 'main')).toBe('2');
+    const tracking = await loadDebtTracking(reader(), FLOOR, 'main');
+    expect(tracking.read.kind === 'on' ? tracking.read.records : []).toHaveLength(2);
+    expect(tracking.effectiveFloor.entries[0]?.count).toBe(1);
   });
 });
