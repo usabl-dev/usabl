@@ -648,6 +648,21 @@ passing bundle from another run.
   names it and `git fsck`: the stop blocks, and `usabl check` fails. No diff setting applies any
   more, so `diff.ignoreSubmodules=all` in `.git/config` no longer hides a committed submodule
   move. A committed rename is listed by both names.
+- A submodule that a change removes or moves took its files away without one of them in the
+  changed list. After the first stop, `git rm lib` (an initialized submodule holding a screen file)
+  and a commit listed `.gitmodules`, `lib` and the other changed files. `lib` matched no UI glob,
+  so the stop said VERIFIED and checked only the other screens. `git mv lib third_party/lib` to a
+  folder outside the UI globs, a commit, and the new folder emptied did the same. Now a gitlink the
+  merge base holds and HEAD does not hold as a gitlink at the same path, and a HEAD gitlink whose
+  folder is gone or is no longer a folder in the working tree, is listed with every file of the
+  commit it recorded, read from checked objects in the submodule's repository under
+  `.git/modules`. The screens those files map to are planned. When usabl cannot read that commit,
+  because the clone lacks it or the submodule was never set up, the old path is listed with a
+  slash after it, and the planner makes it a gap: NOT COVERED (exit 3), never VERIFIED. That
+  includes a CI checkout without the submodule's history, so a pull request that removes a
+  submodule there is not covered until someone checks its screens. A gitlink that only moves to a
+  new commit is listed by its path alone, as before; the files that changed inside it are not
+  listed.
 - git reads commit parents from `.git/objects/info/commit-graph` when that file exists, and does
   not check the file when it reads it. A patched file that gave a commit only the trusted side holds
   HEAD as its parent made HEAD the merge base, with no object changed, so a committed screen edit
@@ -850,9 +865,9 @@ passing bundle from another run.
     reads as left out on purpose;
   - the stored facts sit in the pin file, so anyone who can write that file can write other facts,
     as anyone who can delete it can start a new baseline;
-  - a submodule that is not in the facts and whose folder is empty reads as never set up. That
-    includes one a commit moves to a new path: the commit lists the old and new gitlink paths in
-    the changed list, not the files inside;
+  - a submodule that is not in the facts and whose folder is empty reads as never set up, such as
+    one a merge brings in. A submodule a commit moves to a new path is no longer in this limit:
+    the files of the commit it recorded are listed under the old path, or the move is a gap;
   - a folder empty at the start that is set up and emptied again during the session is not drift,
     because it holds what the start held;
   - after a change that is not drift, each later stop applies both sets of patterns again. Cone
