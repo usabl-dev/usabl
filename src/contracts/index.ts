@@ -1329,6 +1329,13 @@ export interface HistoryReader {
   readFile(commit: string, path: string): Promise<string | null>;
   // Whether `commit` is `of` or one of its ancestors.
   isAncestor(commit: string, of: string): Promise<boolean>;
+  // History commits by full id, each read from objects checked against their ids, with the
+  // parents their bytes store. Throws when one cannot be read or does not check. The Stop hook
+  // walks the history with it; a reader without it makes every move of the history head drift.
+  commitParents?(commits: readonly string[]): Promise<Map<string, string[]>>;
+  // Up to `limit` commit ids reachable from `commit`, as git lists them from the parents it
+  // stores, the commit itself first. Nothing is checked: it only says which commits to read next.
+  listCommits?(commit: string, limit: number): Promise<string[]>;
 }
 
 export interface Deps {

@@ -917,6 +917,43 @@ async function refFolder(
   return { id: tree, entries: treeItems(repo, tree, trees.get(tree) ?? Buffer.alloc(0)).map(({ name, mode }) => ({ name, mode })) };
 }
 
+// The parents a checked commit's bytes name, in order: the parent lines right after the tree
+// line, as git reads them. A parent line anywhere else is not a parent to git either.
+function parentsOfCommit(repo: ObjectStore, commit: { id: string; bytes: Buffer }): string[] {
+  treeOfCommit(commit);
+  const end = commit.bytes.indexOf('\n\n');
+  const lines = commit.bytes.subarray(0, end < 0 ? commit.bytes.length : end).toString('latin1').split('\n');
+  const idLength = repo.format === 'sha256' ? 64 : 40;
+  const parents: string[] = [];
+  for (const line of lines.slice(1)) {
+    const parent = /^parent ([0-9a-f]+)$/u.exec(line)?.[1];
+    if (parent === undefined) break;
+    if (parent.length !== idLength) {
+      throw new Error(`usabl could not read the parents of the commit ${commit.id}, so it could not read ${REF_READING}.`);
+    }
+    parents.push(parent);
+  }
+  return parents;
+}
+
+/**
+ * Commits by full id, each read with one git process and checked against its id, with the parents
+ * its bytes store. git reads parents as stored and does not check the id of what it reads, so an
+ * overwritten commit could name any parent. A missing commit, an object of another type, or bytes
+ * that do not hash to the id stops the read.
+ */
+async function checkedParents(repo: ObjectStore, ids: readonly string[], holds: string): Promise<Map<string, string[]>> {
+  const unique = [...new Set(ids)];
+  const objects = await readObjects(repo, unique, REF_READING);
+  const byId = new Map<string, string[]>();
+  unique.forEach((id, index) => {
+    const commit = verified(repo, objects[index] ?? null, 'commit', id, holds);
+    if (commit.id !== id) throw new ObjectMismatchError(id, holds);
+    byId.set(id, parentsOfCommit(repo, commit));
+  });
+  return byId;
+}
+
 // The most a cat-file --batch header line and the newline after an object take: an id of 64
 // characters, a type, and a size.
 const BATCH_HEADER_ROOM = 128;
@@ -1759,6 +1796,13 @@ export interface WorktreeReader {
   refFolder(ref: string, id: string | null): Promise<{ id: string; entries: Array<{ name: Buffer; mode: string }> }>;
   /** The size git stores for the object with this id, or null when git has none. */
   objectSize(id: string): Promise<number | null>;
+  /**
+   * The id of the commit a ref names, read and checked against its id, through each tag on the
+   * way. Throws when that commit cannot be read or does not hold the bytes its id names.
+   */
+  refCommitId(ref: string): Promise<string>;
+  /** Commits by full id, each checked against its id, with the parents its bytes store, in order. */
+  commitParents(ids: readonly string[]): Promise<Map<string, string[]>>;
 }
 
 // A tree id that never matches any earlier read, for a tree usabl cannot build from the bytes the
@@ -2016,6 +2060,12 @@ export function makeWorktreeReader(options: WorktreeOptions): WorktreeReader {
     },
     async objectSize(id) {
       return objectSize(await objectStore(), id);
+    },
+    async refCommitId(ref) {
+      return (await refCommit(await objectStore(), ref, checkedAtRefs)).id;
+    },
+    async commitParents(ids) {
+      return checkedParents(await objectStore(), ids, 'what the commits hold');
     },
   };
 }

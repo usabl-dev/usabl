@@ -2,6 +2,12 @@
  * The real history port, backed by git plumbing. It reads the history branch as objects and writes
  * a new commit without touching the working tree or the index the developer uses.
  *
+ * Every read of the history branch goes through the checked reader in src/deps/worktree.ts: the
+ * commit, its tree, and each record blob are hashed and compared with their ids. git returns an
+ * object as stored, so an object overwritten in .git/objects read as other records, and a ref that
+ * named a missing commit read as no history at all. Such an object now stops the read with an error
+ * that names it. Only a ref that does not exist reads as no history.
+ *
  * This unit reports and writes repository facts only. It must never decide a verdict.
  */
 import { execFile, spawn } from 'node:child_process';
@@ -11,8 +17,10 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { assertReadableRef } from '../deps/git.js';
 import { STORED_OBJECTS_ENVIRONMENT, gitProcess } from '../deps/git-environment.js';
+import { makeWorktreeReader } from '../deps/worktree.js';
+import { nameFromBytes } from '../primitives/tree-names.js';
 import type { HistoryWriter } from './append.js';
-import { HISTORY_REMOTE_REF } from './record.js';
+import { HISTORY_REMOTE_REF, HistoryObjectError } from './record.js';
 
 const execFileAsync = promisify(execFile);
 // A month of records for a large application can pass the 10 MiB the other git reads allow.
@@ -57,6 +65,9 @@ function gitWithInput(cwd: string, args: string[], input: string): Promise<strin
   });
 }
 
+// The modes git gives a regular file.
+const FILE_MODES: ReadonlySet<string> = new Set(['100644', '100755']);
+
 function exitCodeOf(err: unknown): number | null {
   if (typeof err !== 'object' || err === null) return null;
   const code = Reflect.get(err, 'code');
@@ -71,36 +82,56 @@ export function makeHistoryGit(options: { cwd?: string; ref?: string } = {}): Hi
   const ref = options.ref ?? HISTORY_REMOTE_REF;
   // One rev-list per descendant, so a history of many records costs one git call, not one each.
   const ancestors = new Map<string, Promise<Set<string>>>();
+  const tooLong = (): Error =>
+    new HistoryObjectError(`the history at ${ref} lists more than ${String(MAX_BUFFER)} bytes of names, more than usabl reads`);
+  // Reads of the history's objects, each checked against its id.
+  const objects = makeWorktreeReader({ cwd, maxBuffer: MAX_BUFFER, tooLong });
 
   async function resolveCommit(name: string): Promise<string | null> {
     // A value such as ^main or HEAD:pol can resolve to a commit or a blob it does not name.
     assertReadableRef(name);
+    let id: string;
     try {
-      const out = await git(cwd, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${name}^{commit}`]);
-      const sha = out.trim();
-      return sha.length === 0 ? null : sha;
+      // Not peeled here: git peels with a read that answers "missing" for an object it cannot
+      // read, so a ref to a damaged or missing commit read as no ref at all.
+      id = (await git(cwd, ['rev-parse', '--verify', '--quiet', '--end-of-options', name])).trim();
     } catch (err) {
       // --quiet exits 1 with no output when the name does not resolve. Anything else is a failure.
       if (exitCodeOf(err) === 1) return null;
       throw err;
     }
+    if (id.length === 0) return null;
+    // The ref exists, so the commit it names must be there and must hold the bytes its id names.
+    return objects.refCommitId(id);
   }
 
   return {
     ref,
     resolveCommit,
     async listFiles(commit) {
-      // -z, so a name is never quoted, and NUL separated, so a name is never trimmed or split.
-      const out = await git(cwd, ['ls-tree', '--name-only', '-z', commit]);
-      return out.split('\0').filter((name) => name.length > 0).sort();
+      const folder = await objects.refFolder(commit, null);
+      return folder.entries.map((entry) => nameFromBytes(entry.name)).sort();
     },
     async readFile(commit, path) {
-      try {
-        return await git(cwd, ['cat-file', 'blob', `${commit}:${path}`]);
-      } catch (err) {
-        if (exitCodeOf(err) === 128) return null;
-        throw err;
+      const entry = (await objects.refEntries(commit, [path], false, tooLong)).get(path);
+      if (entry === undefined) return null;
+      if (entry.type !== 'blob' || !FILE_MODES.has(entry.mode)) {
+        throw new HistoryObjectError(`${path} at ${commit} is a ${entry.type === 'blob' ? 'link' : entry.type === 'tree' ? 'folder' : 'submodule'}, not a file`);
       }
+      const bytes = (await objects.refBlobs(commit, [entry.id])).get(entry.id);
+      if (bytes === undefined || bytes === null) {
+        throw new HistoryObjectError(`${path} at ${commit} is larger than the ${String(MAX_BUFFER)} bytes usabl reads`);
+      }
+      return bytes.toString('utf8');
+    },
+    async commitParents(commits) {
+      return objects.commitParents(commits);
+    },
+    async listCommits(commit, limit) {
+      // The commit-graph file is not read: it is only a list of what to read next, but it should
+      // name what the commit objects name.
+      const out = await git(cwd, ['-c', 'core.commitGraph=false', 'rev-list', `--max-count=${String(limit)}`, '--end-of-options', commit]);
+      return out.split('\n').filter((line) => line.length > 0);
     },
     async isAncestor(commit, of) {
       let set = ancestors.get(of);

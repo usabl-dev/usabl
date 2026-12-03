@@ -28,6 +28,8 @@ import { EMPTY_SUBMODULES_NAME, MissingObjectError, ObjectMismatchError, SPARSE_
 import { receiptFailureReasons, verifyReceipt } from '../evidence/receipt.js';
 import { run, type RunOptions } from '../run.js';
 import { checkGuard, computeSessionPins, diffSessionPins, pinsAreCurrent, type SessionPins } from '../trust/guard.js';
+import { HISTORY_HEAD_NAME } from '../trust/history-pin.js';
+import { HISTORY_REMOTE_REF } from '../history/record.js';
 import { parseConfigText } from '../intake/load-config.js';
 import { emptyUiFileGlobsRefusal, uiFileGlobsRefusal } from '../intake/ui-file-globs.js';
 import { assembleBoundedMessage, boundField } from '../output/bounded-text.js';
@@ -368,6 +370,9 @@ function pinsNotRecorded(refusal: { reason: string; fix: string }, driftChecked:
 const CHECKOUT_STATE_NAMES: ReadonlySet<string> = new Set([SPARSE_STATE_NAME, EMPTY_SUBMODULES_NAME]);
 
 function driftMessage(drift: string[], continuation: boolean, pinPath: string | null = null): string {
+  if (drift.includes(HISTORY_HEAD_NAME)) {
+    return historyDriftMessage(drift, continuation, pinPath);
+  }
   const files = drift.filter((name) => !CHECKOUT_STATE_NAMES.has(name));
   const state = drift.length > files.length;
   if (!state) {
@@ -396,6 +401,34 @@ function driftMessage(drift: string[], continuation: boolean, pinPath: string | 
     'state back.';
   const policy = files.length > 0 ? ' The guarded policy files named there need review too.' : '';
   const own = ' Do not delete the pin file or change the state yourself to clear this block.';
+  const next = continuation
+    ? `usabl let this stop through without blocking again (continuation already active). Next: tell the user ${steps}${policy}${own}`
+    : `Next: tell the user ${steps}${policy}${own}`;
+  const pieces = [`drifted files: ${drift.join(', ')}`, ...(pinPath === null ? [] : [`pin fix: ${deletePinFileFix(pinPath)}`])];
+  return framedMessage([head, why, next], pieces);
+}
+
+// The debt history head moved in a way CI never moves it, or could not be read. Records on that
+// ref close slots in the accepted debt, so a record that went away lets a new accessibility
+// barrier read as carried. The pin file path comes from the environment, so it goes inside the frame.
+function historyDriftMessage(drift: string[], continuation: boolean, pinPath: string | null): string {
+  const others = drift.length - 1;
+  const head =
+    `NOT verified - debt history drift during this session: the debt history ref ${HISTORY_REMOTE_REF} was ` +
+    'deleted, rewound, or rewritten, lost or changed a record, or could not be read since the session pins were ' +
+    `recorded${others > 0 ? `, and ${String(others)} other pinned name(s) changed` : ''}. All are named under ` +
+    '"drifted files" in the untrusted text below.';
+  const why =
+    'Records on that ref close slots in the accepted debt, and CI only adds records, so a record that went away ' +
+    'could let a new accessibility barrier read as carried. CI reads the history ref it fetches. usabl keeps the ' +
+    'pins, so every later stop of this session blocks the same way.';
+  const steps =
+    'that the debt history moved during the session. The user fetches it again with git fetch origin ' +
+    '+refs/heads/usabl/history:refs/remotes/origin/usabl/history, and fixes any damaged object git fsck names. If the ' +
+    'history was meant to change, such as a branch reset on the remote, the user deletes the pin file named under ' +
+    '"pin fix", and the next stop records new pins.';
+  const policy = others > 0 ? ' The other names there need review too.' : '';
+  const own = ' Do not move the history ref or delete the pin file yourself to clear this block.';
   const next = continuation
     ? `usabl let this stop through without blocking again (continuation already active). Next: tell the user ${steps}${policy}${own}`
     : `Next: tell the user ${steps}${policy}${own}`;

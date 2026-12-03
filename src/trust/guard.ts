@@ -4,13 +4,14 @@
  * It must never mint a verdict or hide unguarded policy edits.
  */
 import { createHash } from 'node:crypto';
-import type { Deps, FolderWalkOptions, FsGlob, GitReader, PathKind, StoredEntry, TreeEntry, UsablConfig } from '../contracts/index.js';
+import type { Deps, FolderWalkOptions, FsGlob, GitReader, HistoryReader, PathKind, StoredEntry, TreeEntry, UsablConfig } from '../contracts/index.js';
 import { holdsNodeGlobSyntax } from '../deps/fs-glob-reading.js';
 import { CHECKOUT_START_NAME, EMPTY_SUBMODULES_NAME, SPARSE_STATE_NAME } from '../deps/worktree.js';
 import { operatorText } from '../intake/config-error.js';
 import { braceRangeIn, countBraceExpansions, expandBraces, globMatcher, UNSUPPORTED_GLOB_CHARACTERS } from '../primitives/match-glob.js';
 import { foldName, nameToBytes, printableName, REPLACEMENT_CHARACTER } from '../primitives/tree-names.js';
 import { checkoutDrift, startReadingMatchesGit } from './checkout-drift.js';
+import { HISTORY_HEAD_NAME, historyKept, readHistoryHead } from './history-pin.js';
 
 const CONFIG_PATH = 'usabl.config.json';
 const ALWAYS_GUARDED = [
@@ -1569,6 +1570,10 @@ export function pinsAreCurrent(pins: SessionPins): boolean {
  * start of the session again. Stored pins with no facts, which an older usabl wrote, stored facts
  * that do not match their pin, a name that is also a guarded path, and a judgment that cannot
  * decide all keep the older rule: any change is drift.
+ *
+ * With a history reader, the pins also hold the debt history head under HISTORY_HEAD_NAME; see
+ * pinHistoryHead. A head that cannot be read at the first stop throws, so the stop blocks as a
+ * guard failure.
  * This unit stays pure and does not write pin state to disk.
  */
 export async function computeSessionPins(
@@ -1587,9 +1592,18 @@ export async function computeSessionPins(
   for (const [name, text] of Object.entries(state)) {
     texts.set(name, JSON.stringify(['checkout state', text, texts.get(name) ?? null]));
   }
+  // A guarded path with the history pin's name pins both texts, so neither hides the other, and any
+  // change to either is drift.
+  const history = deps.history === undefined ? null : await pinHistoryHead(deps.history, session?.previous ?? null);
+  if (history !== null && guarded.has(HISTORY_HEAD_NAME)) {
+    texts.set(HISTORY_HEAD_NAME, JSON.stringify(['history head', history, texts.get(HISTORY_HEAD_NAME) ?? null]));
+  }
   const pins = new Map<string, string>();
   for (const [name, text] of texts) {
     pins.set(name, pinOf({ text }));
+  }
+  if (history !== null && !guarded.has(HISTORY_HEAD_NAME)) {
+    pins.set(HISTORY_HEAD_NAME, history);
   }
   if (session !== null && !guarded.has(CHECKOUT_START_NAME)) {
     await keepCheckoutStart(deps.git, pins, guarded, facts, session.previous);
@@ -1663,14 +1677,76 @@ async function keepCheckoutStart(
   }
 }
 
+/*
+ * The history head pin: `v4:`, the hash of the head and the head it was judged from, then both in
+ * clear, each a commit id or "none". The head this stop read is pinned with `from` set to the
+ * stored head only when historyKept judged the move as keeping the session's history; a first stop
+ * pins a head with itself as `from`. diffSessionPins reads a history pin whose `from` is the stored
+ * head as unchanged, so the pins move forward with the history CI appends. A move judged as drift,
+ * a head that cannot be read at a later stop, and a stored pin that does not match its own hash get
+ * a pin that never reads as a history pin, so the stored one differs from it.
+ */
+const HISTORY_PIN = /^v4:[0-9a-f]{64}:(none|[0-9a-f]{40}|[0-9a-f]{64}):(none|[0-9a-f]{40}|[0-9a-f]{64})$/u;
+
+function historyPin(head: string, from: string): string {
+  return `${pinOf({ text: JSON.stringify(['history head', head, from]) })}:${head}:${from}`;
+}
+
+function historyDriftPin(head: string): string {
+  return pinOf({ text: JSON.stringify(['history head drift', head]) });
+}
+
+// The head and the head it was judged from, or null when the pin is not a history pin that
+// matches its own hash.
+function readHistoryPin(stored: string | undefined): { head: string; from: string } | null {
+  const match = stored === undefined ? null : HISTORY_PIN.exec(stored);
+  if (match === null) return null;
+  const head = match[1] ?? '';
+  const from = match[2] ?? '';
+  return historyPin(head, from) === stored ? { head, from } : null;
+}
+
+/**
+ * The history pin for this stop. The first stop of a session, or one whose stored pins an older
+ * usabl wrote with no history pin, pins the head as it is now: there is no earlier head to compare
+ * with, as for any pin taken at the start of a session. A later stop judges the head against the
+ * stored one with historyKept.
+ */
+async function pinHistoryHead(history: HistoryReader, previous: SessionPins | null): Promise<string> {
+  const stored = previous?.[HISTORY_HEAD_NAME];
+  if (previous === null || stored === undefined) {
+    const head = await readHistoryHead(history);
+    return historyPin(head, head);
+  }
+  const pinned = readHistoryPin(stored);
+  if (pinned === null) return historyDriftPin('the stored pin is not a history pin');
+  let head: string;
+  try {
+    head = await readHistoryHead(history);
+  } catch {
+    return historyDriftPin('the head cannot be read');
+  }
+  return (await historyKept(history, pinned.head, head)) ? historyPin(head, pinned.head) : historyDriftPin(head);
+}
+
+// A history pin judged from the stored head, or the first history pin after pins that had none.
+function historyMoveKept(before: string | undefined, after: string | undefined): boolean {
+  const next = readHistoryPin(after);
+  if (next === null) return false;
+  if (before === undefined) return next.head === next.from;
+  return readHistoryPin(before)?.head === next.from;
+}
+
 /**
  * The paths whose pins differ, or that one side lacks. A stored pin of another format is changed
- * even if its text matched, so an old pin never vouches for a path.
+ * even if its text matched, so an old pin never vouches for a path. The history pin is unchanged
+ * when the next one was judged from the stored head; see historyPin.
  */
 export function diffSessionPins(previous: SessionPins, next: SessionPins): string[] {
   const changed: string[] = [];
   const allPaths = new Set<string>([...Object.keys(previous), ...Object.keys(next)]);
   for (const path of allPaths) {
+    if (path === HISTORY_HEAD_NAME && historyMoveKept(previous[path], next[path])) continue;
     const before = previous[path];
     if (before !== next[path] || before === undefined || !before.startsWith(PIN_PREFIX)) {
       changed.push(path);

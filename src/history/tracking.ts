@@ -24,7 +24,21 @@ export interface DebtTracking {
 }
 
 /**
- * The floor a run is judged against, and what the history said. Never throws.
+ * Thrown when the history branch exists and cannot be read: a damaged or missing object, a file
+ * that is not a file, or a record that does not parse. The run then has no verdict (exit 4).
+ */
+export class HistoryUnreadableError extends Error {
+  override name = 'HistoryUnreadableError';
+}
+
+/**
+ * The floor a run is judged against, and what the history said.
+ *
+ * A history that exists and cannot be read throws HistoryUnreadableError, unless `unreadable` is
+ * 'off', as `usabl debt` asks. Turning tracking off there gave back every slot the history had
+ * closed, so an agent that overwrote one record object in .git/objects, or appended a record that
+ * does not parse, made a regression read as carried debt. Only a history that does not exist, a
+ * base usabl cannot resolve, and an old floor turn tracking off.
  *
  * A floor from before row keys (version 1 or 2) is not tracked. Its collapsed entries count rows
  * together, so an observation there cannot say which row was fixed, and the gate already asks for a
@@ -34,14 +48,31 @@ export async function loadDebtTracking(
   reader: HistoryReader | undefined,
   floor: EvidenceFloor,
   baseRef: string,
+  options: { unreadable?: 'fail' | 'off' } = {},
 ): Promise<DebtTracking> {
   const read = await readHistory(reader, baseRef);
+  if (read.kind === 'off' && read.cause === 'unreadable' && options.unreadable !== 'off') {
+    throw new HistoryUnreadableError(unreadableMessage(reader?.ref ?? 'the history ref', read.detail));
+  }
   if (read.kind === 'off') return { floor, effectiveFloor: floor, read, identities: [] };
   if (floor.version < FLOOR_VERSION && floor.entries.length > 0) {
     return { floor, effectiveFloor: floor, read: off('old-floor', read.head), identities: [] };
   }
   const track = trackDebt(floor, read.records);
   return { floor, effectiveFloor: track.floor, read, identities: track.identities };
+}
+
+// What happened, what it means, and what to do. The detail is text usabl wrote or a parser
+// refusal that names a file, a line, and a field, never a value read from a record.
+function unreadableMessage(ref: string, detail: string | null): string {
+  return (
+    `The debt history at ${ref} could not be read (${detail ?? 'no reason given'}). Its records say which fixes ` +
+    'main confirmed, so usabl cannot tell which accessibility barriers the floor still accepts, and this run has no ' +
+    'verdict. CI reads the history ref it fetches. Run git fsck to find a damaged object, then fetch the history ' +
+    'again with git fetch origin +refs/heads/usabl/history:refs/remotes/origin/usabl/history. If the record on the ' +
+    'branch itself is bad, fix or remove it there, or delete the usabl/history branch so the next scan of main ' +
+    'starts a new history.'
+  );
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;

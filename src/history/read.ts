@@ -7,13 +7,16 @@
  * base commit's floor, minus the fixes confirmed on main up to the base commit.
  *
  * A missing history, one usabl cannot read, or any failure while reading is an `off` result with
- * its cause, never a throw. The caller then judges against the floor as committed, which is the
- * behavior of a run without history, and says automatic tracking is off and why.
+ * its cause, never a throw. For a missing history the caller judges against the floor as
+ * committed, which is the behavior of a run without history, and says automatic tracking is off
+ * and why. A history that exists and cannot be read is `unreadable`, with a detail that names the
+ * file or the object; see loadDebtTracking for what a run does with it.
  *
  * This unit reads. It must never decide a verdict.
  */
 import type { DebtTrackingOff, HistoryReader } from '../contracts/index.js';
-import { HistoryRefusedError, isHistoryFile, parseHistoryFile, type HistoryRecord } from './record.js';
+import { MissingCommitError, MissingObjectError, ObjectMismatchError } from '../deps/worktree.js';
+import { HistoryObjectError, HistoryRefusedError, isHistoryFile, parseHistoryFile, type HistoryRecord } from './record.js';
 
 export type HistoryRead =
   | { kind: 'off'; cause: DebtTrackingOff; detail: string | null; head: string | null }
@@ -32,8 +35,8 @@ export async function readHistory(reader: HistoryReader | undefined, baseRef: st
   let head: string | null;
   try {
     head = await reader.resolveCommit(reader.ref);
-  } catch {
-    return off('unreadable', null, `git could not resolve ${reader.ref}`);
+  } catch (err) {
+    return off('unreadable', null, readFailure(err) ?? `git could not resolve ${reader.ref}`);
   }
   if (head === null) return off('no-history', null);
 
@@ -66,6 +69,19 @@ export async function readHistory(reader: HistoryReader | undefined, baseRef: st
     return { kind: 'on', head, base, records: applicable };
   } catch (err) {
     if (err instanceof HistoryRefusedError) return off('unreadable', head, err.message);
-    return off('unreadable', head, `git could not read ${reader.ref}`);
+    return off('unreadable', head, readFailure(err) ?? `git could not read ${reader.ref}`);
   }
+}
+
+/**
+ * The reason a checked read gives, for an error whose text usabl wrote: it names the object or the
+ * file and what to run, and never holds text read from the repository's files. Null for any other.
+ */
+export function readFailure(err: unknown): string | null {
+  const known =
+    err instanceof ObjectMismatchError ||
+    err instanceof MissingObjectError ||
+    err instanceof MissingCommitError ||
+    err instanceof HistoryObjectError;
+  return known ? err.message : null;
 }
