@@ -19,7 +19,7 @@ import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import type { MessagePort } from 'node:worker_threads';
-import type { Deps, Result, UsablConfig } from '../contracts/index.js';
+import type { Deps, HistoryReader, Result, UsablConfig } from '../contracts/index.js';
 import { buildDeps } from '../deps/build.js';
 import { makeGitReader, NO_HEAD_MESSAGE } from '../deps/git.js';
 import { gitProcess, trustedProcess } from '../deps/git-environment.js';
@@ -27,9 +27,9 @@ import { isNotRegularFile, readRegularFile, type ReadRefusals } from '../deps/re
 import { EMPTY_SUBMODULES_NAME, MissingObjectError, ObjectMismatchError, SPARSE_STATE_NAME } from '../deps/worktree.js';
 import { receiptFailureReasons, verifyReceipt } from '../evidence/receipt.js';
 import { run, type RunOptions } from '../run.js';
-import { checkGuard, computeSessionPins, diffSessionPins, pinsAreCurrent, type SessionPins } from '../trust/guard.js';
-import { HISTORY_HEAD_NAME } from '../trust/history-pin.js';
-import { HISTORY_REMOTE_REF } from '../history/record.js';
+import { checkGuard, computeSessionPins, diffSessionPins, pinnedHistoryHead, pinsAreCurrent, type SessionPins } from '../trust/guard.js';
+import { HISTORY_HEAD_NAME, NO_HISTORY } from '../trust/history-pin.js';
+import { HISTORY_REMOTE_REF, HistoryObjectError } from '../history/record.js';
 import { parseConfigText } from '../intake/load-config.js';
 import { emptyUiFileGlobsRefusal, uiFileGlobsRefusal } from '../intake/ui-file-globs.js';
 import { assembleBoundedMessage, boundField } from '../output/bounded-text.js';
@@ -406,6 +406,34 @@ function driftMessage(drift: string[], continuation: boolean, pinPath: string | 
     : `Next: tell the user ${steps}${policy}${own}`;
   const pieces = [`drifted files: ${drift.join(', ')}`, ...(pinPath === null ? [] : [`pin fix: ${deletePinFileFix(pinPath)}`])];
   return framedMessage([head, why, next], pieces);
+}
+
+/**
+ * The history reader with its own ref fixed to `head`, the head the session pins judged at this
+ * stop: a commit id, or NO_HISTORY when there was no ref. Every other name, and every read of a
+ * commit by id, goes to the reader as before. With no head the pins can give back, which happens
+ * only when a guarded path has the history pin's name, the ref cannot be read, so the run fails
+ * and gives no verdict.
+ */
+function historyAtHead(history: HistoryReader, head: string | null): HistoryReader {
+  const { commitParents, listCommits } = history;
+  return {
+    ref: history.ref,
+    resolveCommit: async (name) => {
+      if (name !== history.ref) return history.resolveCommit(name);
+      if (head === null) {
+        throw new HistoryObjectError(
+          `the session pins hold no debt history head for ${history.ref}, because a guarded path has the name ${HISTORY_HEAD_NAME}. Remove that path from guardedPaths`,
+        );
+      }
+      return head === NO_HISTORY ? null : head;
+    },
+    listFiles: (commit) => history.listFiles(commit),
+    readFile: (commit, path) => history.readFile(commit, path),
+    isAncestor: (commit, of) => history.isAncestor(commit, of),
+    ...(commitParents === undefined ? {} : { commitParents: (commits: readonly string[]) => commitParents.call(history, commits) }),
+    ...(listCommits === undefined ? {} : { listCommits: (commit: string, limit: number) => listCommits.call(history, commit, limit) }),
+  };
 }
 
 // The debt history head moved in a way CI never moves it, or could not be read. Records on that
@@ -1760,6 +1788,8 @@ async function runStopChecks(
     // then checked under the weaker policy, mints a receipt that matches. Only the pins see that
     // drift, so a stored receipt must never answer a stop before they are compared.
     let pinsCompared = false;
+    // The pins this stop recorded or compared with no drift, which hold the history head it judged.
+    let judgedPins: SessionPins | null = null;
     const parsedSession = parseSessionId(input.sessionId);
     if ('notice' in parsedSession) {
       // No usable session id means no pins to compare. That is never silent: an allow on this stop
@@ -1801,6 +1831,7 @@ async function runStopChecks(
 
         if (previousPins === null) {
           // No pins yet: this stop records the first pins for the session.
+          judgedPins = nextPins;
           const written = await ports.pins.create(pinName, serialized);
           if (written.status === 'refused') {
             pinNotice = pinsNotRecorded(written, false);
@@ -1819,12 +1850,19 @@ async function runStopChecks(
             return 0;
           }
           pinsCompared = true;
+          judgedPins = nextPins;
           const written = await ports.pins.replace(pinName, serialized);
           if (written.status === 'refused') {
             pinNotice = pinsNotRecorded(written, true);
           }
         }
       }
+    }
+    // The stored receipt and the run read the debt history ref by name, and the run reads it after
+    // the scan. A ref moved after the pins judged it, and put back before the next stop, was what
+    // they read. With pins, both read the head the pins judged.
+    if (judgedPins !== null && guardDeps.history !== undefined) {
+      guardDeps = { ...guardDeps, history: historyAtHead(guardDeps.history, pinnedHistoryHead(judgedPins)) };
     }
 
     // What this stop checks: what CI will check. See stopScope.

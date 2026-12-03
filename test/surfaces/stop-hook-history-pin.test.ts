@@ -121,10 +121,10 @@ async function appendScan(cwd: string, count: number, time: string): Promise<voi
  * fix and origin/usabl/history names them, as a fetch leaves it. The feature branch changes the
  * other screen, so each check scans it.
  */
-async function setUp(history = true): Promise<void> {
+async function setUp(history = true, guardedPaths = config.guardedPaths): Promise<void> {
   git('init', '-q', '-b', 'main');
   await write('.gitignore', '.usabl/\n');
-  await write('usabl.config.json', JSON.stringify(config, null, 2) + '\n');
+  await write('usabl.config.json', JSON.stringify({ ...config, guardedPaths }, null, 2) + '\n');
   await write('.usabl-evidence.json', JSON.stringify(FLOOR, null, 2) + '\n');
   await write('src/App.tsx', 'export const App = 1;\n');
   await write('src/Other.tsx', 'export const Other = 1;\n');
@@ -165,12 +165,18 @@ function blockOf(stdout: string): { decision?: string; reason?: string } {
   return stdout.trim() === '' ? {} : (JSON.parse(stdout) as { decision?: string; reason?: string });
 }
 
-async function stop(pins: PinStore, session = 's1'): Promise<{ stdout: string; stderr: string; scanned: string[] }> {
+type Ports = ReturnType<typeof makeStopHookRunnerPorts>;
+
+async function stop(
+  pins: PinStore,
+  session = 's1',
+  wrap: (ports: Ports) => Ports = (ports) => ports,
+): Promise<{ stdout: string; stderr: string; scanned: string[] }> {
   const out: string[] = [];
   const decision: string[] = [];
   state.scanned = [];
   const ports = {
-    ...makeStopHookRunnerPorts({ startDir: repo, env: {} }),
+    ...wrap(makeStopHookRunnerPorts({ startDir: repo, env: {} })),
     pins,
     stdoutWrite: async (text: string) => {
       decision.push(text);
@@ -335,6 +341,88 @@ describe('the history ref moved during a session', { timeout: REAL_PROCESS_BUDGE
     // git update-ref reads the commit and refuses it, so the ref file is written as an agent can.
     await write(`.git/${HISTORY_REF}`, `${older}\n`);
     await expectHistoryDrift(pins);
+  });
+});
+
+/**
+ * Ports whose run sees the history ref rewound one commit, as a process the agent left running
+ * could do after the pins are judged, and put back once the run ends, so the next stop sees the
+ * pinned head again.
+ */
+function rewoundDuringRun(ports: Ports): Ports {
+  return {
+    ...ports,
+    runEngine: async (...args) => {
+      const head = git('rev-parse', HISTORY_REF);
+      git('update-ref', HISTORY_REF, git('rev-parse', `${HISTORY_REF}~1`));
+      try {
+        return await ports.runEngine(...args);
+      } finally {
+        git('update-ref', HISTORY_REF, head);
+      }
+    },
+  };
+}
+
+describe('the history ref moved after the pins are judged', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('runs a later stop against the head the pins judged, so a rewind during the run is no pass', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    await firstStopRegression(pins);
+    const raced = await stop(pins, 's1', rewoundDuringRun);
+    expect(raced.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(raced.scanned).toEqual(['other']);
+    const block = blockOf(raced.stdout);
+    expect(block.decision).toBe('block');
+    expect(block.reason).toMatch(/REGRESSION/u);
+  });
+
+  it('runs the first stop against the head the pins recorded, so a rewind during the run is no pass', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    state.drafts = TWO_DIALOGS;
+    const raced = await stop(pins, 's1', rewoundDuringRun);
+    expect(raced.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(raced.scanned).toEqual(['other']);
+    const block = blockOf(raced.stdout);
+    expect(block.decision).toBe('block');
+    expect(block.reason).toMatch(/REGRESSION/u);
+  });
+
+  it('checks a stored receipt against the head the pins judged, not the ref as it is later', async () => {
+    await setUp();
+    state.drafts = TWO_DIALOGS;
+    const head = git('rev-parse', HISTORY_REF);
+    const older = git('rev-parse', `${HISTORY_REF}~1`);
+    // A check run while the ref is rewound mints a receipt that binds the older head.
+    git('update-ref', HISTORY_REF, older);
+    expect((await check()).code).toBe(0);
+    git('update-ref', HISTORY_REF, head);
+    // The pins of the first stop record the honest head. The ref is rewound again after that, before
+    // the stored receipt is checked.
+    const raced = await stop(memoryPinStore(), 's1', (ports) => ({
+      ...ports,
+      findStartingCommit: async () => {
+        const start = await ports.findStartingCommit?.();
+        git('update-ref', HISTORY_REF, older);
+        if (start === undefined) throw new Error('the ports find no starting commit');
+        return start;
+      },
+    }));
+    expect(raced.stderr).not.toContain(FAST_PATH);
+    expect(raced.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(raced.scanned).toEqual(['other']);
+    expect(blockOf(raced.stdout).reason).toMatch(/REGRESSION/u);
+  });
+
+  it('fails the run, with no verdict, when a guarded path has the history pin name', async () => {
+    // The pins then hold a hash of both texts, with no head the run can read back.
+    await setUp(true, [HISTORY_PIN]);
+    state.drafts = ONE_DIALOG;
+    const first = await stop(memoryPinStore());
+    expect(first.stdout + first.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(first.stderr).toContain(RUN_DID_NOT_FINISH);
+    expect(first.stderr).toMatch(/guardedPaths/u);
   });
 });
 

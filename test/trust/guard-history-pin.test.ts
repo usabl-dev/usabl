@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Deps, UsablConfig } from '../../src/contracts/index.js';
 import { makeFakeDeps } from '../../src/deps/fakes.js';
 import { makeHistoryGit } from '../../src/history/git.js';
-import { computeSessionPins, diffSessionPins, type SessionPins } from '../../src/trust/guard.js';
+import { computeSessionPins, diffSessionPins, pinnedHistoryHead, type SessionPins } from '../../src/trust/guard.js';
 import { HISTORY_HEAD_NAME, MAX_HISTORY_WALK } from '../../src/trust/history-pin.js';
 
 const config: UsablConfig = {
@@ -205,6 +205,32 @@ describe('the history head pin', () => {
     const forged = { ...pins, [HISTORY_HEAD_NAME]: stored.replace(`:${second}:${second}`, `:${first}:${first}`) };
     git('update-ref', REF, first);
     expect(diffSessionPins(forged, await laterPins(forged))).toEqual([HISTORY_HEAD_NAME]);
+  });
+
+  it('reads a stored pin equal to the drift value for "not a history pin" as drift', async () => {
+    const pins = await firstPins();
+    // The value a later stop pins when the stored history pin is not one: here, any other text.
+    const notAHistoryPin = (await laterPins({ ...pins, [HISTORY_HEAD_NAME]: 'v4:not a history pin' }))[HISTORY_HEAD_NAME] ?? '';
+    expect(notAHistoryPin).toMatch(/^v4:[0-9a-f]{64}$/u);
+    const planted = { ...pins, [HISTORY_HEAD_NAME]: notAHistoryPin };
+    git('update-ref', REF, historyCommit(null, ['one', 'two']));
+    const next = await laterPins(planted);
+    expect(next[HISTORY_HEAD_NAME]).toBe(notAHistoryPin);
+    expect(diffSessionPins(planted, next)).toEqual([HISTORY_HEAD_NAME]);
+  });
+
+  it('gives back the head the pins judged, and none for pins that hold no history pin of their own', async () => {
+    const pins = await firstPins();
+    expect(pinnedHistoryHead(pins)).toBe(second);
+    git('update-ref', REF, historyCommit(second, ['one', 'two', 'three']));
+    const next = await laterPins(pins);
+    expect(pinnedHistoryHead(next)).toBe(git('rev-parse', REF));
+    git('update-ref', '-d', REF);
+    expect(pinnedHistoryHead(await firstPins())).toBe('none');
+    // A drift value, no history reader, and a guarded path of the same name give nothing back.
+    expect(pinnedHistoryHead(await laterPins(next))).toBeNull();
+    expect(pinnedHistoryHead(await computeSessionPins(makeFakeDeps({ headContents, files: headContents }), config, { previous: null }))).toBeNull();
+    expect(pinnedHistoryHead(await firstPins({}, [...config.guardedPaths, HISTORY_HEAD_NAME]))).toBeNull();
   });
 
   it('keeps any change as drift when a guarded path has the same name', async () => {

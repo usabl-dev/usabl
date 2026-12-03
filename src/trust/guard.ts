@@ -1684,7 +1684,8 @@ async function keepCheckoutStart(
  * pins a head with itself as `from`. diffSessionPins reads a history pin whose `from` is the stored
  * head as unchanged, so the pins move forward with the history CI appends. A move judged as drift,
  * a head that cannot be read at a later stop, and a stored pin that does not match its own hash get
- * a pin that never reads as a history pin, so the stored one differs from it.
+ * a drift value that never reads as a history pin, and diffSessionPins reports the name for it
+ * whatever the stored pin holds.
  */
 const HISTORY_PIN = /^v4:[0-9a-f]{64}:(none|[0-9a-f]{40}|[0-9a-f]{64}):(none|[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
@@ -1729,6 +1730,16 @@ async function pinHistoryHead(history: HistoryReader, previous: SessionPins | nu
   return (await historyKept(history, pinned.head, head)) ? historyPin(head, pinned.head) : historyDriftPin(head);
 }
 
+/**
+ * The history head these pins hold: the commit id the stop judged, or NO_HISTORY ("none"). Null
+ * when they hold no history pin of their own, as with no history reader or a guarded path of the
+ * same name, or when the pin is a drift value. The Stop hook runs the check against this head, so
+ * a ref moved after the pins were judged is never what the run reads.
+ */
+export function pinnedHistoryHead(pins: SessionPins): string | null {
+  return readHistoryPin(pins[HISTORY_HEAD_NAME])?.head ?? null;
+}
+
 // A history pin judged from the stored head, or the first history pin after pins that had none.
 function historyMoveKept(before: string | undefined, after: string | undefined): boolean {
   const next = readHistoryPin(after);
@@ -1746,7 +1757,12 @@ export function diffSessionPins(previous: SessionPins, next: SessionPins): strin
   const changed: string[] = [];
   const allPaths = new Set<string>([...Object.keys(previous), ...Object.keys(next)]);
   for (const path of allPaths) {
-    if (path === HISTORY_HEAD_NAME && historyMoveKept(previous[path], next[path])) continue;
+    // A history pin is unchanged only when it was judged from the stored head. Equal values are not
+    // enough: every stored pin that is not a history pin gets the same drift value.
+    if (path === HISTORY_HEAD_NAME) {
+      if (!historyMoveKept(previous[path], next[path])) changed.push(path);
+      continue;
+    }
     const before = previous[path];
     if (before !== next[path] || before === undefined || !before.startsWith(PIN_PREFIX)) {
       changed.push(path);
