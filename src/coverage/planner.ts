@@ -49,12 +49,22 @@ function namesFolder(file: string): boolean {
   return file.endsWith('/');
 }
 
+const FOLDER_PATH_START =
+  'This changed path ends with a slash, so it names a folder, not a file. usabl cannot tell which files in ' +
+  'that folder changed, and it did not check the screens they map to.';
+
+// The git reader lists the gitlink path itself beside the folder path, so a folder path with its
+// gitlink in the same list is a submodule usabl could not read. Any other folder path came from
+// somewhere else, such as a list a person gave, and the reason does not guess where.
+const SUBMODULE_FOLDER_REASON =
+  `${FOLDER_PATH_START} usabl lists a submodule that a change removes or moves this way when it cannot ` +
+  'read the commit the submodule recorded: this clone does not have that commit, or the submodule was never ' +
+  'set up here. Check those screens by hand, or run git submodule update --init on a checkout that still has ' +
+  'the submodule, so the clone holds its commit, then run usabl again.';
+
 const FOLDER_PATH_REASON =
-  'This changed path ends with a slash, so it names a folder, not a file. usabl lists a submodule that a ' +
-  'change removes or moves this way when it cannot read the commit the submodule recorded: this clone does ' +
-  'not have that commit, or the submodule was never set up here. So usabl cannot tell which files left that ' +
-  'folder, and it did not check the screens they map to. Check those screens by hand, or run git submodule ' +
-  'update --init on a checkout that still has the submodule, so the clone holds its commit, then run usabl again.';
+  `${FOLDER_PATH_START} List each changed file by its own path, or check the screens of that folder by hand, ` +
+  'then run usabl again.';
 
 function routeUrl(baseUrl: string, routePath: string): string {
   const joinBaseUrl = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
@@ -439,7 +449,12 @@ export async function computeCoverage(
     return { changedFiles, affected: [], unresolvedFiles: [], gaps: [], nothingToCheck: true, ...excluded };
   }
   const quotedGaps: CoverageGap[] = quotedFiles.map((file) => ({ ref: file, state: 'unresolved', reason: QUOTED_PATH_REASON }));
-  const folderGaps: CoverageGap[] = folderFiles.map((file) => ({ ref: file, state: 'unresolved', reason: FOLDER_PATH_REASON }));
+  const listed = new Set(changedFiles);
+  const folderGaps: CoverageGap[] = folderFiles.map((file) => ({
+    ref: file,
+    state: 'unresolved',
+    reason: listed.has(file.slice(0, -1)) ? SUBMODULE_FOLDER_REASON : FOLDER_PATH_REASON,
+  }));
   const untestedReason = globBudgetGapReason('uiFileGlobs and discovery.wideBlastGlobs');
   const untestedGaps: CoverageGap[] = untestedFiles.map((file) => ({ ref: file, state: 'unresolved', reason: untestedReason }));
   const unresolvedFiles: string[] = [
