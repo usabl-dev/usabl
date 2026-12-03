@@ -13,8 +13,11 @@ import type { Deps, GitReader, HistoryReader } from '../contracts/index.js';
 /** A git reader that reads `name` as `commit` wherever a ref is asked for. */
 export function gitReaderAtCommit(git: GitReader, name: string, commit: string): GitReader {
   const at = (ref: string): string => (ref === name ? commit : ref);
-  const { blobSize, commitOf } = git;
+  const { blobSize, commitOf, ignores } = git;
   return {
+    // What git ignores is read from the working tree, at no ref. Without it, the guard's walk read
+    // every unreadable folder, even one git ignores, as a reason to stop.
+    ...(ignores === undefined ? {} : { ignores: (path: string) => ignores.call(git, path) }),
     writeTree: () => git.writeTree(),
     indexedTree: () => git.indexedTree(),
     show: (ref, path) => git.show(at(ref), path),

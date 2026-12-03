@@ -447,6 +447,75 @@
 
 ### Fixed
 
+- The guard looks up the literal part of every guarded entry, follows links inside the
+  repository, matches names in another case, and keeps names by their bytes. Four routes changed
+  what a guarded entry reads after the merge and passed the CI policy check with no approval:
+  - A link above the literal part of a glob entry, such as `a -> stuff` for `a/policy/*.json`, or
+    `.github/workflows -> ../ci` for `.github/workflows/*.yml`. git stores nothing below a link,
+    and only a literal entry's path was looked up, so the entry's files read as nothing on both
+    sides. A real stop said VERIFIED, and `usabl check --trusted-ref` exited 0.
+  - A link inside the folder a committed link above the entry points at, such as
+    `stuff/policy/p.json -> ../../other/p.json` with `a -> stuff`, or `stuff/policy -> ../other`. A
+    pull request that edited `other/` left the link above the same.
+  - A link or a folder named in another case, such as `A -> stuff` for the entry `a/policy`, which
+    a checkout that ignores case opens for the entry.
+  - Two names that are not valid UTF-8 and decode to the same text, such as `policy/p\xfe.json`
+    beside `policy/p\xff.json`: the listing keyed both as one.
+  - A `..` after a name in a link's text, such as `a -> stuff/../evil` above `a/policy/*.json`, or
+    the guarded link `policy/p.json -> ../stuff/../evil/p.json`. The file system follows `stuff`
+    before it reads the `..`, but the guard joined the `..` as text, so a pull request that turned
+    the folder `stuff` into a link changed what the entry read. A stop said VERIFIED for the
+    guarded link.
+
+  One more route passed a local stop: a new untracked file in a folder whose name is not valid
+  UTF-8, inside a guarded folder. Node's glob cannot open such a folder and lists nothing below
+  it, with no error.
+
+  Now the working tree lookup and the CI policy check walk each entry's literal part one part at
+  a time, with letter case and accent forms folded; the CI check follows each link inside the
+  repository and lists and compares the folder the entry resolves to; and every listing keys a
+  name by its bytes. A link it cannot follow, outside the repository, to its root, past 8 links,
+  past 128 lookups, or with a `..` after a name taken from its text, is reported on every pull
+  request. A walk that passes 128 lookups for one entry reports the entry and says why. The local
+  guard lists a folder Node's glob cannot open by its bytes. That walk goes only where the entry
+  can match a file, so for `*.json` it reads the root and enters no folder there, and it passes
+  over a folder it may not read when git ignores it, in the Stop hook and in every form of
+  `usabl check`. git never reads a folder that holds a file in the index as ignored. Any other folder
+  there that it may not read fails the guard, which blocks the stop, with a message that names the
+  folder and says to make it readable or add it to `.gitignore`. A name prints with each bad byte
+  as `\x` and two hex digits, and each backslash in it as `\x5c`, so two names never print the
+  same. For such a name, a CODEOWNERS rule with a wildcard is tried against each way GitHub may
+  read each escape, and when the readings disagree, as for `/policy/a?b.json` and
+  `policy/a\b.json`, the CI policy check says the escape leaves the rule open, says to write the
+  rule without a wildcard or rename the file, and stops with exit 2. Gate effect: each route needs
+  approval in the CI policy check, the stop blocks as approval required, and `usabl check` exits
+  2, or exits 4 with no verdict when the link leads to a folder that holds no file its walk
+  hashes. An honest repository that keeps a link committed above a glob entry, or a link whose
+  text has a `..` after a name, now blocks every local stop as approval required while the CI
+  policy check reports only a change, as a committed link above a literal entry already did; name
+  the real folder in the entry. Folders that differ only in case, such as `a/policy` and
+  `A/policy`, an entry whose case differs from its folder's, such as `Policy/*.json` for `policy`,
+  and an entry in NFC over a folder in NFD are all guarded now: the local guard lists such a folder
+  at the trusted ref with names folded and compares each file there by its own path, so an honest
+  stop verifies, and a new file, an edit, or a deletion there needs approval. A message names such
+  a file by the folder's path, and a name in NFD is not escaped, so it can look the same as an
+  entry in NFC; write the entry as the folder is written. An honest repository with a guarded name
+  that is not valid UTF-8 now verifies, where every stop blocked.
+  The CI policy check now also names the files a link above an entry leads to. Pins and the
+  receipt policy hash change only in a repository with one of these shapes, once, which reads as
+  drift once and makes a stored receipt stop matching once. Cost, interleaved with main after a
+  warm-up at a load average of 6.5 to 11.4: on this repository a guard call takes 206 to 249 ms
+  against 160 to 195 ms and the CI policy check 211 to 271 ms against 189 to 335 ms; with 100,000
+  committed files at the root, a guard call takes 1.51 to 2.70 s against 1.06 to 2.07 s and the
+  CI policy check 2.65 to 4.12 s against 2.00 to 3.07 s; with 20 glob entries each behind 8 links
+  of 62 parts, the CI policy check takes 12.9 to 14.3 s (5.5 to 6.5 s with commit ids) against
+  0.10 to 0.19 s, and reports every entry. Not covered: the local guard looks up a link above an
+  entry on the working tree only, so its removal is reported by the CI policy check only. A link inside
+  the glob part of an entry is not followed, locally or in CI: for `policies/**/*.json`, a pull
+  request that adds `policies/sub -> ../evil` and `evil/p.json` still passes, because the link's
+  own path does not match the entry. Until that is fixed, guard the folders such links point at
+  too, or keep links out of guarded folders.
+
 - In a partial clone (one made with `git clone --filter`, such as a blobless or treeless clone), a
   read of an object the clone left on the remote said to run `git fsck`. `git fsck` finds nothing
   wrong there, so that advice led nowhere. The error now says the clone is partial, that usabl

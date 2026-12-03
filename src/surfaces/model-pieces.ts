@@ -16,6 +16,7 @@ import { FULL_LIST_NOTE, listFileNotes } from '../output/file-notes.js';
 import { unconfirmedNotice } from '../output/floor-notice.js';
 import { NOTES_HEADING, screenNotes } from '../output/notes.js';
 import { describeVerdict, formatVerdictWord } from '../output/verdict-line.js';
+import { printableName } from '../primitives/tree-names.js';
 import {
   APPROVAL_REQUIRED_HOW_IT_CLEARS,
   APPROVAL_REQUIRED_HUMAN_LEVER,
@@ -161,7 +162,8 @@ export function guardedFileLines(result: Result): { scaffold: string[]; piece: s
       `${guardedFilesHeadline(paths.length)}: ${wholeNumberText(paths.length)}, named under "${GUARDED_FILES_LABEL}" in the untrusted text below`,
       ...tail,
     ],
-    piece: `${GUARDED_FILES_LABEL}: ${boundField(paths.map(String).join(', '), 'candidates')}`,
+    // A name that is not valid UTF-8 is printed with each bad byte escaped, never as U+FFFD.
+    piece: `${GUARDED_FILES_LABEL}: ${boundField(paths.map((path) => printableName(String(path))).join(', '), 'candidates')}`,
   };
 }
 

@@ -4,11 +4,12 @@
  * It must never mint a verdict or hide unguarded policy edits.
  */
 import { createHash } from 'node:crypto';
-import type { Deps, FsGlob, GitReader, PathKind, StoredEntry, TreeEntry, UsablConfig } from '../contracts/index.js';
+import type { Deps, FolderWalkOptions, FsGlob, GitReader, PathKind, StoredEntry, TreeEntry, UsablConfig } from '../contracts/index.js';
 import { holdsNodeGlobSyntax } from '../deps/fs-glob-reading.js';
 import { CHECKOUT_START_NAME, EMPTY_SUBMODULES_NAME, SPARSE_STATE_NAME } from '../deps/worktree.js';
 import { operatorText } from '../intake/config-error.js';
 import { braceRangeIn, countBraceExpansions, expandBraces, globMatcher, UNSUPPORTED_GLOB_CHARACTERS } from '../primitives/match-glob.js';
+import { foldName, nameToBytes, printableName, REPLACEMENT_CHARACTER } from '../primitives/tree-names.js';
 import { checkoutDrift, startReadingMatchesGit } from './checkout-drift.js';
 
 const CONFIG_PATH = 'usabl.config.json';
@@ -46,6 +47,16 @@ const SYMLINK_MODE = '120000';
 /** The most links the guard follows from a guarded link, the guarded link itself included. */
 export const MAX_GUARDED_LINKS = 8;
 
+/**
+ * The most parts the guard looks up to follow one guarded link (resolveLink), or to walk one
+ * entry's literal part at one ref (walkLiteralPart). MAX_GUARDED_LINKS bounds how many links are
+ * followed, and MAX_FOLDED_PATHS how many paths the walk follows at once, but each link sends the
+ * lookup back to the root with the link's text, so a few links with long texts could still make it
+ * look up a great many parts, each with its own git listing. Past this, the lookup stops and the
+ * link, or the entry's literal part, reads as unresolved, which compares as changed.
+ */
+export const MAX_WALK_STEPS = 128;
+
 // git's blob id for the bytes, with the hash of the id it is compared with: SHA-1 for an id of 40
 // hex characters, SHA-256 for 64. Null for any other id, which then equals nothing.
 function blobIdLike(bytes: Uint8Array, like: string): string | null {
@@ -65,23 +76,28 @@ type LinkStep<T> = { kind: 'link'; text: string } | { kind: 'folder'; value: T }
 
 // A link's text joined to the folder the link is in, as path segments from the repository root.
 // Null for text that names no path in the repository: an absolute path, or one whose `..` leaves
-// the root.
+// the root. The folder's own segments are real folders, so a `..` may climb them. A `..` after a
+// name taken from the text is null too: the file system follows that name first, and when it is
+// a link, `name/..` is the folder above where the link leads, not the folder that holds the name.
+// The text alone cannot say which, so the link reads as unresolved, which compares as changed.
 function joinLinkText(folder: readonly string[], text: string): string[] | null {
   if (text.length === 0 || text.startsWith('/')) {
     return null;
   }
   const segments = [...folder];
+  let fromText = 0;
   for (const part of text.split('/')) {
     if (part === '' || part === '.') {
       continue;
     }
     if (part === '..') {
-      if (segments.pop() === undefined) {
+      if (fromText > 0 || segments.pop() === undefined) {
         return null;
       }
       continue;
     }
     segments.push(part);
+    fromText += 1;
   }
   return segments;
 }
@@ -90,9 +106,10 @@ function joinLinkText(folder: readonly string[], text: string): string[] | null 
  * What a guarded link at `linkPath` with `text` resolves to, inside the repository: the path and
  * the step there. Each folder on the way is looked up too, so a link in the middle of the path is
  * followed as the file system follows it. At most MAX_GUARDED_LINKS links are followed, the
- * guarded one included. Null when the link resolves outside the repository, loops, passes the
- * limit, or names nothing, and the guard then reads the link as changed. The repository root is
- * not a path the guard compares, so a link to it is null too.
+ * guarded one included, and at most MAX_WALK_STEPS paths are looked up. Null when the link resolves
+ * outside the repository, loops, passes either limit, or names nothing, and the guard then reads
+ * the link as changed. The repository root is not a path the guard compares, so a link to it is
+ * null too.
  */
 async function resolveLink<T>(
   linkPath: string,
@@ -100,10 +117,15 @@ async function resolveLink<T>(
   lookup: (path: string) => Promise<LinkStep<T> | null>,
 ): Promise<{ path: string; step: LinkStep<T> } | null> {
   let followed = 1;
+  let looked = 0;
   let segments = joinLinkText(linkPath.split('/').slice(0, -1), text);
   while (segments !== null && segments.length > 0) {
     let next: string[] | null = null;
     for (let i = 0; i < segments.length; i += 1) {
+      if (looked >= MAX_WALK_STEPS) {
+        return null;
+      }
+      looked += 1;
       const path = segments.slice(0, i + 1).join('/');
       const step = await lookup(path);
       const last = i === segments.length - 1;
@@ -665,14 +687,20 @@ async function firstNonFolder(kindOf: (path: string) => Promise<PathKind>, path:
  * first part that is a link, a file, or anything but a real folder is listed by its own name: the
  * entry itself when it is a file or a link, or a folder above it that is now a link or a file. A
  * path below a link reads as nothing on both sides, so without that part the guard would compare
- * nothing there. This costs one look per part, never a listing of the folder that holds the entry.
+ * nothing there.
+ *
+ * Each part is also matched against the names in its folder with case and accent forms folded
+ * (foldedWorkingParts), so on a file system that keeps case a link `POLICY`, or a folder `Policy`
+ * and every file under it, is listed for the entry `policy` too. A checkout that ignores case opens
+ * those for the entry, and the CI policy check finds them in the tree the same way. This lists
+ * each folder on the path once per entry, by its names only.
  *
  * Null when the reader cannot list a folder that way, or cannot look a path up, and the name holds
  * no glob syntax: the patterns then read the name as written. When the name does hold glob syntax,
  * no pattern can name it, so this throws rather than list another folder. A guard that throws
  * blocks the stop.
  */
-async function literalEntryFiles(fs: FsGlob, path: string): Promise<string[] | null> {
+async function literalEntryFiles(fs: FsGlob, path: string, walk: FolderWalkOptions = {}): Promise<string[] | null> {
   const globUnder = fs.globUnder;
   const kindOf = kindReader(fs);
   if (globUnder === undefined || kindOf === null) {
@@ -684,33 +712,250 @@ async function literalEntryFiles(fs: FsGlob, path: string): Promise<string[] | n
     }
     return null;
   }
-  const [under, notFolder] = await Promise.all([globUnder.call(fs, path, EVERY_FILE_UNDER), firstNonFolder(kindOf, path)]);
-  const prefix = path + '/';
-  // Only the part below the entry is checked for `.git`, so an entry inside such a folder still
-  // lists its plain files, as its patterns did. Node lists the walk's start as `<path>/` when it is
-  // not a folder; the lookup by part finds it instead.
-  const files = under.filter(
-    (found) => found.startsWith(prefix) && found.length > prefix.length && !found.slice(prefix.length).split('/').includes('.git'),
+  const [under, notFolder, folded, missed] = await Promise.all([
+    globUnder.call(fs, path, EVERY_FILE_UNDER),
+    firstNonFolder(kindOf, path),
+    foldedWorkingParts(fs, path),
+    filesGlobMissed(fs, path, walk),
+  ]);
+  // A folder whose name folds to the entry's is listed the same way, by its own name.
+  const twins = await filesUnderFolders(fs, folded.twins, () => walk);
+  return [
+    ...new Set([...(notFolder === null ? [] : [notFolder]), ...filesBelow(path, under), ...missed, ...folded.above, ...twins]),
+  ].sort();
+}
+
+// The files below a folder that Node's glob cannot list, because a folder on the way has a name
+// that is not valid UTF-8, by their bytes (filesGlobCannotList). Node lists nothing below such a
+// folder and gives no error, so a new file there read as no change. The walk goes where `walk`
+// lets it (walkFor). A folder there that the reader may not read, and that git does not ignore,
+// throws, and a guard that throws blocks the stop. Nothing when the reader has no such listing.
+async function filesGlobMissed(fs: FsGlob, folder: string, walk: FolderWalkOptions): Promise<string[]> {
+  const list = fs.filesGlobCannotList;
+  return list === undefined ? [] : list.call(fs, folder, walk);
+}
+
+/**
+ * Where the walk for folders Node's glob cannot open goes for one entry. A literal entry, the
+ * whole tree, and a pattern with `**` can match a file at any depth, so the walk enters every
+ * folder. Any other pattern matches a file only as deep as it has parts, or below a folder the
+ * pattern itself matches, so the walk enters a folder only above that depth or when the entry
+ * matches it. That keeps a folder no file the entry matches can be in, such as a database's data
+ * folder next to `*.json`, out of the walk. A folder it may not read is passed over only when git
+ * ignores it: git never carries a file there, and usabl cannot read one there either.
+ */
+function walkFor(git: GitReader, entry: GuardedEntry): FolderWalkOptions {
+  const ignores = git.ignores;
+  const passUnreadable = ignores === undefined ? {} : { passUnreadable: (path: string) => ignores.call(git, path) };
+  const parts = entry.path.split('/');
+  if (!entry.glob || entry.path === '' || parts.some((part) => part.includes('**'))) {
+    return passUnreadable;
+  }
+  const matches = guardedEntryMatcher(entry);
+  return { ...passUnreadable, enter: (path) => path.split('/').length < parts.length || matches(path) };
+}
+
+// The files a listing from a folder found below it. Only the part below the folder is checked for
+// `.git`, so an entry inside such a folder still lists its plain files, as its patterns did. Node
+// lists the walk's start as `<path>/` when it is not a folder; the lookup by part finds it instead.
+function filesBelow(folder: string, found: string[]): string[] {
+  const prefix = folder + '/';
+  return found.filter(
+    (path) => path.startsWith(prefix) && path.length > prefix.length && !path.slice(prefix.length).split('/').includes('.git'),
   );
-  return [...new Set([...(notFolder === null ? [] : [notFolder]), ...files])].sort();
+}
+
+// Every file under each folder, each listed from the folder itself, as a literal entry is. The
+// walk for folders Node's glob cannot open goes where `walk` gives for each folder.
+async function filesUnderFolders(
+  fs: FsGlob,
+  folders: readonly string[],
+  walk: (folder: string) => FolderWalkOptions,
+): Promise<string[]> {
+  const globUnder = fs.globUnder;
+  if (folders.length === 0 || globUnder === undefined) {
+    return [];
+  }
+  const listed = await Promise.all(
+    folders.map(async (folder) => [
+      ...filesBelow(folder, await globUnder.call(fs, folder, EVERY_FILE_UNDER)),
+      ...(await filesGlobMissed(fs, folder, walk(folder))),
+    ]),
+  );
+  return listed.flat();
+}
+
+/**
+ * The most paths one lookup by folded names follows at a time. A repository that holds `a` and
+ * `A` at every part of a path doubles the paths at each part, so a crafted tree could make the
+ * lookup list a great many folders. Past this, the lookup throws: a guard that throws blocks the
+ * stop, and the CI policy check stops with an error. The CI side uses the same bound.
+ */
+export const MAX_FOLDED_PATHS = 64;
+
+function tooManyFoldedPaths(path: string): Error {
+  return new Error(
+    `usabl cannot look up the guarded path ${operatorText(printableName(path))}: more than ${String(MAX_FOLDED_PATHS)} paths ` +
+      'in the repository have names that differ from it only in letter case or in the form of an accent, so usabl ' +
+      'checked nothing. Rename those folders so each path is written one way.',
+  );
+}
+
+// Each folder listing's names by folded key, built once per listing. The file reader hands one
+// frozen list to every lookup that asks while it reads the folder, so several entries under a
+// large folder fold its names once. A new read is a new list and so a new index.
+const foldIndexes = new WeakMap<readonly string[], Map<string, string[]>>();
+
+function namesFoldingTo(names: readonly string[], key: string): string[] {
+  let index = foldIndexes.get(names);
+  if (index === undefined) {
+    index = new Map();
+    for (const name of names) {
+      const folded = foldName(name);
+      const same = index.get(folded);
+      if (same === undefined) index.set(folded, [name]);
+      else same.push(name);
+    }
+    for (const same of index.values()) same.sort();
+    foldIndexes.set(names, index);
+  }
+  return index.get(key) ?? [];
+}
+
+/**
+ * The working tree side of the lookup by folded names. The path is looked up one part at a time
+ * from the root, and at each part every name in the folder that folds to the part (foldName) is
+ * taken, so a file system that keeps case finds `POLICY` and `Policy` for `policy`, as a checkout
+ * that ignores case would open them, and as the CI policy check finds them in a tree. A link, a
+ * file, or anything but a real folder on the way is listed by its own name in `above`; nothing
+ * below it is looked up, as a path below a link reads as nothing. `twins` are the real folders the
+ * whole path folds to, other than the path itself. A name that is not valid UTF-8 is listed by its
+ * bytes. Nothing when the reader cannot list a folder.
+ */
+async function foldedWorkingParts(fs: FsGlob, path: string): Promise<{ above: string[]; twins: string[] }> {
+  const folderNames = fs.folderNames;
+  const kindOf = kindReader(fs);
+  if (folderNames === undefined || kindOf === null || path === '') {
+    return { above: [], twins: [] };
+  }
+  const above = new Set<string>();
+  let level = [''];
+  for (const part of path.split('/')) {
+    const key = foldName(part);
+    const next: string[] = [];
+    for (const folder of level) {
+      const names = namesFoldingTo((await folderNames.call(fs, folder)) ?? [], key);
+      for (const name of names) {
+        const named = folder === '' ? name : `${folder}/${name}`;
+        // Looked up without following a link, as firstNonFolder does. A name gone since the
+        // listing has nothing below it.
+        const kind = await kindOf(named);
+        if (kind === null) continue;
+        if (kind === 'folder') next.push(named);
+        else above.add(named);
+      }
+    }
+    if (next.length > MAX_FOLDED_PATHS) {
+      throw tooManyFoldedPaths(path);
+    }
+    level = next.sort();
+  }
+  return { above: [...above].sort(), twins: level.filter((folder) => folder !== path) };
+}
+
+/**
+ * The paths a working tree listing found, with each name that Node decoded to U+FFFD replaced by
+ * the names on disk it stands for. Node's glob gives a name that is not valid UTF-8 as text, with
+ * U+FFFD for each bad byte, which opens no file, or another file such as one an agent named with a
+ * real U+FFFD. Each folder on such a path is listed by bytes, and every name whose lossy text is the
+ * one found is taken, keyed as the git listings key it. The path as found is kept too.
+ */
+async function exactWorkingNames(fs: FsGlob, paths: string[]): Promise<string[]> {
+  const folderNames = fs.folderNames;
+  if (folderNames === undefined || !paths.some((path) => path.includes(REPLACEMENT_CHARACTER))) {
+    return paths;
+  }
+  const exact = new Set(paths);
+  for (const path of paths.filter((candidate) => candidate.includes(REPLACEMENT_CHARACTER))) {
+    let level = [''];
+    for (const part of path.split('/')) {
+      const next: string[] = [];
+      for (const folder of level) {
+        const join = (name: string): string => (folder === '' ? name : `${folder}/${name}`);
+        if (!part.includes(REPLACEMENT_CHARACTER)) {
+          next.push(join(part));
+          continue;
+        }
+        for (const name of (await folderNames.call(fs, folder)) ?? []) {
+          if (nameToBytes(name).toString('utf8') === part) next.push(join(name));
+        }
+      }
+      if (next.length > MAX_FOLDED_PATHS) {
+        throw tooManyFoldedPaths(path);
+      }
+      level = next.sort();
+    }
+    for (const found of level) exact.add(found);
+  }
+  return [...exact].sort();
+}
+
+/**
+ * What the working tree holds at the literal part of a glob entry, the folders before its first
+ * wildcard: the first part on the way that is a link, a file, or anything but a real folder, by
+ * its exact name and by every name that folds to it, and the files under each real folder whose
+ * name folds to the literal part, as the entry matches them. Without this, a link put above the
+ * literal part redirected every file the entry matches, and each read as nothing below the link.
+ */
+async function globEntryParts(fs: FsGlob, entry: GuardedEntry, walk: FolderWalkOptions): Promise<string[]> {
+  const prefix = listingPrefix(entry);
+  if (prefix === '') {
+    return [];
+  }
+  const kindOf = kindReader(fs);
+  const [notFolder, folded] = await Promise.all([
+    kindOf === null ? Promise.resolve(null) : firstNonFolder(kindOf, prefix),
+    foldedWorkingParts(fs, prefix),
+  ]);
+  const matches = guardedEntryMatcher(entry);
+  // A file under a folder that folds to the literal part is matched as the same file under the
+  // literal part, and listed by its own path. The walk enters a folder in the twin when it would
+  // enter the same folder under the literal part.
+  const enter = walk.enter;
+  const twinWalk = (twin: string): FolderWalkOptions =>
+    enter === undefined ? walk : { ...walk, enter: (path) => enter(prefix + path.slice(twin.length)) };
+  const twins = (
+    await Promise.all(
+      folded.twins.map(async (twin) =>
+        (await filesUnderFolders(fs, [twin], twinWalk)).filter((path) => matches(prefix + path.slice(twin.length))),
+      ),
+    )
+  ).flat();
+  return [...(notFolder === null ? [] : [notFolder]), ...folded.above, ...twins];
 }
 
 // What fs.glob finds for one entry. A literal entry is listed by its name. Any other entry gets the
-// plain listing as found, as before, joined with the dot listing less git's own data. Listing more
-// can only report more.
+// plain listing as found, as before, joined with the dot listing less git's own data, and the
+// lookup of its literal part. Listing more can only report more.
 async function workingTreeFiles(deps: Deps, entry: GuardedEntry): Promise<string[]> {
+  const walk = walkFor(deps.git, entry);
   if (!entry.glob && entry.path !== '') {
-    const byName = await literalEntryFiles(deps.fs, entry.path);
+    const byName = await literalEntryFiles(deps.fs, entry.path, walk);
     if (byName !== null) {
-      return byName;
+      return exactWorkingNames(deps.fs, byName);
     }
   }
   const dotGlobs = workingTreeDotGlobs(entry);
-  const [plain, dots] = await Promise.all([
+  const [plain, dots, parts, missed] = await Promise.all([
     deps.fs.glob(workingTreeGlobs(entry)),
     dotGlobs.length === 0 ? Promise.resolve([]) : deps.fs.glob(dotGlobs),
+    entry.glob ? globEntryParts(deps.fs, entry, walk) : Promise.resolve([]),
+    filesGlobMissed(deps.fs, listingPrefix(entry), walk),
   ]);
-  return [...new Set([...plain, ...trackablePaths(dots)])].sort();
+  // A file below a folder Node's glob cannot open is taken when the entry matches it.
+  const matches = guardedEntryMatcher(entry);
+  const matched = missed.filter((path) => matches(path));
+  return exactWorkingNames(deps.fs, [...new Set([...plain, ...trackablePaths(dots), ...parts, ...matched])].sort());
 }
 
 /**
@@ -765,17 +1010,62 @@ async function expandWithListings(
 ): Promise<{ paths: string[]; listings: Map<string, Map<string, TreeEntry>> }> {
   const prefixes = listingPrefixes(entries);
   const unique = [...new Set(refs)];
+  // Each prefix is listed with names folded, so the listing also holds every folder at the ref
+  // whose name differs from the prefix only in case or accent form, and the files under it.
   const [refListings, workingByEntry] = await Promise.all([
-    Promise.all(unique.map((ref) => deps.git.listEntries(ref, prefixes, { recursive: true, text: 'links' }))),
+    Promise.all(unique.map((ref) => deps.git.listEntries(ref, prefixes, { recursive: true, text: 'links', fold: true }))),
     Promise.all(entries.map((entry) => workingTreeFiles(deps, entry))),
   ]);
-  const listings = new Map(unique.map((ref, index) => [ref, refListings[index] ?? new Map<string, TreeEntry>()]));
+  const listed = [...new Set(refListings.flatMap((listing) => [...listing.keys()]))].sort();
+  // A file a ref holds in such a folder is guarded when the entry matches it under the entry's own
+  // spelling, as the working tree lookup takes it, so a file the ref holds and the working tree
+  // lacks is compared, and its deletion is reported.
   const paths = selectGuarded(
     entries,
-    refListings.flatMap((listing) => [...listing.keys()]),
-    workingByEntry,
+    listed,
+    entries.map((entry, index) => [...(workingByEntry[index] ?? []), ...foldedTwinFiles(entry, listed)]),
+  );
+  // The working tree lookup adds paths outside every listed prefix: a link or a file above an
+  // entry, and the files of a folder whose name differs from the entry's only in case or accent
+  // form, which the folded listing above already holds. Each is looked up at each ref by its exact
+  // path, so it is compared with what that ref stores there, as any other guarded file is, and an
+  // unchanged one is no change. A link found only that way, above an entry, is left out: the local
+  // guard reports a link above an entry on every check anyway, since it resolves to a folder, and
+  // leaving it out keeps the guard from following its chain at the ref. It then reads as absent
+  // there, which compares as changed, as before.
+  const outside = paths.filter((path) => !isUnder(path, prefixes));
+  const exact =
+    outside.length === 0
+      ? unique.map(() => new Map<string, TreeEntry>())
+      : await Promise.all(unique.map((ref) => deps.git.listEntries(ref, outside, { recursive: false, text: 'links' })));
+  const notLinks = (listing: Map<string, TreeEntry> | undefined): Array<[string, TreeEntry]> =>
+    [...(listing ?? new Map<string, TreeEntry>())].filter(([, entry]) => entry.mode !== SYMLINK_MODE);
+  const listings = new Map(
+    unique.map((ref, index) => [ref, new Map([...(refListings[index] ?? new Map<string, TreeEntry>()), ...notLinks(exact[index])])]),
   );
   return { paths, listings };
+}
+
+// The listed paths under a folder whose name differs from the entry's literal part only in case or
+// accent form, that the entry matches when that folder is spelled as the literal part. The literal
+// part's own spelling is left to the matcher.
+function foldedTwinFiles(entry: GuardedEntry, listed: readonly string[]): string[] {
+  const prefix = listingPrefix(entry);
+  if (prefix === '') {
+    return [];
+  }
+  const depth = prefix.split('/').length;
+  const key = foldName(prefix);
+  const matches = guardedEntryMatcher(entry);
+  const found: string[] = [];
+  for (const path of listed) {
+    const parts = path.split('/');
+    if (parts.length < depth) continue;
+    const head = parts.slice(0, depth).join('/');
+    if (head === prefix || foldName(head) !== key) continue;
+    if (matches([prefix, ...parts.slice(depth)].join('/'))) found.push(path);
+  }
+  return found;
 }
 
 // The scope config, or null when the config the guard must read from does not parse. With the
@@ -921,8 +1211,8 @@ export async function listDivergedGuardedPathsAtRefs(
 }
 
 /**
- * The diverged guarded paths at two refs, and a notice for each entry the guard read wide, so the
- * policy check can name the entry and say how to write it.
+ * The diverged guarded paths at two refs, and a notice for each entry the guard read wide or whose
+ * walk stopped (see MAX_WALK_STEPS), so the policy check can name the entry and say what to do.
  */
 export async function guardScopeAtRefs(
   git: RefReader,
@@ -937,8 +1227,22 @@ export async function guardScopeAtRefs(
         'so usabl checked nothing. This is a fault in usabl itself, not in the repository.',
     );
   }
+  // Each listing is asked once per check and its answer kept, so following many links that lead
+  // along the same path reads each part once. A ref given as a name, as the trusted ref is, reads
+  // its commit again on every listing, which made that cost a git process per part. The kept
+  // answer is the promise itself, so two asks in flight share one listing, and no answer depends on
+  // which ask ends first. No caller changes a listing it gets.
+  const asked = new Map<string, Promise<Map<string, TreeEntry>>>();
   const reader: EntryReader = {
-    listEntries: (ref, paths, options) => git.listEntries(ref, paths, options),
+    listEntries: (ref, paths, options) => {
+      const key = JSON.stringify([ref, paths, options]);
+      let listing = asked.get(key);
+      if (listing === undefined) {
+        listing = git.listEntries(ref, paths, options);
+        asked.set(key, listing);
+      }
+      return listing;
+    },
   };
   // The config's entry, with its text read by the id the listing gave, and what the ref stores
   // there. The scope is parsed from that same text, so the compare and the parse read one tree.
@@ -966,18 +1270,53 @@ export async function guardScopeAtRefs(
     partEntriesAt(reader, trustedRef, parts),
     partEntriesAt(reader, workingRef, parts),
   ]);
-  // The first part of a literal entry that is not a folder, at either ref, is compared too.
-  const aboveByEntry = entries.map((entry) =>
-    isLiteralEntry(entry)
-      ? [firstNonTree(entry.path, trustedParts), firstNonTree(entry.path, workingParts)].filter((path): path is string => path !== null)
-      : [],
-  );
+  // Each entry's literal part is looked up one part at a time at both refs. The walks are
+  // independent, and each one's result is sorted, so nothing depends on which ends first.
+  const trustedLookup = new PartLookup(reader, trustedRef, parts, trustedParts);
+  const workingLookup = new PartLookup(reader, workingRef, parts, workingParts);
+  const [trustedWalks, workingWalks] = await Promise.all([
+    walkEntries(trustedLookup, entries),
+    walkEntries(workingLookup, entries),
+  ]);
+  // Every folder an entry's literal part resolves to at either ref is listed at both refs, so a
+  // file added, edited or deleted there is compared like a file under the entry itself.
+  const targets = [...new Set([...trustedWalks, ...workingWalks].flatMap((walk) => walk.targets))].sort();
+  const [trustedTargets, workingTargets] =
+    targets.length === 0
+      ? [new Map<string, TreeEntry>(), new Map<string, TreeEntry>()]
+      : await Promise.all([
+          reader.listEntries(trustedRef, targets, { recursive: true, text: 'links' }),
+          reader.listEntries(workingRef, targets, { recursive: true, text: 'links' }),
+        ]);
+  const unresolved = new Set([...trustedWalks, ...workingWalks].flatMap((walk) => walk.unresolved));
+  const aboveByEntry = entries.map((entry, index) => {
+    const walks = [trustedWalks[index], workingWalks[index]].filter((walk): walk is EntryWalk => walk !== undefined);
+    const found = new Set(walks.flatMap((walk) => [...walk.above, ...walk.unresolved]));
+    const matches = guardedEntryMatcher(entry);
+    const prefix = listingPrefix(entry);
+    // A file below a folder the literal part resolves to is matched as the same file below the
+    // literal part, and compared by its own path.
+    for (const target of new Set(walks.flatMap((walk) => walk.targets))) {
+      for (const path of new Set([...trustedTargets.keys(), ...workingTargets.keys()])) {
+        if ((path === target || path.startsWith(`${target}/`)) && matches(prefix + path.slice(target.length))) {
+          found.add(path);
+        }
+      }
+    }
+    return [...found].sort();
+  });
   const expanded = selectGuarded(entries, [...trustedEntries.keys(), ...workingEntries.keys()], aboveByEntry);
 
   const diverged: string[] = [];
   for (const path of expanded) {
-    const working = workingEntries.get(path) ?? workingParts.get(path) ?? null;
-    const trusted = trustedEntries.get(path) ?? trustedParts.get(path) ?? null;
+    // A link the walk could not resolve has no target to compare, so it reads as changed.
+    if (unresolved.has(path)) {
+      diverged.push(path);
+      continue;
+    }
+    const listed = isUnder(path, [...prefixes, ...targets]);
+    const working = workingEntries.get(path) ?? workingTargets.get(path) ?? (listed ? null : await workingLookup.entryAt(path));
+    const trusted = trustedEntries.get(path) ?? trustedTargets.get(path) ?? (listed ? null : await trustedLookup.entryAt(path));
     if (working === null && trusted === null) {
       continue;
     }
@@ -989,21 +1328,22 @@ export async function guardScopeAtRefs(
       diverged.push(path);
     }
   }
-  return { diverged: diverged.sort(), readWide };
+  // Each entry whose walk stopped at either ref is named, with why, after the notices above.
+  const stopped = entries.filter((_, index) => trustedWalks[index]?.stopped === true || workingWalks[index]?.stopped === true);
+  const notices = [...readWide, ...new Set(stopped.map(walkStoppedNotice))];
+  // A name that is not valid UTF-8 is printed with each bad byte escaped, never as U+FFFD, so two
+  // such names never read as one in the check's message.
+  return { diverged: diverged.map(printableName).sort(), readWide: notices };
 }
 
-// A literal entry names a path, so each part of it can be looked up. The whole tree has no part.
-function isLiteralEntry(entry: GuardedEntry): boolean {
-  return !entry.glob && entry.path !== '';
-}
-
-// Every part of every literal entry's path, from the root: `a`, `a/b` and `a/b/policy` for
-// `a/b/policy`.
+// Every part of the literal part of every entry, from the root: `a`, `a/b` and `a/b/policy` for
+// `a/b/policy` and for `a/b/policy/*.json`. The whole tree has no part.
 function literalEntryParts(entries: readonly GuardedEntry[]): string[] {
   const parts = new Set<string>();
   for (const entry of entries) {
-    if (!isLiteralEntry(entry)) continue;
-    const segments = entry.path.split('/');
+    const prefix = listingPrefix(entry);
+    if (prefix === '') continue;
+    const segments = prefix.split('/');
     for (let end = 1; end <= segments.length; end += 1) {
       parts.add(segments.slice(0, end).join('/'));
     }
@@ -1011,31 +1351,168 @@ function literalEntryParts(entries: readonly GuardedEntry[]): string[] {
   return [...parts].sort();
 }
 
-// What a ref stores at each part, folders included, in one listing, with a link's text.
+// What a ref stores at each part, folders included, in one listing, with a link's text. Each part
+// also finds every name in its folder that folds to it, as a checkout that ignores case opens it.
 async function partEntriesAt(reader: EntryReader, ref: string, parts: readonly string[]): Promise<Map<string, TreeEntry>> {
-  return parts.length === 0 ? new Map() : reader.listEntries(ref, parts, { recursive: false, text: 'links' });
+  return parts.length === 0 ? new Map() : reader.listEntries(ref, parts, { recursive: false, text: 'links', fold: true });
 }
 
 /**
- * The first part of the path, from the root, that the ref stores as something other than a
- * folder: a link, a submodule, or a file. git stores nothing below one of those, so a listing
- * under the entry finds nothing there at that ref, though a link redirects the entry once it is
- * checked out. This is the ref side of the lookup the local guard makes on the working tree. Null
- * when every part is a folder, or when a part is not there, since nothing is then below it.
+ * The lookup of names in a folder at one ref, by folded name. The parts of every entry are listed
+ * once up front; a path a link leads to is listed when the walk first asks for it. Every entry
+ * found is kept, so a path is read from one listing for the life of the check.
  */
-function firstNonTree(path: string, stored: ReadonlyMap<string, TreeEntry>): string | null {
-  const segments = path.split('/');
-  for (let end = 1; end <= segments.length; end += 1) {
-    const above = segments.slice(0, end).join('/');
-    const entry = stored.get(above);
-    if (entry === undefined) {
-      return null;
-    }
-    if (entry.type !== 'tree') {
-      return above;
-    }
+class PartLookup {
+  private readonly listed: Set<string>;
+  private readonly found: Map<string, TreeEntry>;
+
+  constructor(
+    private readonly reader: EntryReader,
+    private readonly ref: string,
+    parts: readonly string[],
+    stored: ReadonlyMap<string, TreeEntry>,
+  ) {
+    this.listed = new Set(parts.map(foldName));
+    this.found = new Map(stored);
   }
-  return null;
+
+  /** The entries in the folder whose names fold to the part, each by its own path, sorted. */
+  async children(folder: string, part: string): Promise<Array<[string, TreeEntry]>> {
+    const asked = folder === '' ? part : `${folder}/${part}`;
+    const key = foldName(asked);
+    if (!this.listed.has(key)) {
+      this.listed.add(key);
+      for (const [path, entry] of await this.reader.listEntries(this.ref, [asked], { recursive: false, text: 'links', fold: true })) {
+        this.found.set(path, entry);
+      }
+    }
+    const below = folder === '' ? '' : `${folder}/`;
+    return [...this.found]
+      .filter(([path]) => path.startsWith(below) && !path.slice(below.length).includes('/') && foldName(path) === key)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  }
+
+  /**
+   * What the ref stores at a path, or null. A path the other ref's walk found may not have been
+   * looked up at this ref yet, and it is looked up now, so nothing reads as absent unread.
+   */
+  async entryAt(path: string): Promise<TreeEntry | null> {
+    const slash = path.lastIndexOf('/');
+    await this.children(slash < 0 ? '' : path.slice(0, slash), slash < 0 ? path : path.slice(slash + 1));
+    return this.found.get(path) ?? null;
+  }
+}
+
+// Whether a path is one of the folders or below one. Each folder is listed recursively at both
+// refs, so a path there that a listing lacks is absent at that ref.
+function isUnder(path: string, folders: readonly string[]): boolean {
+  return folders.some((folder) => folder === '' || path === folder || path.startsWith(`${folder}/`));
+}
+
+/** What the lookup of one entry's literal part found at one ref. */
+interface EntryWalk {
+  // Each part on the way that is not a folder (a link, a submodule, or a file), by its own name.
+  above: string[];
+  // The real folders the literal part resolves to, through a link or a name in another case,
+  // other than the literal part itself, whose files the normal listing already holds.
+  targets: string[];
+  // Each link the walk could not follow: one that leads outside the repository or to the root, or
+  // one past MAX_GUARDED_LINKS links, which a loop reaches. The literal part itself when the walk
+  // stopped.
+  unresolved: string[];
+  // Whether the walk passed MAX_WALK_STEPS lookups and stopped.
+  stopped: boolean;
+}
+
+// The sentence that names an entry whose walk stopped. The entry comes from a config file, so it is
+// scrubbed and capped before it is printed.
+function walkStoppedNotice(entry: GuardedEntry): string {
+  return (
+    `usabl stopped looking up the guardedPaths entry "${operatorText(entry.text)}" after ${String(MAX_WALK_STEPS)} lookups, ` +
+    `because the links above it lead through more folders than usabl follows. It reports ${operatorText(printableName(listingPrefix(entry)))} ` +
+    'as changed, so a code owner must approve. Point those links at shorter paths, or remove them.'
+  );
+}
+
+async function walkEntries(lookup: PartLookup, entries: readonly GuardedEntry[]): Promise<EntryWalk[]> {
+  const walks: EntryWalk[] = [];
+  for (const entry of entries) {
+    walks.push(await walkLiteralPart(lookup, listingPrefix(entry)));
+  }
+  return walks;
+}
+
+/**
+ * The ref side of the lookup the local guard makes on the working tree. The literal part of an
+ * entry is looked up one part at a time from the root, and at each part every name in the folder
+ * that folds to it is taken, so a link `A` or a folder `A` counts for the part `a`. git stores
+ * nothing below a link, a submodule, or a file, so each one on the way is compared by its own
+ * name. A link is also followed, as a checkout follows it: its text is joined to its folder and
+ * the rest of the literal part, and that path is looked up again from the root, so the folder it
+ * leads to is listed and compared, and so is every link inside that folder. A link that leads
+ * outside the repository or to its root, or that passes MAX_GUARDED_LINKS links in all on the way,
+ * as a loop does, is unresolved and compares as changed. Past MAX_WALK_STEPS lookups the walk
+ * stops, and the literal part itself is unresolved. The steps are taken in a fixed order, so the
+ * walk stops at the same step on every run.
+ */
+async function walkLiteralPart(lookup: PartLookup, prefix: string): Promise<EntryWalk> {
+  const above = new Set<string>();
+  const targets = new Set<string>();
+  const unresolved = new Set<string>();
+  const result = (stopped: boolean): EntryWalk => ({
+    above: [...above].sort(),
+    targets: [...targets].sort(),
+    unresolved: [...unresolved].sort(),
+    stopped,
+  });
+  if (prefix === '') {
+    return result(false);
+  }
+  type Step = { folder: string; rest: string[]; links: number };
+  const seen = new Set<string>();
+  let steps = 0;
+  let level: Step[] = [{ folder: '', rest: prefix.split('/'), links: 0 }];
+  while (level.length > 0) {
+    const next: Step[] = [];
+    for (const step of level) {
+      const key = JSON.stringify([step.folder, step.rest, step.links]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const [part, ...rest] = step.rest;
+      if (part === undefined) {
+        if (step.folder !== prefix) targets.add(step.folder);
+        continue;
+      }
+      if (steps >= MAX_WALK_STEPS) {
+        unresolved.add(prefix);
+        return result(true);
+      }
+      steps += 1;
+      for (const [path, entry] of await lookup.children(step.folder, part)) {
+        if (entry.type === 'tree') {
+          next.push({ folder: path, rest, links: step.links });
+          continue;
+        }
+        above.add(path);
+        if (entry.mode !== SYMLINK_MODE) continue;
+        if (step.links >= MAX_GUARDED_LINKS) {
+          unresolved.add(path);
+          continue;
+        }
+        const joined = joinLinkText(step.folder === '' ? [] : step.folder.split('/'), linkTextOf(entry));
+        if (joined === null || joined.length + rest.length === 0) {
+          unresolved.add(path);
+          continue;
+        }
+        next.push({ folder: '', rest: [...joined, ...rest], links: step.links + 1 });
+      }
+    }
+    if (next.length > MAX_FOLDED_PATHS) {
+      throw tooManyFoldedPaths(prefix);
+    }
+    level = next;
+  }
+  return result(false);
 }
 
 // Two refs store the same thing at a path. A link that does not resolve is never the same.

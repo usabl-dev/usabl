@@ -1179,11 +1179,15 @@ export interface GitReader {
   // names nothing has no key. Paths are read by their exact names, never as patterns. A ref git
   // cannot read throws the same errors as show. With text, the blobs it names also carry their
   // text, read by the id the listing gave; a blob too large to read as text throws the same
-  // refusal as show.
+  // refusal as show. Each path is keyed by its name's bytes, as nameFromBytes in
+  // primitives/tree-names.ts gives them, so two names that are not valid UTF-8 are two keys, and a
+  // key reads that same name again. With fold, each part of a path also matches every name in its
+  // folder that folds to the same key (foldName): the names a checkout that ignores case opens for
+  // it. Each match is keyed by its own path. A reader that cannot fold lists the exact names.
   listEntries(
     ref: string,
     paths: readonly string[],
-    options: { recursive: boolean; text?: ListedText },
+    options: { recursive: boolean; text?: ListedText; fold?: boolean },
   ): Promise<Map<string, TreeEntry>>;
   // The files whose bytes on disk are not the content HEAD holds, and the new files git does not
   // ignore, by path from the repository root: M, D, A (in the index only), or ??. Read from the same
@@ -1221,6 +1225,11 @@ export interface GitReader {
   // stands for the whole tree. No prefixes lists nothing.
   lsFilesUnder(ref: string, prefixes: readonly string[]): Promise<string[]>;
   headRef(): Promise<string>;
+  // Whether git ignores the path, from the repository root, as .gitignore and the other exclude
+  // files say. False for a path git tracks, the root, a name that is not valid UTF-8, and any
+  // failure, so a caller that passes over what git ignores passes over nothing it cannot prove.
+  // It is optional: a reader without it ignores nothing.
+  ignores?(path: string): Promise<boolean>;
   // Whether git reads the executable bit of working tree files: core.fileMode, true when unset.
   // With false, git keeps the mode it has recorded and ignores the bit on disk, so the local guard
   // does the same.
@@ -1259,6 +1268,32 @@ export interface FsGlob {
   // each part in turn. Null for nothing there and for a path below a file. Nothing is read from a
   // file. It is optional: the local guard given a reader without it uses readBytes.
   pathKind?(path: string): Promise<PathKind>;
+  // The names in a folder. A name is keyed by its bytes, as nameFromBytes in
+  // primitives/tree-names.ts gives them, so a name that is not valid UTF-8 is listed apart from
+  // every other name, and readBytes and pathKind open it by that key. The empty path is the root.
+  // Null when the path is not there or is not a folder; any other failure, such as a folder usabl
+  // may not read, is thrown. Calls for one folder while a read of it is in flight may share that
+  // read and its list, so the list is read only. It is optional: the local guard given a reader
+  // without it looks each path up by its exact name, so it cannot find a name in another case on a
+  // file system that keeps case.
+  folderNames?(path: string): Promise<readonly string[] | null>;
+  // The files, links and anything else under a folder that Node's glob cannot list: those below a
+  // folder whose name is not valid UTF-8. Node reads that name as U+FFFD text, cannot open the
+  // folder, and lists nothing below it, with no error. Each path is from the repository root and
+  // keyed by its bytes, as folderNames keys a name. `.git` folders are skipped, and so is every
+  // folder the options do not let the walk enter. Nothing for a path that is not there or is not a
+  // folder. A folder usabl may not read is passed over only when the options say it may; otherwise
+  // it is thrown with a message that names it, so a caller never reads it as empty. It is optional:
+  // the local guard given a reader without it lists such a folder as Node's glob does.
+  filesGlobCannotList?(folder: string, options?: FolderWalkOptions): Promise<string[]>;
+}
+
+/** Where the walk of filesGlobCannotList goes. Each path is from the repository root. */
+export interface FolderWalkOptions {
+  // Whether the walk enters a folder below its start. Absent: every folder.
+  enter?: (path: string) => boolean;
+  // Whether a folder the walk may not read can be passed over, such as one git ignores. Absent: none.
+  passUnreadable?: (path: string) => Promise<boolean>;
 }
 
 /** What is at a path: a regular file, a symbolic link, a folder, anything else, or nothing. */

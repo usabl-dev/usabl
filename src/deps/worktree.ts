@@ -21,6 +21,7 @@
  *
  * This unit reports repository facts only and never decides coverage or verdicts.
  */
+import { isAscii } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readlinkSync, realpathSync, type BigIntStats } from 'node:fs';
@@ -29,6 +30,7 @@ import { tmpdir } from 'node:os';
 import { join, relative, isAbsolute } from 'node:path';
 import type { SparseRepository } from '../contracts/index.js';
 import { operatorText } from '../intake/config-error.js';
+import { foldName, nameFromBytes, nameToBytes } from '../primitives/tree-names.js';
 import { GIT_ENVIRONMENT, gitProcess, type TrustedProcess } from './git-environment.js';
 import { PARTIAL_CLONE_KEYS, type PromisorDetails, REMOTE_DETAIL_KEYS, promisorDetails, promisorRemote } from './partial-clone.js';
 import { openRegularFile, readRegularFileSync } from './regular-file.js';
@@ -761,8 +763,9 @@ function typeOfMode(mode: string): RefEntry['type'] {
   return mode === TREE_MODE ? 'tree' : mode === SUBMODULE_MODE ? 'commit' : 'blob';
 }
 
-// The paths asked for, as a tree of names. A name is kept as the latin1 text of its UTF-8 bytes,
-// the key a tree entry's raw name gets, so two names match only when their bytes match.
+// The paths asked for, as a tree of names. A name is kept as the latin1 text of its bytes, the key
+// a tree entry's raw name gets, so two names match only when their bytes match. With fold, a name
+// is kept by its folded key instead, and a tree entry matches when its name folds to that key.
 interface WantedNames {
   exact: boolean;
   below: Map<string, WantedNames>;
@@ -811,6 +814,11 @@ async function refCommit(repo: ObjectStore, ref: string, cache: RefCache): Promi
  * names, a folder included. A path that names nothing gives no entry. `limit` caps the listing as
  * git's output was capped, with or without --name-only. A tree read once is kept in `cache` for
  * the next read, and so is the commit of a ref that is a full object id.
+ *
+ * Each entry is keyed by nameFromBytes of its path, so two names that are not valid UTF-8 never
+ * share a key, and a path asked for is read as nameToBytes of its text. With `fold`, each part of
+ * a path also matches every name in its folder that folds to the same key (foldName), and each
+ * match is listed under its own path: the names a checkout that ignores case opens for the path.
  */
 async function refEntries(
   repo: ObjectStore,
@@ -819,10 +827,16 @@ async function refEntries(
   recursive: boolean,
   cache: RefCache,
   limit: { size: number; tooLong: () => Error; namesOnly: boolean },
+  fold = false,
 ): Promise<Map<string, RefEntry>> {
   const holds = refHolds(ref);
   const commit = await refCommit(repo, ref, cache);
   const root: WantedNames = { exact: false, below: new Map() };
+  const keyOfPart = (part: string): string => (fold ? foldName(part) : nameToBytes(part).toString('latin1'));
+  // An ASCII name folds to its lower case, as foldName gives it, read here without decoding it, so
+  // a large folder listed with fold costs little more than one listed without.
+  const keyOfItem = (name: Buffer): string =>
+    !fold ? name.toString('latin1') : isAscii(name) ? name.toString('latin1').toLowerCase() : foldName(nameFromBytes(name));
   let whole = false;
   for (const path of paths) {
     const parts = path.split('/').filter((part) => part.length > 0);
@@ -832,7 +846,7 @@ async function refEntries(
     }
     let node = root;
     for (const part of parts) {
-      const key = Buffer.from(part, 'utf8').toString('latin1');
+      const key = keyOfPart(part);
       let next = node.below.get(key);
       if (next === undefined) {
         next = { exact: false, below: new Map() };
@@ -847,7 +861,7 @@ async function refEntries(
   const add = (name: Buffer, entry: RefEntry): void => {
     size += listingLineSize(entry, name, limit.namesOnly);
     if (size > limit.size) throw limit.tooLong();
-    found.set(name.toString('utf8'), entry);
+    found.set(nameFromBytes(name), entry);
   };
   type Step = { id: string; prefix: Buffer; wanted: WantedNames | typeof WHOLE_TREE };
   let level: Step[] = [{ id: treeOfCommit(commit), prefix: Buffer.alloc(0), wanted: whole ? WHOLE_TREE : root }];
@@ -871,7 +885,7 @@ async function refEntries(
           else add(name, entry);
           continue;
         }
-        const wanted = step.wanted.below.get(item.name.toString('latin1'));
+        const wanted = step.wanted.below.get(keyOfItem(item.name));
         if (wanted === undefined) continue;
         if (wanted.exact && recursive && entry.type === 'tree') {
           next.push({ id: item.id, prefix: folder(), wanted: WHOLE_TREE });
@@ -1725,7 +1739,8 @@ export interface WorktreeReader {
   /**
    * The entries a ref stores at the paths, read from objects checked against their ids, as
    * GitReader.listEntries lists them. `tooLong` is the error for a listing past the size limit,
-   * which counts only the names with `namesOnly`, as git ls-tree --name-only printed them.
+   * which counts only the names with `namesOnly`, as git ls-tree --name-only printed them. With
+   * `fold`, each part of a path also matches the names in its folder that fold to it.
    */
   refEntries(
     ref: string,
@@ -1733,6 +1748,7 @@ export interface WorktreeReader {
     recursive: boolean,
     tooLong: () => Error,
     namesOnly?: boolean,
+    fold?: boolean,
   ): Promise<Map<string, RefEntry>>;
   /** The bytes of blobs read at a ref, checked against their ids; null for one past the size limit. */
   refBlobs(ref: string, ids: readonly string[]): Promise<Map<string, Buffer | null>>;
@@ -1989,8 +2005,8 @@ export function makeWorktreeReader(options: WorktreeOptions): WorktreeReader {
     async sparseRepository(prefix) {
       return sparseRepository(options.cwd, prefix);
     },
-    async refEntries(ref, paths, recursive, tooLong, namesOnly = false) {
-      return refEntries(await objectStore(), ref, paths, recursive, checkedAtRefs, { size: options.maxBuffer, tooLong, namesOnly });
+    async refEntries(ref, paths, recursive, tooLong, namesOnly = false, fold = false) {
+      return refEntries(await objectStore(), ref, paths, recursive, checkedAtRefs, { size: options.maxBuffer, tooLong, namesOnly }, fold);
     },
     async refBlobs(ref, ids) {
       return checkedBlobs(await objectStore(), ids, options.maxBuffer, refHolds(ref));

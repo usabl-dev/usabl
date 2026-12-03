@@ -14,9 +14,11 @@ import {
   parsePullRequestEvent,
   parseResultJson,
   parseResultText,
+  readCodeownersLimits,
   type PolicyEnforceDeps,
   type PolicyReview,
 } from '../../src/surfaces/policy-enforce.js';
+import { REPLACEMENT_CHARACTER } from '../../src/primitives/tree-names.js';
 
 const result = (over: Partial<Result>): Result => ({
   schemaVersion: 'usabl.result.v1',
@@ -965,5 +967,70 @@ describe('parseGithubReviews', () => {
 
   it('returns an empty list when the body is not an array', () => {
     expect(parseGithubReviews({ reviews: [] })).toEqual([]);
+  });
+});
+
+// The CI policy check matches CODEOWNERS rules against printed names, where each backslash starts
+// an escape for one character of the real name. GitHub reads the real name.
+describe('readCodeownersLimits for a printed name with an escape', () => {
+  const ownersOf = (raw: string, path: string): string[] | string => {
+    const limits = readCodeownersLimits(raw, [path]);
+    if (!limits.ok) return limits.message;
+    return limits.reasons.length > 0 ? limits.reasons.join('; ') : [...(limits.userOwners.get(path) ?? [])];
+  };
+  const cannotTell = /^usabl cannot tell which CODEOWNERS rule matches /u;
+
+  it('says the escape is the cause, and what to do, when it cannot tell for an escaped name', () => {
+    expect(ownersOf('* @owner\n/policy/a?b.json @security\n', 'policy/a\\x5cb.json')).toBe(
+      'usabl cannot tell which CODEOWNERS rule matches policy/a\\x5cb.json last: each such name holds a character ' +
+        'usabl prints as an escape, a backslash or a byte that is not valid UTF-8, and /policy/a?b.json may match ' +
+        'the real name differently, so usabl cannot tell which owner GitHub requires. Write a CODEOWNERS rule for ' +
+        'that path without a wildcard, or rename the file',
+    );
+  });
+
+  it('keeps the reason about the documentation when that is the cause, beside the escape reason', () => {
+    const limits = readCodeownersLimits('* @owner\n/policy/a?b.json @security\n', ['policy/a\\x5cb.json', 'policy/axb.json']);
+    expect(limits.ok && limits.reasons).toEqual([
+      "usabl cannot tell which CODEOWNERS rule matches policy/axb.json last, because GitHub's documentation does not say whether /policy/a?b.json matches it",
+      'usabl cannot tell which CODEOWNERS rule matches policy/a\\x5cb.json last: each such name holds a character ' +
+        'usabl prints as an escape, a backslash or a byte that is not valid UTF-8, and /policy/a?b.json may match ' +
+        'the real name differently, so usabl cannot tell which owner GitHub requires. Write a CODEOWNERS rule for ' +
+        'that path without a wildcard, or rename the file',
+    ]);
+  });
+
+  it('cannot tell whether a ? rule matches a backslash or a bad byte', () => {
+    expect(ownersOf('* @owner\n/policy/a?b.json @security\n', 'policy/a\\x5cb.json')).toMatch(cannotTell);
+    expect(ownersOf('* @owner\n/policy/p?.json @security\n', 'policy/p\\xfe.json')).toMatch(cannotTell);
+    expect(ownersOf('* @owner\n/policy/p??.json @security\n', 'policy/p\\xfe\\xff.json')).toMatch(cannotTell);
+    expect(ownersOf('* @owner\n/policy/p?.json @security\n', 'policy/p\\udc00.json')).toMatch(cannotTell);
+  });
+
+  it('cannot tell whether a rule with a character that is not ASCII matches a bad byte', () => {
+    expect(ownersOf(`* @owner\n/policy/p${REPLACEMENT_CHARACTER}.json @security\n`, 'policy/p\\xfe.json')).toMatch(cannotTell);
+  });
+
+  it('cannot tell for a ? rule that may match a name with more escapes than it tries', () => {
+    expect(ownersOf('* @owner\n/policy/?????.json @security\n', 'policy/\\xf0\\xf1\\xf2\\xf3\\xf4.json')).toMatch(cannotTell);
+  });
+
+  it('cannot tell whether a * rule matches when its letters match only a printed escape', () => {
+    expect(ownersOf('* @owner\n/policy/*x5c* @security\n', 'policy/a\\x5cb.json')).toMatch(cannotTell);
+  });
+
+  it('routes as before where every reading agrees', () => {
+    expect(ownersOf('* @owner\n/policy/*.json @security\n', 'policy/p\\xfe.json')).toEqual(['security']);
+    expect(ownersOf('* @owner\n/policy/ @security\n', 'policy/p\\xfe.json')).toEqual(['security']);
+    expect(ownersOf('* @owner\n/docs/?.md @writer\n', 'policy/p\\xfe.json')).toEqual(['owner']);
+    expect(ownersOf('* @owner\n/policy/q?.json @security\n', 'policy/p\\xfe.json')).toEqual(['owner']);
+    expect(ownersOf('* @owner\n/policy/*.json @security\n', 'policy/\\xf0\\xf1\\xf2\\xf3\\xf4.md')).toEqual(['owner']);
+    expect(ownersOf('* @owner\n/policy/*.json @security\n', 'policy/\\xf0\\xf1\\xf2\\xf3\\xf4.json')).toEqual(['security']);
+    expect(ownersOf('* @owner\n/policy/?????.json @security\n', 'policy/\\xf0\\xf1\\xf2\\xf3\\xf4.md')).toEqual(['owner']);
+  });
+
+  it('routes a name with no escape as before', () => {
+    expect(ownersOf('* @owner\n/policy/a?b.json @security\n', 'policy/a.json')).toEqual(['owner']);
+    expect(ownersOf('* @owner\n/policy/a?b.json @security\n', 'policy/axb.json')).toMatch(cannotTell);
   });
 });
