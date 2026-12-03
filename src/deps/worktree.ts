@@ -803,15 +803,15 @@ async function committedChanges(repo: Repository, ref: string): Promise<Buffer[]
     const modules = await modulesHomes(repo);
     const named: SubmoduleNames = new Map();
     for (const gitlink of removed) {
-      names.push(...(await recordedSubmoduleFiles(repo, modules, named, start.id, gitlink, 0)));
+      names.push(...(await recordedSubmoduleFiles(repo, modules, repo.top, named, start.id, gitlink, 0)));
     }
-    const before: GitlinkHost = { store: repo, homes: modules, commit: start.id };
-    const after: GitlinkHost = { store: repo, homes: modules, commit: head.id };
+    const before: GitlinkHost = { store: repo, homes: modules, work: repo.top, commit: start.id };
+    const after: GitlinkHost = { store: repo, homes: modules, work: repo.top, commit: head.id };
     for (const gitlink of bumped) {
       names.push(...(await bumpedSubmoduleFiles(before, after, named, gitlink, 0)));
     }
     for (const gitlink of added) {
-      names.push(...(await recordedSubmoduleFiles(repo, modules, named, head.id, gitlink, 0)));
+      names.push(...(await recordedSubmoduleFiles(repo, modules, repo.top, named, head.id, gitlink, 0)));
     }
   }
   return names;
@@ -840,6 +840,9 @@ interface BumpedGitlink {
 interface GitlinkHost {
   store: ObjectStore;
   homes: readonly string[];
+  // The working folder of that repository, where its submodule folders sit, or null when usabl
+  // cannot name it. See ownGitFolder.
+  work: string | null;
   commit: string;
 }
 
@@ -921,24 +924,76 @@ function isModuleName(name: string): boolean {
 
 const SUBMODULE_READING = 'the commits a submodule recorded';
 
+// The largest .git file read. git writes one line, gitdir: and a path.
+const GITFILE_LIMIT = 4096n;
+
+// A path inside a folder, or the folder itself.
+function isWithin(path: string, folder: string): boolean {
+  const inside = relative(folder, path);
+  return inside === '' || (!inside.startsWith('..') && !isAbsolute(inside));
+}
+
+/**
+ * The git folder a submodule's own folder names, under the working folder of the repository that
+ * records it: <path>/.git when it is a folder, as git keeps it when git submodule add is run on a
+ * repository already cloned at that path, or the folder a .git file there names. null when there
+ * is none, when the path is not one git could have made, when any folder on the way or the git
+ * folder is a link, or when the git folder is outside every folder in `within`.
+ */
+function ownGitFolder(work: string, raw: Buffer, within: readonly string[]): string | null {
+  const path = raw.toString('utf8');
+  if (!Buffer.from(path, 'utf8').equals(raw) || !isModuleName(path)) return null;
+  let folder = work;
+  for (const part of path.split('/')) {
+    folder = join(folder, part);
+    if (kindOf(Buffer.from(folder)).kind !== 'folder') return null;
+  }
+  const dotGit = join(folder, '.git');
+  const found = kindOf(Buffer.from(dotGit));
+  let gitDir: string;
+  if (found.kind === 'folder') {
+    gitDir = dotGit;
+  } else if (found.kind === 'file' && found.stats !== undefined && found.stats.size <= GITFILE_LIMIT) {
+    let text: string;
+    try {
+      text = readRegularFileSync(dotGit).toString('utf8');
+    } catch {
+      return null;
+    }
+    const named = /^gitdir: ([^\n]+)\n?$/u.exec(text)?.[1];
+    if (named === undefined) return null;
+    gitDir = normalize(isAbsolute(named) ? named : join(folder, named)).replace(/\/+$/u, '');
+  } else {
+    return null;
+  }
+  // The real path is the path itself only when no folder on the way is a link.
+  if (kindOf(Buffer.from(gitDir)).kind !== 'folder' || realOrNull(gitDir) !== gitDir) return null;
+  return within.some((root) => isWithin(gitDir, root)) ? gitDir : null;
+}
+
 /**
  * The repository of a submodule that holds the commit its gitlink recorded: the folder git set it
  * up in, modules/<name> under one of the outer repository's git folders, by each name .gitmodules
- * gave it at the outer commit and by its path. null when none holds that commit: the clone lacks
- * it, or the submodule was never set up here. The commit is checked again by its id when it is read.
+ * gave it at the outer commit and by its path, and then the git folder its own folder names (see
+ * ownGitFolder). null when none holds that commit: the clone lacks it, or the submodule was never
+ * set up here. The commit is checked again by its id when it is read.
  */
 async function submoduleStore(
   host: ObjectStore,
   homes: readonly string[],
+  work: string | null,
   named: SubmoduleNames,
   hostCommit: string,
   gitlink: RemovedGitlink,
 ): Promise<(ObjectStore & { gitDir: string }) | null> {
-  if (homes.length === 0) return null;
-  const names = [...new Set([...(await submoduleNames(host, named, hostCommit, gitlink.raw)), gitlink.raw.toString('utf8')])].filter(
-    isModuleName,
-  );
-  for (const gitDir of homes.flatMap((home) => names.map((name) => join(home, 'modules', name)))) {
+  const names =
+    homes.length === 0
+      ? []
+      : [...new Set([...(await submoduleNames(host, named, hostCommit, gitlink.raw)), gitlink.raw.toString('utf8')])].filter(isModuleName);
+  const gitDirs = homes.flatMap((home) => names.map((name) => join(home, 'modules', name)));
+  const own = work === null ? null : ownGitFolder(work, gitlink.raw, [host.top, work, ...homes]);
+  if (own !== null && !gitDirs.includes(own)) gitDirs.push(own);
+  for (const gitDir of gitDirs) {
     if (kindOf(Buffer.from(gitDir)).kind !== 'folder') continue;
     const store: ObjectStore & { gitDir: string } = { top: host.top, format: 'sha1', gitDir };
     const shown = await runGit(host.top, [...storeArgs(store), 'rev-parse', '--show-object-format']);
@@ -959,13 +1014,22 @@ async function submoduleStore(
 async function recordedSubmoduleFiles(
   host: ObjectStore,
   homes: readonly string[],
+  work: string | null,
   named: SubmoduleNames,
   hostCommit: string,
   gitlink: RemovedGitlink,
   depth: number,
 ): Promise<Buffer[]> {
-  const store = depth < MAX_DEPTH ? await submoduleStore(host, homes, named, hostCommit, gitlink) : null;
-  return store === null ? [Buffer.concat([gitlink.raw, SLASH])] : commitFiles(store, named, gitlink, depth);
+  const store = depth < MAX_DEPTH ? await submoduleStore(host, homes, work, named, hostCommit, gitlink) : null;
+  return store === null ? [Buffer.concat([gitlink.raw, SLASH])] : commitFiles(store, workOf(work, gitlink.raw), named, gitlink, depth);
+}
+
+// The working folder of a submodule, inside the working folder of the repository that records it,
+// or null when that is not known or the path cannot be named as text.
+function workOf(work: string | null, raw: Buffer): string | null {
+  if (work === null) return null;
+  const path = raw.toString('utf8');
+  return Buffer.from(path, 'utf8').equals(raw) ? join(work, path) : null;
 }
 
 /**
@@ -974,6 +1038,7 @@ async function recordedSubmoduleFiles(
  */
 async function commitFiles(
   store: ObjectStore & { gitDir: string },
+  work: string | null,
   named: SubmoduleNames,
   gitlink: RemovedGitlink,
   depth: number,
@@ -983,7 +1048,7 @@ async function commitFiles(
   for (const entry of await readBaseTree(store, gitlink.id)) {
     names.push(Buffer.concat([folder, entry.raw]));
     if (entry.mode !== SUBMODULE_MODE) continue;
-    const inner = await recordedSubmoduleFiles(store, [store.gitDir], named, gitlink.id, { raw: entry.raw, id: entry.id }, depth + 1);
+    const inner = await recordedSubmoduleFiles(store, [store.gitDir], work, named, gitlink.id, { raw: entry.raw, id: entry.id }, depth + 1);
     names.push(...inner.map((name) => Buffer.concat([folder, name])));
   }
   return names;
@@ -1028,20 +1093,22 @@ async function bumpedSubmoduleFiles(
   if (depth >= MAX_DEPTH) return [folder];
   const oldGitlink = { raw: gitlink.raw, id: gitlink.before };
   const newGitlink = { raw: gitlink.raw, id: gitlink.after };
-  const oldStore = await submoduleStore(before.store, before.homes, named, before.commit, oldGitlink);
+  const oldStore = await submoduleStore(before.store, before.homes, before.work, named, before.commit, oldGitlink);
   // Most often one repository holds both commits, so it is asked first, and it is then read with
   // one git process per level of folders. Each commit is checked by its id when it is read, so the
   // store it came from cannot change what it holds.
   const newStore =
     oldStore !== null && (await holdsCommit(oldStore, gitlink.after))
       ? oldStore
-      : await submoduleStore(after.store, after.homes, named, after.commit, newGitlink);
+      : await submoduleStore(after.store, after.homes, after.work, named, after.commit, newGitlink);
+  const oldWork = workOf(before.work, gitlink.raw);
+  const newWork = workOf(after.work, gitlink.raw);
   if (oldStore === null || newStore === null) {
     const readable =
       oldStore !== null
-        ? await commitFiles(oldStore, named, oldGitlink, depth)
+        ? await commitFiles(oldStore, oldWork, named, oldGitlink, depth)
         : newStore !== null
-          ? await commitFiles(newStore, named, newGitlink, depth)
+          ? await commitFiles(newStore, newWork, named, newGitlink, depth)
           : [];
     return [folder, ...readable];
   }
@@ -1052,17 +1119,17 @@ async function bumpedSubmoduleFiles(
   const inside = await treeDifference({ before: oldStore, after: newStore }, oldTree ?? '', newTree ?? '', SUBMODULE_READING);
   const names = inside.names.map((name) => Buffer.concat([folder, name]));
   for (const inner of inside.removed) {
-    const files = await recordedSubmoduleFiles(oldStore, [oldStore.gitDir], named, gitlink.before, inner, depth + 1);
+    const files = await recordedSubmoduleFiles(oldStore, [oldStore.gitDir], oldWork, named, gitlink.before, inner, depth + 1);
     names.push(...files.map((name) => Buffer.concat([folder, name])));
   }
-  const innerBefore: GitlinkHost = { store: oldStore, homes: [oldStore.gitDir], commit: gitlink.before };
-  const innerAfter: GitlinkHost = { store: newStore, homes: [newStore.gitDir], commit: gitlink.after };
+  const innerBefore: GitlinkHost = { store: oldStore, homes: [oldStore.gitDir], work: oldWork, commit: gitlink.before };
+  const innerAfter: GitlinkHost = { store: newStore, homes: [newStore.gitDir], work: newWork, commit: gitlink.after };
   for (const inner of inside.bumped) {
     const files = await bumpedSubmoduleFiles(innerBefore, innerAfter, named, inner, depth + 1);
     names.push(...files.map((name) => Buffer.concat([folder, name])));
   }
   for (const inner of inside.added) {
-    const files = await recordedSubmoduleFiles(newStore, [newStore.gitDir], named, gitlink.after, inner, depth + 1);
+    const files = await recordedSubmoduleFiles(newStore, [newStore.gitDir], newWork, named, gitlink.after, inner, depth + 1);
     names.push(...files.map((name) => Buffer.concat([folder, name])));
   }
   return names;
@@ -2280,7 +2347,7 @@ async function removedChanges(removed: Walk['removed']): Promise<Walk['changes']
       homes.set(host, modules);
     }
     const prefix = named.subarray(0, named.length - gitlink.raw.length);
-    for (const name of await recordedSubmoduleFiles(host, modules, names, base, gitlink, 0)) {
+    for (const name of await recordedSubmoduleFiles(host, modules, host.top, names, base, gitlink, 0)) {
       changes.push({ code: 'D', raw: Buffer.concat([prefix, name]) });
     }
   }
