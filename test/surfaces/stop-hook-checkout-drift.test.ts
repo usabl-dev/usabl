@@ -326,15 +326,16 @@ describe('an honest submodule command during a session', { timeout: REAL_PROCESS
     await expectNoDrift(pins);
   });
 
-  it('does not block as drift when a pull brings in a submodule whose folder is empty', async () => {
+  it('does not block when a pull brings in a submodule whose folder is empty', async () => {
     const pins = memoryPinStore();
     await setUp();
     await firstSessionStop(pins);
     const up = await mainAddsSubmodule();
     // A pull from a path moves no remote-tracking branch, so the submodule is a change of this
-    // branch, and the clone does not hold the commit it records.
+    // branch, and the clone does not hold the commit it records. No glob can match a file under
+    // vendor/lib, so the files usabl cannot list would map to no screen.
     git('pull', '-q', '--no-rebase', '--no-edit', up, 'main');
-    await expectNoDriftButGap(pins, 'vendor/lib/');
+    await expectNoDrift(pins);
   });
 
   it('does not block when a rebase onto a branch that adds a submodule leaves its folder empty', async () => {
@@ -348,7 +349,7 @@ describe('an honest submodule command during a session', { timeout: REAL_PROCESS
     await expectNoDrift(pins);
   });
 
-  it('does not block as drift when a switch to a branch that adds a submodule leaves its folder empty', async () => {
+  it('does not block when a switch to a branch that adds a submodule leaves its folder empty', async () => {
     const pins = memoryPinStore();
     await setUp();
     await firstSessionStop(pins);
@@ -359,8 +360,24 @@ describe('an honest submodule command during a session', { timeout: REAL_PROCESS
     });
     git('fetch', '-q', up, 'with-vendor:with-vendor');
     git('switch', '-q', 'with-vendor');
-    // The branch adds a submodule the clone never set up, so its files cannot be read.
-    await expectNoDriftButGap(pins, 'vendor/lib/');
+    // The branch adds a submodule the clone never set up, so its files cannot be read. No glob can
+    // match a file under vendor/lib, so they would map to no screen.
+    await expectNoDrift(pins);
+  });
+
+  it('blocks as not covered, not as drift, when a switch adds a submodule a glob reaches and leaves its folder empty', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    await firstSessionStop(pins);
+    const lib = await sourceRepo('vendor-source', 'index.js', 'export const v = 1;\n');
+    const up = await upstream('with-vendor', 'feature', async (copy) => {
+      gitIn(copy, 'submodule', 'add', '-q', lib, 'lib/vendor');
+      gitIn(copy, 'commit', '-q', '-m', 'add a vendored submodule under lib');
+    });
+    git('fetch', '-q', up, 'with-vendor:with-vendor');
+    git('switch', '-q', 'with-vendor');
+    // lib/** can match a file under lib/vendor, and usabl cannot read the commit it records.
+    await expectNoDriftButGap(pins, 'lib/vendor/');
   });
 });
 

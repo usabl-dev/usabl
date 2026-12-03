@@ -17,13 +17,13 @@ const baseConfig: UsablConfig = {
 };
 
 describe('computeCoverage', () => {
-  it('makes a changed path that ends with a slash a gap, whatever the globs, because it names a folder of unknown files', async () => {
-    const cov = await computeCoverage(fsOf({ 'src/router.tsx': '' }), baseConfig, ['third_party/lib/', 'docs/notes.md']);
+  it('makes a changed path that ends with a slash a gap when a glob could match a file in it, because it names a folder of unknown files', async () => {
+    const cov = await computeCoverage(fsOf({ 'src/router.tsx': '' }), baseConfig, ['src/third_party/lib/', 'docs/notes.md']);
 
     expect(cov.nothingToCheck).toBe(false);
-    expect(cov.unresolvedFiles).toEqual(['third_party/lib/']);
+    expect(cov.unresolvedFiles).toEqual(['src/third_party/lib/']);
     expect(cov.gaps).toHaveLength(1);
-    expect(cov.gaps[0]?.ref).toBe('third_party/lib/');
+    expect(cov.gaps[0]?.ref).toBe('src/third_party/lib/');
     expect(cov.gaps[0]?.state).toBe('unresolved');
     expect(cov.gaps[0]?.reason).toMatch(/names a folder, not a file/u);
     expect(cov.gaps[0]?.reason).not.toMatch(/submodule/u);
@@ -31,20 +31,20 @@ describe('computeCoverage', () => {
   });
 
   it('names a submodule in the folder gap only when the list also holds the gitlink path itself', async () => {
-    const cov = await computeCoverage(fsOf({ 'src/router.tsx': '' }), baseConfig, ['third_party/lib', 'third_party/lib/']);
+    const cov = await computeCoverage(fsOf({ 'src/router.tsx': '' }), baseConfig, ['src/third_party/lib', 'src/third_party/lib/']);
 
-    expect(cov.unresolvedFiles).toEqual(['third_party/lib/']);
+    expect(cov.unresolvedFiles).toEqual(['src/third_party/lib/']);
     expect(cov.gaps).toHaveLength(1);
-    expect(cov.gaps[0]?.reason).toMatch(/^This changed path ends with a slash, so it names a folder, not a file\./u);
+    expect(cov.gaps[0]?.reason).not.toMatch(/^This changed path ends with a slash/u);
     expect(cov.gaps[0]?.reason).toMatch(/submodule/u);
   });
 
   it('gives a folder path with no gitlink beside it a gap that does not speak of a submodule', async () => {
-    const cov = await computeCoverage(fsOf({ 'src/router.tsx': '' }), baseConfig, ['src/pages/', 'docs/']);
+    const cov = await computeCoverage(fsOf({ 'src/router.tsx': '' }), baseConfig, ['src/pages/', 'src/docs/']);
 
     expect(cov.nothingToCheck).toBe(false);
-    expect(cov.unresolvedFiles).toEqual(['src/pages/', 'docs/']);
-    expect(cov.gaps.map((gap) => gap.ref)).toEqual(['src/pages/', 'docs/']);
+    expect(cov.unresolvedFiles).toEqual(['src/pages/', 'src/docs/']);
+    expect(cov.gaps.map((gap) => gap.ref)).toEqual(['src/pages/', 'src/docs/']);
     for (const gap of cov.gaps) {
       expect(gap.state).toBe('unresolved');
       expect(gap.reason).toMatch(/^This changed path ends with a slash, so it names a folder, not a file\./u);
