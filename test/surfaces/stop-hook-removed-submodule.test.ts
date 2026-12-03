@@ -350,6 +350,64 @@ describe('a working tree change that removes a submodule', { timeout: REAL_PROCE
   });
 });
 
+/**
+ * A linked worktree of the repository, on a branch of its own, that alone set up the lib
+ * submodule: git keeps that repository under the worktree's own git folder, not the common one.
+ * The main checkout drops its own copy, as a clone that never set the submodule up. The test runs
+ * from the linked worktree and returns to the main checkout after.
+ */
+async function inLinkedWorktree(run: () => Promise<void>): Promise<void> {
+  const lib = await libSource();
+  await setUp(async () => {
+    gitIn(repo, 'submodule', 'add', '-q', lib, 'lib');
+  });
+  git('submodule', 'deinit', '-q', '-f', 'lib');
+  await rm(join(repo, '.git/modules/lib'), { recursive: true, force: true });
+  const linked = join(home, 'linked');
+  git('worktree', 'add', '-q', linked, '-b', 'agent');
+  gitIn(linked, 'submodule', 'update', '-q', '--init');
+  const mainCheckout = repo;
+  repo = await realpath(linked);
+  process.chdir(repo);
+  try {
+    await run();
+  } finally {
+    process.chdir(mainCheckout);
+    repo = mainCheckout;
+  }
+}
+
+describe('a submodule a linked worktree set up and a change removes', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('plans its screens when a commit in the linked worktree removes it', async () => {
+    await inLinkedWorktree(async () => {
+      const pins = memoryPinStore();
+      await firstSessionStop(pins);
+      git('rm', '-q', 'lib');
+      git('commit', '-q', '-m', 'drop the vendored library');
+      expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual([
+        '.gitmodules',
+        'lib',
+        'lib/README.md',
+        'lib/ui/Lib.tsx',
+        'src/Other.tsx',
+      ]);
+      await expectVerified(pins, ['lib', 'other']);
+      expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+    });
+  });
+
+  it('plans its screens when git rm removes it in the linked worktree and nothing commits yet', async () => {
+    await inLinkedWorktree(async () => {
+      const pins = memoryPinStore();
+      await firstSessionStop(pins);
+      git('rm', '-q', 'lib');
+      const listed = (await makeGitReader({ cwd: repo }).statusZ()).map((entry) => `${entry.code} ${entry.path}`);
+      expect(listed).toEqual(['M .gitmodules', 'D lib', 'D lib/README.md', 'D lib/ui/Lib.tsx']);
+      await expectVerified(pins, ['lib', 'other']);
+    });
+  });
+});
+
 describe('a submodule that a change does not remove', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
   it('keeps the old handling when a commit moves the gitlink to a new commit', async () => {
     const pins = memoryPinStore();

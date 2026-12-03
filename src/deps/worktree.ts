@@ -27,7 +27,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readlinkSync, realpathSync, type BigIntStats } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, relative, isAbsolute } from 'node:path';
+import { join, normalize, relative, isAbsolute } from 'node:path';
 import type { SparseRepository } from '../contracts/index.js';
 import { operatorText } from '../intake/config-error.js';
 import { foldName, nameFromBytes, nameToBytes } from '../primitives/tree-names.js';
@@ -771,9 +771,10 @@ async function committedChanges(repo: Repository, ref: string): Promise<Buffer[]
   const start = base === tip.id ? tip : await checkedCommit(repo, base);
   const { names, removed } = await treeDifference(repo, treeOfCommit(start), treeOfCommit(head));
   if (removed.length > 0) {
-    const modules = await modulesHome(repo);
+    const modules = await modulesHomes(repo);
+    const named: SubmoduleNames = new Map();
     for (const gitlink of removed) {
-      names.push(...(await removedSubmoduleFiles(repo, modules, start.id, gitlink, 0)));
+      names.push(...(await removedSubmoduleFiles(repo, modules, named, start.id, gitlink, 0)));
     }
   }
   return names;
@@ -790,41 +791,69 @@ const GITMODULES = Buffer.from('.gitmodules');
 const SUBMODULE_PATH_KEYS = '^submodule\\..*\\.path$';
 
 /**
- * The folder that holds a repository's submodule repositories, as `modules/<name>`: its common git
- * folder. null when git cannot name it.
+ * The folders that may hold a repository's submodule repositories, as `modules/<name>`, in the
+ * order they are tried: its own git folder, then its common git folder. They differ in a linked
+ * worktree, where git keeps a submodule that worktree set up under its own git folder. Empty when
+ * git can name neither.
  */
-async function modulesHome(repo: Repository): Promise<string | null> {
-  const shown = await runGit(repo.top, ['rev-parse', '--git-common-dir']);
-  if (shown.code !== 0) return null;
-  const folder = shown.stdout.toString('utf8').replace(/\n$/u, '');
-  return isAbsolute(folder) ? folder : join(repo.top, folder);
+async function modulesHomes(repo: Repository): Promise<string[]> {
+  const homes: string[] = [];
+  for (const option of ['--git-dir', '--git-common-dir']) {
+    const shown = await runGit(repo.top, ['rev-parse', option]);
+    if (shown.code !== 0) continue;
+    const folder = shown.stdout.toString('utf8').replace(/\n$/u, '');
+    const home = isAbsolute(folder) ? normalize(folder) : join(repo.top, folder);
+    if (!homes.includes(home)) homes.push(home);
+  }
+  return homes;
 }
 
 /**
- * The names .gitmodules gives the submodule at a path, at a commit of the repository that records
- * it. The file is read from checked objects. git reads its text from standard input, so no include
- * and no other config file is read. A commit with no .gitmodules gives none.
+ * The names .gitmodules gives each submodule path, by the store and commit of the repository that
+ * records them. One listing reads each commit's .gitmodules once, however many gitlinks it removes.
  */
-async function submoduleNames(host: ObjectStore, commit: string, raw: Buffer): Promise<string[]> {
+type SubmoduleNames = Map<string, Map<string, string[]>>;
+
+/**
+ * The names .gitmodules gives the submodule at a path, at a commit of the repository that records
+ * it: see gitmodulesNames.
+ */
+async function submoduleNames(host: ObjectStore, named: SubmoduleNames, commit: string, raw: Buffer): Promise<string[]> {
+  const key = `${host.gitDir ?? host.top}\0${commit}`;
+  let byPath = named.get(key);
+  if (byPath === undefined) {
+    byPath = await gitmodulesNames(host, commit);
+    named.set(key, byPath);
+  }
+  return byPath.get(raw.toString('latin1')) ?? [];
+}
+
+/**
+ * Every name .gitmodules gives a submodule path, at a commit, by that path's bytes. The file is
+ * read from checked objects. git reads its text from standard input, so no include and no other
+ * config file is read. A commit with no .gitmodules gives none.
+ */
+async function gitmodulesNames(host: ObjectStore, commit: string): Promise<Map<string, string[]>> {
+  const byPath = new Map<string, string[]>();
   const [object] = await readObjects(host, [commit], REMOVED_READING);
   const root = treeOfCommit(verified(host, object ?? null, 'commit', operatorText(commit)));
   const trees = await readTrees(host, [root], undefined, undefined, REMOVED_READING);
   const file = treeItems(host, root, trees.get(root) ?? Buffer.alloc(0)).find(
     (item) => item.name.equals(GITMODULES) && REGULAR_MODES.has(item.mode),
   );
-  if (file === undefined) return [];
+  if (file === undefined) return byPath;
   const [blob] = await readObjects(host, [file.id], REMOVED_READING);
   const text = verified(host, blob ?? null, 'blob', file.id).bytes;
   const listed = await runGit(host.top, ['config', '--file', '-', '-z', '--get-regexp', SUBMODULE_PATH_KEYS], { input: text });
-  if (listed.code !== 0) return [];
-  const names: string[] = [];
+  if (listed.code !== 0) return byPath;
   for (const record of splitNul(listed.stdout)) {
     const newline = record.indexOf(0x0a);
-    if (newline < 0 || !record.subarray(newline + 1).equals(raw)) continue;
+    if (newline < 0) continue;
+    const path = record.subarray(newline + 1).toString('latin1');
     const key = record.subarray(0, newline).toString('utf8');
-    names.push(key.slice('submodule.'.length, key.length - '.path'.length));
+    byPath.set(path, [...(byPath.get(path) ?? []), key.slice('submodule.'.length, key.length - '.path'.length)]);
   }
-  return names;
+  return byPath;
 }
 
 // A name git could have made a folder under modules/ for: no empty part, no . or .. part, and not
@@ -837,20 +866,22 @@ const REMOVED_READING = 'a removed submodule';
 
 /**
  * The repository of a removed submodule that holds the commit its gitlink recorded: the folder git
- * set it up in, modules/<name> in the outer repository's git folder, by each name .gitmodules gave
- * it and by its path. null when none holds that commit: the clone lacks it, or the submodule was
- * never set up here. The commit is checked again by its id when it is read.
+ * set it up in, modules/<name> under one of the outer repository's git folders, by each name
+ * .gitmodules gave it and by its path. null when none holds that commit: the clone lacks it, or the
+ * submodule was never set up here. The commit is checked again by its id when it is read.
  */
 async function removedSubmoduleStore(
   host: ObjectStore,
-  modules: string | null,
+  homes: readonly string[],
+  named: SubmoduleNames,
   hostCommit: string,
   gitlink: RemovedGitlink,
 ): Promise<(ObjectStore & { gitDir: string }) | null> {
-  if (modules === null) return null;
-  const names = [...new Set([...(await submoduleNames(host, hostCommit, gitlink.raw)), gitlink.raw.toString('utf8')])].filter(isModuleName);
-  for (const name of names) {
-    const gitDir = join(modules, 'modules', name);
+  if (homes.length === 0) return null;
+  const names = [...new Set([...(await submoduleNames(host, named, hostCommit, gitlink.raw)), gitlink.raw.toString('utf8')])].filter(
+    isModuleName,
+  );
+  for (const gitDir of homes.flatMap((home) => names.map((name) => join(home, 'modules', name)))) {
     if (kindOf(Buffer.from(gitDir)).kind !== 'folder') continue;
     const store: ObjectStore & { gitDir: string } = { top: host.top, format: 'sha1', gitDir };
     const shown = await runGit(host.top, [...storeArgs(store), 'rev-parse', '--show-object-format']);
@@ -872,19 +903,20 @@ async function removedSubmoduleStore(
  */
 async function removedSubmoduleFiles(
   host: ObjectStore,
-  modules: string | null,
+  homes: readonly string[],
+  named: SubmoduleNames,
   hostCommit: string,
   gitlink: RemovedGitlink,
   depth: number,
 ): Promise<Buffer[]> {
   const folder = Buffer.concat([gitlink.raw, SLASH]);
-  const store = depth < MAX_DEPTH ? await removedSubmoduleStore(host, modules, hostCommit, gitlink) : null;
+  const store = depth < MAX_DEPTH ? await removedSubmoduleStore(host, homes, named, hostCommit, gitlink) : null;
   if (store === null) return [folder];
   const names: Buffer[] = [];
   for (const entry of await readBaseTree(store, gitlink.id)) {
     names.push(Buffer.concat([folder, entry.raw]));
     if (entry.mode !== SUBMODULE_MODE) continue;
-    const inner = await removedSubmoduleFiles(store, store.gitDir, gitlink.id, { raw: entry.raw, id: entry.id }, depth + 1);
+    const inner = await removedSubmoduleFiles(store, [store.gitDir], named, gitlink.id, { raw: entry.raw, id: entry.id }, depth + 1);
     names.push(...inner.map((name) => Buffer.concat([folder, name])));
   }
   return names;
@@ -2038,15 +2070,16 @@ function changeList(result: Walk, targets: readonly LinkTarget[]): WorktreeChang
  */
 async function removedChanges(removed: Walk['removed']): Promise<Walk['changes']> {
   const changes: Walk['changes'] = [];
-  const homes = new Map<Repository, string | null>();
+  const homes = new Map<Repository, string[]>();
+  const names: SubmoduleNames = new Map();
   for (const { gitlink, named, host, base } of removed) {
     let modules = homes.get(host);
     if (modules === undefined) {
-      modules = await modulesHome(host);
+      modules = await modulesHomes(host);
       homes.set(host, modules);
     }
     const prefix = named.subarray(0, named.length - gitlink.raw.length);
-    for (const name of await removedSubmoduleFiles(host, modules, base, gitlink, 0)) {
+    for (const name of await removedSubmoduleFiles(host, modules, names, base, gitlink, 0)) {
       changes.push({ code: 'D', raw: Buffer.concat([prefix, name]) });
     }
   }
