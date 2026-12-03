@@ -447,6 +447,29 @@
 
 ### Fixed
 
+- A local agent can no longer lose debt history records during a session and turn a regression
+  into a pass. Records on `usabl/history` close slots in the accepted debt. Rewinding or deleting
+  the local `origin/usabl/history` ref, or overwriting a record's object in `.git/objects`, gave a
+  closed slot back, so a new accessibility barrier at that identity read as carried: a real stop
+  and `usabl check` said VERIFIED (exit 0) where CI said REGRESSION. Now:
+  - The history is read from objects checked against their ids, loose or packed. A history that
+    exists and cannot be read fails the run (no verdict, exit 4) and names the cause; it no longer
+    turns tracking off. A ref that names a commit git cannot find, or an object of another type,
+    is unreadable too; before, it read as no history. `usabl debt` still reports it and does not
+    fail. In a blobless partial clone a local run fails until the record blobs are fetched.
+  - The Stop hook pins the history head at the first stop of a session, under one new pin name,
+    `.git/usabl/history-head`. A later stop blocks as drift when the head is gone, rewound, on
+    another line, reached through a merge or more than 1,000 commits on, missing or changing a
+    record, or cannot be read. Each commit on the way is read from checked objects, never from
+    parents as git stores them. A fetch that adds records, and a first fetch of the history, are
+    not drift. The pin costs one `git rev-parse` and one commit read per stop, about 30 ms.
+  - With no history ref and debt on the floor, `usabl check`, the pull request comment, and
+    `usabl debt` say that a local run cannot tell a deleted history ref from one never fetched,
+    and that CI reads the history ref it fetches.
+
+  Limit: a change made before the first stop of a session, or before a `usabl check`, which keeps
+  no pins, cannot be caught locally; CI is not affected. A forward move that appends a forged
+  record looks like one CI pushed.
 - The guard looks up the literal part of every guarded entry, follows links inside the
   repository, matches names in another case, and keeps names by their bytes. Four routes changed
   what a guarded entry reads after the merge and passed the CI policy check with no approval:
