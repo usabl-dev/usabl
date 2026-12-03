@@ -217,7 +217,9 @@ describe('local settings that make git diff quieter', { timeout: REAL_PROCESS_BU
     await git('commit', '-q', '-m', 'move the submodule');
     await git('config', 'diff.ignoreSubmodules', 'all');
     expect(await gitDiffNames('trusted')).toEqual([]);
-    expect(await listed('trusted')).toEqual(['lib']);
+    // No repository under .git/modules holds the two library commits, so which files differ is not
+    // known, and the folder path makes the move a gap.
+    expect(await listed('trusted')).toEqual(['lib', 'lib/']);
   });
 });
 
