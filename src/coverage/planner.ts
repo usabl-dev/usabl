@@ -43,8 +43,8 @@ const QUOTED_PATH_REASON =
   'If it is a real file, rename it so the name does not start and end with a double quote.';
 
 // A changed path that ends with a slash names a folder, never a file. The git reader lists a
-// submodule a change removes or moves this way when it cannot read the commit the submodule
-// recorded, so which files left that folder is not known.
+// submodule a change removes, moves, or moves to another commit this way when it cannot read a
+// commit the submodule recorded, so which files changed in that folder is not known.
 function namesFolder(file: string): boolean {
   return file.endsWith('/');
 }
@@ -57,10 +57,11 @@ const FOLDER_PATH_START =
 // gitlink in the same list is a submodule usabl could not read. Any other folder path came from
 // somewhere else, such as a list a person gave, and the reason does not guess where.
 const SUBMODULE_FOLDER_REASON =
-  `${FOLDER_PATH_START} usabl lists a submodule that a change removes or moves this way when it cannot ` +
-  'read the commit the submodule recorded: this clone does not have that commit, or the submodule was never ' +
-  'set up here. Check those screens by hand, or run git submodule update --init on a checkout that still has ' +
-  'the submodule, so the clone holds its commit, then run usabl again.';
+  `${FOLDER_PATH_START} usabl lists a submodule that a change removes, moves, or moves to another commit this ` +
+  'way when it cannot read a commit the submodule recorded: this clone does not have that commit, or the ' +
+  'submodule was never set up here. Check those screens by hand, or run git submodule update --init on a ' +
+  "checkout that has the submodule and fetch the submodule's history, so the clone holds the commits both " +
+  'sides record, then run usabl again.';
 
 const FOLDER_PATH_REASON =
   `${FOLDER_PATH_START} List each changed file by its own path, or check the screens of that folder by hand, ` +

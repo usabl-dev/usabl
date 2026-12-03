@@ -428,6 +428,225 @@ describe('a commit that moves a submodule to another commit', { timeout: REAL_PR
     expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
     expect(await trustedRefCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
   });
+
+  it('plans the screen a bump to a commit that deletes it removes', async () => {
+    const pins = memoryPinStore();
+    const lib = await libSource();
+    await setUp(async () => {
+      gitIn(repo, 'submodule', 'add', '-q', lib, 'lib');
+    });
+    await firstSessionStop(pins);
+    gitIn(lib, 'rm', '-q', 'ui/Lib.tsx');
+    gitIn(lib, 'commit', '-q', '-m', 'delete the library screen');
+    gitIn(join(repo, 'lib'), 'pull', '-q', 'origin', 'main');
+    git('add', 'lib');
+    git('commit', '-q', '-m', 'bump the vendored library');
+    expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual(['lib', 'lib/ui/Lib.tsx', 'src/Other.tsx']);
+    await expectVerified(pins, ['lib', 'other']);
+    expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+    expect(await trustedRefCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+  });
+
+  it('plans the screens of a submodule removed and replaced by another repository at the same path', async () => {
+    const pins = memoryPinStore();
+    await withLibAt('lib');
+    await firstSessionStop(pins);
+    git('rm', '-q', 'lib');
+    git('commit', '-q', '-m', 'drop the vendored library');
+    const other = await sourceRepo('other-source', { 'README.md': 'other\n' });
+    // git keeps the removed submodule's repository under .git/modules/lib, so the new one needs
+    // another name.
+    git('submodule', 'add', '-q', '--name', 'lib2', other, 'lib');
+    git('commit', '-q', '-m', 'add another library at the same path');
+    expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual([
+      '.gitmodules',
+      'lib',
+      'lib/README.md',
+      'lib/ui/Lib.tsx',
+      'src/Other.tsx',
+    ]);
+    await expectVerified(pins, ['lib', 'other']);
+    expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+    expect(await trustedRefCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+  });
+
+  it('lists the changed files and plans nothing more when a bump changes only files outside uiFileGlobs', async () => {
+    const pins = memoryPinStore();
+    const lib = await libSource();
+    await setUp(async () => {
+      gitIn(repo, 'submodule', 'add', '-q', lib, 'lib');
+    });
+    await firstSessionStop(pins);
+    await write('README.md', 'lib 2\n', lib);
+    gitIn(lib, 'commit', '-q', '-am', 'change the library readme');
+    gitIn(join(repo, 'lib'), 'pull', '-q', 'origin', 'main');
+    git('add', 'lib');
+    git('commit', '-q', '-m', 'bump the vendored library');
+    expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual(['lib', 'lib/README.md', 'src/Other.tsx']);
+    await expectVerified(pins, ['other']);
+    expect(await branchCheck()).toEqual({ code: 0, scanned: ['other'] });
+  });
+
+  it('is a coverage gap when the clone lacks the commit the trusted side recorded, and plans the files of the new one', async () => {
+    const pins = memoryPinStore();
+    const lib = await libSource();
+    const known = gitIn(lib, 'rev-parse', 'HEAD').trim();
+    await setUp(async () => {
+      gitIn(repo, 'submodule', 'add', '-q', lib, 'lib');
+    });
+    // main records a library commit the clone never fetched.
+    await write('ui/Lib.tsx', 'export const Lib = 9;\n', lib);
+    gitIn(lib, 'commit', '-q', '-am', 'a commit the clone never fetches');
+    const unfetched = gitIn(lib, 'rev-parse', 'HEAD').trim();
+    git('switch', '-q', 'main');
+    git('update-index', '--cacheinfo', `160000,${unfetched},lib`);
+    git('commit', '-q', '-m', 'record a library commit the clone lacks');
+    git('update-ref', 'refs/remotes/origin/main', 'main');
+    git('switch', '-q', '-C', 'feature', 'main');
+    await write('src/Other.tsx', 'export const Other = 5;\n');
+    // Not commit -a, which would record the commit the library folder holds.
+    git('add', 'src/Other.tsx');
+    git('commit', '-q', '-m', 'change the other screen');
+    // The folder is emptied, as a clone that has not checked the submodule out, so the first stop
+    // reads the recorded commit as not set up. Its repository stays under .git/modules/lib.
+    git('submodule', 'deinit', '-q', '-f', 'lib');
+    await firstSessionStop(pins);
+    git('update-index', '--cacheinfo', `160000,${known},lib`);
+    git('commit', '-q', '-m', 'move the library to a commit the clone holds');
+    expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual([
+      'lib',
+      'lib/',
+      'lib/README.md',
+      'lib/ui/Lib.tsx',
+      'src/Other.tsx',
+    ]);
+    const next = await stop(pins);
+    expect(blockOf(next.stdout).decision).toBe('block');
+    expect(blockOf(next.stdout).reason).toMatch(NOT_COVERED);
+    expect(blockOf(next.stdout).reason).toContain('lib/');
+    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.scanned).toEqual(['lib', 'other']);
+    expect(await branchCheck()).toEqual({ code: 3, scanned: ['lib', 'other'] });
+    expect(await trustedRefCheck()).toEqual({ code: 3, scanned: ['lib', 'other'] });
+  });
+
+  it('is a coverage gap when the new commit cannot be read, and plans the files of the old one', async () => {
+    const pins = memoryPinStore();
+    await withLibAt('lib');
+    await firstSessionStop(pins);
+    // A commit of the outer repository, which the library's repository does not hold.
+    const absent = git('rev-parse', 'main').trim();
+    git('update-index', '--cacheinfo', `160000,${absent},lib`);
+    git('commit', '-q', '-m', 'record a library commit nobody has');
+    expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual([
+      'lib',
+      'lib/',
+      'lib/README.md',
+      'lib/ui/Lib.tsx',
+      'src/Other.tsx',
+    ]);
+    // The files on disk are still the ones the first stop checked, so a stop now answers from its
+    // receipt. An edit moves the tree, and the stop checks again.
+    await write('src/Other.tsx', 'export const Other = 6;\n');
+    const next = await stop(pins);
+    expect(blockOf(next.stdout).decision).toBe('block');
+    expect(blockOf(next.stdout).reason).toMatch(NOT_COVERED);
+    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.scanned).toEqual(['lib', 'other']);
+    expect(await branchCheck()).toEqual({ code: 3, scanned: ['lib', 'other'] });
+    expect(await trustedRefCheck()).toEqual({ code: 3, scanned: ['lib', 'other'] });
+  });
+
+  it('plans the screens a bump of a submodule inside the bumped one changes', async () => {
+    const pins = memoryPinStore();
+    const inner = await sourceRepo('inner-source', { 'ui/Inner.tsx': 'export const Inner = 1;\n' });
+    const lib = await libSource();
+    gitIn(lib, 'submodule', 'add', '-q', inner, 'inner');
+    gitIn(lib, 'commit', '-q', '-m', 'add the inner library');
+    await setUp(async () => {
+      gitIn(repo, 'submodule', 'add', '-q', lib, 'lib');
+      gitIn(repo, 'submodule', 'update', '-q', '--init', '--recursive');
+    });
+    await firstSessionStop(pins);
+    await write('ui/Inner.tsx', 'export const Inner = 2;\n', inner);
+    gitIn(inner, 'commit', '-q', '-am', 'change the inner screen');
+    gitIn(join(lib, 'inner'), 'pull', '-q', 'origin', 'main');
+    gitIn(lib, 'add', 'inner');
+    gitIn(lib, 'commit', '-q', '-m', 'bump the inner library');
+    gitIn(join(repo, 'lib'), 'pull', '-q', 'origin', 'main');
+    gitIn(join(repo, 'lib'), 'submodule', 'update', '-q', '--init');
+    git('add', 'lib');
+    git('commit', '-q', '-m', 'bump the vendored library');
+    expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual([
+      'lib',
+      'lib/inner',
+      'lib/inner/ui/Inner.tsx',
+      'src/Other.tsx',
+    ]);
+    expect(await makeGitReader({ cwd: repo }).statusZ()).toEqual([]);
+    await expectVerified(pins, ['nested', 'other']);
+    expect(await branchCheck()).toEqual({ code: 0, scanned: ['nested', 'other'] });
+  });
+});
+
+describe('a submodule folder that no longer holds the recorded commit', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('plans the screens of the recorded commit when a fresh repository replaces the folder', async () => {
+    const pins = memoryPinStore();
+    await withLibAt('lib');
+    await firstSessionStop(pins);
+    await rm(join(repo, 'lib'), { recursive: true, force: true });
+    await mkdir(join(repo, 'lib'));
+    gitIn(join(repo, 'lib'), 'init', '-q');
+    const listed = (await makeGitReader({ cwd: repo }).statusZ()).map((entry) => `${entry.code} ${entry.path}`);
+    expect(listed).toEqual(['D lib/README.md', 'D lib/ui/Lib.tsx']);
+    await expectVerified(pins, ['lib', 'other']);
+    expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+  });
+
+  it('plans the screens of the recorded commit when git rm and git submodule add put another repository there', async () => {
+    const pins = memoryPinStore();
+    await withLibAt('lib');
+    await firstSessionStop(pins);
+    git('rm', '-q', 'lib');
+    const other = await sourceRepo('other-source', { 'README.md': 'other\n' });
+    git('submodule', 'add', '-q', '--name', 'lib2', other, 'lib');
+    const listed = (await makeGitReader({ cwd: repo }).statusZ()).map((entry) => `${entry.code} ${entry.path}`);
+    expect(listed).toContain('D lib/ui/Lib.tsx');
+    await expectVerified(pins, ['lib', 'other']);
+  });
+
+  it('is a coverage gap when the fresh repository and the clone both lack the recorded commit', async () => {
+    const pins = memoryPinStore();
+    await withLibAt('lib');
+    await firstSessionStop(pins);
+    await rm(join(repo, 'lib'), { recursive: true, force: true });
+    await rm(join(repo, '.git/modules/lib'), { recursive: true, force: true });
+    await mkdir(join(repo, 'lib'));
+    gitIn(join(repo, 'lib'), 'init', '-q');
+    const listed = (await makeGitReader({ cwd: repo }).statusZ()).map((entry) => `${entry.code} ${entry.path}`);
+    expect(listed).toEqual(['D lib/']);
+    const next = await stop(pins);
+    expect(blockOf(next.stdout).decision).toBe('block');
+    expect(blockOf(next.stdout).reason).toMatch(NOT_COVERED);
+    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+  });
+});
+
+describe('a submodule a linked worktree set up and a commit bumps', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('plans the screen the bump changes, read from the worktree its own git folder holds', async () => {
+    await inLinkedWorktree(async () => {
+      const pins = memoryPinStore();
+      await firstSessionStop(pins);
+      const lib = join(home, 'lib-source');
+      await write('ui/Lib.tsx', 'export const Lib = 2;\n', lib);
+      gitIn(lib, 'commit', '-q', '-am', 'change the library screen');
+      gitIn(join(repo, 'lib'), 'pull', '-q', 'origin', 'main');
+      git('add', 'lib');
+      git('commit', '-q', '-m', 'bump the vendored library');
+      expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual(['lib', 'lib/ui/Lib.tsx', 'src/Other.tsx']);
+      await expectVerified(pins, ['lib', 'other']);
+    });
+  });
 });
 
 describe('a submodule that a change does not remove', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
