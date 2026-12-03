@@ -17,6 +17,19 @@ const baseConfig: UsablConfig = {
 };
 
 describe('computeCoverage', () => {
+  it('makes a changed path that ends with a slash a gap, whatever the globs, because it names a folder of unknown files', async () => {
+    const cov = await computeCoverage(fsOf({ 'src/router.tsx': '' }), baseConfig, ['third_party/lib/', 'docs/notes.md']);
+
+    expect(cov.nothingToCheck).toBe(false);
+    expect(cov.unresolvedFiles).toEqual(['third_party/lib/']);
+    expect(cov.gaps).toHaveLength(1);
+    expect(cov.gaps[0]?.ref).toBe('third_party/lib/');
+    expect(cov.gaps[0]?.state).toBe('unresolved');
+    expect(cov.gaps[0]?.reason).toMatch(/names a folder, not a file/u);
+    expect(cov.gaps[0]?.reason).toMatch(/submodule/u);
+    expect(cov.affected).toEqual([]);
+  });
+
   it('ignores co-located test and spec files that match a broad UI glob', async () => {
     const cov = await computeCoverage(fsOf({ 'src/router.tsx': '' }), baseConfig, [
       'src/pages/Deployments.test.tsx',

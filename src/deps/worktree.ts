@@ -175,6 +175,9 @@ interface Repository extends ObjectStore {
 interface ObjectStore {
   top: string;
   format: 'sha1' | 'sha256';
+  // The git folder of a submodule's repository whose working folder may be gone, such as one under
+  // .git/modules for a submodule a change removed. git is run in `top` and pointed at it.
+  gitDir?: string;
   // What the advice may say about the remote a partial clone leaves objects on, or null in a full
   // clone. Read only after git finds an object missing, so it is not set until then.
   promisor?: PromisorDetails | null;
@@ -345,6 +348,13 @@ function blobId(repo: ObjectStore, bytes: Buffer): string {
   return objectId(repo, 'blob', bytes);
 }
 
+// The options that point git at a store's own git folder. Its working folder is named as that same
+// folder, because git stops when the core.worktree a removed submodule's repository names is gone.
+// No command run this way reads a working tree.
+function storeArgs(repo: ObjectStore): string[] {
+  return repo.gitDir === undefined ? [] : ['--git-dir', repo.gitDir, '--work-tree', repo.gitDir];
+}
+
 /** One object git cat-file --batch printed: its id, its type, and its bytes, or null when missing. */
 type StoredObject = { id: string; type: string; bytes: Buffer } | null;
 
@@ -360,7 +370,7 @@ async function readObjectsUpTo(repo: ObjectStore, names: readonly string[], what
   if (names.length === 0) {
     return [];
   }
-  const read = await runGit(repo.top, ['cat-file', '--batch'], {
+  const read = await runGit(repo.top, [...storeArgs(repo), 'cat-file', '--batch'], {
     input: Buffer.from(names.map((name) => `${name}\n`).join('')),
     ...(cap === undefined ? {} : { maxBuffer: cap }),
   });
@@ -429,13 +439,13 @@ export class MissingObjectError extends Error {
  */
 async function notePartialClone(repo: ObjectStore): Promise<void> {
   if (repo.promisor !== undefined) return;
-  const listed = await runGit(repo.top, ['config', '-z', '--get-regexp', PARTIAL_CLONE_KEYS]);
+  const listed = await runGit(repo.top, [...storeArgs(repo), 'config', '-z', '--get-regexp', PARTIAL_CLONE_KEYS]);
   const remote = listed.code === 0 ? promisorRemote(listed.stdout.toString('utf8')) : null;
   if (remote === null) {
     repo.promisor = null;
     return;
   }
-  const details = await runGit(repo.top, ['config', '-z', '--get-regexp', REMOTE_DETAIL_KEYS]);
+  const details = await runGit(repo.top, [...storeArgs(repo), 'config', '-z', '--get-regexp', REMOTE_DETAIL_KEYS]);
   repo.promisor = promisorDetails(remote, details.code === 0 ? details.stdout.toString('utf8') : '');
 }
 
@@ -584,7 +594,7 @@ async function readTrees(
  * stops the read. Overwriting the HEAD tree with one that lists an edited blob made the edit read
  * unchanged, because git ls-tree prints what a tree object holds without checking its id.
  */
-async function readBaseTree(repo: Repository, base: string): Promise<Array<{ raw: Buffer; mode: string; id: string }>> {
+async function readBaseTree(repo: ObjectStore, base: string): Promise<Array<{ raw: Buffer; mode: string; id: string }>> {
   const [commit] = await readObjects(repo, [base]);
   if (commit === null || commit === undefined) {
     if (base === 'HEAD') {
@@ -665,9 +675,14 @@ async function checkedCommit(
  * are read: one git process per level of folders. A file counts as changed when its mode or its id
  * differs, or when one side lacks it; every file in a folder that only one side has is listed. A
  * name that a tree holds twice is listed, with everything under it.
+ *
+ * `removed` holds each gitlink of the first tree that the second does not hold as a gitlink at the
+ * same path: a submodule removed, moved, or replaced by a file or a folder. A gitlink that only
+ * moves to a new commit is not in it.
  */
-async function treeDifference(repo: Repository, before: string, after: string): Promise<Buffer[]> {
+async function treeDifference(repo: Repository, before: string, after: string): Promise<{ names: Buffer[]; removed: RemovedGitlink[] }> {
   const names: Buffer[] = [];
+  const removed: RemovedGitlink[] = [];
   let level: Array<{ before: string | null; after: string | null; prefix: Buffer }> = [{ before, after, prefix: Buffer.alloc(0) }];
   while (level.length > 0) {
     const pairs = level.filter((pair) => pair.before !== pair.after);
@@ -694,6 +709,8 @@ async function treeDifference(repo: Repository, before: string, after: string): 
         const folder = Buffer.concat([full, Buffer.from('/')]);
         if (entry.before.length > 1 || entry.after.length > 1) {
           names.push(full);
+          // Which gitlink the name means is not clear, so each one on the first side counts.
+          for (const item of entry.before) if (item.mode === SUBMODULE_MODE) removed.push({ raw: full, id: item.id });
           for (const item of entry.before) if (item.mode === TREE_MODE) next.push({ before: item.id, after: null, prefix: folder });
           for (const item of entry.after) if (item.mode === TREE_MODE) next.push({ before: null, after: item.id, prefix: folder });
           continue;
@@ -710,11 +727,14 @@ async function treeDifference(repo: Repository, before: string, after: string): 
         if ((oldFile !== null || nowFile !== null) && (oldFile?.mode !== nowFile?.mode || oldFile?.id !== nowFile?.id)) {
           names.push(full);
         }
+        if (oldFile?.mode === SUBMODULE_MODE && nowFile?.mode !== SUBMODULE_MODE) {
+          removed.push({ raw: full, id: oldFile.id });
+        }
       }
     }
     level = next;
   }
-  return names;
+  return { names, removed };
 }
 
 /**
@@ -749,7 +769,125 @@ async function committedChanges(repo: Repository, ref: string): Promise<Buffer[]
     return [];
   }
   const start = base === tip.id ? tip : await checkedCommit(repo, base);
-  return treeDifference(repo, treeOfCommit(start), treeOfCommit(head));
+  const { names, removed } = await treeDifference(repo, treeOfCommit(start), treeOfCommit(head));
+  if (removed.length > 0) {
+    const modules = await modulesHome(repo);
+    for (const gitlink of removed) {
+      names.push(...(await removedSubmoduleFiles(repo, modules, start.id, gitlink, 0)));
+    }
+  }
+  return names;
+}
+
+/** A gitlink a change removes: its path in the repository whose tree recorded it, and the commit. */
+interface RemovedGitlink {
+  raw: Buffer;
+  id: string;
+}
+
+const SLASH = Buffer.from('/');
+const GITMODULES = Buffer.from('.gitmodules');
+const SUBMODULE_PATH_KEYS = '^submodule\\..*\\.path$';
+
+/**
+ * The folder that holds a repository's submodule repositories, as `modules/<name>`: its common git
+ * folder. null when git cannot name it.
+ */
+async function modulesHome(repo: Repository): Promise<string | null> {
+  const shown = await runGit(repo.top, ['rev-parse', '--git-common-dir']);
+  if (shown.code !== 0) return null;
+  const folder = shown.stdout.toString('utf8').replace(/\n$/u, '');
+  return isAbsolute(folder) ? folder : join(repo.top, folder);
+}
+
+/**
+ * The names .gitmodules gives the submodule at a path, at a commit of the repository that records
+ * it. The file is read from checked objects. git reads its text from standard input, so no include
+ * and no other config file is read. A commit with no .gitmodules gives none.
+ */
+async function submoduleNames(host: ObjectStore, commit: string, raw: Buffer): Promise<string[]> {
+  const [object] = await readObjects(host, [commit], REMOVED_READING);
+  const root = treeOfCommit(verified(host, object ?? null, 'commit', operatorText(commit)));
+  const trees = await readTrees(host, [root], undefined, undefined, REMOVED_READING);
+  const file = treeItems(host, root, trees.get(root) ?? Buffer.alloc(0)).find(
+    (item) => item.name.equals(GITMODULES) && REGULAR_MODES.has(item.mode),
+  );
+  if (file === undefined) return [];
+  const [blob] = await readObjects(host, [file.id], REMOVED_READING);
+  const text = verified(host, blob ?? null, 'blob', file.id).bytes;
+  const listed = await runGit(host.top, ['config', '--file', '-', '-z', '--get-regexp', SUBMODULE_PATH_KEYS], { input: text });
+  if (listed.code !== 0) return [];
+  const names: string[] = [];
+  for (const record of splitNul(listed.stdout)) {
+    const newline = record.indexOf(0x0a);
+    if (newline < 0 || !record.subarray(newline + 1).equals(raw)) continue;
+    const key = record.subarray(0, newline).toString('utf8');
+    names.push(key.slice('submodule.'.length, key.length - '.path'.length));
+  }
+  return names;
+}
+
+// A name git could have made a folder under modules/ for: no empty part, no . or .. part, and not
+// absolute. Any other name is skipped.
+function isModuleName(name: string): boolean {
+  return name.length > 0 && !isAbsolute(name) && !name.includes('\\') && name.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+}
+
+const REMOVED_READING = 'a removed submodule';
+
+/**
+ * The repository of a removed submodule that holds the commit its gitlink recorded: the folder git
+ * set it up in, modules/<name> in the outer repository's git folder, by each name .gitmodules gave
+ * it and by its path. null when none holds that commit: the clone lacks it, or the submodule was
+ * never set up here. The commit is checked again by its id when it is read.
+ */
+async function removedSubmoduleStore(
+  host: ObjectStore,
+  modules: string | null,
+  hostCommit: string,
+  gitlink: RemovedGitlink,
+): Promise<(ObjectStore & { gitDir: string }) | null> {
+  if (modules === null) return null;
+  const names = [...new Set([...(await submoduleNames(host, hostCommit, gitlink.raw)), gitlink.raw.toString('utf8')])].filter(isModuleName);
+  for (const name of names) {
+    const gitDir = join(modules, 'modules', name);
+    if (kindOf(Buffer.from(gitDir)).kind !== 'folder') continue;
+    const store: ObjectStore & { gitDir: string } = { top: host.top, format: 'sha1', gitDir };
+    const shown = await runGit(host.top, [...storeArgs(store), 'rev-parse', '--show-object-format']);
+    if (shown.code !== 0) continue;
+    store.format = shown.stdout.toString('utf8').trim() === 'sha256' ? 'sha256' : 'sha1';
+    if ((await runGit(host.top, [...storeArgs(store), 'cat-file', '-e', `${gitlink.id}^{commit}`])).code === 0) {
+      return store;
+    }
+  }
+  return null;
+}
+
+/**
+ * Every file of the commit a removed gitlink recorded, under its path, read from checked objects:
+ * each one leaves that path with the gitlink, so each is a change. A gitlink inside it is listed by
+ * the same rule. When usabl cannot read that commit, the list holds the path with a slash after it
+ * instead, a name git never gives a file, and the planner reads it as a gap: which files left is
+ * not known.
+ */
+async function removedSubmoduleFiles(
+  host: ObjectStore,
+  modules: string | null,
+  hostCommit: string,
+  gitlink: RemovedGitlink,
+  depth: number,
+): Promise<Buffer[]> {
+  const folder = Buffer.concat([gitlink.raw, SLASH]);
+  const store = depth < MAX_DEPTH ? await removedSubmoduleStore(host, modules, hostCommit, gitlink) : null;
+  if (store === null) return [folder];
+  const names: Buffer[] = [];
+  for (const entry of await readBaseTree(store, gitlink.id)) {
+    names.push(Buffer.concat([folder, entry.raw]));
+    if (entry.mode !== SUBMODULE_MODE) continue;
+    const inner = await removedSubmoduleFiles(store, store.gitDir, gitlink.id, { raw: entry.raw, id: entry.id }, depth + 1);
+    names.push(...inner.map((name) => Buffer.concat([folder, name])));
+  }
+  return names;
 }
 
 /** One entry of a tree at a ref: its mode as git prints it, its type, and its object id. */
@@ -1216,6 +1354,10 @@ interface Walk {
   // Each link on disk, by its name from the top repository and its path on disk, and whether HEAD
   // holds that name.
   links: Array<{ raw: Buffer; disk: Buffer; tracked: boolean }>;
+  // Each gitlink of the base tree that is gone from disk or is no longer a folder, so its files are
+  // gone too: its name in the repository that records it and from the top repository, that
+  // repository, and the commit the walk read it against.
+  removed: Array<{ gitlink: RemovedGitlink; named: Buffer; host: Repository; base: string }>;
 }
 
 const REGULAR_MODES: ReadonlySet<string> = new Set(['100644', '100755']);
@@ -1458,13 +1600,25 @@ async function walk(
     }
   }
 
+  // A gitlink the list names here is not a folder on disk any more. A submodule folder is walked
+  // below and never named here.
+  const removed: Walk['removed'] = [];
+  if (base !== null) {
+    const listed = new Set(changes.map((change) => change.raw.toString('latin1')));
+    for (const entry of entries) {
+      if (entry.headMode !== SUBMODULE_MODE || entry.headId === undefined || !listed.has(entry.raw.toString('latin1'))) continue;
+      removed.push({ gitlink: { raw: entry.raw, id: entry.headId }, named: named(entry.raw), host: repo, base });
+    }
+  }
+
   for (const { raw, entry } of nested) {
     const inner = await nestedWalk(repo, raw, entry, named(raw), cache, options, depth);
     records.push(...inner.records);
     links.push(...inner.links);
+    removed.push(...inner.removed);
     changes.push(...inner.changes.map((change) => ({ code: change.code, raw: Buffer.concat([raw, Buffer.from('/'), change.raw]) })));
   }
-  return { records, changes, links };
+  return { records, changes, links, removed };
 }
 
 // The link text as the bytes the file system stores.
@@ -1499,8 +1653,8 @@ async function nestedWalk(
   if (!isRepository) {
     if (folderIsEmpty(folder)) {
       return recorded === null
-        ? { records: [], changes: [], links: [] }
-        : { records: [{ mode: SUBMODULE_MODE, id: recorded, raw: prefix }], changes: [], links: [] };
+        ? { records: [], changes: [], links: [], removed: [] }
+        : { records: [{ mode: SUBMODULE_MODE, id: recorded, raw: prefix }], changes: [], links: [], removed: [] };
     }
     throw new Error(
       `${operatorText(raw.toString('utf8'))} holds files but no git repository, so usabl cannot tell which of them ` +
@@ -1878,6 +2032,27 @@ function changeList(result: Walk, targets: readonly LinkTarget[]): WorktreeChang
   return changes.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
+/**
+ * The files of each submodule the working tree no longer holds, as deletions, by their names from
+ * the top repository: see removedSubmoduleFiles. Read only for the changed list.
+ */
+async function removedChanges(removed: Walk['removed']): Promise<Walk['changes']> {
+  const changes: Walk['changes'] = [];
+  const homes = new Map<Repository, string | null>();
+  for (const { gitlink, named, host, base } of removed) {
+    let modules = homes.get(host);
+    if (modules === undefined) {
+      modules = await modulesHome(host);
+      homes.set(host, modules);
+    }
+    const prefix = named.subarray(0, named.length - gitlink.raw.length);
+    for (const name of await removedSubmoduleFiles(host, modules, base, gitlink, 0)) {
+      changes.push({ code: 'D', raw: Buffer.concat([prefix, name]) });
+    }
+  }
+  return changes;
+}
+
 export function makeWorktreeReader(options: WorktreeOptions): WorktreeReader {
   const cache: HashCache = new Map();
   // Trees read at a ref and checked against their ids, and the commits of refs that are full ids.
@@ -1981,7 +2156,7 @@ export function makeWorktreeReader(options: WorktreeOptions): WorktreeReader {
         if (!(err instanceof NoHeadError)) throw err;
         result = await walk(repo, null, Buffer.alloc(0), cache, options, 0);
       }
-      return changeList(result, linkTargets(repo, result));
+      return changeList({ ...result, changes: [...result.changes, ...(await removedChanges(result.removed))] }, linkTargets(repo, result));
     },
     async committed(ref) {
       const repo = await openRepository(options.cwd);
