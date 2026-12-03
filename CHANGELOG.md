@@ -479,13 +479,15 @@
   request. A walk that passes 128 lookups for one entry reports the entry and says why. The local
   guard lists a folder Node's glob cannot open by its bytes. That walk goes only where the entry
   can match a file, so for `*.json` it reads the root and enters no folder there, and it passes
-  over a folder it may not read when git ignores it. Any other folder there that it may not read
-  fails the guard, which blocks the stop, with a message that names the folder and says to make it
-  readable or add it to `.gitignore`. A name prints with each bad byte as `\x` and two hex digits,
-  and each backslash in it as `\x5c`, so two names never print the same. For such a name, a
-  CODEOWNERS rule with a wildcard is tried against each way GitHub may read each escape, and when
-  the readings disagree, as for `/policy/a?b.json` and `policy/a\b.json`, the CI policy check says
-  it cannot tell which rule matches and stops with exit 2. Gate effect: each route needs
+  over a folder it may not read when git ignores it, in the Stop hook and in every form of
+  `usabl check`. git never reads a folder that holds a file in the index as ignored. Any other folder
+  there that it may not read fails the guard, which blocks the stop, with a message that names the
+  folder and says to make it readable or add it to `.gitignore`. A name prints with each bad byte
+  as `\x` and two hex digits, and each backslash in it as `\x5c`, so two names never print the
+  same. For such a name, a CODEOWNERS rule with a wildcard is tried against each way GitHub may
+  read each escape, and when the readings disagree, as for `/policy/a?b.json` and
+  `policy/a\b.json`, the CI policy check says the escape leaves the rule open, says to write the
+  rule without a wildcard or rename the file, and stops with exit 2. Gate effect: each route needs
   approval in the CI policy check, the stop blocks as approval required, and `usabl check` exits
   2, or exits 4 with no verdict when the link leads to a folder that holds no file its walk
   hashes. An honest repository that keeps a link committed above a glob entry, or a link whose
