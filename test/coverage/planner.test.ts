@@ -808,3 +808,153 @@ describe('computeCoverage', () => {
     expect(cov.gaps[0]!.reason).toContain('src/Orphan.tsx');
   });
 });
+
+// A changed path that ends with a slash names a folder whose changed files usabl could not list,
+// such as a submodule whose recorded commit this clone cannot read. It is a gap only when a file
+// in that folder could count: a glob that decides planning could match a path under it, or a
+// file usabl plans by name sits in it. When none can, nothing in it maps to a screen.
+describe('a folder path that no glob can reach', () => {
+  const config = (overrides: Partial<UsablConfig> = {}): UsablConfig => ({
+    ...baseConfig,
+    uiFileGlobs: ['src/**/*.tsx'],
+    discovery: { routerFile: 'src/router.tsx', wideBlastGlobs: [] },
+    ...overrides,
+  });
+  const router = { 'src/router.tsx': '' };
+
+  it('stays a gap when a glob with ** at its start could match a file in the folder', async () => {
+    const cov = await computeCoverage(fsOf(router), config({ uiFileGlobs: ['**/*.tsx'] }), ['lib', 'lib/']);
+
+    expect(cov.nothingToCheck).toBe(false);
+    expect(cov.unresolvedFiles).toEqual(['lib/']);
+    expect(cov.gaps.map((gap) => gap.ref)).toEqual(['lib/']);
+  });
+
+  it('is nothing to check when every glob starts in another folder', async () => {
+    for (const folder of ['lib', 'vendor/lib']) {
+      const cov = await computeCoverage(fsOf(router), config(), [folder, `${folder}/`, 'docs/notes.md']);
+
+      expect(cov.nothingToCheck).toBe(true);
+      expect(cov.unresolvedFiles).toEqual([]);
+      expect(cov.gaps).toEqual([]);
+      expect(cov.affected).toEqual([]);
+      // The folder is disclosed, so a reader sees that usabl could not list it and why that is fine.
+      expect(cov.excludedFiles?.map((file) => file.ref)).toEqual([`${folder}/`]);
+      expect(cov.excludedFiles?.[0]?.reason).toMatch(/no uiFileGlobs/u);
+    }
+  });
+
+  it('stays a gap when one choice of a brace set starts in the folder', async () => {
+    const cov = await computeCoverage(fsOf(router), config({ uiFileGlobs: ['{src,lib}/**/*.tsx'] }), ['lib', 'lib/']);
+
+    expect(cov.nothingToCheck).toBe(false);
+    expect(cov.unresolvedFiles).toEqual(['lib/']);
+  });
+
+  it('stays a gap for a removed submodule inside a folder a glob reaches', async () => {
+    const cov = await computeCoverage(fsOf(router), config(), ['src/vendor', 'src/vendor/']);
+
+    expect(cov.nothingToCheck).toBe(false);
+    expect(cov.unresolvedFiles).toEqual(['src/vendor/']);
+    expect(cov.gaps[0]?.reason).toMatch(/submodule/u);
+    expect(cov.excludedFiles).toBeUndefined();
+  });
+
+  it('stays a gap when a glob names the folder in another case', async () => {
+    const cov = await computeCoverage(fsOf(router), config({ uiFileGlobs: ['lib/**/*.tsx'] }), ['Lib', 'Lib/']);
+
+    expect(cov.unresolvedFiles).toEqual(['Lib/']);
+  });
+
+  it('stays a gap when a glob reaches inside the folder, or the folder sits inside a glob', async () => {
+    for (const [glob, folder] of [
+      ['lib/ui/**', 'lib/'],
+      ['vendor/**', 'vendor/lib/'],
+      ['vendor', 'vendor/'],
+      ['/vendor/**', 'vendor/'],
+      ['./vendor/**', 'vendor/'],
+    ] as const) {
+      const cov = await computeCoverage(fsOf(router), config({ uiFileGlobs: [glob] }), [folder]);
+
+      expect(cov.unresolvedFiles, `${glob} with ${folder}`).toEqual([folder]);
+    }
+  });
+
+  it('stays a gap when a wide blast glob could match a file in the folder', async () => {
+    const cov = await computeCoverage(fsOf(router), config({ discovery: { routerFile: 'src/router.tsx', wideBlastGlobs: ['theme/**'] } }), [
+      'theme/',
+    ]);
+
+    expect(cov.unresolvedFiles).toEqual(['theme/']);
+  });
+
+  it('stays a gap when the router file or a surface file sits in the folder', async () => {
+    const routed = await computeCoverage(fsOf({}), config({ discovery: { routerFile: 'app/routes.tsx', wideBlastGlobs: [] } }), ['app/']);
+    expect(routed.unresolvedFiles).toEqual(['app/']);
+
+    const listed = await computeCoverage(
+      fsOf(router),
+      config({ surfaces: [{ id: 'vendor', url: 'http://localhost:3000/vendor', files: ['vendor/lib/Page.tsx'] }] }),
+      ['vendor/lib/'],
+    );
+    expect(listed.unresolvedFiles).toEqual(['vendor/lib/']);
+  });
+
+  it('stays a gap when a docs manifest is active, since any folder can hold a changed .adoc file', async () => {
+    const docs = {
+      format: 'asciidoc-modular',
+      docsBaseUrl: 'http://127.0.0.1:0',
+      builtRoot: 'build/html',
+      buildCommand: 'make html',
+      pages: [{ pageId: 'guide', url: '/guide/index.html', assemblyFile: 'assemblies/guide.adoc', sources: ['modules/guide.adoc'] }],
+      sharedGlobs: ['images/**'],
+    };
+    const cov = await computeCoverage(fsOf({ ...router, 'usabl.docs.json': JSON.stringify(docs) }), config(), ['vendor/lib/']);
+
+    expect(cov.unresolvedFiles).toEqual(['vendor/lib/']);
+  });
+
+  it('stays a gap when a workspace pattern could reach the folder, and is nothing to check when none can', async () => {
+    const files = { ...router, 'package.json': JSON.stringify({ private: true, workspaces: ['packages/*'] }) };
+
+    const inPackages = await computeCoverage(fsOf(files), config(), ['packages/ui/']);
+    expect(inPackages.unresolvedFiles).toEqual(['packages/ui/']);
+
+    const inPackage = await computeCoverage(fsOf(files), config(), ['packages/ui/vendor/']);
+    expect(inPackage.unresolvedFiles).toEqual(['packages/ui/vendor/']);
+
+    const outside = await computeCoverage(fsOf(files), config(), ['vendor/lib/']);
+    expect(outside.unresolvedFiles).toEqual([]);
+    expect(outside.nothingToCheck).toBe(true);
+  });
+
+  it('stays a gap when the workspace root cannot be read', async () => {
+    const cov = await computeCoverage(fsOf({ ...router, 'package.json': '[' }), config(), ['vendor/lib/']);
+
+    expect(cov.unresolvedFiles).toEqual(['vendor/lib/']);
+  });
+
+  it('reads the workspace patterns at the trusted ref too', async () => {
+    const trusted = async (file: string): Promise<string | null> =>
+      file === 'package.json' ? JSON.stringify({ private: true, workspaces: ['vendor/*'] }) : null;
+    const cov = await computeCoverage(fsOf(router), config(), ['vendor/lib/'], undefined, trusted);
+
+    expect(cov.unresolvedFiles).toEqual(['vendor/lib/']);
+  });
+});
+
+// The reason a person reads in the Stop hook block, the terminal summary and the pull request
+// comment is cut at 400 characters, so the steps that clear the gap must come first and fit.
+describe('the reason for a submodule folder usabl could not read', () => {
+  it('leads with what to do, fits uncut, and names each way to clear it', async () => {
+    const cov = await computeCoverage(fsOf({ 'src/router.tsx': '' }), baseConfig, ['src/lib', 'src/lib/']);
+    const reason = cov.gaps[0]?.reason ?? '';
+
+    expect(reason.length).toBeLessThan(400);
+    expect(reason).toContain('git submodule update --init --recursive');
+    expect(reason).toContain('git submodule absorbgitdirs');
+    expect(reason).toMatch(/In CI, check out submodules/u);
+    expect(reason).toMatch(/^Run git submodule update --init --recursive/u);
+    expect(reason).toMatch(/could not read a commit/u);
+  });
+});
