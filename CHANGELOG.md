@@ -447,6 +447,40 @@
 
 ### Fixed
 
+- Rewinding, deleting, or damaging the local debt history during a session no longer turns a
+  regression into a pass. Records on `usabl/history` close slots in the accepted debt. Rewinding or
+  deleting the local `origin/usabl/history` ref, or overwriting a record's object in `.git/objects`,
+  gave a closed slot back, so a new accessibility barrier at that identity read as carried: a real
+  stop and `usabl check` said VERIFIED (exit 0) where CI said REGRESSION. Now:
+  - The history is read from objects checked against their ids, loose or packed. A history that
+    exists and cannot be read fails the run (no verdict, exit 4) and names the cause; it no longer
+    turns tracking off. A ref that names a commit git cannot find, or an object of another type,
+    is unreadable too; before, it read as no history. `usabl debt` still reports it and does not
+    fail. In a blobless partial clone a local run fails until the record blobs are fetched.
+  - The Stop hook pins the history head at the first stop of a session, under one new pin name,
+    `.git/usabl/history-head`. A later stop blocks as drift when the head is gone, rewound, on
+    another line, reached through a merge or more than 1,000 commits on, missing or changing a
+    record, or cannot be read. Each commit on the way is read from checked objects, never from
+    parents as git stores them. A fetch that adds records, and a first fetch of the history, are
+    not drift. The stop then checks its stored receipt and runs against the head its pins judged,
+    so a ref moved during the run and put back before the next stop changes nothing. The pin costs
+    one `git rev-parse` and one commit read per stop, about 30 ms. A move also reads each month
+    file at both heads: 282 to 308 ms for three new records on 300 records in 10 month files, and
+    1.24 to 1.79 s on 1,000 records in 36 month files.
+  - Which records apply is decided without the commit-graph file, so a file written elsewhere can
+    no longer cut the scanned commits off main. On a main of 100,000 commits that walk takes about
+    1.2 s against 0.25 s.
+  - With no history ref and debt on the floor, `usabl check`, the pull request comment, and
+    `usabl debt` say that a local run cannot tell a deleted history ref from one never fetched,
+    and that CI reads the history ref it fetches.
+
+  Limits, all local only; CI is not affected. A change made before the first stop of a session, or
+  before a `usabl check`, which keeps no pins, cannot be caught. A forward move that appends a
+  forged record looks like one CI pushed, and a record that marks a fixed identity intermittent
+  gives its slot back, so a regression still passes. A `.git/shallow` file that names a commit of
+  main, or a loose main commit overwritten without its parent line, still stops records applying,
+  with the same result.
+
 - A submodule that a change removes, moves, or replaces with a file, a folder or a link has its
   screens planned. After the first stop, `git rm lib` (an initialized submodule holding
   `lib/ui/Lib.tsx`, a screen file) and a commit listed `.gitmodules`, `lib` and the other changed

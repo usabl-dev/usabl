@@ -19,7 +19,7 @@ import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import type { MessagePort } from 'node:worker_threads';
-import type { Deps, Result, UsablConfig } from '../contracts/index.js';
+import type { Deps, HistoryReader, Result, UsablConfig } from '../contracts/index.js';
 import { buildDeps } from '../deps/build.js';
 import { makeGitReader, NO_HEAD_MESSAGE } from '../deps/git.js';
 import { gitProcess, trustedProcess } from '../deps/git-environment.js';
@@ -27,7 +27,9 @@ import { isNotRegularFile, readRegularFile, type ReadRefusals } from '../deps/re
 import { EMPTY_SUBMODULES_NAME, MissingObjectError, ObjectMismatchError, SPARSE_STATE_NAME } from '../deps/worktree.js';
 import { receiptFailureReasons, verifyReceipt } from '../evidence/receipt.js';
 import { run, type RunOptions } from '../run.js';
-import { checkGuard, computeSessionPins, diffSessionPins, pinsAreCurrent, type SessionPins } from '../trust/guard.js';
+import { checkGuard, computeSessionPins, diffSessionPins, pinnedHistoryHead, pinsAreCurrent, type SessionPins } from '../trust/guard.js';
+import { HISTORY_HEAD_NAME, NO_HISTORY } from '../trust/history-pin.js';
+import { HISTORY_REMOTE_REF, HistoryObjectError } from '../history/record.js';
 import { parseConfigText } from '../intake/load-config.js';
 import { emptyUiFileGlobsRefusal, uiFileGlobsRefusal } from '../intake/ui-file-globs.js';
 import { assembleBoundedMessage, boundField } from '../output/bounded-text.js';
@@ -368,6 +370,9 @@ function pinsNotRecorded(refusal: { reason: string; fix: string }, driftChecked:
 const CHECKOUT_STATE_NAMES: ReadonlySet<string> = new Set([SPARSE_STATE_NAME, EMPTY_SUBMODULES_NAME]);
 
 function driftMessage(drift: string[], continuation: boolean, pinPath: string | null = null): string {
+  if (drift.includes(HISTORY_HEAD_NAME)) {
+    return historyDriftMessage(drift, continuation, pinPath);
+  }
   const files = drift.filter((name) => !CHECKOUT_STATE_NAMES.has(name));
   const state = drift.length > files.length;
   if (!state) {
@@ -396,6 +401,62 @@ function driftMessage(drift: string[], continuation: boolean, pinPath: string | 
     'state back.';
   const policy = files.length > 0 ? ' The guarded policy files named there need review too.' : '';
   const own = ' Do not delete the pin file or change the state yourself to clear this block.';
+  const next = continuation
+    ? `usabl let this stop through without blocking again (continuation already active). Next: tell the user ${steps}${policy}${own}`
+    : `Next: tell the user ${steps}${policy}${own}`;
+  const pieces = [`drifted files: ${drift.join(', ')}`, ...(pinPath === null ? [] : [`pin fix: ${deletePinFileFix(pinPath)}`])];
+  return framedMessage([head, why, next], pieces);
+}
+
+/**
+ * The history reader with its own ref fixed to `head`, the head the session pins judged at this
+ * stop: a commit id, or NO_HISTORY when there was no ref. Every other name, and every read of a
+ * commit by id, goes to the reader as before. With no head the pins can give back, which happens
+ * only when a guarded path has the history pin's name, the ref cannot be read, so the run fails
+ * and gives no verdict.
+ */
+function historyAtHead(history: HistoryReader, head: string | null): HistoryReader {
+  const { commitParents, listCommits } = history;
+  return {
+    ref: history.ref,
+    resolveCommit: async (name) => {
+      if (name !== history.ref) return history.resolveCommit(name);
+      if (head === null) {
+        throw new HistoryObjectError(
+          `the session pins hold no debt history head for ${history.ref}, because a guarded path has the name ${HISTORY_HEAD_NAME}. Remove that path from guardedPaths`,
+        );
+      }
+      return head === NO_HISTORY ? null : head;
+    },
+    listFiles: (commit) => history.listFiles(commit),
+    readFile: (commit, path) => history.readFile(commit, path),
+    isAncestor: (commit, of) => history.isAncestor(commit, of),
+    ...(commitParents === undefined ? {} : { commitParents: (commits: readonly string[]) => commitParents.call(history, commits) }),
+    ...(listCommits === undefined ? {} : { listCommits: (commit: string, limit: number) => listCommits.call(history, commit, limit) }),
+  };
+}
+
+// The debt history head moved in a way CI never moves it, or could not be read. Records on that
+// ref close slots in the accepted debt, so a record that went away lets a new accessibility
+// barrier read as carried. The pin file path comes from the environment, so it goes inside the frame.
+function historyDriftMessage(drift: string[], continuation: boolean, pinPath: string | null): string {
+  const others = drift.length - 1;
+  const head =
+    `NOT verified - debt history drift during this session: the debt history ref ${HISTORY_REMOTE_REF} was ` +
+    'deleted, rewound, or rewritten, lost or changed a record, or could not be read since the session pins were ' +
+    `recorded${others > 0 ? `, and ${String(others)} other pinned name(s) changed` : ''}. All are named under ` +
+    '"drifted files" in the untrusted text below.';
+  const why =
+    'Records on that ref close slots in the accepted debt, and CI only adds records, so a record that went away ' +
+    'could let a new accessibility barrier read as carried. CI reads the history ref it fetches. usabl keeps the ' +
+    'pins, so every later stop of this session blocks the same way.';
+  const steps =
+    'that the debt history moved during the session. The user fetches it again with git fetch origin ' +
+    '+refs/heads/usabl/history:refs/remotes/origin/usabl/history, and fixes any damaged object git fsck names. If the ' +
+    'history was meant to change, such as a branch reset on the remote, the user deletes the pin file named under ' +
+    '"pin fix", and the next stop records new pins.';
+  const policy = others > 0 ? ' The other names there need review too.' : '';
+  const own = ' Do not move the history ref or delete the pin file yourself to clear this block.';
   const next = continuation
     ? `usabl let this stop through without blocking again (continuation already active). Next: tell the user ${steps}${policy}${own}`
     : `Next: tell the user ${steps}${policy}${own}`;
@@ -1727,6 +1788,8 @@ async function runStopChecks(
     // then checked under the weaker policy, mints a receipt that matches. Only the pins see that
     // drift, so a stored receipt must never answer a stop before they are compared.
     let pinsCompared = false;
+    // The pins this stop recorded or compared with no drift, which hold the history head it judged.
+    let judgedPins: SessionPins | null = null;
     const parsedSession = parseSessionId(input.sessionId);
     if ('notice' in parsedSession) {
       // No usable session id means no pins to compare. That is never silent: an allow on this stop
@@ -1768,6 +1831,7 @@ async function runStopChecks(
 
         if (previousPins === null) {
           // No pins yet: this stop records the first pins for the session.
+          judgedPins = nextPins;
           const written = await ports.pins.create(pinName, serialized);
           if (written.status === 'refused') {
             pinNotice = pinsNotRecorded(written, false);
@@ -1786,12 +1850,19 @@ async function runStopChecks(
             return 0;
           }
           pinsCompared = true;
+          judgedPins = nextPins;
           const written = await ports.pins.replace(pinName, serialized);
           if (written.status === 'refused') {
             pinNotice = pinsNotRecorded(written, true);
           }
         }
       }
+    }
+    // The stored receipt and the run read the debt history ref by name, and the run reads it after
+    // the scan. A ref moved after the pins judged it, and put back before the next stop, was what
+    // they read. With pins, both read the head the pins judged.
+    if (judgedPins !== null && guardDeps.history !== undefined) {
+      guardDeps = { ...guardDeps, history: historyAtHead(guardDeps.history, pinnedHistoryHead(judgedPins)) };
     }
 
     // What this stop checks: what CI will check. See stopScope.

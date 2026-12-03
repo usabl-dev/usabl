@@ -3814,7 +3814,9 @@ The floor's count is a high-water mark, so a fixed barrier used to leave headroo
 barrier could take, and read as carried, until someone ran `usabl floor prune`. The debt history
 closes that slot on its own. It only ever lowers the debt a run accepts, which makes the gate
 stricter, so a missing or wrong history falls back to the floor alone and cannot produce a green
-the floor would not. The code is in `src/history/`.
+the floor would not. A history that exists and cannot be read fails the run instead, and a local
+history ref that moves during a session is drift; a record that goes away would give its slot
+back. The code is in `src/history/`.
 
 **Where it lives.** A branch in the team's own repository, `usabl/history`, holding append-only
 JSON Lines files, one per month (`2026-10.jsonl`). Only the default-branch workflow that `usabl
@@ -3875,13 +3877,29 @@ unchanged. Only a version 3 floor is tracked. A version 1 or 2 floor counts the 
 together, so an observation cannot say which row was fixed, and the gate already asks for a new
 baseline when such a floor meets a keyed row.
 
-**Missing or unreadable history.** No history reader (a library call), no branch, a branch usabl
-cannot read, a floor before version 3, or a base commit usabl cannot resolve: the run is judged
-against the floor as committed, exactly as a run without history, and `Result.debt` says tracking is
-off and why (`no-reader`, `no-history`, `unreadable`, `old-floor`, `no-base`). A history with one
-line usabl cannot read is unreadable as a whole, because skipping the line could skip the
-observation that keeps two absences from being consecutive. The reason names the file, the line,
-and the field, never the value.
+**Missing or unreadable history.** No history reader (a library call), no branch, a floor before
+version 3, or a base commit usabl cannot resolve: the run is judged against the floor as
+committed, exactly as a run without history, and `Result.debt` says tracking is off and why
+(`no-reader`, `no-history`, `old-floor`, `no-base`). A local run cannot tell a history ref that was
+deleted from one that was never fetched, so with no branch the pull request comment and `usabl
+debt` say that, and `usabl check` prints a `debt tracking:` note that says it too, when the floor
+holds debt. CI reads the history ref it fetches.
+
+A branch that exists and cannot be read fails the run: no verdict, exit 4, and a summary that names
+the cause and says to run `git fsck` and fetch the history again. Before, it turned tracking off,
+which gave back every slot the history had closed, so an agent that overwrote one record object in
+`.git/objects`, or appended a line that does not parse, made a regression read as carried debt.
+The history is read through the checked reader in `src/deps/worktree.ts`: the commit the ref
+names, its tree, and each record blob are hashed and compared with their ids, whether git keeps
+them loose or in a pack. A missing object, an object of another type, bytes that do not hash to
+their id, a month file that is a folder, a link, or a submodule, and a ref that names a commit git
+cannot find each fail the run. Before, git returned the stored bytes, and a ref to a missing
+commit read as no branch at all. `usabl debt` reports such a history as `unreadable` and does not
+fail, because it decides nothing. A history with one line usabl cannot read is unreadable as a
+whole, because skipping the line could skip the observation that keeps two absences from being
+consecutive. The reason names the file, the line, and the field, never the value. In a blobless
+partial clone the record blobs stay on the remote, and usabl never fetches, so a local run there
+fails with the command that fetches them.
 
 **Why it cannot make a run greener.** The history only lowers counts on floor identities. A lower
 count can turn a carried finding into a new one, and can take away a `fixed` finding, a headroom
@@ -3891,9 +3909,23 @@ for an old `keyboard-walk-truncated` entry (section 7.3), only asks for the floo
 rewritten. If the history drops such an entry, that gap goes with it, but a walk that is still
 cut short gives its screen its own gap on every run. A forged history that claims higher
 counts stops a release and nothing more; one that names identities the floor does not hold is
-ignored. A forged history can still lower counts and block pull requests. Protecting the branch
-with a ruleset (no force push, no deletion, updates only from the default-branch job) is the
-hardening for that, and it is optional.
+ignored. That holds for a record that is added. A record that is taken away gives a closed slot
+back, which is greener than the honest history. In CI the history is the ref the job fetches, and git checks every object
+it fetches. Locally an agent can move `origin/usabl/history` or overwrite its objects: a damaged
+object fails the run, and the session pins catch a move during a session (see the debt history
+head under the session pins). A move before the first stop of a session, or a run with no pins
+such as `usabl check`, cannot be caught locally, because no trusted local copy exists to compare
+with; CI is not affected. A forward move that appends a forged record, such as one that marks a
+fixed identity intermittent, is not told apart from one CI pushed, and it gives the slot back, so a
+regression reads as carried on every later stop. Which records apply is read by walking the base's
+commits with `git rev-list`, which reads parents as git stores them. Grafts, replace refs, and the
+commit-graph file are turned off for that walk. A `.git/shallow` file that names a commit of main
+between the base and the scanned commit, or a loose main commit overwritten without its parent
+line, still stops the records applying, and the history pin does not see it because the history
+head does not move. Both stay open locally; the shallow file is read so an honestly shallow clone
+keeps working. A forged history can still lower
+counts and block pull requests. Protecting the branch with a ruleset (no force push, no deletion,
+updates only from the default-branch job) is the hardening for that, and it is optional.
 
 **Determinism.** The fold is pure over the floor and the records in append order, and ages count
 whole days from the run's clock, so the same tree, floor, history, and date give the same verdict.
@@ -4560,9 +4592,58 @@ blocks (one continuation is let through with the same NOT verified text) and sav
 no pins. The check at the first stop of a session with sparse checkout on reads the same files
 once more for each repository, about the cost of one later-stop judgment. With 20,000 files, at a
 load of 11 to 14: 0.7 to 1.3 s with 100 cone folders, 1.3 to 1.7 s with 1,000 cone folders, and
-17.7 to 19.5 s for 2,000 full pattern lines. It runs inside the same deadline. It covers the files
-of the commit the walk reads at the first stop; a file a later commit or pull brings in was not
-read by that stop, so the start reading of it is usabl's alone.
+17.7 to 19.5 s for 2,000 full pattern lines. It runs inside the same deadline. A first stop past
+the deadline saves no pins, so the next stop is a first stop again: on such a repository every
+stop of the session blocks the same way, with one continuation let through as NOT verified, until
+one finishes in time. It is never a pass. The check covers the files of the commit the walk reads
+at the first stop; a file a later commit or pull brings in was not read by that stop, so the start
+reading of it is usabl's alone. The same holds for a submodule whose recorded commit arrives after
+the first stop: the check skips it, because the first stop had no files of it to read.
+
+**The debt history head.** With a history reader, which every stop has, the pins also hold the
+head of the debt history under `.git/usabl/history-head`: `v4:`, the sha256 of the head and the head
+it was judged from, then both after a colon each. Each is the commit id `origin/usabl/history`
+names, read and checked against its id, or `none` when the ref does not exist. Records on that ref
+close slots in the accepted debt, and an agent can move the local ref or write commits under it,
+so a record that went away gave its slot back and a new accessibility barrier at that identity read
+as carried. A later stop reads the head again and judges it in `src/trust/history-pin.ts`:
+
+- the pinned head, `none` then `none`, and any head after `none` (the history fetched for the first
+  time) are not drift;
+- a head that descends from the pinned head one parent at a time, within 1,000 commits, and whose
+  month files each still start with what they held at the pinned head is not drift. That is how CI
+  moves the branch: it appends one record per scan of main. Each commit on the way is read from
+  objects and checked against its id, because git reads parents as stored, so an overwritten
+  commit could name the pinned head as its parent;
+- everything else is drift: a ref that is gone, a rewind, a head on another line, a merge on the
+  way, a record dropped or changed, a walk past 1,000 commits, or a head or commit usabl cannot
+  read.
+
+A head judged as not drift is pinned with the stored head as the head it was judged from, and the
+compare reads such a pin as unchanged, so the pins move forward with what CI appends and a later
+rewind to the earlier head is drift too. Any other history pin is drift, even one whose value equals
+the stored one: every stored pin that is not a history pin gets the same drift value. A stop with no
+drift then checks its stored receipt and runs against the head its pins judged, never the ref as it
+is later. The run reads the history after the scan, so before this a ref rewound during the run and
+put back before the next stop gave a pass that no later stop saw. Drift blocks as for any drift,
+with `NOT verified - debt history drift during this session`, a next step (fetch the history again,
+or, if it was meant to change, delete the pin file), and the name under `drifted files:`. A head
+that cannot be read at the first stop throws, so that stop blocks as a guard failure. A guarded path
+with the same name pins both texts and any change to either is drift; the pins then hold no head the
+run can read back, so the run fails with no verdict and says to remove that path from
+`guardedPaths`. Pins an older usabl wrote have no history pin; the next stop pins the head as it is
+then, as a first stop would. The history pin adds one name to the pins of an honest repository and
+changes no other pin. It costs one `git rev-parse` and one checked commit read per stop, about 30 ms
+at a load of about 8 (26 to 65 ms measured at a load of 5 to 7). A move adds the walk and about one
+read of each month file at each head, so its cost grows with the number of month files: at a load of
+5 to 7, three new records on a history of 300 records in 10 month files took 282 to 308 ms, and on
+1,000 records in 36 month files 1.24 to 1.79 s. A walk of 300 commits that does not reach the pinned
+head took 86 to 100 ms, and a walk of 1,000 commits about 0.5 to 0.6 s.
+
+The walk of the base's commits that decides which records apply no longer reads the commit-graph
+file, so git parses each commit object. On a main of 100,000 commits that read took about 1.2 s
+against about 0.25 s with the file, at a load of about 9. A run reads it once for each base, and
+only when the history holds records.
 
 A pin file from an earlier release holds bare hashes with no version. Those say nothing this
 usabl can compare, so usabl cannot tell whether policy was weakened and committed earlier in the

@@ -151,7 +151,8 @@ export async function runDebt(
     const message = 'usabl debt: .usabl-evidence.json could not be read, so there is no accepted debt to report. Fix the file, or run usabl baseline to write it again.';
     return { exitCode: 4, text: message, json: JSON.stringify({ error: message }, null, 2) };
   }
-  const report = debtReport(await loadDebtTracking(reader, floor, baseRef), now);
+  // A report names an unreadable history and its cause; it decides nothing, so it does not fail.
+  const report = debtReport(await loadDebtTracking(reader, floor, baseRef, { unreadable: 'off' }), now);
   const safe: DebtReport = {
     status: {
       ...report.status,

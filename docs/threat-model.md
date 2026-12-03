@@ -165,6 +165,16 @@ re-baseline to green.
   Every later stop keeps that pin as it is. Facts that do not match their own hash are read as no
   facts. A pin file with no facts, which a release before the narrower drift rule wrote, keeps the
   older rule for the rest of its session: any change to the state is drift.
+- The pins also hold the debt history head under `.git/usabl/history-head`: `v4:`, the hash of the
+  head and the head it was judged from, then both in clear, each a commit id or `none`. A later
+  head is drift unless it is the pinned head, comes after `none`, or descends from the pinned head
+  one checked commit at a time, within 1,000 commits, with every month file still starting with
+  what it held. A head judged as not drift is pinned with the stored head as the head it was
+  judged from, and the compare reads that as unchanged, so the pins follow what CI appends. Any
+  other history pin is drift, even one equal to the stored value, and so is a stored history pin
+  that does not match its own hash. The stop's receipt check and run read the head its pins judged.
+  A pin file with no history pin, which an earlier release wrote, takes the head of the next stop
+  as its start. See Threat 13.
 - A pin file written by an earlier release holds bare hashes with no version. Those say nothing
   this usabl can compare, so usabl cannot tell whether policy was weakened and committed earlier
   in the session. A full check would then run under that weaker policy and could pass, and
@@ -888,11 +898,16 @@ passing bundle from another run.
     patterns against git's: one more reading of the same files for each repository, about the
     cost of one later-stop judgment. On 20,000 files, at a load of 11 to 14: 0.7 to 1.3 seconds
     with 100 cone folders, 1.3 to 1.7 seconds with 1,000, and 17.7 to 19.5 seconds for 2,000 full
-    pattern lines. A first stop past the deadline blocks and saves no pins, as above.
+    pattern lines. A first stop past the deadline blocks and saves no pins, as above. Because no
+    pins are saved, the next stop is a first stop again, so on such a repository every stop of the
+    session blocks the same way (one continuation let through as NOT verified) until one finishes
+    in time. It is never a pass.
   - the check covers the files of the commit the walk reads at the first stop. A file that a later
     commit or pull brings in was not read by the first stop, so the start reading of it is usabl's
-    alone. Where that reading leaves such a file out and git's would not, the agent gets what start
-    patterns that honestly leave it out give: the first stop read the same files either way.
+    alone. The same holds for a submodule whose recorded commit arrives after the first stop: the
+    check skips it. Where that reading leaves such a file out and git's would not, the agent gets
+    what start patterns that honestly leave it out give: the first stop read the same files either
+    way.
   - the judgment that decides drift is in `src/trust/checkout-drift.ts`, a guarded path. The facts
     it reads, and the git reads it asks for, come from the git reader in `src/deps/worktree.ts`,
     which is not guarded, as the walk itself is not.
@@ -2208,35 +2223,63 @@ of the folder, can read it. Delete it when the session is no longer needed.
 
 **Attack:** someone who can push to the `usabl/history` branch writes records that claim a barrier
 was fixed, claim more barriers than the floor accepts, or name identities the floor does not hold,
-hoping to make a pull request pass. Or a pull request edits a history file in its own tree.
+hoping to make a pull request pass. Or a pull request edits a history file in its own tree. Or a
+local agent rewinds, deletes, or rewrites the local `origin/usabl/history` ref, or overwrites a
+record's object in `.git/objects`, so a record that closed a slot goes away.
 
 **Controls:**
 
 - The history can only lower the debt a run accepts. The effective floor keeps the floor's
   identities and never a count above the floor's. A record that claims more stops a release and
   nothing more, and one that names other identities, or reuses a hash under another rule, is
-  ignored. Lowering a count can only turn carried findings into new ones, so a forged history can
-  make a run stricter and never greener than the floor alone.
+  ignored. Lowering a count can only turn carried findings into new ones, so a forged record that
+  is added can make a run stricter and never greener than the floor alone. A record that is taken
+  away gives its slot back, which is greener than the honest history; the controls below cover that.
 - A run reads the history as git objects at the fetched `origin/usabl/history` ref, never from a
   working tree, so a pull request cannot supply its own. Only records on the base commit or its
-  ancestors apply.
+  ancestors apply. That walk of the base's commits turns off grafts, replace refs, and the
+  commit-graph file, so none of them can cut the scanned commits off main.
 - A record holds identity hashes, rules, and counts. The parser refuses any field it does not
-  know and any line it cannot read; one bad line turns tracking off for the run, which is the
-  floor-only behavior, and the disclosure names the file, line, and field, never the value.
+  know and any line it cannot read. A history that exists and cannot be read fails the run: no
+  verdict, exit 4, and a summary that names the file, line, and field, never the value, or the
+  object, and says to run `git fsck` and fetch the history again. It no longer turns tracking off,
+  which gave back every slot the history had closed. `usabl debt` reports it and does not fail.
+- The history is read through the checked reader: the commit, its tree, and each record blob are
+  hashed and compared with their ids, loose or packed. An overwritten object, an object of another
+  type, a month file that is not a file, and a ref that names a commit git cannot find stop the
+  read. Before, git returned the stored bytes, so an overwritten record read as other records, and
+  a ref to a missing commit read as no branch at all.
+- The Stop hook pins the history head at the first stop of a session (`.git/usabl/history-head`). A
+  later stop blocks as drift when the head is gone, rewound, on another line, reached through a
+  merge, more than 1,000 commits on, missing a record or holding a changed one, or cannot be read.
+  Each commit on the walk is read from objects checked against its id, so a commit overwritten to
+  name the pinned head as its parent is drift too. A fetch that adds records, and a first fetch of
+  the history during the session, are not drift. The stop then checks its stored receipt and runs
+  against the head its pins judged, never the ref as it is later, so a ref moved during the run
+  and put back before the next stop changes nothing the stop reads.
 - The receipt binds the history head, so a receipt minted before the history moved does not
-  verify and the Stop hook runs a full check.
+  verify and the Stop hook runs a full check. A test confirms this for a rewind.
 - In the generated workflow, the job that runs application code reads only. The job that writes
   runs only the trusted engine and pushes without force.
 
-**What stays open:** on a local run, the history is only what the local `origin/usabl/history`
-ref and its objects hold, and an agent in the working copy can change both. Rewinding or deleting
-that ref, or overwriting a record's object in `.git/objects`, removes records. A removed record
-that closed a slot gives the slot back, so a new barrier with that identity reads as carried, and
-a Stop hook or `usabl check` run can say VERIFIED where CI says REGRESSION. A rewound ref gives no
-notice; a deleted ref or an unreadable record turns tracking off with a one-line notice. CI
-fetches the ref and checks every object it fetches, so it is not affected. Pinning the history
-head in the session pins and reading it with the checked reader would close this; it is not
-built.
+**What stays open:** a local run reads only what the local `origin/usabl/history` ref and its
+objects hold, and an agent in the working copy can change both. A change before the first stop of
+a session cannot be caught locally, because no trusted local copy exists to compare with, and the
+same holds for `usabl check`, which keeps no pins: a rewound ref reads as an older history, and a
+deleted ref reads as no history. With no ref, the output says that a local run cannot tell a
+deleted history ref from one never fetched and that CI reads the ref it fetches. A forward move
+that appends a forged record, such as one that marks a fixed identity intermittent and so gives its
+slot back, looks like a record CI pushed and is not drift: like a rewind before this control, it
+turns a regression into a pass on every later stop. Which records apply is still read from the
+base's commits as git stores them, not through the checked reader, and the history pin does not
+see a change there because the history head does not move. Two routes stay open: a
+`.git/shallow` file that names a commit of main between the base and the scanned commit, and a
+loose main commit overwritten with the same bytes minus its parent line. Either one stops the
+records applying, which gives their slots back as a removed record does. The shallow file is
+still read so an honestly shallow clone keeps working. Deleting the pin file resets the
+baseline with no message, as for every pin. In a blobless partial clone the record blobs are not
+local and usabl never fetches, so a local run there fails until they are fetched. CI fetches the
+ref and checks every object it fetches, so it is not affected by any of these.
 
 A forged history can also still lower counts and block pull requests (denial of service, not a
 false green). A ruleset on `usabl/history` that blocks force pushes and deletion and

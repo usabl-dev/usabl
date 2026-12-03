@@ -175,6 +175,8 @@ export async function everyGitCall(repo: string): Promise<void> {
     await history.readFile(commit, 'records/one.json');
     await history.isAncestor(commit, commit);
     await history.resolveCommit('usabl-programs');
+    await history.commitParents?.([commit]);
+    await history.listCommits?.(commit, 2);
   });
   // The ledger reads of the first-parent line.
   const ledger = makeLedgerGit({ cwd: repo });

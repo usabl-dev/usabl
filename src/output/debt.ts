@@ -49,7 +49,11 @@ const HOW_TO_TURN_ON =
 
 const OFF_SENTENCES: Record<DebtTrackingOff, string> = {
   'no-reader': `Automatic debt tracking is off: this run was not given a history reader, so fixed accessibility barriers keep their slot in the accepted debt until someone runs usabl floor prune.`,
-  'no-history': `Automatic debt tracking is off: there is no usabl/history branch, so fixed accessibility barriers keep their slot in the accepted debt until someone runs usabl floor prune. ${HOW_TO_TURN_ON}`,
+  'no-history':
+    'Automatic debt tracking is off: there is no usabl/history branch, so fixed accessibility barriers keep their slot ' +
+    'in the accepted debt until someone runs usabl floor prune. A local run cannot tell a deleted history ref from one ' +
+    'that was never fetched; CI reads the history ref it fetches, so its verdict can be stricter. If the branch exists ' +
+    `on the remote, fetch it with git fetch origin usabl/history. ${HOW_TO_TURN_ON}`,
   unreadable:
     'Automatic debt tracking is off: the usabl/history branch could not be read, so this run used the evidence floor as ' +
     'committed. Fix or remove the record named in the detail, or delete the branch so the next scan of main starts a new history.',

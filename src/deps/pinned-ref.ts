@@ -39,12 +39,15 @@ export function gitReaderAtCommit(git: GitReader, name: string, commit: string):
 
 /** A history reader that judges a run whose base is `name` as of `commit`. */
 export function historyReaderAtCommit(history: HistoryReader, name: string, commit: string): HistoryReader {
+  const { commitParents, listCommits } = history;
   return {
     ref: history.ref,
     resolveCommit: (ref) => history.resolveCommit(ref === name ? commit : ref),
     listFiles: (at) => history.listFiles(at),
     readFile: (at, path) => history.readFile(at, path),
     isAncestor: (at, of) => history.isAncestor(at, of),
+    ...(commitParents === undefined ? {} : { commitParents: (ids: readonly string[]) => commitParents.call(history, ids) }),
+    ...(listCommits === undefined ? {} : { listCommits: (at: string, limit: number) => listCommits.call(history, at, limit) }),
   };
 }
 
