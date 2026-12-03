@@ -121,10 +121,6 @@ describe('without a usable history', () => {
   const histories: Array<[string, () => HistoryReader | undefined, string]> = [
     ['no reader', () => undefined, 'no-reader'],
     ['no history branch', () => makeFakeHistory({ refs: { HEAD: COMMIT_B }, main: { [COMMIT_B]: [] } }).writer, 'no-history'],
-    ['an unreadable history', () => makeFakeHistory({
-      refs: { 'origin/usabl/history': 'h1', HEAD: COMMIT_B }, main: { [COMMIT_B]: [] },
-      commits: { h1: { '2026-10.jsonl': `${serializeRecord(CONFIRMED[0]!)}\nnot json\n` } },
-    }).writer, 'unreadable'],
   ];
 
   for (const [scenario, drafts] of scenarios) {
@@ -138,6 +134,22 @@ describe('without a usable history', () => {
         expect(result.debt).toMatchObject({ tracking: 'off', off: { cause }, acceptedBarriers: 2, confirmedFixed: 0 });
       });
     }
+  }
+
+  // A history that exists and cannot be read gave back every slot it had closed, so an agent that
+  // appended a line that does not parse made a regression read as carried debt. It now fails the
+  // run: no verdict, exit 4, and the summary says why.
+  for (const [scenario, drafts] of scenarios) {
+    it(`fails the run for ${scenario} with an unreadable history`, async () => {
+      const history = makeFakeHistory({
+        refs: { 'origin/usabl/history': 'h1', HEAD: COMMIT_B }, main: { [COMMIT_B]: [] },
+        commits: { h1: { '2026-10.jsonl': `${serializeRecord(CONFIRMED[0]!)}\nnot json\n` } },
+      }).writer;
+      const result = await run(depsFor({ floor: FLOOR, drafts, history }), config);
+
+      expect(result).toMatchObject({ verdict: null, exitCode: 4, receipt: null });
+      expect(result.summary).toMatch(/The debt history at origin\/usabl\/history could not be read \(2026-10\.jsonl line 2/u);
+    });
   }
 
   it("gives today's verdict for a floor from before row keys, and says why", async () => {
