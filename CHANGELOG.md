@@ -447,6 +447,26 @@
 
 ### Fixed
 
+- A submodule that a change moves to another commit has the screens of the files that differ
+  planned. After the first stop, a bump of `lib` (an initialized submodule holding `lib/ui/Lib.tsx`,
+  a screen file) to a commit that edits or deletes that file, and a commit, listed `lib` and the
+  other changed files, so a real stop said VERIFIED and scanned only the other screens.
+  `git rm lib`, a commit, another repository added at `lib`, and a commit did the same, and so did
+  the submodule folder replaced by a fresh `git init` repository, not committed. Now a gitlink both
+  sides hold at the same path with another commit lists every file that differs between the two
+  recorded commits (added, edited, deleted, or renamed), read from checked objects in the submodule
+  repository that holds each commit, a nested submodule included. A submodule folder whose
+  repository lacks the recorded commit lists that commit's files as deleted. When usabl cannot read
+  a commit, the files of the one it can read are listed, the path with a slash after it makes the
+  run a coverage gap, NOT COVERED (exit 3), and the reason says how to fetch the commits. A bump
+  that changes only files outside `uiFileGlobs` still passes with nothing more planned. The Stop
+  hook, `usabl check` and the CI scan share these lists. Cost: none when no gitlink moves; one
+  submodule bumped with 1,000 files changed took 0.21 seconds for the committed list against 0.09
+  before, and 20 submodules bumped at once took 1.2 seconds against 0.09, about 55 ms each. A CI
+  checkout without the submodule, or with a shallow submodule clone, and an honest submodule that
+  has not fetched the commit HEAD records now read as not covered until those commits are fetched.
+  Known limit: a gitlink that a commit adds where the merge base holds none still lists only its
+  path, so a screen file the new submodule brings is not planned, and a stop can say VERIFIED.
 - A submodule that a change removes, moves, or replaces with a file, a folder or a link has its
   screens planned. After the first stop, `git rm lib` (an initialized submodule holding
   `lib/ui/Lib.tsx`, a screen file) and a commit listed `.gitmodules`, `lib` and the other changed
@@ -461,11 +481,8 @@
   screens. The Stop hook, `usabl check` and the CI scan share these lists. Cost: none when no
   gitlink is removed; each removed submodule adds about 60 ms, so removing 100 in one change took
   about 6 seconds for either list. A CI checkout without the submodule's history reads a pull
-  request that removes a submodule as not covered. Known limit: a gitlink that moves to a new commit
-  at the same path still lists only its path, so a submodule bumped to a commit that changes or
-  deletes a screen file, a submodule removed and another repository added at the same path, or a
-  submodule folder replaced by a repository without the recorded commit does not plan that screen,
-  and a stop can say VERIFIED.
+  request that removes a submodule as not covered. A submodule moved to another commit is the entry
+  above.
 - The guard looks up the literal part of every guarded entry, follows links inside the
   repository, matches names in another case, and keeps names by their bytes. Four routes changed
   what a guarded entry reads after the merge and passed the CI policy check with no approval:
