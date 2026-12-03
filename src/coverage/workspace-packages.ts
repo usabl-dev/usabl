@@ -455,6 +455,38 @@ export async function workspacePackageDirs(fs: FsGlob): Promise<string[]> {
 }
 
 /**
+ * Whether a workspace package could sit in a folder, or the folder in a package, by the patterns
+ * the repository root lists in the tree and at the trusted ref. `folder` ends with a slash. Each
+ * pattern is read up to its first part with any glob syntax, so a package it names starts with
+ * that text. True when either root cannot be read, since its packages are then unknown.
+ */
+export async function workspaceCouldReach(fs: FsGlob, trusted: TrustedRead | undefined, folder: string): Promise<boolean> {
+  const patterns: string[] = [];
+  try {
+    patterns.push(...(await workspacePatterns((file) => fs.readFile(file))));
+    if (trusted !== undefined) patterns.push(...(await workspacePatterns(trusted)));
+  } catch (err) {
+    if (err instanceof UnreadableWorkspaceRoot) return true;
+    throw err;
+  }
+  const lower = folder.toLowerCase();
+  return patterns.some((raw) => {
+    const trimmed = raw.trim();
+    const pattern = cleanPattern((trimmed.startsWith('!') ? trimmed.slice(1) : trimmed).replace(/\\/gu, '/')).replace(/^\/+/u, '');
+    const literal: string[] = [];
+    for (const part of pattern.split('/')) {
+      if (/[*?[\]{}()!+@]/u.test(part)) break;
+      literal.push(part);
+    }
+    // A pattern that names the root, or climbs above it, may hold any folder.
+    const joined = literal.length === 0 ? '.' : path.normalize(literal.join('/'));
+    const start = joined === '.' || joined === '..' || joined.startsWith('../') ? '' : `${trimTrailingSlashes(joined)}/`;
+    const shares = (a: string, b: string): boolean => a.startsWith(b) || b.startsWith(a);
+    return shares(start, folder) || shares(start.toLowerCase(), lower);
+  });
+}
+
+/**
  * The package names the app can import by a bare name, sorted: every name declared in the
  * dependency fields of a package.json on the climb from each place the config points into (the
  * router file, the folder of each uiFileGlobs pattern, and each surface file) to the repository

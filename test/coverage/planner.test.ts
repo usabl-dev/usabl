@@ -840,7 +840,7 @@ describe('a folder path that no glob can reach', () => {
       expect(cov.affected).toEqual([]);
       // The folder is disclosed, so a reader sees that usabl could not list it and why that is fine.
       expect(cov.excludedFiles?.map((file) => file.ref)).toEqual([`${folder}/`]);
-      expect(cov.excludedFiles?.[0]?.reason).toMatch(/no uiFileGlobs/u);
+      expect(cov.excludedFiles?.[0]?.reason).toMatch(/No uiFileGlobs or discovery.wideBlastGlobs pattern/u);
     }
   });
 

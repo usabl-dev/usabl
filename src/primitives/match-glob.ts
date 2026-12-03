@@ -481,6 +481,36 @@ export function globMatcher(pattern: string, options: GlobOptions = {}): (file: 
   return (file: string): boolean => compiled.some((program) => runAnyDepth(program, file, budget, underEveryFolder));
 }
 
+// One text starts with the other, so some path can start with both.
+function sharePrefix(a: string, b: string): boolean {
+  return a.startsWith(b) || b.startsWith(a);
+}
+
+/**
+ * Whether the pattern, read by the planner's rules (the default dot rule), could match some path
+ * inside a folder, such as a submodule folder whose files usabl could not list. `folder` ends with
+ * a slash. It answers false only when it is sure: every match of each brace choice starts with the
+ * text the compiled pattern starts with, before its first star, and no path in the folder starts
+ * with that text. To lean toward true, it also compares the two in lower case and with a leading
+ * slash or `./` left off the pattern, and a pattern that does not compile could match anything.
+ */
+export function globCouldMatchUnder(pattern: string, folder: string): boolean {
+  const variants = [pattern, pattern.replace(/^(?:\.?\/)+/u, '')];
+  for (const variant of variants) {
+    let starts: string[];
+    try {
+      const expansions = variant.includes('{') ? expandBraces(variant) : [variant];
+      starts = (expansions ?? [variant]).map((expanded) => compileAnyDepth(expanded).prefix);
+    } catch {
+      return true;
+    }
+    for (const start of starts) {
+      if (sharePrefix(start, folder) || sharePrefix(start.toLowerCase(), folder.toLowerCase())) return true;
+    }
+  }
+  return false;
+}
+
 export function matchGlob(pattern: string, file: string, options: GlobOptions = {}): boolean {
   return globMatcher(pattern, options)(file);
 }
