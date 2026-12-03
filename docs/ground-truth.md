@@ -4220,7 +4220,9 @@ The two places select from different lists:
   `policy`: an honest stop verifies as before, and a change there needs approval. Before the
   lookup by exact path, the local guard read nothing at the trusted ref for those files, so each
   read as changed on every check and every local stop blocked. A link inside such a folder is in
-  the folded listing, so it is compared as any guarded link is. A link above an entry is not looked
+  the folded listing, so it is compared as any guarded link is: an unchanged link to a file is no
+  change, and an unchanged link to a folder reads as changed on every local check, as it does in
+  the folder spelled as the entry. A link above an entry is not looked
   up at the ref, so the guard never follows its chain there. The limit that remains: a message
   names such a file by the folder's own path, and a name in decomposed form prints as it is, so it
   can look the same as an entry in composed form. It is not escaped, because the CI policy check
@@ -4344,7 +4346,9 @@ them by bytes. For a pattern without `**`, such as `*.json`, the walk enters a f
 the pattern's depth or when the pattern matches the folder, since no file the entry matches can be
 anywhere else; a literal entry, the whole tree, and a pattern with `**` walk every folder below
 them. A folder the walk may not read is passed over when git ignores it, as `git check-ignore`
-says, since git carries no file there; any failure of that question reads as not ignored. Any
+says, locally and in `usabl check --trusted-ref`; any failure of that question reads as not
+ignored. `git check-ignore` reports a folder that holds any file in the index as not ignored, so
+a folder that holds a committed or force-added file still blocks when it cannot be read. Any
 other folder it may not read makes the guard fail, which blocks the stop, with a message that
 names the folder, says usabl checked nothing, and says to make the folder readable or add it to
 `.gitignore`. A name is printed with each bad byte as `\x` and two hex digits, and each backslash
@@ -4354,8 +4358,11 @@ printed name, and GitHub reads the real name, so for a name with an escape it tr
 a wildcard, or with a character that is not ASCII, against each way GitHub may read each escape:
 as printed, as the real character, and as one, two, or three characters of any kind. When those
 readings disagree, as for `/policy/a?b.json` and `policy/a\b.json`, it cannot tell which rule
-matches last, and it stops with exit 2. A rule that no reading matches, or that every reading
-matches, routes as before (see the threat model).
+matches last, and it stops with exit 2. The reason names the escape as the cause and says to
+write a rule for that path without a wildcard, or rename the file. A rule that no reading
+matches, or that every reading matches, routes as before. A reading that turns a bad byte into
+specific characters, such as `%FE`, is not tried (see the threat model for this limit and the
+cost).
 
 A guarded file of any size is compared. A text read of a file over 10 MiB, such as a config that
 large, stops with a refusal that names the file and says to keep it under that size.

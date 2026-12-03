@@ -113,10 +113,13 @@ re-baseline to green.
   matches the folder, since no file the entry matches can be anywhere else; a literal entry, the
   whole tree, and a pattern with `**` walk every folder below them. A folder the walk may not read
   is passed over when git ignores it (asked with `git check-ignore`; any failure reads as not
-  ignored), since git carries no file there. Any other folder it may not read makes the guard
-  fail, which blocks the stop, with a message that names the folder, says usabl checked nothing,
-  and says to make the folder readable or add it to `.gitignore`. Before, with the entry `*.json`,
-  an ignored database folder the user may not read failed every stop. A name is printed with each bad byte as
+  ignored). That is safe because `git check-ignore` reports a folder that holds any file in the
+  index as not ignored, so a folder that holds a committed or force-added file still blocks when
+  it cannot be read, and a file git ignores is in no commit unless someone adds it that way.
+  `usabl check --trusted-ref` asks the same question. Any other folder it may not read makes the
+  guard fail, which blocks the stop, with a message that names the folder, says usabl checked
+  nothing, and says to make the folder readable or add it to `.gitignore`; for a folder that holds
+  a file in the index, only making it readable helps. A name is printed with each bad byte as
   `\x` and two hex digits, never as U+FFFD, and with each backslash in the name as `\x5c`, in the
   CI policy check, the summary, and the Stop hook message. So every printed backslash starts an
   escape, and two names never print the same: a real name that holds the text `\xfe` prints as
@@ -127,13 +130,22 @@ re-baseline to green.
   one). So for a name with an escape, each rule with a wildcard, or with a character that is not
   ASCII, is tried against each way GitHub may read each escape: as printed, as the real character
   (a backslash, or U+FFFD for a bad byte), and as one, two, or three characters of any kind. When
-  the readings disagree, the check cannot tell which rule matches last, and it stops with that
-  reason and exit 2, as it does for any rule it cannot read; a code owner fixes the rule or the
-  name. A rule that cannot match the name even with each `?` read as `*` stays no match, and one
-  every reading matches, such as `/policy/*.json` or `/policy/`, routes as before. A rule with `?`
-  over a name with more than four escapes is not tried, and also stops the check. Before, a `?`
-  rule read as no match for such a name, and the check asked for the owner of an earlier rule,
-  such as `*`, where the main branch had stopped. The pins
+  the readings disagree, the check cannot tell which rule matches last, and it stops with exit 2,
+  as it does for any rule it cannot read. Its reason says the name holds a character usabl prints
+  as an escape and the rule may match the real name differently, and says to write a rule for that
+  path without a wildcard or rename the file. A rule that cannot match the name even with each `?`
+  read as `*` stays no match, and one every reading matches, such as `/policy/*.json` or
+  `/policy/`, routes as before. A rule with `?` over a name with more than four escapes is not
+  tried, and also stops the check. A few rules stop the check where the main branch routed: a rule
+  whose letters match the hex digits of an escape, such as `/policy/ax*e` over `policy/ax\xfe`,
+  matches the printed name and no other reading. Each such stop fails closed. Cost: a rule with `?`
+  that still matches with each `?` read as `*` is tried against up to 625 readings of each name,
+  and the last rule that matches is read twice. 2,000 guarded names with four escapes each and one
+  such rule took about 6 s, at a load average near 9. The pull request picks the names, so it can
+  make the CI check slower, but the answer is a stop either way. Known limit: a reading that turns
+  a bad byte into specific characters, such as `þ`, `%FE`, or `\376`, is not tried, so a rule that
+  names those characters routes as if it did not match. The main branch routes those rules the
+  same way, and GitHub's own reading of a byte that is not valid UTF-8 is not documented. The pins
   and the receipt policy hash of a repository with such a name change once, which reads as drift
   once and makes a stored receipt stop matching once. That is the safe direction.
 - A guarded file of any size is compared, at refs by its id and on the working tree by hashing
@@ -1373,9 +1385,11 @@ the tool errored, not because the page is accessible.
   guarded now, an honest stop verifies as it did before, and a change there needs approval. Before
   this lookup by exact path, the local guard read nothing at the trusted ref for those files, so
   each one read as changed on every check and every local stop blocked. A link inside such a
-  folder is in the folded listing, so it is compared as any guarded link is, and an unchanged one
-  is no change. A link above an entry is not looked up at the ref: the guard would have to follow
-  its chain there, and such a link is reported on every check anyway.
+  folder is in the folded listing, so it is compared as any guarded link is: an unchanged link to
+  a file is no change, and an unchanged link to a folder reads as changed on every local check, as
+  a link to a folder does in the folder spelled as the entry, at the main branch too. A link above
+  an entry is not looked up at the ref: the guard would have to follow its chain there, and such a
+  link is reported on every check anyway.
   Known limit: a message names such a file by the folder's own path, and a name in decomposed
   form prints as it is, so `pólicy/p.json` in NFD can look the same as the entry `pólicy` in NFC.
   The printed name is not escaped for this, because the CI policy check matches CODEOWNERS rules
