@@ -931,9 +931,7 @@ async function submoduleStore(
     const shown = await runGit(host.top, [...storeArgs(store), 'rev-parse', '--show-object-format']);
     if (shown.code !== 0) continue;
     store.format = shown.stdout.toString('utf8').trim() === 'sha256' ? 'sha256' : 'sha1';
-    if ((await runGit(host.top, [...storeArgs(store), 'cat-file', '-e', `${gitlink.id}^{commit}`])).code === 0) {
-      return store;
-    }
+    if (await holdsCommit(store, gitlink.id)) return store;
   }
   return null;
 }
@@ -978,12 +976,20 @@ async function commitFiles(
   return names;
 }
 
-// The root tree of a commit a submodule store holds, with the commit checked against its id.
-async function submoduleTree(store: ObjectStore, id: string): Promise<string> {
-  const [object] = await readObjects(store, [id], SUBMODULE_READING);
-  const commit = verified(store, object ?? null, 'commit', id);
-  if (commit.id !== id) throw new ObjectMismatchError(id);
-  return treeOfCommit(commit);
+// The root trees of commits a submodule store holds, read with one git process, each commit
+// checked against its id.
+async function submoduleTrees(store: ObjectStore, ids: readonly string[]): Promise<string[]> {
+  const objects = await readObjects(store, ids, SUBMODULE_READING);
+  return ids.map((id, index) => {
+    const commit = verified(store, objects[index] ?? null, 'commit', id);
+    if (commit.id !== id) throw new ObjectMismatchError(id);
+    return treeOfCommit(commit);
+  });
+}
+
+// Whether a store holds a commit by this id. The commit is checked against its id when it is read.
+async function holdsCommit(store: ObjectStore, id: string): Promise<boolean> {
+  return (await runGit(store.top, [...storeArgs(store), 'cat-file', '-e', `${id}^{commit}`])).code === 0;
 }
 
 /**
@@ -1010,9 +1016,13 @@ async function bumpedSubmoduleFiles(
   const oldGitlink = { raw: gitlink.raw, id: gitlink.before };
   const newGitlink = { raw: gitlink.raw, id: gitlink.after };
   const oldStore = await submoduleStore(before.store, before.homes, named, before.commit, oldGitlink);
-  const found = await submoduleStore(after.store, after.homes, named, after.commit, newGitlink);
-  // One store that holds both commits is read with one git process per level of folders.
-  const newStore = found !== null && oldStore !== null && found.gitDir === oldStore.gitDir ? oldStore : found;
+  // Most often one repository holds both commits, so it is asked first, and it is then read with
+  // one git process per level of folders. Each commit is checked by its id when it is read, so the
+  // store it came from cannot change what it holds.
+  const newStore =
+    oldStore !== null && (await holdsCommit(oldStore, gitlink.after))
+      ? oldStore
+      : await submoduleStore(after.store, after.homes, named, after.commit, newGitlink);
   if (oldStore === null || newStore === null) {
     const readable =
       oldStore !== null
@@ -1022,12 +1032,11 @@ async function bumpedSubmoduleFiles(
           : [];
     return [folder, ...readable];
   }
-  const inside = await treeDifference(
-    { before: oldStore, after: newStore },
-    await submoduleTree(oldStore, gitlink.before),
-    await submoduleTree(newStore, gitlink.after),
-    SUBMODULE_READING,
-  );
+  const [oldTree, newTree] =
+    oldStore === newStore
+      ? await submoduleTrees(oldStore, [gitlink.before, gitlink.after])
+      : [...(await submoduleTrees(oldStore, [gitlink.before])), ...(await submoduleTrees(newStore, [gitlink.after]))];
+  const inside = await treeDifference({ before: oldStore, after: newStore }, oldTree ?? '', newTree ?? '', SUBMODULE_READING);
   const names = inside.names.map((name) => Buffer.concat([folder, name]));
   for (const inner of inside.removed) {
     const files = await removedSubmoduleFiles(oldStore, [oldStore.gitDir], named, gitlink.before, inner, depth + 1);
