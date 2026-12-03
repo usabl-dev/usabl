@@ -528,6 +528,49 @@ describe('an unreadable folder outside what an entry can match', { timeout: REAL
     });
   });
 
+  // `usabl check --trusted-ref` reads git through a reader pinned to the trusted commit, which must
+  // still say what git ignores.
+  async function trustedCheckExit(): Promise<number> {
+    printed.length = 0;
+    return main(['check', '--trusted-ref', 'origin/main']);
+  }
+
+  posixOnly('passes usabl check --trusted-ref with an ignored folder it may not read, under **/*.json', async () => {
+    if (process.getuid?.() === 0) return;
+    await setUp(['**/*.json'], async () => {
+      await write('policy.json', '{"strict":true}\n');
+      await lockedFolder('pgdata', true);
+    });
+    await withLocked('pgdata', async () => {
+      expect(await trustedCheckExit(), printed.join('')).toBe(0);
+    });
+  });
+
+  posixOnly('passes usabl check --trusted-ref with an ignored folder it may not read inside a literal entry', async () => {
+    if (process.getuid?.() === 0) return;
+    await setUp(['policy'], async () => {
+      await write('policy/p.json', '{"strict":true}\n');
+      await write('.gitignore', '.usabl/\npolicy/cache/\n');
+      await write('policy/cache/x.bin', 'x\n');
+    });
+    await withLocked('policy/cache', async () => {
+      expect(await trustedCheckExit(), printed.join('')).toBe(0);
+    });
+  });
+
+  posixOnly('stops usabl check --trusted-ref on a folder it may not read that git does not ignore', async () => {
+    if (process.getuid?.() === 0) return;
+    await setUp(['**/*.json'], async () => {
+      await write('policy.json', '{"strict":true}\n');
+      await lockedFolder('pgdata', true);
+    });
+    await write('.gitignore', '.usabl/\n');
+    await withLocked('pgdata', async () => {
+      expect(await trustedCheckExit(), printed.join('')).toBe(4);
+      expect(printed.join('')).toContain('usabl cannot read the folder pgdata');
+    });
+  });
+
   posixOnly('blocks a stop with a folder it may not read where **/*.json can match, and says what to do', async () => {
     if (process.getuid?.() === 0) return;
     await setUp(['**/*.json'], async () => {
