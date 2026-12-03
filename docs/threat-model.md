@@ -2257,8 +2257,21 @@ record's object in `.git/objects`, so a record that closed a slot goes away.
   the history during the session, are not drift. The stop then checks its stored receipt and runs
   against the head its pins judged, never the ref as it is later, so a ref moved during the run
   and put back before the next stop changes nothing the stop reads.
+- The Stop hook pins the accepted debt too (`.git/usabl/accepted-debt`): the hash of the committed
+  floor and the count the run accepted at each identity of the effective floor, as the run reports
+  the floor its gate judged with. A later stop blocks as drift when, under the same floor, its own
+  run accepts more at any identity, accepts one at an identity the pin did not hold, judges against
+  another floor, or reports no debt with a verdict. That closes the routes the history pin cannot
+  see because the head stays or moves forward: a `.git/shallow` file or a loose main commit
+  overwritten without its parent line, which stop records applying, and a forward record that marks
+  an identity intermittent. A lower count is a fix CI confirmed and becomes the pin, so a later
+  stop cannot rise back to the first count. An honest intermittent record CI pushes during a
+  session blocks too, by design; the person deletes the pin file when it was meant.
 - The receipt binds the history head, so a receipt minted before the history moved does not
-  verify and the Stop hook runs a full check. A test confirms this for a rewind.
+  verify and the Stop hook runs a full check. A test confirms this for a rewind. The receipt also
+  carries the accepted debt its run judged with, and a stop whose pins hold the accepted debt
+  answers from it only when that debt keeps the pin, so a receipt `usabl check` saved while the
+  debt was raised does not answer a later stop.
 - In the generated workflow, the job that runs application code reads only. The job that writes
   runs only the trusted engine and pushes without force.
 
@@ -2267,17 +2280,16 @@ objects hold, and an agent in the working copy can change both. A change before 
 a session cannot be caught locally, because no trusted local copy exists to compare with, and the
 same holds for `usabl check`, which keeps no pins: a rewound ref reads as an older history, and a
 deleted ref reads as no history. With no ref, the output says that a local run cannot tell a
-deleted history ref from one never fetched and that CI reads the ref it fetches. A forward move
-that appends a forged record, such as one that marks a fixed identity intermittent and so gives its
-slot back, looks like a record CI pushed and is not drift: like a rewind before this control, it
-turns a regression into a pass on every later stop. Which records apply is still read from the
-base's commits as git stores them, not through the checked reader, and the history pin does not
-see a change there because the history head does not move. Two routes stay open: a
-`.git/shallow` file that names a commit of main between the base and the scanned commit, and a
-loose main commit overwritten with the same bytes minus its parent line. Either one stops the
-records applying, which gives their slots back as a removed record does. The shallow file is
-still read so an honestly shallow clone keeps working. Deleting the pin file resets the
-baseline with no message, as for every pin. In a blobless partial clone the record blobs are not
+deleted history ref from one never fetched and that CI reads the ref it fetches. Which records
+apply is still read from the base's commits as git stores them, not through the checked reader.
+So a `.git/shallow` file that names a commit of main between the base and the scanned commit, a
+loose main commit overwritten with the same bytes minus its parent line, and a forward record that
+marks a fixed identity intermittent each still give a slot back before the first stop and in
+`usabl check`; during a session the accepted debt pin blocks them. The accepted debt is pinned at
+the first stop whose run reports it, so when the first stops of a session report none (a run that
+failed, or a stored receipt with no accepted debt), a rise before the first one that does is not
+caught. The shallow file is still read so an honestly shallow clone keeps working. Deleting the pin
+file resets the baseline with no message, as for every pin. In a blobless partial clone the record blobs are not
 local and usabl never fetches, so a local run there fails until they are fetched. CI fetches the
 ref and checks every object it fetches, so it is not affected by any of these.
 
