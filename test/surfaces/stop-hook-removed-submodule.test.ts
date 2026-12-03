@@ -2,7 +2,8 @@
  * A submodule that a change removes or moves. Its gitlink holds the commit it recorded, and every
  * file of that commit leaves the old path, so each screen those files map to is planned. When
  * usabl cannot read that commit (the clone lacks it, or the submodule was never set up), the
- * change is a coverage gap. A gitlink that only moves to a new commit keeps its old handling.
+ * change is a coverage gap. A gitlink that moves to a new commit at the same path is a change to
+ * every file that differs between the two commits it recorded.
  *
  * Real git in a temporary folder, real submodules added over the file protocol, the real CLI and
  * Stop hook, and the fake browser the Stop hook tests use: buildDeps is replaced so no browser
@@ -408,8 +409,8 @@ describe('a submodule a linked worktree set up and a change removes', { timeout:
   });
 });
 
-describe('a submodule that a change does not remove', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
-  it('keeps the old handling when a commit moves the gitlink to a new commit', async () => {
+describe('a commit that moves a submodule to another commit', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('plans the screen a bump to a commit that edits it changes', async () => {
     const pins = memoryPinStore();
     const lib = await libSource();
     await setUp(async () => {
@@ -421,11 +422,15 @@ describe('a submodule that a change does not remove', { timeout: REAL_PROCESS_BU
     gitIn(join(repo, 'lib'), 'pull', '-q', 'origin', 'main');
     git('add', 'lib');
     git('commit', '-q', '-m', 'bump the vendored library');
-    expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual(['lib', 'src/Other.tsx']);
+    expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual(['lib', 'lib/ui/Lib.tsx', 'src/Other.tsx']);
     expect(await makeGitReader({ cwd: repo }).statusZ()).toEqual([]);
-    await expectVerified(pins, ['other']);
+    await expectVerified(pins, ['lib', 'other']);
+    expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+    expect(await trustedRefCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
   });
+});
 
+describe('a submodule that a change does not remove', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
   it('lists the same files and passes in an honest repository whose submodule does not change', async () => {
     const pins = memoryPinStore();
     await withLibAt('lib');
