@@ -384,6 +384,11 @@ export interface Receipt {
   // such field and verifies only when its activeWaivers is 0.
   waiverExpiresAt?: string | null;
   signature?: string; // reserved for later signed attestation; unused today
+  // The accepted debt the run judged with, as the session pin holds it (see src/trust/debt-pin.ts).
+  // The CLI and the Stop hook add it when they save the receipt. verifyReceipt does not read it.
+  // The Stop hook answers from a receipt only when this debt is no higher than the session's pin,
+  // so a receipt a check minted while the debt was raised does not answer a stop.
+  acceptedDebt?: string;
   mintedAt: string;
 }
 

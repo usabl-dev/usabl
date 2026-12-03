@@ -59,6 +59,10 @@ export interface RunOptions {
   // receipt records it, so the receipt does not stand for a check of a different set of changes.
   // Without changedFiles the run lists only uncommitted changes, so the receipt records null.
   baseRevision?: string | null;
+  // Called once with the committed floor and the floor the gate judges this run with, which the
+  // debt history lowered. The Stop hook pins the second at the first stop of a session and compares
+  // it at every later one. Data only: it changes nothing the run decides.
+  onEffectiveFloor?: (used: { floor: EvidenceFloor; effectiveFloor: EvidenceFloor }) => void;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -200,6 +204,7 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
     // identity the floor does not, nor a count above the floor's, and it is the floor itself when
     // there is no usable history. See src/history/.
     const debt = await loadDebtTracking(deps.history, floor, opts.trustedRef ?? 'HEAD');
+    opts.onEffectiveFloor?.({ floor, effectiveFloor: debt.effectiveFloor });
     // The second read, after the scan and every policy read, and before the gate. A different tree
     // means the scan may have seen files that are not the ones planned or the ones there now. That
     // is a not-covered gap the gate weighs, never a verified result. An idle run plans nothing and

@@ -111,6 +111,28 @@ describe('a pull request judged against the effective floor', () => {
   });
 });
 
+describe('the floor a run reports it judged with', () => {
+  it('is the floor the gate compared, lowered by the fixes main confirmed, next to the committed floor', async () => {
+    const used: Array<{ floor: EvidenceFloor; effectiveFloor: EvidenceFloor }> = [];
+    const drafts = [dialogAt(1), dialogAt(7)];
+
+    const tracked = await run(depsFor({ floor: FLOOR, drafts, history: historyOf(CONFIRMED).writer }), config, {
+      onEffectiveFloor: (floors) => used.push(floors),
+    });
+
+    expect(tracked.verdict).toBe('regression');
+    expect(used).toEqual([{ floor: FLOOR, effectiveFloor: floorOf([{ ...DIALOG, count: 1 }]) }]);
+  });
+
+  it('is the committed floor itself without a history', async () => {
+    const used: Array<{ floor: EvidenceFloor; effectiveFloor: EvidenceFloor }> = [];
+
+    await run(depsFor({ floor: FLOOR, drafts: [dialogAt(1)] }), config, { onEffectiveFloor: (floors) => used.push(floors) });
+
+    expect(used).toEqual([{ floor: FLOOR, effectiveFloor: FLOOR }]);
+  });
+});
+
 describe('without a usable history', () => {
   const scenarios: Array<[string, Draft[]]> = [
     ['verified with carried debt', [dialogAt(1)]],

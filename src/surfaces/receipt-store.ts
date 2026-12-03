@@ -98,6 +98,9 @@ function isReceipt(value: unknown): value is Receipt {
     isCount(findingsSummary['fixed']) &&
     isCount(findingsSummary['unverified']) &&
     isCount(value['activeWaivers']) &&
+    // Absent in a receipt saved before the accepted debt was recorded. The Stop hook does not answer
+    // a session from such a receipt.
+    (value['acceptedDebt'] === undefined || typeof value['acceptedDebt'] === 'string') &&
     typeof value['mintedAt'] === 'string'
   );
 }
@@ -168,12 +171,18 @@ export async function saveReceipt(
 /**
  * The receipt a run leaves on disk, or null. Only a verified run has one. A CI run saves none: the
  * work tree there belongs to the pull request, and a CI runner never takes the stop hook fast path.
+ * `acceptedDebt` is the pin of the debt the run judged with (see src/trust/debt-pin.ts), which the
+ * receipt carries so the Stop hook can tell whether it was minted under more debt than a session pinned.
  */
-export function receiptToSave(result: Pick<Result, 'verdict' | 'receipt'>, options: { ci: boolean }): Receipt | null {
-  if (options.ci || result.verdict !== 'verified') {
+export function receiptToSave(
+  result: Pick<Result, 'verdict' | 'receipt'>,
+  options: { ci: boolean; acceptedDebt?: string | null },
+): Receipt | null {
+  if (options.ci || result.verdict !== 'verified' || result.receipt === null) {
     return null;
   }
-  return result.receipt;
+  const debt = options.acceptedDebt ?? null;
+  return debt === null ? result.receipt : { ...result.receipt, acceptedDebt: debt };
 }
 
 // Zero where the platform has no such flag. The lstat check before the open covers that case.

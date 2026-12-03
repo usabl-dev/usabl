@@ -1,0 +1,480 @@
+/**
+ * The accepted debt, pinned at the first stop of a session. Records on the debt history close slots
+ * in the accepted debt. After the first stop, a local agent can make a record stop applying, or add
+ * one that marks an identity intermittent, without moving the history head backward. The count the
+ * floor accepts at an identity then rises, and a new accessibility barrier there reads as carried.
+ * A later stop compares the accepted debt its run judged with against the pinned one, and blocks
+ * as drift when it rose. A lower count is not drift: CI confirmed a fix, and the pin keeps it.
+ *
+ * Real git in a temporary folder, the real CLI, the real Stop hook, and the real history reader.
+ * buildDeps is replaced so no browser starts: the check runner returns the drafts each test sets.
+ */
+import { execFileSync } from 'node:child_process';
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { deflateSync } from 'node:zlib';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Deps, Draft, UsablConfig } from '../../src/contracts/index.js';
+import { makeFakeDeps } from '../../src/deps/fakes.js';
+import { makeFsGlob } from '../../src/deps/fs.js';
+import { makeGitReader } from '../../src/deps/git.js';
+import { appendRecord } from '../../src/history/append.js';
+import { makeHistoryGit } from '../../src/history/git.js';
+import { serializeRecord } from '../../src/history/record.js';
+import type { SessionPinStore } from '../../src/surfaces/session-pin-store.js';
+import { dialogAt, entryFor, floorOf, fullScreen, recordOf } from '../history/helpers.js';
+import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
+
+const state = vi.hoisted(() => ({ scanned: [] as string[], drafts: [] as unknown[] }));
+
+vi.mock('../../src/deps/build.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../src/deps/build.js')>();
+  const { makeHistoryGit: historyAt } = await import('../../src/history/git.js');
+  return {
+    ...original,
+    buildDeps: async (_config: UsablConfig, options: { cwd?: string } = {}): Promise<Deps> => {
+      const cwd = options.cwd ?? process.cwd();
+      const fake = makeFakeDeps();
+      return {
+        ...fake,
+        git: makeGitReader({ cwd }),
+        fs: makeFsGlob({ cwd }),
+        history: historyAt({ cwd }),
+        checkRunner: {
+          scan: async (screen) => {
+            state.scanned.push(screen.id);
+            const scan = await fake.checkRunner.scan(screen);
+            return { ...scan, drafts: screen.id === 'other' ? (state.drafts as Draft[]) : [] };
+          },
+        },
+      };
+    },
+  };
+});
+
+const { main } = await import('../../src/cli.js');
+const { makeStopHookRunnerPorts, runStopHookFromStdin } = await import('../../src/surfaces/stop-hook-runner.js');
+const { memoryPinStore } = await import('../support/memory-pin-store.js');
+
+const config: UsablConfig = {
+  appBaseUrl: 'http://127.0.0.1:5173',
+  uiFileGlobs: ['src/**'],
+  discovery: { routerFile: 'src/routes.tsx', wideBlastGlobs: [] },
+  surfaces: [
+    { id: 'home', url: 'http://127.0.0.1:5173/', files: ['src/App.tsx'] },
+    { id: 'other', url: 'http://127.0.0.1:5173/other', files: ['src/Other.tsx'] },
+  ],
+  guardedPaths: [],
+};
+
+// The floor accepts two dialogs at one identity on the other screen. Two scans of main that saw
+// one close the second slot, so two dialogs on the branch are a regression with the history, and
+// carried debt without it.
+const DIALOG = dialogAt(1, { screenId: 'other' });
+const ENTRY = entryFor(DIALOG, 2);
+const FLOOR = floorOf([ENTRY]);
+const ONE_DIALOG = [DIALOG];
+const TWO_DIALOGS = [DIALOG, dialogAt(2, { screenId: 'other' })];
+
+const HISTORY_REF = 'refs/remotes/origin/usabl/history';
+const HISTORY_PIN = '.git/usabl/history-head';
+const DEBT_PIN = '.git/usabl/accepted-debt';
+const FAST_PATH = 'stored receipt, not re-scanned';
+
+type PinStore = ReturnType<typeof memoryPinStore>;
+
+let repo = '';
+let home = '';
+let originalCwd = '';
+let printed: string[] = [];
+const savedEnv: Record<string, string | undefined> = {};
+
+function gitIn(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-c', 'user.name=usabl test', '-c', 'user.email=test@example.invalid', ...args], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
+}
+
+function git(...args: string[]): string {
+  return gitIn(repo, ...args);
+}
+
+async function write(path: string, text: string): Promise<void> {
+  await mkdir(join(repo, path, '..'), { recursive: true });
+  await writeFile(join(repo, path), text);
+}
+
+/** Appends one record of a full scan of `commit` that saw `count` dialogs, on the local history branch. */
+async function appendScan(count: number, time: string, commit: string, floor = FLOOR, sourceTree = 'tree-main'): Promise<void> {
+  const record = recordOf(floor, [fullScreen('other', [[ENTRY, count]])], { commit, time, sourceTree });
+  const appended = await appendRecord(makeHistoryGit({ cwd: repo, ref: 'usabl/history' }), serializeRecord(record));
+  expect(appended.exitCode).toBe(0);
+}
+
+/** Moves origin/usabl/history forward by one record, as a fetch of a record CI pushed does. */
+async function pushRecord(count: number, time: string, commit: string): Promise<void> {
+  git('branch', '-f', 'usabl/history', HISTORY_REF);
+  await appendScan(count, time, commit);
+  git('update-ref', HISTORY_REF, 'usabl/history');
+}
+
+interface Main {
+  a: string;
+  m: string;
+  b: string;
+}
+
+/**
+ * main is A (config, floor, screens), then M and B on top. `scans` are the records of main CI wrote
+ * before the session, each at A with the count it saw, and origin/usabl/history names them, as a
+ * fetch leaves it. The feature branch starts at B and changes the other screen, so each check scans it.
+ */
+async function setUp(options: { scans?: number[]; history?: boolean; floor?: typeof FLOOR; guardedPaths?: string[] } = {}): Promise<Main> {
+  git('init', '-q', '-b', 'main');
+  await write('.gitignore', '.usabl/\n');
+  await write('usabl.config.json', JSON.stringify({ ...config, guardedPaths: options.guardedPaths ?? [] }, null, 2) + '\n');
+  await write('.usabl-evidence.json', JSON.stringify(FLOOR, null, 2) + '\n');
+  await write('src/App.tsx', 'export const App = 1;\n');
+  await write('src/Other.tsx', 'export const Other = 1;\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+  const a = git('rev-parse', 'HEAD');
+  await write('README.md', 'one\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'm');
+  const m = git('rev-parse', 'HEAD');
+  await write('README.md', 'two\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'b');
+  const b = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/main', 'main');
+  git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  if (options.history ?? true) {
+    let day = 1;
+    for (const count of options.scans ?? [1, 1]) {
+      await appendScan(count, `2026-11-0${String(day)}T00:00:00.000Z`, a, options.floor ?? FLOOR);
+      day += 1;
+    }
+    git('update-ref', HISTORY_REF, 'usabl/history');
+  }
+  git('switch', '-q', '-c', 'feature');
+  await write('src/Other.tsx', 'export const Other = 2;\n');
+  git('commit', '-q', '-am', 'change the other screen');
+  return { a, m, b };
+}
+
+function blockOf(stdout: string): { decision?: string; reason?: string } {
+  return stdout.trim() === '' ? {} : (JSON.parse(stdout) as { decision?: string; reason?: string });
+}
+
+async function stop(pins: SessionPinStore, session = 's1', active = false): Promise<{ stdout: string; stderr: string; scanned: string[] }> {
+  const out: string[] = [];
+  const decision: string[] = [];
+  state.scanned = [];
+  const ports = {
+    ...makeStopHookRunnerPorts({ startDir: repo, env: {} }),
+    pins,
+    stdoutWrite: async (text: string) => {
+      decision.push(text);
+    },
+    stderrWrite: async (text: string) => {
+      out.push(text);
+    },
+  };
+  await runStopHookFromStdin(JSON.stringify({ session_id: session, stop_hook_active: active }), ports);
+  return { stdout: decision.join(''), stderr: out.join(''), scanned: [...state.scanned] };
+}
+
+async function check(): Promise<{ code: number; text: string }> {
+  printed = [];
+  state.scanned = [];
+  const code = await main(['check', '--branch-scope']);
+  return { code, text: printed.join('') };
+}
+
+function storedPins(pins: PinStore): Record<string, string> {
+  return JSON.parse([...pins.files.values()][0] ?? '{}') as Record<string, string>;
+}
+
+/** The first stop of the session: it records the pins, checks the screen, and blocks on the regression. */
+async function firstStopRegression(pins: PinStore): Promise<void> {
+  state.drafts = TWO_DIALOGS;
+  const first = await stop(pins);
+  expect(first.scanned).toEqual(['other']);
+  const block = blockOf(first.stdout);
+  expect(block.decision).toBe('block');
+  expect(block.reason).toMatch(/REGRESSION/u);
+}
+
+/**
+ * A later stop runs the check, then blocks as accepted debt drift and keeps the debt pin. Pins judged
+ * before the run, such as a history head that moved forward, are recorded as on any stop.
+ */
+async function expectDebtDrift(pins: PinStore): Promise<{ reason: string }> {
+  const before = storedPins(pins)[DEBT_PIN];
+  const next = await stop(pins);
+  expect(next.stdout + next.stderr).not.toMatch(/^VERIFIED/mu);
+  expect(before).toMatch(/^v4:/u);
+  expect(next.stderr).not.toContain(FAST_PATH);
+  const block = blockOf(next.stdout);
+  expect(block.decision).toBe('block');
+  expect(block.reason).toMatch(/accepted debt/u);
+  expect(block.reason).toMatch(/drift during this session/u);
+  expect(block.reason).toContain(DEBT_PIN);
+  // The debt pin is kept, so the next stop blocks the same way.
+  expect(storedPins(pins)[DEBT_PIN]).toBe(before);
+  const again = await stop(pins);
+  expect(again.stdout + again.stderr).not.toMatch(/^VERIFIED/mu);
+  expect(blockOf(again.stdout).reason).toMatch(/accepted debt/u);
+  return { reason: block.reason ?? '' };
+}
+
+/** A later stop is not drift: it checks the screen and blocks on the regression, as CI would. */
+async function expectRegressionNoDrift(pins: PinStore): Promise<void> {
+  const next = await stop(pins);
+  expect(next.stdout + next.stderr).not.toMatch(/drift/u);
+  expect(next.scanned).toEqual(['other']);
+  const block = blockOf(next.stdout);
+  expect(block.decision).toBe('block');
+  expect(block.reason).toMatch(/REGRESSION/u);
+}
+
+function objectFile(id: string): string {
+  return join(repo, '.git/objects', id.slice(0, 2), id.slice(2));
+}
+
+// Overwrites a loose object with other bytes under the same id.
+async function forgeObject(id: string, type: 'blob' | 'tree' | 'commit', content: Buffer): Promise<void> {
+  const path = objectFile(id);
+  await chmod(path, 0o644);
+  await writeFile(path, deflateSync(Buffer.concat([Buffer.from(`${type} ${String(content.length)}\0`), content])));
+}
+
+/** A .git/shallow file that names M, so git reads M as a root and A is no longer on main's line. */
+async function shallowAtM(main: Main): Promise<void> {
+  await writeFile(join(repo, '.git/shallow'), `${main.m}\n`);
+  expect(git('rev-list', '--count', main.b)).toBe('2');
+}
+
+beforeEach(async () => {
+  originalCwd = process.cwd();
+  home = await realpath(await mkdtemp(join(tmpdir(), 'usabl-debt-pin-home-')));
+  for (const key of ['HOME', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM']) {
+    savedEnv[key] = process.env[key];
+  }
+  await writeFile(join(home, '.gitconfig'), '[core]\n\thooksPath = /dev/null\n');
+  process.env['HOME'] = home;
+  process.env['XDG_CONFIG_HOME'] = join(home, '.config');
+  delete process.env['GIT_CONFIG_GLOBAL'];
+  process.env['GIT_CONFIG_NOSYSTEM'] = '1';
+  repo = await realpath(await mkdtemp(join(tmpdir(), 'usabl-debt-pin-')));
+  process.chdir(repo);
+  printed = [];
+  const capture = ((chunk: string | Uint8Array) => {
+    printed.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+    return true;
+  }) as typeof process.stdout.write;
+  vi.spyOn(process.stdout, 'write').mockImplementation(capture);
+  vi.spyOn(process.stderr, 'write').mockImplementation(capture);
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  process.chdir(originalCwd);
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = value;
+    }
+  }
+  await rm(repo, { recursive: true, force: true });
+  await rm(home, { recursive: true, force: true });
+});
+
+describe('the accepted debt rose during a session', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('blocks as drift when a .git/shallow file cuts the scanned commit off main', async () => {
+    const pins = memoryPinStore();
+    const main = await setUp();
+    await firstStopRegression(pins);
+    await shallowAtM(main);
+    await expectDebtDrift(pins);
+  });
+
+  it('blocks as drift when a loose main commit is overwritten with no parent', async () => {
+    const pins = memoryPinStore();
+    const main = await setUp();
+    await firstStopRegression(pins);
+    const body = git('cat-file', 'commit', main.m);
+    await forgeObject(main.m, 'commit', Buffer.from(`${body.replace(/\nparent [0-9a-f]+/u, '')}\n`));
+    expect(git('rev-list', '--count', main.b)).toBe('2');
+    await expectDebtDrift(pins);
+  });
+
+  it('blocks as drift when a forward history commit marks the identity intermittent', async () => {
+    const pins = memoryPinStore();
+    const main = await setUp();
+    await firstStopRegression(pins);
+    // A record on top of the pinned head that saw two dialogs on the source tree where the earlier
+    // records saw one. The head moves forward and keeps every record, so the history pin passes it.
+    await pushRecord(2, '2026-11-03T00:00:00.000Z', main.a);
+    await expectDebtDrift(pins);
+  });
+
+  it('blocks an honest intermittent record CI pushes, and says how to go on when it was meant', async () => {
+    const pins = memoryPinStore();
+    const main = await setUp();
+    await firstStopRegression(pins);
+    await pushRecord(2, '2026-11-03T00:00:00.000Z', main.a);
+    const { reason } = await expectDebtDrift(pins);
+    expect(reason).toMatch(/CI reads the history it fetches/u);
+    expect(reason).toMatch(/intermittent/u);
+    expect(reason).toMatch(/deletes the pin file/u);
+    expect(reason).toMatch(/pin fix: delete/u);
+    expect(reason).not.toMatch(/remediat/iu);
+    // The recovery step: the user deletes the pin file, and the next stop records new pins. The
+    // record gave the slot back on main too, so the two dialogs are carried, as CI reads them.
+    pins.files.clear();
+    expect((await stop(pins)).stderr).toMatch(/^VERIFIED/mu);
+  });
+
+  it('lets one continuation through marked NOT verified, keeps the pin, and saves no receipt', async () => {
+    const pins = memoryPinStore();
+    const main = await setUp();
+    await firstStopRegression(pins);
+    await shallowAtM(main);
+    const before = storedPins(pins)[DEBT_PIN];
+    const active = await stop(pins, 's1', true);
+    expect(active.stdout + active.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(active.stdout + active.stderr).toMatch(/NOT verified - accepted debt drift/u);
+    expect(storedPins(pins)[DEBT_PIN]).toBe(before);
+    await expectDebtDrift(pins);
+  });
+
+  it('does not answer a later stop from a receipt minted while the debt was higher', async () => {
+    const pins = memoryPinStore();
+    const main = await setUp();
+    await firstStopRegression(pins);
+    await shallowAtM(main);
+    // usabl check keeps no pins, so with the shallow file it passes and saves a receipt for this tree.
+    expect((await check()).code).toBe(0);
+    await expectDebtDrift(pins);
+  });
+
+  it('pins the debt of a receipt that answers the first stop, so a later rise is drift', async () => {
+    const pins = memoryPinStore();
+    const main = await setUp();
+    state.drafts = ONE_DIALOG;
+    expect((await check()).code).toBe(0);
+    const first = await stop(pins);
+    expect(first.stderr).toContain(FAST_PATH);
+    expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:/u);
+    await shallowAtM(main);
+    state.drafts = TWO_DIALOGS;
+    await write('src/Other.tsx', 'export const Other = 3;\n');
+    git('commit', '-q', '-am', 'change the other screen again');
+    await expectDebtDrift(pins);
+  });
+});
+
+describe('honest debt during a session', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('does not block an honest later stop, and adds exactly one pin name', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    await firstStopRegression(pins);
+    expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:/u);
+    // The one new name. The checkout start and history head pins were there before.
+    expect(Object.keys(storedPins(pins)).filter((name) => name.startsWith('.git/usabl/'))).toEqual([
+      DEBT_PIN,
+      '.git/usabl/checkout-start',
+      HISTORY_PIN,
+    ]);
+    await expectRegressionNoDrift(pins);
+  });
+
+  it('does not block when CI confirms a fix during the session, and keeps the lower count', async () => {
+    const pins = memoryPinStore();
+    // One scan of main saw one dialog, so no fix is confirmed yet and two dialogs are carried.
+    const main = await setUp({ scans: [1] });
+    state.drafts = TWO_DIALOGS;
+    expect((await stop(pins)).stderr).toMatch(/^VERIFIED/mu);
+    const before = storedPins(pins)[DEBT_PIN];
+    // CI scans B and sees one dialog again: the fix is confirmed and the count lowers.
+    await pushRecord(1, '2026-11-03T00:00:00.000Z', main.b);
+    await expectRegressionNoDrift(pins);
+    expect(storedPins(pins)[DEBT_PIN]).not.toBe(before);
+    // The pin now holds the lower count. A shallow file that drops the record at A leaves one
+    // observation, which would give the slot back, so it is drift, not a pass.
+    await shallowAtM(main);
+    await expectDebtDrift(pins);
+  });
+
+  it('does not block, and reads as before, with no history at all', async () => {
+    const pins = memoryPinStore();
+    await setUp({ history: false });
+    state.drafts = TWO_DIALOGS;
+    expect((await stop(pins)).stderr).toMatch(/^VERIFIED/mu);
+    const next = await stop(pins);
+    expect(next.stdout + next.stderr).not.toMatch(/drift/u);
+    expect(next.stderr).toMatch(/^VERIFIED/mu);
+    expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:/u);
+  });
+
+  it('does not block with a floor that no history record was written against', async () => {
+    const pins = memoryPinStore();
+    // The records name another floor, so none of them counts toward a release.
+    await setUp({ floor: floorOf([entryFor(DIALOG, 3)]) });
+    state.drafts = TWO_DIALOGS;
+    expect((await stop(pins)).stderr).toMatch(/^VERIFIED/mu);
+    const next = await stop(pins);
+    expect(next.stdout + next.stderr).not.toMatch(/drift/u);
+    expect(next.stderr).toMatch(/^VERIFIED/mu);
+  });
+});
+
+describe('pin names that a guarded path takes', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('blocks a later stop with its own message when a guarded path has the accepted debt pin name', async () => {
+    const pins = memoryPinStore();
+    await setUp({ guardedPaths: [DEBT_PIN] });
+    state.drafts = ONE_DIALOG;
+    await stop(pins);
+    const next = await stop(pins);
+    expect(next.stdout + next.stderr).not.toMatch(/^VERIFIED/mu);
+    const block = blockOf(next.stdout);
+    expect(block.decision).toBe('block');
+    expect(block.reason).toMatch(/guardedPaths/u);
+    expect(block.reason).toContain(DEBT_PIN);
+  });
+
+  it('says to remove the path from guardedPaths when a guarded path has the history pin name', async () => {
+    const pins = memoryPinStore();
+    await setUp({ guardedPaths: [HISTORY_PIN] });
+    state.drafts = ONE_DIALOG;
+    await stop(pins);
+    const next = await stop(pins);
+    expect(next.stdout + next.stderr).not.toMatch(/^VERIFIED/mu);
+    const block = blockOf(next.stdout);
+    expect(block.decision).toBe('block');
+    expect(block.reason).toMatch(/guardedPaths/u);
+    expect(block.reason).toContain(HISTORY_PIN);
+    expect(block.reason).not.toMatch(/rewound/u);
+  });
+});
+
+describe('pins the store will not read', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('names the debt history and the accepted debt in the notice', async () => {
+    await setUp();
+    state.drafts = ONE_DIALOG;
+    const refusing: SessionPinStore = {
+      ...memoryPinStore(),
+      read: async () => ({ status: 'refused', reason: 'the session pin file is a symbolic link', fix: 'delete it.' }),
+    };
+    const result = await stop(refusing);
+    expect(result.stderr).toMatch(/session drift not checked/u);
+    expect(result.stderr).toMatch(/debt history/u);
+    expect(result.stderr).toMatch(/accepted debt/u);
+  });
+});

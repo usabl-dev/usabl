@@ -82,6 +82,7 @@ import {
 } from './surfaces/policy-enforce.js';
 import { projectSelfCheck } from './surfaces/self-check.js';
 import { BYPASS_ONCE_PATH, makeReceiptFs, RECEIPT_DIR, receiptToSave, saveReceipt } from './surfaces/receipt-store.js';
+import { acceptedDebtPin } from './trust/debt-pin.js';
 import { withoutLocalFileBinding } from './evidence/local-files.js';
 import { noReceiptMessage, receiptConfigCheck } from './evidence/planned-config.js';
 import { runRoutesDrift } from './drift/routes.js';
@@ -1074,10 +1075,16 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     // verdict line says it is not approved yet. Deps are still built without a trusted ref, so a
     // saved session still signs the scan in.
     const policyRef = opts.trustedRef ?? scopePolicyRef;
+    // The receipt carries the accepted debt the run judged with, so a Stop hook whose session pinned
+    // less does not answer from it.
+    let acceptedDebt: string | null = null;
     const ran = await run(deps, config, {
       ...(policyRef === null ? {} : { trustedRef: policyRef }),
       ...(changedFiles === undefined ? {} : { changedFiles }),
       ...(baseRevision === null ? {} : { baseRevision }),
+      onEffectiveFloor: (used) => {
+        acceptedDebt = acceptedDebtPin(used.floor, used.effectiveFloor);
+      },
     });
     if (scopeNote !== null) {
       process.stderr.write(scopeNote + '\n');
@@ -1087,7 +1094,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     // browser. A CI run saves none. The write never follows a symbolic link.
     // A run planned with another config, or with the trusted ref's config through the judge, saves
     // none: its receipt would answer a stop planned with a config it did not read.
-    const receipt = receiptToSave(result, { ci: opts.ci });
+    const receipt = receiptToSave(result, { ci: opts.ci, acceptedDebt });
     // The root config is read once more just before the save. A second process that swapped it
     // while the check ran leaves bytes the check did not plan with, or a receipt bound to them.
     const configCheck =
