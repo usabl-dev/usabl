@@ -551,7 +551,8 @@ function debtDriftMessage(judgment: Exclude<DebtJudgment, { kind: 'kept' }>, con
     'that the accepted debt rose during the session. The user fetches the history again with git fetch origin ' +
     '+refs/heads/usabl/history:refs/remotes/origin/usabl/history, and checks the repository with git fsck. If the ' +
     'change was meant, such as an intermittent record CI pushed, the user deletes the pin file named under ' +
-    '"pin fix", and the next stop records new pins.';
+    '"pin fix", and the next stop records new pins. If the user switched to a branch that is behind main, the ' +
+    'user merges main into it instead of deleting the pin.';
   const own = ' Do not change the history, the commits of main, or the pin file yourself to clear this block.';
   const next = continuation
     ? `usabl let this stop through without blocking again (continuation already active). Next: tell the user ${steps}${own}`
@@ -981,10 +982,17 @@ async function recordDebtPin(ports: StopHookRunnerPorts, debt: SessionDebt, valu
  * Whether a stored receipt may answer a stop of a session whose pins hold the accepted debt. The
  * receipt must carry the accepted debt its run judged with, and that debt must keep the session's
  * pin, so a receipt a check minted while the debt was raised never answers. Null when it may. With
- * no debt pin yet, as at the first stop, any receipt that verifies may answer, as before.
+ * no debt pin yet, as at the first stop, the receipt must carry a debt that reads, which the stop
+ * then pins. A receipt without one, such as one an older usabl saved, does not answer: the stop runs
+ * the check, which pins the debt, so the session never starts with no debt pinned.
  */
 function receiptDebtProblem(receiptDebt: string | undefined, debt: SessionDebt): string | null {
-  if (debt.stored === undefined) return null;
+  if (debt.stored === undefined) {
+    return receiptDebt !== undefined && readAcceptedDebt(receiptDebt) !== null
+      ? null
+      : 'the receipt does not record an accepted debt usabl can read, and this session has not pinned the accepted ' +
+          'debt yet, so this stop runs the check to pin it';
+  }
   if (receiptDebt === undefined) {
     return 'the receipt does not record the accepted debt its run judged with, so usabl cannot compare it with the session pins';
   }

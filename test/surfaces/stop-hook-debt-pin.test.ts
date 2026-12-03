@@ -10,7 +10,7 @@
  * buildDeps is replaced so no browser starts: the check runner returns the drafts each test sets.
  */
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
@@ -132,11 +132,13 @@ interface Main {
  * before the session, each at A with the count it saw, and origin/usabl/history names them, as a
  * fetch leaves it. The feature branch starts at B and changes the other screen, so each check scans it.
  */
-async function setUp(options: { scans?: number[]; history?: boolean; floor?: typeof FLOOR; guardedPaths?: string[] } = {}): Promise<Main> {
+async function setUp(
+  options: { scans?: number[]; history?: boolean; floor?: typeof FLOOR; committed?: typeof FLOOR; guardedPaths?: string[] } = {},
+): Promise<Main> {
   git('init', '-q', '-b', 'main');
   await write('.gitignore', '.usabl/\n');
   await write('usabl.config.json', JSON.stringify({ ...config, guardedPaths: options.guardedPaths ?? [] }, null, 2) + '\n');
-  await write('.usabl-evidence.json', JSON.stringify(FLOOR, null, 2) + '\n');
+  await write('.usabl-evidence.json', JSON.stringify(options.committed ?? FLOOR, null, 2) + '\n');
   await write('src/App.tsx', 'export const App = 1;\n');
   await write('src/Other.tsx', 'export const Other = 1;\n');
   git('add', '-A');
@@ -155,7 +157,7 @@ async function setUp(options: { scans?: number[]; history?: boolean; floor?: typ
   if (options.history ?? true) {
     let day = 1;
     for (const count of options.scans ?? [1, 1]) {
-      await appendScan(count, `2026-11-0${String(day)}T00:00:00.000Z`, a, options.floor ?? FLOOR);
+      await appendScan(count, `2026-11-0${String(day)}T00:00:00.000Z`, a, options.floor ?? options.committed ?? FLOOR);
       day += 1;
     }
     git('update-ref', HISTORY_REF, 'usabl/history');
@@ -334,6 +336,8 @@ describe('the accepted debt rose during a session', { timeout: REAL_PROCESS_BUDG
     expect(reason).toMatch(/intermittent/u);
     expect(reason).toMatch(/deletes the pin file/u);
     expect(reason).toMatch(/pin fix: delete/u);
+    // A branch behind main reads less accepted debt than CI, which judges against main's tip.
+    expect(reason).toMatch(/If the user switched to a branch that is behind main, the user merges main into it instead of deleting the pin\./u);
     expect(reason).not.toMatch(/remediat/iu);
     // The recovery step: the user deletes the pin file, and the next stop records new pins. The
     // record gave the slot back on main too, so the two dialogs are carried, as CI reads them.
@@ -371,6 +375,29 @@ describe('the accepted debt rose during a session', { timeout: REAL_PROCESS_BUDG
     expect((await check()).code).toBe(0);
     const first = await stop(pins);
     expect(first.stderr).toContain(FAST_PATH);
+    expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:/u);
+    await shallowAtM(main);
+    state.drafts = TWO_DIALOGS;
+    await write('src/Other.tsx', 'export const Other = 3;\n');
+    git('commit', '-q', '-am', 'change the other screen again');
+    await expectDebtDrift(pins);
+  });
+
+  it('does not answer the first stop from a receipt that does not record the accepted debt', async () => {
+    const pins = memoryPinStore();
+    const main = await setUp();
+    state.drafts = ONE_DIALOG;
+    expect((await check()).code).toBe(0);
+    // A receipt an older usabl saved, or one whose field was removed. The first stop runs and pins.
+    const path = join(repo, '.usabl/receipt.json');
+    const receipt = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>;
+    expect(typeof receipt['acceptedDebt']).toBe('string');
+    delete receipt['acceptedDebt'];
+    await writeFile(path, JSON.stringify(receipt, null, 2));
+    const first = await stop(pins);
+    expect(first.stderr).not.toContain(FAST_PATH);
+    expect(first.scanned).toEqual(['other']);
+    expect(first.stderr).toMatch(/^VERIFIED/mu);
     expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:/u);
     await shallowAtM(main);
     state.drafts = TWO_DIALOGS;
@@ -432,6 +459,51 @@ describe('honest debt during a session', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     const next = await stop(pins);
     expect(next.stdout + next.stderr).not.toMatch(/drift/u);
     expect(next.stderr).toMatch(/^VERIFIED/mu);
+  });
+
+  // A floor entry with count 0 accepts no accessibility barrier. Without debt tracking, the floor
+  // the gate judges with is the floor as committed, so the entry reaches the pin.
+  const ZERO = entryFor(dialogAt(3, { screenId: 'home' }), 0);
+
+  /** Two honest stops, a new edit so the next stop runs the check again, and one more: none is drift. */
+  async function expectHonestStops(pins: PinStore, edit: number): Promise<void> {
+    for (let n = 0; n < 2; n += 1) {
+      const next = await stop(pins);
+      expect(next.stdout + next.stderr).not.toMatch(/drift/u);
+      expect(next.stderr).toMatch(/^VERIFIED/mu);
+    }
+    await write('src/Other.tsx', `export const Other = ${String(edit)};\n`);
+    git('commit', '-q', '-am', 'change the other screen again');
+    const ran = await stop(pins);
+    expect(ran.scanned).toEqual(['other']);
+    expect(ran.stdout + ran.stderr).not.toMatch(/drift/u);
+    expect(ran.stderr).toMatch(/^VERIFIED/mu);
+    const after = await stop(pins);
+    expect(after.stdout + after.stderr).not.toMatch(/drift/u);
+    expect(after.stderr).toMatch(/^VERIFIED/mu);
+  }
+
+  it('does not block with a floor entry of count 0 and no history', async () => {
+    const pins = memoryPinStore();
+    await setUp({ history: false, committed: floorOf([ENTRY, ZERO]) });
+    state.drafts = TWO_DIALOGS;
+    await expectHonestStops(pins, 3);
+  });
+
+  it('does not block with a floor entry of count 0 after the pin file is deleted', async () => {
+    const pins = memoryPinStore();
+    await setUp({ history: false, committed: floorOf([ENTRY, ZERO]) });
+    state.drafts = TWO_DIALOGS;
+    expect((await stop(pins)).stderr).toMatch(/^VERIFIED/mu);
+    pins.files.clear();
+    await expectHonestStops(pins, 4);
+  });
+
+  it('does not block with a floor entry of count 0 in a version 2 floor with history', async () => {
+    const pins = memoryPinStore();
+    await setUp({ committed: floorOf([ENTRY, ZERO], 2) });
+    state.drafts = TWO_DIALOGS;
+    await expectHonestStops(pins, 5);
   });
 });
 

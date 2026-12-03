@@ -29,6 +29,19 @@ describe('the accepted debt pin', () => {
     expect(PINNED).toMatch(/^v4:[0-9a-f]{64}:/u);
   });
 
+  it('leaves out an identity whose count is 0, which reads as zero there', () => {
+    const zero = entryFor(dialogAt(1, { screenId: 'third' }), 0);
+    const floor = floorOf([ONE, TWO, zero]);
+    const pinned = acceptedDebtPin(floor, floor);
+    const read = readAcceptedDebt(pinned);
+    expect(read?.counts).toEqual(new Map([[identityKey(TWO), 2], [identityKey(ONE), 3]]));
+    expect(judgeAcceptedDebt(pinned, pinned)).toEqual({ kind: 'kept' });
+    expect(judgeAcceptedDebt(pinned, acceptedDebtPin(floor, { version: 3, entries: [ONE, TWO, { ...zero, count: 1 }] }))).toEqual({
+      kind: 'rose',
+      identities: 1,
+    });
+  });
+
   it('reads nothing from a pin that does not match its own hash, or is not a debt pin', () => {
     const [prefix, hash] = PINNED.split(':');
     const other = acceptedDebtPin(FLOOR, effective([[ONE, 3], [TWO, 2]])).split(':')[2];

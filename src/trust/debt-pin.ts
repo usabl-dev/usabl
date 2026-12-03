@@ -48,9 +48,12 @@ function pinOfText(text: string): string {
 /**
  * The pin for the debt a run judged with: `floor` as committed, and `effective`, the floor the gate
  * compared the run with. Identities are sorted by code unit, so the same debt always pins the same.
+ * An entry with count 0 accepts nothing, so it is left out: an identity the pin does not hold
+ * counts as zero when a later run is judged.
  */
 export function acceptedDebtPin(floor: EvidenceFloor, effective: EvidenceFloor): string {
   const counts = effective.entries
+    .filter((entry) => entry.count > 0)
     .map((entry): [string, number] => [identityKey(entry), entry.count])
     .sort((a, b) => compareCodeUnits(a[0], b[0]));
   return pinOfText(JSON.stringify([LABEL, floorHashOf(floor), counts]));
