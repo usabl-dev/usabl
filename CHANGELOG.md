@@ -470,6 +470,7 @@
   Limit: a change made before the first stop of a session, or before a `usabl check`, which keeps
   no pins, cannot be caught locally; CI is not affected. A forward move that appends a forged
   record looks like one CI pushed.
+
 - The guard looks up the literal part of every guarded entry, follows links inside the
   repository, matches names in another case, and keeps names by their bytes. Four routes changed
   what a guarded entry reads after the merge and passed the CI policy check with no approval:
