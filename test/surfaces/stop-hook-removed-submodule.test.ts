@@ -3,7 +3,8 @@
  * file of that commit leaves the old path, so each screen those files map to is planned. When
  * usabl cannot read that commit (the clone lacks it, or the submodule was never set up), the
  * change is a coverage gap. A gitlink that moves to a new commit at the same path is a change to
- * every file that differs between the two commits it recorded.
+ * every file that differs between the two commits it recorded, and a gitlink a change adds is a
+ * change to every file of the commit it records.
  *
  * Real git in a temporary folder, real submodules added over the file protocol, the real CLI and
  * Stop hook, and the fake browser the Stop hook tests use: buildDeps is replaced so no browser
@@ -646,6 +647,102 @@ describe('a submodule a linked worktree set up and a commit bumps', { timeout: R
       expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual(['lib', 'lib/ui/Lib.tsx', 'src/Other.tsx']);
       await expectVerified(pins, ['lib', 'other']);
     });
+  });
+});
+
+describe('a change that adds a submodule', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('plans the screens of a submodule a commit adds', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    await firstSessionStop(pins);
+    const lib = await libSource();
+    git('submodule', 'add', '-q', lib, 'lib');
+    git('commit', '-q', '-m', 'add the vendored library');
+    expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual([
+      '.gitmodules',
+      'lib',
+      'lib/README.md',
+      'lib/ui/Lib.tsx',
+      'src/Other.tsx',
+    ]);
+    expect(await makeGitReader({ cwd: repo }).statusZ()).toEqual([]);
+    await expectVerified(pins, ['lib', 'other']);
+    expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+    expect(await trustedRefCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+  });
+
+  it('is a coverage gap when a commit adds a gitlink whose commit no repository holds', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    await firstSessionStop(pins);
+    // A commit of the outer repository, which no submodule repository holds. The folder is empty,
+    // as a submodule that was never set up, so only the committed list can see the change.
+    const absent = git('rev-parse', 'main').trim();
+    git('update-index', '--add', '--cacheinfo', `160000,${absent},lib`);
+    git('commit', '-q', '-m', 'record a library commit nobody has');
+    await mkdir(join(repo, 'lib'));
+    expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual(['lib', 'lib/', 'src/Other.tsx']);
+    const next = await stop(pins);
+    expect(blockOf(next.stdout).decision).toBe('block');
+    expect(blockOf(next.stdout).reason).toMatch(NOT_COVERED);
+    expect(blockOf(next.stdout).reason).toContain('lib/');
+    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.scanned).toEqual(['other']);
+    expect(await branchCheck()).toEqual({ code: 3, scanned: ['other'] });
+    expect(await trustedRefCheck()).toEqual({ code: 3, scanned: ['other'] });
+  });
+
+  it('passes when the added submodule holds no screen file', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    await firstSessionStop(pins);
+    const tool = await sourceRepo('tool-source', { 'bin/run.sh': 'echo run\n' });
+    git('submodule', 'add', '-q', tool, 'tools/runner');
+    git('commit', '-q', '-m', 'add the runner');
+    expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual([
+      '.gitmodules',
+      'src/Other.tsx',
+      'tools/runner',
+      'tools/runner/bin/run.sh',
+    ]);
+    await expectVerified(pins, ['other']);
+    expect(await branchCheck()).toEqual({ code: 0, scanned: ['other'] });
+  });
+
+  it('plans the screens of a submodule inside the added one', async () => {
+    const pins = memoryPinStore();
+    const inner = await sourceRepo('inner-source', { 'ui/Inner.tsx': 'export const Inner = 1;\n' });
+    const lib = await libSource();
+    gitIn(lib, 'submodule', 'add', '-q', inner, 'inner');
+    gitIn(lib, 'commit', '-q', '-m', 'add the inner library');
+    await setUp();
+    await firstSessionStop(pins);
+    git('submodule', 'add', '-q', lib, 'lib');
+    git('submodule', 'update', '-q', '--init', '--recursive');
+    git('commit', '-q', '-m', 'add the vendored library');
+    expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual([
+      '.gitmodules',
+      'lib',
+      'lib/.gitmodules',
+      'lib/README.md',
+      'lib/inner',
+      'lib/inner/ui/Inner.tsx',
+      'lib/ui/Lib.tsx',
+      'src/Other.tsx',
+    ]);
+    await expectVerified(pins, ['lib', 'nested', 'other']);
+    expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'nested', 'other'] });
+  });
+
+  it('plans the screens of a submodule git submodule add adds and nothing commits yet', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    await firstSessionStop(pins);
+    const lib = await libSource();
+    git('submodule', 'add', '-q', lib, 'lib');
+    const listed = (await makeGitReader({ cwd: repo }).statusZ()).map((entry) => `${entry.code} ${entry.path}`);
+    expect(listed).toEqual(['A .gitmodules', 'A lib/README.md', 'A lib/ui/Lib.tsx']);
+    await expectVerified(pins, ['lib', 'other']);
   });
 });
 
