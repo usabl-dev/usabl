@@ -180,6 +180,11 @@ export function serializeRecord(record: HistoryRecord): string {
 }
 
 /** A record or a history file usabl will not read. The message names the field, never its value. */
+/** Thrown when a history file is not a file usabl can read: a folder, a link, or too large. */
+export class HistoryObjectError extends Error {
+  override name = 'HistoryObjectError';
+}
+
 export class HistoryRefusedError extends Error {
   constructor(message: string) {
     super(message);

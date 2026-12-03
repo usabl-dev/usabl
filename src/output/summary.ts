@@ -263,6 +263,25 @@ function renderFloorUnconfirmed(result: Result): string[] {
 }
 
 /**
+ * A note when the run found no debt history ref while the floor holds debt. A local run cannot
+ * tell a ref that was deleted from one that was never fetched, and a deleted ref gives back every
+ * slot the history closed, so the note says that CI reads the ref it fetches. The words are
+ * usabl's own.
+ */
+function renderNoHistory(result: Result): string[] {
+  const debt = result.debt;
+  if (debt === undefined || debt.off?.cause !== 'no-history' || debt.floorBarriers === 0) {
+    return [];
+  }
+  return [
+    '  debt tracking: off, there is no origin/usabl/history ref here. A local run',
+    '    cannot tell a deleted history ref from one that was never fetched.',
+    '    CI reads the history ref it fetches, so its verdict can be stricter. If the',
+    '    branch exists on the remote, fetch it with git fetch origin usabl/history.',
+  ];
+}
+
+/**
  * One line when any screen was scanned in a browser without Chromium's sandbox. It never changes
  * the verdict, so it appears under any run. The words are usabl's own; only the count varies.
  */
@@ -456,6 +475,7 @@ export function formatSummary(result: Result, verdictNote?: string): string {
   lines.push(...renderExcludedFiles(result));
   lines.push(...renderDiscoveryNotes(result));
   lines.push(...renderBrowserSandbox(result));
+  lines.push(...renderNoHistory(result));
   if (result.dirtyGuardedPaths.length > 0) {
     // A guarded file name comes from the repository and can hold an escape byte, so each name is
     // neutralized and bounded like every other printed path. A name that is not valid UTF-8 is
