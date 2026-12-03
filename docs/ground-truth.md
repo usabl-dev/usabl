@@ -3870,7 +3870,14 @@ object fails the run, and the session pins catch a move during a session (see th
 head under the session pins). A move before the first stop of a session, or a run with no pins
 such as `usabl check`, cannot be caught locally, because no trusted local copy exists to compare
 with; CI is not affected. A forward move that appends a forged record, such as one that marks a
-fixed identity intermittent, is not told apart from one CI pushed. A forged history can still lower
+fixed identity intermittent, is not told apart from one CI pushed, and it gives the slot back, so a
+regression reads as carried on every later stop. Which records apply is read by walking the base's
+commits with `git rev-list`, which reads parents as git stores them. Grafts, replace refs, and the
+commit-graph file are turned off for that walk. A `.git/shallow` file that names a commit of main
+between the base and the scanned commit, or a loose main commit overwritten without its parent
+line, still stops the records applying, and the history pin does not see it because the history
+head does not move. Both stay open locally; the shallow file is read so an honestly shallow clone
+keeps working. A forged history can still lower
 counts and block pull requests. Protecting the branch with a ruleset (no force push, no deletion,
 updates only from the default-branch job) is the hardening for that, and it is optional.
 
@@ -4568,16 +4575,29 @@ as carried. A later stop reads the head again and judges it in `src/trust/histor
 
 A head judged as not drift is pinned with the stored head as the head it was judged from, and the
 compare reads such a pin as unchanged, so the pins move forward with what CI appends and a later
-rewind to the earlier head is drift too. Drift blocks as for any drift, with `NOT verified - debt
-history drift during this session`, a next step (fetch the history again, or, if it was meant to
-change, delete the pin file), and the name under `drifted files:`. A head that cannot be read at
-the first stop throws, so that stop blocks as a guard failure. A guarded path with the same name
-pins both texts and any change to either is drift. Pins an older usabl wrote have no history pin;
-the next stop pins the head as it is then, as a first stop would. The history pin adds one name to
-the pins of an honest repository and changes no other pin. It costs one `git rev-parse` and one
-checked commit read per stop, about 30 ms at a load of about 8. A move adds the walk and a read of
-the month files at both heads: about 95 ms for three new records on a history of 300, and about
-140 ms for a walk of 300 commits that does not reach the pinned head.
+rewind to the earlier head is drift too. Any other history pin is drift, even one whose value equals
+the stored one: every stored pin that is not a history pin gets the same drift value. A stop with no
+drift then checks its stored receipt and runs against the head its pins judged, never the ref as it
+is later. The run reads the history after the scan, so before this a ref rewound during the run and
+put back before the next stop gave a pass that no later stop saw. Drift blocks as for any drift,
+with `NOT verified - debt history drift during this session`, a next step (fetch the history again,
+or, if it was meant to change, delete the pin file), and the name under `drifted files:`. A head
+that cannot be read at the first stop throws, so that stop blocks as a guard failure. A guarded path
+with the same name pins both texts and any change to either is drift; the pins then hold no head the
+run can read back, so the run fails with no verdict and says to remove that path from
+`guardedPaths`. Pins an older usabl wrote have no history pin; the next stop pins the head as it is
+then, as a first stop would. The history pin adds one name to the pins of an honest repository and
+changes no other pin. It costs one `git rev-parse` and one checked commit read per stop, about 30 ms
+at a load of about 8 (26 to 65 ms measured at a load of 5 to 7). A move adds the walk and about one
+read of each month file at each head, so its cost grows with the number of month files: at a load of
+5 to 7, three new records on a history of 300 records in 10 month files took 282 to 308 ms, and on
+1,000 records in 36 month files 1.24 to 1.79 s. A walk of 300 commits that does not reach the pinned
+head took 86 to 100 ms, and a walk of 1,000 commits about 0.5 to 0.6 s.
+
+The walk of the base's commits that decides which records apply no longer reads the commit-graph
+file, so git parses each commit object. On a main of 100,000 commits that read took about 1.2 s
+against about 0.25 s with the file, at a load of about 9. A run reads it once for each base, and
+only when the history holds records.
 
 A pin file from an earlier release holds bare hashes with no version. Those say nothing this
 usabl can compare, so usabl cannot tell whether policy was weakened and committed earlier in the

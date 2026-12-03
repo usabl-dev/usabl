@@ -170,9 +170,11 @@ re-baseline to green.
   head is drift unless it is the pinned head, comes after `none`, or descends from the pinned head
   one checked commit at a time, within 1,000 commits, with every month file still starting with
   what it held. A head judged as not drift is pinned with the stored head as the head it was
-  judged from, and the compare reads that as unchanged, so the pins follow what CI appends. A
-  stored history pin that does not match its own hash is drift. A pin file with no history pin,
-  which an earlier release wrote, takes the head of the next stop as its start. See Threat 13.
+  judged from, and the compare reads that as unchanged, so the pins follow what CI appends. Any
+  other history pin is drift, even one equal to the stored value, and so is a stored history pin
+  that does not match its own hash. The stop's receipt check and run read the head its pins judged.
+  A pin file with no history pin, which an earlier release wrote, takes the head of the next stop
+  as its start. See Threat 13.
 - A pin file written by an earlier release holds bare hashes with no version. Those say nothing
   this usabl can compare, so usabl cannot tell whether policy was weakened and committed earlier
   in the session. A full check would then run under that weaker policy and could pass, and
@@ -2212,7 +2214,8 @@ record's object in `.git/objects`, so a record that closed a slot goes away.
   away gives its slot back, which is greener than the honest history; the controls below cover that.
 - A run reads the history as git objects at the fetched `origin/usabl/history` ref, never from a
   working tree, so a pull request cannot supply its own. Only records on the base commit or its
-  ancestors apply.
+  ancestors apply. That walk of the base's commits turns off grafts, replace refs, and the
+  commit-graph file, so none of them can cut the scanned commits off main.
 - A record holds identity hashes, rules, and counts. The parser refuses any field it does not
   know and any line it cannot read. A history that exists and cannot be read fails the run: no
   verdict, exit 4, and a summary that names the file, line, and field, never the value, or the
@@ -2228,7 +2231,9 @@ record's object in `.git/objects`, so a record that closed a slot goes away.
   merge, more than 1,000 commits on, missing a record or holding a changed one, or cannot be read.
   Each commit on the walk is read from objects checked against its id, so a commit overwritten to
   name the pinned head as its parent is drift too. A fetch that adds records, and a first fetch of
-  the history during the session, are not drift.
+  the history during the session, are not drift. The stop then checks its stored receipt and runs
+  against the head its pins judged, never the ref as it is later, so a ref moved during the run
+  and put back before the next stop changes nothing the stop reads.
 - The receipt binds the history head, so a receipt minted before the history moved does not
   verify and the Stop hook runs a full check. A test confirms this for a rewind.
 - In the generated workflow, the job that runs application code reads only. The job that writes
@@ -2241,7 +2246,14 @@ same holds for `usabl check`, which keeps no pins: a rewound ref reads as an old
 deleted ref reads as no history. With no ref, the output says that a local run cannot tell a
 deleted history ref from one never fetched and that CI reads the ref it fetches. A forward move
 that appends a forged record, such as one that marks a fixed identity intermittent and so gives its
-slot back, looks like a record CI pushed and is not drift. Deleting the pin file resets the
+slot back, looks like a record CI pushed and is not drift: like a rewind before this control, it
+turns a regression into a pass on every later stop. Which records apply is still read from the
+base's commits as git stores them, not through the checked reader, and the history pin does not
+see a change there because the history head does not move. Two routes stay open: a
+`.git/shallow` file that names a commit of main between the base and the scanned commit, and a
+loose main commit overwritten with the same bytes minus its parent line. Either one stops the
+records applying, which gives their slots back as a removed record does. The shallow file is
+still read so an honestly shallow clone keeps working. Deleting the pin file resets the
 baseline with no message, as for every pin. In a blobless partial clone the record blobs are not
 local and usabl never fetches, so a local run there fails until they are fetched. CI fetches the
 ref and checks every object it fetches, so it is not affected by any of these.
