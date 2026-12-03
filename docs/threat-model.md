@@ -673,9 +673,16 @@ passing bundle from another run.
   of the two commits, the files of the one it can read are listed with the path and a slash after
   it, and the planner makes that a gap: NOT COVERED (exit 3), never VERIFIED. That includes a CI
   checkout without the submodule or with a shallow submodule clone, so a pull request that bumps a
-  submodule there is not covered until someone checks its screens. Known limit: a gitlink that a
-  commit adds where the merge base holds none is listed by its path alone, so a screen file the new
-  submodule brings is not planned, and a stop can check only the other screens and say VERIFIED.
+  submodule there is not covered until someone checks its screens.
+- A submodule that a commit adds brought its files without one of them in the changed list. After
+  the first stop, `git submodule add` of a repository holding a screen file at `lib`, and a commit,
+  listed `.gitmodules`, `lib` and the other changed files, so the stop said VERIFIED and checked
+  only the other screens. Now a gitlink HEAD holds and the merge base does not hold as a gitlink at
+  the same path is listed with every file of the commit it records, read from checked objects in
+  the submodule's repository, a nested submodule included. When no repository in the clone holds
+  that commit, the path with a slash after it makes the run NOT COVERED (exit 3), never VERIFIED.
+  That includes a CI checkout without the submodule, and a branch brought in that adds a submodule
+  the clone never set up, until `git submodule update --init` fetches it.
 - git reads commit parents from `.git/objects/info/commit-graph` when that file exists, and does
   not check the file when it reads it. A patched file that gave a commit only the trusted side holds
   HEAD as its parent made HEAD the merge base, with no object changed, so a committed screen edit

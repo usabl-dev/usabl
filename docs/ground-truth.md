@@ -1925,6 +1925,21 @@ took 0.21 to 0.22 seconds for the committed list against 0.08 to 0.09 seconds be
 files were read, and 20 submodules of 20 files bumped in one change took 1.18 to 1.23 seconds
 against 0.09 seconds, about 55 ms for each bumped submodule, at a load average near 3.
 
+**Submodules a change adds.** A gitlink that HEAD holds and the merge base does not hold as a
+gitlink at the same path brings every file of the commit it records. That covers a submodule added
+with `git submodule add` and a commit, and the new path of a submodule a commit moves. So the
+committed list holds each of those files under the path, read from checked objects in the
+submodule repository that holds the commit, found as above by the names HEAD's `.gitmodules` gives
+the path and by the path itself. A gitlink inside that commit is listed by the same rule. When no
+such repository holds the commit (a clone that never set the submodule up, such as a CI checkout
+without it, or a branch brought in without `git submodule update --init`), the list holds the path
+with a slash after it, and the run is NOT COVERED (exit 3), never VERIFIED. Before the commit, the
+working tree list already holds each file of a newly added submodule as new. Cost: none when no
+gitlink is added. One added submodule of 1,000 files in 50 folders took 0.21 to 0.31 seconds for
+the committed list against 0.10 to 0.12 seconds before its files were read, and one of 20,000
+files in 2,000 folders took 0.50 to 0.58 seconds against 0.09 to 0.17 seconds, at a load average
+near 2. The working tree list did not change.
+
 A HEAD that `git rev-parse --verify -q HEAD` resolves but git cannot read, such as a commit object
 overwritten with other bytes, is a damaged object, never a repository with no commits: the reads
 name `git fsck`, and the Stop hook blocks. Only a HEAD that does not resolve gives the "make a first
@@ -2114,17 +2129,10 @@ Known limits:
   message, after which the agent's patterns hide a deletion again; in an honest sparse checkout, a
   file outside the patterns that is still on disk and that the agent flags skip-worktree and
   deletes; and a submodule that is not in the stored facts whose folder is empty, such as one a
-  merge brings in. A submodule a change removes, moves, or moves to another commit is not in this
-  list: its files are listed from the commits it recorded, or the change is a gap. The tree moves in
-  each of these, so no stored receipt answers, but a stop can check only the other screens and say
-  VERIFIED.
-- A gitlink that a commit adds where the merge base holds none is listed by its path alone. The
-  files of the commit it records are not listed, so a screen file the new submodule brings is not
-  planned, and a stop can check only the other screens and say VERIFIED. Before the commit, the
-  working tree list holds each of those files as new and plans them. A submodule removed, moved,
-  moved to another commit, or replaced by a file, a folder, a link or a repository without the
-  recorded commit is planned (see "Submodules a change removes or moves" and "Submodules a change
-  moves to another commit").
+  merge brings in. A submodule a change removes, moves, moves to another commit, or adds is not in
+  this list: its files are listed from the commits it recorded, or the change is a gap. The tree
+  moves in each of these, so no stored receipt answers, but a stop can check only the other screens
+  and say VERIFIED.
 - `git sparse-checkout check-rules` decides which missing skip-worktree files are left out on
   purpose. usabl runs it twice, with `core.ignorecase` false and true, and a file is left out only
   when both say it is outside the patterns. With the agent's `core.ignorecase=true`, `!/docs/` also
@@ -2220,8 +2228,9 @@ one side has is listed; and a name a tree holds twice is listed with everything 
 gitlink that the merge base holds and HEAD does not hold as a gitlink at the same path is listed
 with every file of the commit it recorded (see "Submodules a change removes or moves"). A gitlink
 both hold at the same path with another commit is listed with every file that differs between
-the two commits (see "Submodules a change moves to another commit"). An
-object whose bytes do not hash to its id stops the read with an error that names it and
+the two commits (see "Submodules a change moves to another commit"), and a gitlink only HEAD
+holds there is listed with every file of the commit it records (see "Submodules a change adds").
+An object whose bytes do not hash to its id stops the read with an error that names it and
 `git fsck`. `git diff` read trees as stored, so a tree only the trusted side holds, rewritten to
 list a committed edit, hid the edit, and a stop said VERIFIED after checking only the other
 screens. No diff setting applies, so `diff.ignoreSubmodules=all` in `.git/config` no longer hides
