@@ -337,14 +337,22 @@ re-baseline to green.
   tip. A path it reports that the guard against the starting commit did not is a file main
   changed. The stop blocks with `NOT verified - the trusted branch changed N guarded policy
   files after this branch left it`, names the files inside the untrusted frame under `changed on
-  the trusted branch`, and says to merge the trusted branch in; one continuation is let through
-  with the same text. `--branch-scope` prints the same and exits 2. A guard that cannot read the
+  the trusted branch`, and says to merge in the trusted branch, which it names inside the frame
+  under `trusted branch`; one continuation is let through with the same text. `--branch-scope` prints the same and exits 2. A guard that cannot read the
   tip never blocks as a guard failure: the check is judged at the starting commit as before, the
   verdict line says `tip of the trusted branch not judged` in its brackets, a notice gives git's
   reason, and no receipt is saved, so the next stop runs and says it again. Limits: the tip is
   what the local clone records for origin, so a stale fetch judges an older tip than CI, which
   judges the tip when the pull request event fired. A first stop that blocks here ends before its
-  run, so it pins neither the accepted debt nor the tip, as at a scope gap.
+  run, so it does not pin the accepted debt yet. It does pin the tip before it returns, so moving
+  origin's branch back to the starting commit is drift at the next stop. An agent that can write
+  refs can still point origin's branch at a commit of its own on top of the tip that puts the
+  branch's policy back. That reads as a fetch forward, the guard at that commit finds nothing, and
+  the block clears locally. usabl cannot tell such a commit from a fetched one without asking the
+  remote, so this stays open locally; CI reads the real base of the pull request and still fails
+  it. Merging the trusted branch in during a session changes guarded files, so the next stop
+  blocks as guarded policy drift, as for any guarded change between stops, until the user reviews
+  it and deletes the pin file.
 - `usabl check --trusted-ref <name>` reads the name once. It finds the commit the name gives when the
   check starts, and every trusted read (the guard, the change listing, the config, the
   requirements, the floor, the waivers, and the history's base) is at that commit. Each read found
@@ -2372,15 +2380,20 @@ record's object in `.git/objects`, so a record that closed a slot goes away.
   a line that says the branch is behind the trusted branch and to merge it in. When the history
   cannot be read at the tip, the floor at the starting commit is used, the verdict line says `tip
   of the trusted branch not judged`, a notice gives the reason, and no receipt is saved.
-- The Stop hook pins that tip at the first stop of a session (`.git/usabl/main-tip`), with
-  whether it could compare guarded policy there. A later tip that the pinned one is an ancestor
+- The Stop hook pins that tip (`.git/usabl/main-tip`), with whether it could compare guarded
+  policy there, at every stop that finds a trusted branch, as soon as it judges the tip and before
+  any block returns. So a first stop that blocks on policy main changed, before its run, pins it
+  too. A later tip that the pinned one is an ancestor
   of is a fetch, and is pinned. A tip that moved back or was rewritten, a trusted branch that is
   gone, a pin that cannot be read, a move git cannot answer, and a stop that cannot compare policy
   with the tip when an earlier stop of the session could are drift: the stop blocks with `NOT
   verified - drift of the trusted branch during this session`, names the pin, keeps the pins, and
   says to fetch again and run `git fsck`, or to delete the pin file when the move was meant, such
   as after main was rewritten on origin. The receipt binds the tip (`mainTip`), so a receipt
-  judged against another tip, or against none, does not answer the stop.
+  judged against another tip, or against none, does not answer the stop. A commit an agent writes
+  on top of the tip, and points origin's branch at, reads as a fetch forward. It cannot take back a
+  fix main confirmed, because the tip it sits on still holds the records, but it can put the
+  branch's policy back (Threat 1); CI reads the real tip.
 - In the generated workflow, the job that runs application code reads only. The job that writes
   runs only the trusted engine and pushes without force.
 

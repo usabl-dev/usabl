@@ -3953,7 +3953,8 @@ lower count is zero is left out, and an entry for a keyboard walk that was cut s
 is. So a branch that is behind main, where a record on a newer main commit confirmed a fix, reads
 REGRESSION locally as it does in CI, and the block adds "This branch is behind the trusted
 branch. CI judges a pull request against the tip of the trusted branch, and main confirmed fixes
-there after this branch left it ..." with the step to merge the trusted branch in.
+there after this branch left it ..." with the step to merge in the trusted branch, which it names
+under `trusted branch:` inside the untrusted frame.
 `Result.debt.mainTip` gives the tip, whether it was judged, how many identities it lowered, and
 why it was not judged. When the history cannot be read at the tip, the floor at the starting
 commit is used, the verdict line says "tip of the trusted branch not judged" in its brackets, a
@@ -4830,15 +4831,20 @@ trusted branch judges both there too:
   branch left it, ...", then "CI compares guarded policy with the tip of the trusted branch, so it
   reads these files as changed by this pull request, asks a code owner to approve them, and judges
   accessibility with the trusted branch's versions of them.", the files inside the untrusted frame
-  under `changed on the trusted branch:`, and the step to merge the trusted branch in, never to
-  edit those files. One continuation is let through
-  with the same text. `usabl check --branch-scope` prints it and exits 2. Such a stop ends before
-  its run, so a first stop that blocks here pins neither the accepted debt nor the tip, as at a
-  scope gap.
+  under `changed on the trusted branch:`, and the step to merge in the trusted branch named under
+  `trusted branch:` in the same frame (the ref the stop found, such as `origin/main`), never to
+  edit those files. One continuation is let through with the same text. `usabl check
+  --branch-scope` prints it and exits 2. Such a stop ends before its run, so a first stop that
+  blocks here pins no accepted debt yet; it pins the tip before it returns (below). Merging the
+  trusted branch in during the session changes guarded files, so the next stop blocks as guarded
+  policy drift, as for any guarded change between stops; after the user reviews it and deletes the
+  pin file, the next stop judges as CI does.
 - The run gets the tip as `RunOptions.mainTip`, and judges the debt with the stricter floor.
 - The pins hold the tip under `.git/usabl/main-tip`: `v4:`, the sha256 of a fixed label and the
-  text, then the text in base64. The text is `["main tip", <commit>, <policy compared>]`. The
-  first stop pins it with the accepted debt. A later stop judges its own tip in
+  text, then the text in base64. The text is `["main tip", <commit>, <policy compared>]`. Every
+  stop that finds a trusted branch writes it as soon as it judges the tip, before the policy block
+  and before the run, so a first stop that blocks on policy main changed pins it too. That is one
+  more write of the pin file at a first stop with a trusted branch. A later stop judges its own tip in
   `src/trust/main-tip-pin.ts`: the same tip keeps the session; a tip the pinned one is an ancestor
   of (git answers with `merge-base --is-ancestor`, asked only when the tip moved) is a fetch, and
   is written to the pins at once. A tip that moved back or was rewritten, a trusted branch that is
@@ -4866,8 +4872,13 @@ more guard, 85 to 175 ms on a clone of this repository (84 to 151 ms on a small 
 the history read above, which is faster than the walk from the base it replaces when the records
 sit after the base. Limits: the tip is the one this clone records for origin, so an old fetch
 judges an older tip than CI, which judges the tip when the pull request event fired. A tip moved
-before the first stop of a session cannot be caught locally. `usabl check` without
-`--branch-scope` and `usabl check --trusted-ref` judge only the ref they are given.
+before the first stop of a session cannot be caught locally. An agent that can write refs can point
+origin's branch at a commit of its own on top of the tip that puts the branch's policy back: it
+reads as a fetch forward, the guard there finds nothing, and the policy block clears locally. It
+cannot take back a fix main confirmed, because the tip it sits on still holds the records. usabl
+cannot tell such a commit from a fetched one without asking the remote; CI reads the real base and
+still fails it. `usabl check` without `--branch-scope` and `usabl check --trusted-ref` judge only
+the ref they are given.
 
 A pin file from an earlier release holds bare hashes with no version. Those say nothing this
 usabl can compare, so usabl cannot tell whether policy was weakened and committed earlier in the
