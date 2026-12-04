@@ -290,8 +290,10 @@ describe('the judge checkout the generated gate writes, in a repository with sub
   it('stays a coverage gap when the submodule clone is shallow and lacks the base commit', async () => {
     // .gitmodules asks for a shallow clone, which git honors even under fetch-depth 0. The clone
     // then holds the head's commit and not the base's, so usabl cannot say what the bump changed.
+    // It checks the files of the commit it can read and keeps the folder a gap: NOT COVERED.
     const base = await bumpLibScreen(true);
-    expect(await judge(await generatedGate(), base)).toEqual({ code: 3, scanned: ['other'] });
+    expect(await judge(await generatedGate(), base)).toEqual({ code: 3, scanned: ['lib', 'other'] });
+    expect(gitIn(join(home, 'ci', 'lib'), 'rev-parse', '--is-shallow-repository').trim()).toBe('true');
   });
 
   it('is a coverage gap in a judge checkout without the submodule setting, as before', async () => {
