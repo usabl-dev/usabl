@@ -1,16 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import type { Deps, Result, UsablConfig } from '../../src/contracts/index.js';
+import type { Deps, EvidenceFloor, Result, UsablConfig } from '../../src/contracts/index.js';
 import { makeFakeDeps } from '../../src/deps/fakes.js';
 import { mintReceipt } from '../../src/evidence/receipt.js';
+import type { RunOptions } from '../../src/run.js';
 import { BYPASS_ONCE_PATH } from '../../src/surfaces/receipt-store.js';
 import { evaluateStopDecision } from '../../src/surfaces/stop-hook.js';
 import { runStopHookFromStdin, sessionPinFileName } from '../../src/surfaces/stop-hook-runner.js';
 import { committedConfigBytes } from '../support/config-bytes.js';
 import { memoryPinStore } from '../support/memory-pin-store.js';
+import { acceptedDebtPin } from '../../src/trust/debt-pin.js';
 import { SESSION_PIN_FORMAT } from '../../src/trust/guard.js';
 
 // A stored pin in the current format that matches nothing, so the stop reads it as a real change.
 const stalePin = (label: string): string => `${SESSION_PIN_FORMAT}:${label}`;
+
+// usabl check saves a receipt with the accepted debt its run judged with. These fixtures judge with
+// an empty floor.
+const EMPTY_FLOOR: EvidenceFloor = { version: 3, entries: [] };
+const CHECK_DEBT = acceptedDebtPin(EMPTY_FLOOR, EMPTY_FLOOR);
+
+function asCheckSaves<T extends object>(receipt: T): T & { acceptedDebt: string } {
+  return { ...receipt, acceptedDebt: CHECK_DEBT };
+}
 
 class MemoryRunnerFs {
   private readonly files = new Map<string, string>();
@@ -71,7 +82,7 @@ const baseResult = (over: Partial<Result>): Result => ({
 });
 
 function makePorts(overrides: {
-  runEngine?: (deps: Deps, config: UsablConfig) => Promise<Result>;
+  runEngine?: (deps: Deps, config: UsablConfig, opts?: RunOptions) => Promise<Result>;
   loadConfig?: () => Promise<UsablConfig>;
   buildDeps?: (config: UsablConfig) => Promise<Deps>;
   cwd?: () => string;
@@ -101,7 +112,13 @@ function makePorts(overrides: {
       readConfigBytes: async () => committedConfigBytes(),
       loadConfig: overrides.loadConfig ?? (async () => configFixture),
       buildDeps: overrides.buildDeps ?? (async (_config: UsablConfig) => deps),
-      runEngine: overrides.runEngine ?? (async () => baseResult({ verdict: 'verified' })),
+      runEngine:
+        overrides.runEngine ??
+        (async (_deps: Deps, _config: UsablConfig, opts?: RunOptions) => {
+          // As run() does before every verdict: it reports the accepted debt it judged with.
+          opts?.onEffectiveFloor?.({ floor: EMPTY_FLOOR, effectiveFloor: EMPTY_FLOOR });
+          return baseResult({ verdict: 'verified' });
+        }),
       evaluateDecision: evaluateStopDecision,
     },
   };
@@ -293,7 +310,7 @@ describe('stop-hook-runner protocol', () => {
       activeWaivers: 0,
     });
     const { ports, fs, stderr } = makePorts({ loadConfig: async () => config, buildDeps: async () => deps });
-    fs.set('.usabl/receipt.json', JSON.stringify(receipt, null, 2));
+    fs.set('.usabl/receipt.json', JSON.stringify(asCheckSaves(receipt), null, 2));
     let runEngineCalled = false;
     ports.runEngine = async () => {
       runEngineCalled = true;
@@ -347,7 +364,7 @@ describe('stop-hook-runner protocol', () => {
       loadConfig: async () => config,
       buildDeps: async () => deps,
     });
-    fs.set('.usabl/receipt.json', JSON.stringify(receipt, null, 2));
+    fs.set('.usabl/receipt.json', JSON.stringify(asCheckSaves(receipt), null, 2));
     let runEngineCalled = false;
     ports.runEngine = async () => {
       runEngineCalled = true;
@@ -487,7 +504,7 @@ describe('stop-hook-runner fast path and session pins', () => {
       findingsSummary: { new: 0, carried: 0, fixed: 0, unverified: 0 },
       activeWaivers: 0,
     });
-    return JSON.stringify(receipt, null, 2);
+    return JSON.stringify(asCheckSaves(receipt), null, 2);
   }
 
   function sessionStop(sessionId: string, active = false): string {
@@ -498,8 +515,10 @@ describe('stop-hook-runner fast path and session pins', () => {
     let current = initial;
     let engineRuns = 0;
     const made = makePorts({ buildDeps: async () => current });
-    made.ports.runEngine = async () => {
+    made.ports.runEngine = async (_deps, _config, options) => {
       engineRuns += 1;
+      // As run() does before every verdict: it reports the accepted debt it judged with.
+      options?.onEffectiveFloor?.({ floor: EMPTY_FLOOR, effectiveFloor: EMPTY_FLOOR });
       return baseResult({ verdict: 'verified', receipt: null });
     };
     return {
@@ -739,7 +758,7 @@ describe('stop-hook-runner session ids, carried values, and pin failures', () =>
       findingsSummary: { new: 0, carried: 0, fixed: 0, unverified: 0 },
       activeWaivers: 0,
     });
-    made.fs.set('.usabl/receipt.json', JSON.stringify(receipt, null, 2));
+    made.fs.set('.usabl/receipt.json', JSON.stringify(asCheckSaves(receipt), null, 2));
     let engineRuns = 0;
     made.ports.runEngine = async () => {
       engineRuns += 1;

@@ -59,6 +59,10 @@ export interface RunOptions {
   // receipt records it, so the receipt does not stand for a check of a different set of changes.
   // Without changedFiles the run lists only uncommitted changes, so the receipt records null.
   baseRevision?: string | null;
+  // Called once, before the scan, with the committed floor and the floor the gate judges this run
+  // with, which the debt history lowered. The Stop hook pins the second at the first stop of a
+  // session and compares it at every later one. Data only: it changes nothing the run decides.
+  onEffectiveFloor?: (used: { floor: EvidenceFloor; effectiveFloor: EvidenceFloor }) => void;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -154,6 +158,28 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
       : unloadableRequirementsGap(intakeFailurePath(loadedRequirements.path, config), loadedRequirements.reason);
     const policyDivergedPaths = [...new Set([...guardDivergedPaths, ...intakePolicyPaths])].sort();
 
+    const policyUntrusted = policyDivergedPaths.length > 0;
+    const readTrustFile = (path: string): Promise<string | null> => {
+      // Floor and waivers can be pinned to a trusted ref so a PR cannot claim
+      // verified against acceptance bytes it just changed in the working tree.
+      if (opts.trustedRef !== undefined) {
+        return deps.git.show(opts.trustedRef, path);
+      }
+      if (policyUntrusted) {
+        return Promise.resolve(null);
+      }
+      return deps.fs.readFile(path);
+    };
+    // The floor and the debt are read before the scan. They depend only on the policy reads above
+    // and the debt history, never on what the scan sees, so a run whose scan fails still reports
+    // the debt it would judge with, and the Stop hook can pin it.
+    const floor = await readFloorOrEmpty(readTrustFile, policyUntrusted);
+    // The floor lowered by the fixes main confirmed up to the base commit. It never holds an
+    // identity the floor does not, nor a count above the floor's, and it is the floor itself when
+    // there is no usable history. See src/history/.
+    const debt = await loadDebtTracking(deps.history, floor, opts.trustedRef ?? 'HEAD');
+    opts.onEffectiveFloor?.({ floor, effectiveFloor: debt.effectiveFloor });
+
     // Malformed intake cannot self-grade. The harness stays closed until policy is valid.
     // Guarded-file edits still scan affected UI so mixed PRs keep accessibility findings.
     const scanned: ScreenScan[] = [];
@@ -182,24 +208,7 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
       : [];
     const drafts = screens.flatMap((s) => s.drafts);
 
-    const policyUntrusted = policyDivergedPaths.length > 0;
-    const readTrustFile = (path: string): Promise<string | null> => {
-      // Floor and waivers can be pinned to a trusted ref so a PR cannot claim
-      // verified against acceptance bytes it just changed in the working tree.
-      if (opts.trustedRef !== undefined) {
-        return deps.git.show(opts.trustedRef, path);
-      }
-      if (policyUntrusted) {
-        return Promise.resolve(null);
-      }
-      return deps.fs.readFile(path);
-    };
-    const floor = await readFloorOrEmpty(readTrustFile, policyUntrusted);
     const waivers = await readWaiversOrEmpty(readTrustFile, policyUntrusted);
-    // The floor lowered by the fixes main confirmed up to the base commit. It never holds an
-    // identity the floor does not, nor a count above the floor's, and it is the floor itself when
-    // there is no usable history. See src/history/.
-    const debt = await loadDebtTracking(deps.history, floor, opts.trustedRef ?? 'HEAD');
     // The second read, after the scan and every policy read, and before the gate. A different tree
     // means the scan may have seen files that are not the ones planned or the ones there now. That
     // is a not-covered gap the gate weighs, never a verified result. An idle run plans nothing and

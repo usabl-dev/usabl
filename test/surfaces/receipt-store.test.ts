@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import type { Receipt } from '../../src/contracts/index.js';
-import { RECEIPT_DIR, RECEIPT_PATH, loadReceipt, saveReceipt } from '../../src/surfaces/receipt-store.js';
+import { RECEIPT_DIR, RECEIPT_PATH, loadReceipt, receiptToSave, saveReceipt } from '../../src/surfaces/receipt-store.js';
 
 class MemoryReceiptFs {
   private readonly files = new Map<string, string>();
@@ -142,6 +142,25 @@ describe('receipt-store', () => {
       );
       expect(await loadReceipt(fs)).toBeNull();
     }
+  });
+
+  it('saves the accepted debt the run judged with, and loads it back', async () => {
+    const fs = new MemoryReceiptFs();
+    const debt = `v4:${'0'.repeat(64)}:e30=`;
+    const receipt = receiptToSave({ verdict: 'verified', receipt: receiptFixture }, { ci: false, acceptedDebt: debt });
+    expect(receipt).toEqual({ ...receiptFixture, acceptedDebt: debt });
+    expect(receiptToSave({ verdict: 'verified', receipt: receiptFixture }, { ci: false })).toEqual(receiptFixture);
+    expect(receiptToSave({ verdict: 'verified', receipt: receiptFixture }, { ci: true, acceptedDebt: debt })).toBeNull();
+
+    await saveReceipt(fs, receipt ?? receiptFixture);
+    expect(await loadReceipt(fs)).toEqual({ ...receiptFixture, acceptedDebt: debt });
+  });
+
+  it('rejects a stored receipt whose accepted debt is not text', async () => {
+    const fs = new MemoryReceiptFs();
+    fs.writeRaw(RECEIPT_PATH, JSON.stringify({ ...receiptFixture, acceptedDebt: 7 }));
+
+    expect(await loadReceipt(fs)).toBeNull();
   });
 
   it('keeps .usabl state ignored by git', async () => {

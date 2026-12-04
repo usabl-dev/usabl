@@ -534,9 +534,58 @@
   Limits, all local only; CI is not affected. A change made before the first stop of a session, or
   before a `usabl check`, which keeps no pins, cannot be caught. A forward move that appends a
   forged record looks like one CI pushed, and a record that marks a fixed identity intermittent
-  gives its slot back, so a regression still passes. A `.git/shallow` file that names a commit of
-  main, or a loose main commit overwritten without its parent line, still stops records applying,
-  with the same result.
+  gives its slot back. A `.git/shallow` file that names a commit of main, or a loose main commit
+  overwritten without its parent line, still stops records applying, with the same result. During
+  a session the accepted debt pin below blocks all three.
+
+- The debt a session accepts can no longer rise after its first stop. After the first stop, a
+  `.git/shallow` file that names a commit of main, a loose main commit overwritten without its
+  parent line, or a forward history commit that marks an identity intermittent each gave a closed
+  slot back without moving the history head backward, so a new accessibility barrier read as
+  carried: a real stop said VERIFIED (exit 0) where CI said REGRESSION. Now:
+  - The run reports the floor its gate judged with, and the Stop hook pins that accepted debt at
+    the first stop, under one new pin name, `.git/usabl/accepted-debt`: the hash of the committed
+    floor and the count accepted at each identity. The run reads the floor and the debt before its
+    scan, and a stop with no debt pin yet pins it as soon as the run reports it, so a first stop
+    whose scan fails or runs out of time still pins the debt. A first stop whose run cannot read
+    the debt at all, for example because the debt history cannot be read, pins a marker in its
+    place, and every later stop that reaches a verdict blocks until the history is fixed and the
+    pin file is deleted. A later stop blocks as `accepted debt drift`
+    when its run accepts more at any identity, accepts one at an identity the pin did not hold,
+    judges against another floor, or reports no debt with a verdict. It saves no receipt and keeps
+    the pin. A lower count, a fix CI confirmed, is not drift and becomes the pin.
+  - An honest intermittent record that CI pushes during a session blocks too, by design. The
+    message says CI reads the history it fetches, and that the user deletes the pin file when the
+    change was meant, or merges main into a branch that is behind it.
+  - `usabl check` and the Stop hook save the accepted debt in the receipt. A stop whose pins hold
+    it answers from a stored receipt only when the receipt's debt is no higher, so a receipt
+    `usabl check` saved while the debt was raised does not answer it, unless the receipt is
+    edited: receipts are not signed. A receipt with no readable accepted debt, such as one an
+    older usabl saved, does not answer a session that has not pinned the debt; that stop runs and
+    pins it, which costs one full run in each session.
+  - Cost per stop: making and judging the pin took 4 to 11 ms for 100 floor identities, 38 to
+    85 ms for 1,000, and 0.28 to 0.47 s for 10,000, at a load of about 20, plus one more write of
+    the pin file at the first stop and when a count lowers. The pin and the receipt hold about 116
+    bytes for each identity.
+  - The walk of main that decides which records apply ends once it has found every record's
+    commit, with the same answer whenever the full walk could finish. Where an object deep in main
+    is missing, the full walk failed the run, and the early walk answers with the records it
+    found, as a full clone in CI applies them. On a main of 100,000 commits with the records in the last 300
+    commits it took 59 to 115 ms against 5.3 to 7.4 s, at a load of about 21. When a record names
+    a commit that is not on the base's line, such as a scan of main newer than a branch's starting
+    commit, it still reads all of main, and that cost grows in step with main's commits.
+  - When the pin store refuses to read, the notice now says that a moved debt history and a rise
+    in the accepted debt were not checked either. A guarded path named `.git/usabl/history-head`
+    or `.git/usabl/accepted-debt` blocks later stops with its own message, which says to remove
+    the path from `guardedPaths`; before, it said the history was deleted, rewound, or rewritten.
+
+  Limits, local only: a change before the first stop that leaves the history readable, a rise in
+  `usabl check`, which keeps no pins, and a rise before the next stop that reports the debt when
+  the pins hold no debt pin and no marker (pins an older usabl wrote, or a first stop that ended
+  before its run, such as at a scope gap, or ran out of time before its run reported the debt)
+  cannot be caught. CI judges against the tip of main and a stop against the
+  commit the branch started from, so a branch that is behind main can read VERIFIED locally and
+  REGRESSION in CI until main is merged into it.
 
 - A submodule that a change removes, moves, or replaces with a file, a folder or a link has its
   screens planned. After the first stop, `git rm lib` (an initialized submodule holding
