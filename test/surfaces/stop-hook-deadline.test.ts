@@ -6,9 +6,10 @@
  * notice. The deadline comes from an injected timer, so these tests never wait.
  */
 import { describe, expect, it } from 'vitest';
-import type { Deps, Result, UsablConfig } from '../../src/contracts/index.js';
+import type { Deps, EvidenceFloor, Result, UsablConfig } from '../../src/contracts/index.js';
 import { makeFakeDeps } from '../../src/deps/fakes.js';
 import { mintReceipt } from '../../src/evidence/receipt.js';
+import type { RunOptions } from '../../src/run.js';
 import { evaluateStopDecision } from '../../src/surfaces/stop-hook.js';
 import { makeStopHookRunnerPorts, runStopHookFromStdin } from '../../src/surfaces/stop-hook-runner.js';
 import {
@@ -122,6 +123,8 @@ function fakeDeadline(timeoutSetting: string | undefined, elapsedMs = 0) {
 // The text of usabl.config.json the hook reads, which the hook's config port parses as the fixture.
 const committedConfigText = '{}';
 
+const EMPTY_FLOOR: EvidenceFloor = { version: 3, entries: [] };
+
 function harness(deadline: ReturnType<typeof fakeDeadline> | null) {
   const fs = new MemoryRunnerFs();
   const stdout: string[] = [];
@@ -152,7 +155,11 @@ function harness(deadline: ReturnType<typeof fakeDeadline> | null) {
     readConfigBytes: async () => committedConfigBytes(committedConfigText),
     loadConfig: async () => configFixture,
     buildDeps: async () => deps,
-    runEngine: async (): Promise<Result> => verifiedResult(null),
+    // As run() does before every verdict: it reports the accepted debt it judged with.
+    runEngine: async (_deps: Deps, _config: UsablConfig, opts?: RunOptions): Promise<Result> => {
+      opts?.onEffectiveFloor?.({ floor: EMPTY_FLOOR, effectiveFloor: EMPTY_FLOOR });
+      return verifiedResult(null);
+    },
     evaluateDecision: evaluateStopDecision,
     ...(deadline === null ? {} : { deadline: deadline.port }),
   };
@@ -448,7 +455,8 @@ describe('the Stop hook deadline and the session pins', () => {
     const first = harness(fakeDeadline('600'));
     expect(await runStopHookFromStdin(JSON.stringify({ session_id: 'deadline-pins' }), first.ports)).toBe(0);
     const firstPins = first.ports.pins as MemoryPinStore;
-    expect(firstPins.writes).toHaveLength(1);
+    // The first pins, then the same pins with the accepted debt the run reported.
+    expect(firstPins.writes).toHaveLength(2);
 
     for (const seeded of [false, true]) {
       const deadline = fakeDeadline('600');
