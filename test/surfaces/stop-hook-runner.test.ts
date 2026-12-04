@@ -112,7 +112,13 @@ function makePorts(overrides: {
       readConfigBytes: async () => committedConfigBytes(),
       loadConfig: overrides.loadConfig ?? (async () => configFixture),
       buildDeps: overrides.buildDeps ?? (async (_config: UsablConfig) => deps),
-      runEngine: overrides.runEngine ?? (async () => baseResult({ verdict: 'verified' })),
+      runEngine:
+        overrides.runEngine ??
+        (async (_deps: Deps, _config: UsablConfig, opts?: RunOptions) => {
+          // As run() does before every verdict: it reports the accepted debt it judged with.
+          opts?.onEffectiveFloor?.({ floor: EMPTY_FLOOR, effectiveFloor: EMPTY_FLOOR });
+          return baseResult({ verdict: 'verified' });
+        }),
       evaluateDecision: evaluateStopDecision,
     },
   };

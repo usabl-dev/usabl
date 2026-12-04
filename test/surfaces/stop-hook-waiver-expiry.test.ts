@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Deps, Draft, Result, ScreenScan, UsablConfig } from '../../src/contracts/index.js';
 import { makeFakeDeps } from '../../src/deps/fakes.js';
-import { run } from '../../src/run.js';
+import { run, type RunOptions } from '../../src/run.js';
 import { evaluateStopDecision } from '../../src/surfaces/stop-hook.js';
 import { runStopHookFromStdin } from '../../src/surfaces/stop-hook-runner.js';
 import { committedConfigBytes } from '../support/config-bytes.js';
@@ -117,9 +117,11 @@ async function stopAt(fs: MemoryFs, now: string, tree = 'tree-a', changed = UI_E
     readConfigBytes: async () => committedConfigBytes(JSON.stringify(config)),
     loadConfig: async () => config,
     buildDeps: async () => deps,
-    runEngine: async (engineDeps: Deps, engineConfig: UsablConfig): Promise<Result> => {
+    // As the real port does: the options go through, so the run reports the accepted debt and the
+    // receipt it saves records it.
+    runEngine: async (engineDeps: Deps, engineConfig: UsablConfig, opts?: RunOptions): Promise<Result> => {
       engineRuns += 1;
-      return run(engineDeps, engineConfig);
+      return run(engineDeps, engineConfig, opts ?? {});
     },
     evaluateDecision: evaluateStopDecision,
   });
