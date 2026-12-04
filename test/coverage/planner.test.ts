@@ -943,6 +943,26 @@ describe('a folder path that no glob can reach', () => {
     expect(ms).toBeLessThan(1000);
   });
 
+  it('plans quickly when a glob, a named file, or a folder path holds a long run of slashes', async () => {
+    const slashes = '/'.repeat(50_000);
+    const cases: [Partial<UsablConfig>, string][] = [
+      [{ uiFileGlobs: [`${slashes}x`] }, 'vendor/'],
+      [{ uiFileGlobs: [`x${slashes}y/**`] }, 'vendor/'],
+      [{ uiFileGlobs: [`${slashes}x${slashes}/**`] }, 'vendor/'],
+      [{ discovery: { routerFile: `x${slashes}y.tsx`, wideBlastGlobs: [`x${slashes}y`] } }, 'vendor/'],
+      [{ surfaces: [{ id: 'v', url: 'http://localhost:3000/v', files: [`${slashes}x`] }] }, 'vendor/'],
+      [{}, `${slashes}x/`],
+    ];
+    for (const [overrides, folder] of cases) {
+      const start = performance.now();
+      const cov = await computeCoverage(fsOf(router), config(overrides), [folder]);
+      const ms = performance.now() - start;
+
+      expect(cov.unresolvedFiles.length + (cov.excludedFiles?.length ?? 0), folder.slice(-4)).toBe(1);
+      expect(ms, JSON.stringify(overrides).slice(0, 40)).toBeLessThan(1000);
+    }
+  });
+
   it('reads the workspace patterns once for every folder path, not once for each', async () => {
     // The other planning steps read the root package.json too, a fixed number of times, so the
     // count for 200 folder paths must equal the count for one.

@@ -16,6 +16,7 @@
  */
 import { posix as path } from 'node:path';
 import type { FsGlob, UsablConfig } from '../contracts/index.js';
+import { trimTrailingSlashes } from '../deps/fs-glob-reading.js';
 import { patternFolder, type TrustedRead } from './workspace-packages.js';
 
 const LOCKFILES: readonly string[] = ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb'];
@@ -64,7 +65,7 @@ export async function appDirs(fs: FsGlob, config: UsablConfig, trusted: TrustedR
     const normalized = path.normalize(anchor === '' ? '.' : anchor);
     // A path that leaves the repository names no folder of it.
     if (path.isAbsolute(normalized) || normalized === '..' || normalized.startsWith('../')) continue;
-    let dir = normalized === '.' ? '' : normalized.replace(/\/+$/u, '');
+    let dir = normalized === '.' ? '' : trimTrailingSlashes(normalized);
     for (;;) {
       if (await hasManifest(dir)) found.add(dir);
       if (dir === '') break;

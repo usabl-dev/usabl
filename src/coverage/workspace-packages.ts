@@ -221,7 +221,7 @@ function dependencyTarget(value: unknown, fromDir: string): { name: string } | {
   const isPath = kind === 'file' || kind === 'link' || kind === 'portal' || rest.startsWith('.') || rest.startsWith('/');
   if (isPath) {
     if (rest.startsWith('/')) return null;
-    const dir = insideRepository(path.join(fromDir === '' ? '.' : fromDir, rest).replace(/\/+$/u, ''));
+    const dir = insideRepository(trimTrailingSlashes(path.join(fromDir === '' ? '.' : fromDir, rest)));
     return dir === null ? null : { dir: dir === '.' ? '' : dir };
   }
   // A name, then an optional @range. A scoped name keeps its leading @.
@@ -370,7 +370,7 @@ async function undeclaredLinks(fs: FsGlob, pkg: PackageManifest, workspace: read
 function dependsOn(current: PackageManifest, links: Undeclared, candidate: PackageManifest): boolean {
   if (current.dependencies === null || candidate.name === null || links.sources === null) return true;
   if (current.dependencies.has(candidate.name) || current.dependencyDirs.has(candidate.dir)) return true;
-  if (links.aliasTargets.some((target) => isInside(target.replace(/\/+$/u, ''), candidate.dir) || target.replace(/\/+$/u, '') === candidate.dir)) {
+  if (links.aliasTargets.some((target) => isInside(trimTrailingSlashes(target), candidate.dir) || trimTrailingSlashes(target) === candidate.dir)) {
     return true;
   }
   const name = candidate.name;
@@ -514,7 +514,7 @@ export async function declaredPackageNames(fs: FsGlob, config: UsablConfig): Pro
   for (const anchor of anchors) {
     const inside = insideRepository(anchor === '' ? '.' : anchor);
     if (inside === null) continue;
-    let dir = inside === '.' ? '' : inside.replace(/\/+$/u, '');
+    let dir = inside === '.' ? '' : trimTrailingSlashes(inside);
     while (dir !== '') {
       dirs.add(dir);
       const parent = path.dirname(dir);

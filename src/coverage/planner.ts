@@ -33,6 +33,7 @@ import { parseDocsManifest, type DocsManifest } from './docs-manifest.js';
 import { docsPageUrl } from './docs-planner.js';
 import { assertSurfaceIds } from '../intake/surface-ids.js';
 import { configError } from '../intake/config-error.js';
+import { trimTrailingSlashes } from '../deps/fs-glob-reading.js';
 import { GlobBudgetExhausted, globCouldMatchUnder, globMatcher, RUN_GLOB_MATCH_STEPS } from '../primitives/match-glob.js';
 import { budgetOrder, globBudgetGapReason, globBudgetLoadsNote, PLACEMENT_GLOB_MATCH_STEPS, runGlobBudgets, type RunGlobBudgets } from './glob-budget.js';
 
@@ -84,7 +85,7 @@ function globFolderCouldSitUnder(glob: string, folder: string): boolean {
   const anchor = patternFolder(glob.replace(/^\/+/u, ''));
   const resolved = resolvedPath(anchor);
   if (resolved === null) return true;
-  return resolved !== '' && pathCouldSitUnder(`${resolved.replace(/\/+$/u, '')}/`, folder);
+  return resolved !== '' && pathCouldSitUnder(`${trimTrailingSlashes(resolved)}/`, folder);
 }
 
 // Whether a file in the folder could count for planning: a uiFileGlobs or wide blast pattern could
