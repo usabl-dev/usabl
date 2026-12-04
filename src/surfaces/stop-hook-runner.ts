@@ -2214,17 +2214,35 @@ async function runStopChecks(
     // The run reports the accepted debt the gate judged it with, so the stop compares the very debt
     // the verdict rests on, never a second reading of the history.
     let acceptedDebt: string | null = null;
+    // A stop with no debt pin yet pins the debt as soon as the run reports it, which is before the
+    // scan. The pin store refuses writes once the deadline has answered, so a first stop that runs
+    // out of time while it scans still leaves the debt pinned. The pin is the very debt the gate
+    // judges this run with, so the judgment after the run finds it kept and writes nothing more.
+    const pinAtReport = debt !== null && debt.stored === undefined ? debt : null;
+    const early: { value: string; written: Promise<PinNotice | null> }[] = [];
     const result = await ports.runEngine(guardDeps, config, {
       ...scope.runOptions,
       onEffectiveFloor: (used) => {
         acceptedDebt = acceptedDebtPin(used.floor, used.effectiveFloor);
+        if (pinAtReport !== null && early.length === 0) {
+          const written = recordDebtPin(ports, pinAtReport, acceptedDebt);
+          // Awaited after the run. This only keeps a failed write from being reported before then.
+          written.catch(() => undefined);
+          early.push({ value: acceptedDebt, written });
+        }
       },
     });
-    if (debt !== null) {
-      const judged = judgeRunDebt(debt, acceptedDebt, result);
+    let runDebt = debt;
+    const pinnedEarly = early[0];
+    if (runDebt !== null && pinnedEarly !== undefined) {
+      pinNotice = (await pinnedEarly.written) ?? pinNotice;
+      runDebt = { ...runDebt, stored: pinnedEarly.value };
+    }
+    if (runDebt !== null) {
+      const judged = judgeRunDebt(runDebt, acceptedDebt, result);
       if (judged.kind === 'drift') {
         // The pins are kept and no receipt is saved, so every later stop blocks the same way.
-        const message = debtDriftMessageFor(judged.judgment, input.stopHookActive, ports.pins.locate(debt.pinName), await guardedNamesOf(guardDeps, config));
+        const message = debtDriftMessageFor(judged.judgment, input.stopHookActive, ports.pins.locate(runDebt.pinName), await guardedNamesOf(guardDeps, config));
         if (input.stopHookActive) {
           await emitProtocolAllow(ports, { message }, options);
           return 0;
@@ -2233,7 +2251,7 @@ async function runStopChecks(
         return 0;
       }
       if (judged.kind === 'pin') {
-        pinNotice = (await recordDebtPin(ports, debt, judged.value)) ?? pinNotice;
+        pinNotice = (await recordDebtPin(ports, runDebt, judged.value)) ?? pinNotice;
       }
     }
     let receiptNotice: string | null = null;

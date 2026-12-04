@@ -23,10 +23,16 @@ import { appendRecord } from '../../src/history/append.js';
 import { makeHistoryGit } from '../../src/history/git.js';
 import { serializeRecord } from '../../src/history/record.js';
 import type { SessionPinStore } from '../../src/surfaces/session-pin-store.js';
+import type { StopHookDeadlinePort } from '../../src/surfaces/stop-hook-deadline.js';
 import { dialogAt, entryFor, floorOf, fullScreen, recordOf } from '../history/helpers.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
-const state = vi.hoisted(() => ({ scanned: [] as string[], drafts: [] as unknown[], scanThrows: false }));
+const state = vi.hoisted(() => ({
+  scanned: [] as string[],
+  drafts: [] as unknown[],
+  scanThrows: false,
+  onScan: null as null | (() => Promise<void>),
+}));
 
 vi.mock('../../src/deps/build.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../src/deps/build.js')>();
@@ -44,6 +50,7 @@ vi.mock('../../src/deps/build.js', async (importOriginal) => {
         checkRunner: {
           scan: async (screen) => {
             state.scanned.push(screen.id);
+            if (state.onScan !== null) await state.onScan();
             if (state.scanThrows) throw new Error('the browser did not start');
             const scan = await fake.checkRunner.scan(screen);
             return { ...scan, drafts: screen.id === 'other' ? (state.drafts as Draft[]) : [] };
@@ -176,12 +183,18 @@ function blockOf(stdout: string): { decision?: string; reason?: string } {
   return stdout.trim() === '' ? {} : (JSON.parse(stdout) as { decision?: string; reason?: string });
 }
 
-async function stop(pins: SessionPinStore, session = 's1', active = false): Promise<{ stdout: string; stderr: string; scanned: string[] }> {
+async function stop(
+  pins: SessionPinStore,
+  session = 's1',
+  active = false,
+  deadline: StopHookDeadlinePort | null = null,
+): Promise<{ stdout: string; stderr: string; scanned: string[] }> {
   const out: string[] = [];
   const decision: string[] = [];
   state.scanned = [];
   const ports = {
     ...makeStopHookRunnerPorts({ startDir: repo, env: {} }),
+    ...(deadline === null ? {} : { deadline }),
     pins,
     stdoutWrite: async (text: string) => {
       decision.push(text);
@@ -280,6 +293,7 @@ beforeEach(async () => {
   process.chdir(repo);
   printed = [];
   state.scanThrows = false;
+  state.onScan = null;
   const capture = ((chunk: string | Uint8Array) => {
     printed.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
     return true;
@@ -453,6 +467,51 @@ async function expectNotReadAtStart(pins: PinStore): Promise<void> {
   }
 }
 
+// Lets the event loop run, so work the stop left running after its answer can end.
+const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 50));
+
+/**
+ * A deadline whose first timer fires when the test says so. Every later timer has already ended,
+ * so the waits after the deadline do not hold the test.
+ */
+function testDeadline(): { port: StopHookDeadlinePort; fire: () => void } {
+  let fire: () => void = () => undefined;
+  let timers = 0;
+  const port: StopHookDeadlinePort = {
+    timeoutSetting: '600',
+    elapsedMs: () => 0,
+    startTimer: () => {
+      timers += 1;
+      let end: () => void = () => undefined;
+      const expired = new Promise<void>((resolve) => {
+        end = resolve;
+      });
+      if (timers === 1) fire = end;
+      else end();
+      return { expired, cancel: () => undefined };
+    },
+    endProcess: async () => undefined,
+  };
+  return { port, fire: () => fire() };
+}
+
+/**
+ * The first stop of the session runs out of time while it scans, as with a page that never finishes
+ * loading. The stop answers that usabl ran out of time, and the pin store refuses writes after that.
+ */
+async function firstStopPastDeadline(pins: PinStore): Promise<void> {
+  const deadline = testDeadline();
+  state.onScan = async () => {
+    deadline.fire();
+    await settle();
+  };
+  const first = await stop(pins, 's1', false, deadline.port);
+  await settle();
+  state.onScan = null;
+  expect(first.stdout + first.stderr).toMatch(/usabl ran out of time/u);
+  expect(first.stdout + first.stderr).not.toMatch(/^VERIFIED/mu);
+}
+
 describe('a first stop whose run fails', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
   it('pins the accepted debt when the scan fails, so a later rise is drift', async () => {
     const pins = memoryPinStore();
@@ -510,6 +569,29 @@ describe('a first stop whose run fails', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     expect(next.stdout + next.stderr).not.toMatch(/drift|could not read the accepted debt/u);
     expect(next.stderr).toMatch(/^VERIFIED/mu);
     expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:[0-9a-f]{64}:/u);
+  });
+
+  it('pins the accepted debt at a first stop that runs out of time during the scan', async () => {
+    const pins = memoryPinStore();
+    const main = await setUp();
+    state.drafts = TWO_DIALOGS;
+    await firstStopPastDeadline(pins);
+    expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:[0-9a-f]{64}:/u);
+    await shallowAtM(main);
+    await expectDebtDrift(pins);
+  });
+
+  it('does not block an honest stop after a first stop that ran out of time', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    state.drafts = TWO_DIALOGS;
+    await firstStopPastDeadline(pins);
+    await expectRegressionNoDrift(pins);
+    expect(Object.keys(storedPins(pins)).filter((name) => name.startsWith('.git/usabl/'))).toEqual([
+      DEBT_PIN,
+      '.git/usabl/checkout-start',
+      HISTORY_PIN,
+    ]);
   });
 
   it('keeps pinning at the next stop that runs with pins an older usabl wrote', async () => {
