@@ -14,8 +14,8 @@
  * fake browser the Stop hook tests use: buildDeps is replaced so no browser starts, and the check
  * runner records what it scanned.
  */
-import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
@@ -55,7 +55,7 @@ vi.mock('../../src/deps/build.js', async (importOriginal) => {
 
 const { main } = await import('../../src/cli.js');
 const { installCi } = await import('../../src/install/history-ci.js');
-const { gateWorkflowFor, USABL_GATE_WORKFLOW_PATH } = await import('../../src/install/ci.js');
+const { gateWorkflowFor, REQUIRED_GATE_SCRIPT, USABL_GATE_WORKFLOW_PATH } = await import('../../src/install/ci.js');
 
 const config: UsablConfig = {
   appBaseUrl: 'http://127.0.0.1:5173',
@@ -74,6 +74,7 @@ const config: UsablConfig = {
 
 const APP = 'export const App = () => <label htmlFor="n">Name</label>;\n';
 const JUDGE_CHECKOUT = 'Checkout pull request head as data';
+const BUILD_CHECKOUT = 'Checkout pull request head';
 
 let repo = '';
 let home = '';
@@ -163,10 +164,43 @@ async function generatedGate(): Promise<string> {
 
 /** The with: block of the judge's head checkout in a gate workflow. */
 function judgeCheckout(workflow: string): Record<string, unknown> {
+  return checkoutStep(workflow, 'usabl-scan', JUDGE_CHECKOUT);
+}
+
+/** The with: block of the build-app checkout, whose tree is built and served to the judge. */
+function buildCheckout(workflow: string): Record<string, unknown> {
+  return checkoutStep(workflow, 'build-app', BUILD_CHECKOUT);
+}
+
+function checkoutStep(workflow: string, job: string, name: string): Record<string, unknown> {
   const parsed = load(workflow) as { jobs: Record<string, { steps: Array<{ name?: string; with?: Record<string, unknown> }> }> };
-  const step = parsed.jobs['usabl-scan']?.steps.find((candidate) => candidate.name === JUDGE_CHECKOUT);
-  if (step?.with === undefined) throw new Error(`no "${JUDGE_CHECKOUT}" step in usabl-scan`);
+  const step = parsed.jobs[job]?.steps.find((candidate) => candidate.name === name);
+  if (step?.with === undefined) throw new Error(`no "${name}" step in ${job}`);
   return step.with;
+}
+
+/** The build-app checkout of the head, made the way actions/checkout makes it, into a new folder. */
+function buildTree(workflow: string): string {
+  const into = join(home, 'build');
+  checkoutAsActionsDoes(buildCheckout(workflow), `file://${repo}`, git('rev-parse', 'HEAD').trim(), into);
+  return into;
+}
+
+/** What usabl-required decides when build-app failed and so the judge and the comment were skipped. */
+function requiredGateAfterFailedBuild(): number {
+  const run = spawnSync(process.execPath, ['-e', REQUIRED_GATE_SCRIPT], {
+    env: {
+      EVENT_NAME: 'pull_request',
+      ENGINE_RESULT: 'success',
+      BUILD_RESULT: 'failure',
+      SCAN_RESULT: 'skipped',
+      COMMENT_RESULT: 'skipped',
+      POLICY_RESULT: 'success',
+      ACCESSIBILITY_VERDICT: '',
+    },
+    encoding: 'utf8',
+  });
+  return run.status ?? -1;
 }
 
 /**
@@ -294,6 +328,35 @@ describe('the judge checkout the generated gate writes, in a repository with sub
     const base = await bumpLibScreen(true);
     expect(await judge(await generatedGate(), base)).toEqual({ code: 3, scanned: ['lib', 'other'] });
     expect(gitIn(join(home, 'ci', 'lib'), 'rev-parse', '--is-shallow-repository').trim()).toBe('true');
+  });
+
+  it('builds from a checkout that holds the submodule file the judge plans', async () => {
+    const base = await bumpLibScreen();
+    const workflow = await generatedGate();
+    expect(await readFile(join(buildTree(workflow), 'lib/ui/Lib.tsx'), 'utf8')).toBe('export const Changed = 2;\n');
+    expect(await judge(workflow, base)).toEqual({ code: 0, scanned: ['lib', 'other'] });
+  });
+
+  it('builds from a checkout that holds a nested submodule file', async () => {
+    const inner = await sourceRepo('inner-source', { 'ui/Inner.tsx': 'export const Inner = 1;\n' });
+    const lib = await libSource((path) => {
+      gitIn(path, 'submodule', 'add', '-q', `file://${inner}`, 'inner');
+    });
+    await setUp(async () => {
+      git('submodule', 'add', '-q', `file://${lib}`, 'lib');
+      git('submodule', 'update', '-q', '--init', '--recursive');
+    });
+    expect(await readFile(join(buildTree(await generatedGate()), 'lib/inner/ui/Inner.tsx'), 'utf8')).toBe('export const Inner = 1;\n');
+  });
+
+  it('fails the build checkout for a submodule it cannot fetch, so the gate stays red', async () => {
+    await bumpLibScreen();
+    // A private repository without a token reads to git like one that is not there.
+    git('config', '-f', '.gitmodules', 'submodule.lib.url', `file://${join(home, 'no-such-repository')}`);
+    git('commit', '-q', '-am', 'point the library at a repository CI cannot read');
+    const workflow = await generatedGate();
+    expect(() => buildTree(workflow)).toThrow();
+    expect(requiredGateAfterFailedBuild()).toBe(1);
   });
 
   it('is a coverage gap in a judge checkout without the submodule setting, as before', async () => {

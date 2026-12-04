@@ -67,21 +67,28 @@ function checkouts(text: string): Array<{ job: string; name: string; with: Recor
 }
 
 // The checkout steps usabl reads from: the judge reads the pull request head, and the history scan
-// reads and serves the default branch. The others read no submodule file: the engine checkout is
-// usabl itself, build-app runs pull request code and never reads for usabl, the comment reads one
-// config file, the policy job reads guarded files as git objects, and the append job writes history.
+// reads and serves the default branch. Each needs full history, so a bump can be read from both
+// commits it records.
 const READ_BY_USABL = new Set(['usabl-scan: Checkout pull request head as data', 'history-scan: Checkout the default branch']);
+// The checkout of the build the judge serves and scans. It needs the same files as the judge's tree
+// at the head, or the judge would plan a screen from a file the build never had. It needs only the
+// head commit, so it keeps the default depth.
+const BUILT_FOR_THE_JUDGE = new Set(['build-app: Checkout pull request head']);
+// The others read no submodule file: the engine checkout is usabl itself, the comment reads one
+// config file, the policy job reads guarded files as git objects, and the append job writes history.
 
 function expectSubmoduleCheckouts(text: string, readSteps: number): void {
   let seen = 0;
   for (const step of checkouts(text)) {
     const id = `${step.job}: ${step.name}`;
-    if (READ_BY_USABL.has(id)) {
+    if (READ_BY_USABL.has(id) || BUILT_FOR_THE_JUDGE.has(id)) {
       seen += 1;
       expect(step.with['submodules'], id).toBe('recursive');
       // Full history in the outer clone, which actions/checkout also uses for each submodule.
-      expect(step.with['fetch-depth'], id).toBe(0);
+      if (READ_BY_USABL.has(id)) expect(step.with['fetch-depth'], id).toBe(0);
+      else expect(step.with, id).not.toHaveProperty('fetch-depth');
       expect(step.with['persist-credentials'], id).toBe(false);
+      // No token and no key on any of them: a token is the operator's choice, never usabl's.
       expect(step.with, id).not.toHaveProperty('token');
       expect(step.with, id).not.toHaveProperty('ssh-key');
     } else {
@@ -89,6 +96,18 @@ function expectSubmoduleCheckouts(text: string, readSteps: number): void {
     }
   }
   expect(seen).toBe(readSteps);
+}
+
+// The judge's job comment says it references no secret. In the form with submodules, an operator
+// may add a token to its checkout for a private submodule, so that line says so instead.
+const PLAIN_JUDGE_SECRET_LINE = '    # origins. It references no secret and uses no cache.';
+
+function asPlainJudgeComment(form: string): string {
+  const lines = form.split('\n');
+  const at = lines.findIndex((line) => line.startsWith('    # origins. It uses no cache.'));
+  if (at === -1) return form;
+  const end = lines.findIndex((line, index) => index > at && !line.startsWith('    # '));
+  return [...lines.slice(0, at), PLAIN_JUDGE_SECRET_LINE, ...lines.slice(end)].join('\n');
 }
 
 // The lines a submodule form adds. Taking them out must give the draft without submodules, so the
@@ -111,13 +130,25 @@ function secretsIn(text: string): string[] {
   return text.match(/secrets\.[A-Za-z0-9_]+/g) ?? [];
 }
 
+// What the note must say: the setting, no token, who names the URLs, why a private submodule keeps
+// the gate red, what a token must read and what it exposes, who gets no secret, what a hand edit
+// does to doctor and install, and where the detail is.
 const NOTE_PARTS = [
   'This repository has a .gitmodules file',
-  'submodules: recursive',
-  'private repository needs a token',
-  'token: ${{ secrets.',
-  'from a fork',
-  '.gitmodules names the URLs',
+  'submodules: recursive, with no token',
+  ".gitmodules names the URLs",
+  'private repository fails these checkouts',
+  'never gives build-app a token',
+  'runs pull request code',
+  'keeps the gate red',
+  'this repository and its submodule repositories',
+  'Anyone who can push a branch here',
+  'the Result and the pull request comment',
+  'in a public repository they are public, even from an honest pull request',
+  'Forks and Dependabot get no Actions secrets',
+  'usabl doctor reports the workflow as changed',
+  'refuses to update it',
+  'docs/guides/ci-gate.md',
 ];
 
 function expectNote(result: InstallResult): void {
@@ -157,7 +188,7 @@ describe('install --ci with a .gitmodules file', () => {
     const fs = memoryFs(WITH_SUBMODULES);
     const result = await installCi(fs, FILLED, fakeGit('main'));
     expect(result.exitCode).toBe(0);
-    expectSubmoduleCheckouts(fs.store[USABL_GATE_WORKFLOW_PATH] ?? '', 1);
+    expectSubmoduleCheckouts(fs.store[USABL_GATE_WORKFLOW_PATH] ?? '', 2);
     expectSubmoduleCheckouts(fs.store[USABL_HISTORY_WORKFLOW_PATH] ?? '', 1);
   });
 
@@ -167,10 +198,20 @@ describe('install --ci with a .gitmodules file', () => {
     const gate = fs.store[USABL_GATE_WORKFLOW_PATH] ?? '';
     const history = fs.store[USABL_HISTORY_WORKFLOW_PATH] ?? '';
     expect(gate).not.toBe(pinEngineRef(USABL_GATE_WORKFLOW, SHA));
-    expect(withoutAddedLines(gate, pinEngineRef(USABL_GATE_WORKFLOW, SHA))).toBe(pinEngineRef(USABL_GATE_WORKFLOW, SHA));
+    expect(withoutAddedLines(asPlainJudgeComment(gate), pinEngineRef(USABL_GATE_WORKFLOW, SHA))).toBe(pinEngineRef(USABL_GATE_WORKFLOW, SHA));
     expect(withoutAddedLines(history, pinEngineRef(USABL_HISTORY_WORKFLOW, SHA))).toBe(pinEngineRef(USABL_HISTORY_WORKFLOW, SHA));
     expect(gate).toBe(pinEngineRef(gateWorkflowFor('main', true), SHA));
     expect(history).toBe(pinEngineRef(historyWorkflow('main', true), SHA));
+  });
+
+  it('does not say the judge references no secret, since a token may be added for a private submodule', async () => {
+    const fs = memoryFs(WITH_SUBMODULES);
+    await installCi(fs, FILLED, fakeGit('main'));
+    const gate = fs.store[USABL_GATE_WORKFLOW_PATH] ?? '';
+    expect(gate).not.toContain(PLAIN_JUDGE_SECRET_LINE);
+    expect(gate).toContain('    # origins. It uses no cache.');
+    expect(gate).toMatch(/unless[^\n]*\n {4}# [^\n]*private submodule/u);
+    expect(USABL_GATE_WORKFLOW).toContain(PLAIN_JUDGE_SECRET_LINE);
   });
 
   it('reads no secret beyond the ones the drafts without submodules read', async () => {
@@ -197,8 +238,10 @@ describe('install --ci with a .gitmodules file', () => {
     const fs = memoryFs(WITH_SUBMODULES);
     const result = await installDocsCi(fs, FILLED, fakeGit('main'));
     const docs = fs.store[USABL_DOCS_GATE_WORKFLOW_PATH] ?? '';
-    expectSubmoduleCheckouts(docs, 1);
-    expect(withoutAddedLines(docs, pinEngineRef(USABL_DOCS_GATE_WORKFLOW, SHA))).toBe(pinEngineRef(USABL_DOCS_GATE_WORKFLOW, SHA));
+    expectSubmoduleCheckouts(docs, 2);
+    expect(withoutAddedLines(asPlainJudgeComment(docs), pinEngineRef(USABL_DOCS_GATE_WORKFLOW, SHA))).toBe(
+      pinEngineRef(USABL_DOCS_GATE_WORKFLOW, SHA),
+    );
     expect(secretsIn(docs)).toEqual(['secrets.GITHUB_TOKEN']);
     expectNote(result);
   });
