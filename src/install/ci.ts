@@ -447,10 +447,65 @@ const FIND_GATE_COMMENT = `            // A comment GitHub Actions wrote that st
                 comment.user?.type === 'Bot' && comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker),
             );`;
 
+/** The file whose presence at install time makes the checkouts usabl reads or builds from set up submodules. */
+export const GITMODULES_PATH = '.gitmodules';
+
+/**
+ * Whether the repository has submodules: a .gitmodules file at its root when install runs. A path
+ * that is there but cannot be read as a file counts as one, so the checkouts lean toward reading
+ * what the pull request records.
+ */
+export async function hasSubmodules(fs: InstallFs): Promise<boolean> {
+  try {
+    return (await fs.readFile(GITMODULES_PATH)) !== null;
+  } catch {
+    return true;
+  }
+}
+
+// The setting every checkout usabl reads or builds from carries when the repository has submodules.
+// actions/checkout passes the step's fetch depth on to `git submodule update`. The checkouts usabl
+// reads set fetch-depth: 0, so each submodule is cloned there with full history; the build checkout
+// needs only the head commit and keeps the default depth.
+export const SUBMODULE_SETTING = '          submodules: recursive\n';
+
+/** Whether a usabl workflow draft sets up submodules on a checkout. */
+export function setsUpSubmodules(draft: string): boolean {
+  return draft.includes(`\n${SUBMODULE_SETTING}`);
+}
+
+// The judge reads the files of both commits a pull request records for each submodule, so it can
+// tell what a bump changed. A shallow submodule clone lacks the base commit, so a bump there stays
+// a coverage gap.
+const JUDGE_SUBMODULE_LINES = `          # This repository has submodules. Each is cloned with the full history fetch-depth 0
+          # gives, so the judge reads both commits the pull request records for it. Nothing in a
+          # submodule is run.
+${SUBMODULE_SETTING}`;
+
+// The build the judge serves and scans must hold the same submodule files the judge reads at the
+// head, or the judge could plan a screen from a file the build never had, and a build that
+// tolerates a missing file would pass it. The build needs only the head commit, so this step keeps
+// the default depth. It runs pull request code, so it gets no token, and a private submodule
+// fails it, which keeps the gate red.
+const BUILD_SUBMODULE_LINES = `          # This repository has submodules. The build gets their files, so the judge scans the
+          # files it plans. This job runs pull request code, which could read any token here, so
+          # usabl gives it none, and a private submodule fails this step and keeps the gate red.
+${SUBMODULE_SETTING}`;
+
+// The judge's job comment. With submodules, an operator may add a token to its head checkout for
+// a private submodule, so the comment does not say it references no secret.
+const JUDGE_SECRET_COMMENT = '    # origins. It references no secret and uses no cache.\n';
+const JUDGE_SECRET_COMMENT_WITH_SUBMODULES = `    # origins. It uses no cache. It references no secret unless someone adds a token to its
+    # head checkout for a private submodule.
+`;
+
 // The gate for an app whose default branch is `branch`. The name goes into the pull request trigger
 // and nowhere else, so only a plain name is taken: letters, digits, and . _ - /. It is written
-// quoted, so YAML reads it as text even when it looks like a number.
-function gateWorkflow(variant: GateVariant, branch: string): string {
+// quoted, so YAML reads it as text even when it looks like a number. submodules adds the submodule
+// setting to the build checkout and the judge's head checkout, for a repository with a .gitmodules
+// file, and says in the judge's comment that a token may be added there. Without it the draft is
+// the same bytes it always was.
+function gateWorkflow(variant: GateVariant, branch: string, submodules = false): string {
   if (!isSafeBranchName(branch)) {
     throw new Error('the gate workflow branch must be letters, digits, and . _ - / only');
   }
@@ -498,7 +553,7 @@ ${ENGINE_JOB}
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: \${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
+${submodules ? BUILD_SUBMODULE_LINES : ''}          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -526,8 +581,7 @@ ${variant.buildSteps}
     # lives under the runner temp directory, outside the head tree, so nothing the head commits,
     # such as a node_modules directory or an .npmrc, can be resolved by it. The head's build runs
     # only as page script, in a sandboxed Chromium whose requests are filtered to the trusted
-    # origins. It references no secret and uses no cache.
-    needs: [usabl-engine, build-app]
+${submodules ? JUDGE_SECRET_COMMENT_WITH_SUBMODULES : JUDGE_SECRET_COMMENT}    needs: [usabl-engine, build-app]
     if: >-
       always() && needs.usabl-engine.result == 'success' &&
       ((github.event_name == 'pull_request' && needs.build-app.result == 'success') ||
@@ -556,7 +610,7 @@ ${variant.buildSteps}
           ref: \${{ github.event.pull_request.head.sha }}
           path: head
           fetch-depth: 0
-          persist-credentials: false
+${submodules ? JUDGE_SUBMODULE_LINES : ''}          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -956,9 +1010,9 @@ const APP_GATE: GateVariant = {
   serveStep: APP_SERVE_STEP,
 };
 
-/** The app gate for pull requests into `branch`. */
-export function gateWorkflowFor(branch: string): string {
-  return gateWorkflow(APP_GATE, branch);
+/** The app gate for pull requests into `branch`, with the build and judge checkouts setting up submodules when asked. */
+export function gateWorkflowFor(branch: string, submodules = false): string {
+  return gateWorkflow(APP_GATE, branch, submodules);
 }
 
 /** The app gate for an app whose default branch is main. */
@@ -980,9 +1034,9 @@ const DOCS_GATE: GateVariant = {
   serveStep: DOCS_SERVE_STEP,
 };
 
-/** The docs gate for pull requests into `branch`. */
-export function docsGateWorkflowFor(branch: string): string {
-  return gateWorkflow(DOCS_GATE, branch);
+/** The docs gate for pull requests into `branch`, with the build and judge checkouts setting up submodules when asked. */
+export function docsGateWorkflowFor(branch: string, submodules = false): string {
+  return gateWorkflow(DOCS_GATE, branch, submodules);
 }
 
 /** The docs gate for a repository whose default branch is main. */
@@ -1038,11 +1092,14 @@ export type CiPlan =
   // replacesEarlier is set when the file on disk is the unedited draft an earlier 0.3.0 build wrote,
   // with keptPin the engine commit it held, if any, and moved set when the rewrite names another
   // branch in its trigger than the earlier draft did.
+  // replacesOtherForm is set when the file on disk is usabl's unedited draft in the other submodule
+  // form, with keptPin the engine commit it held, if any.
   | {
       action: 'write';
       path: string;
       contents: string;
       replacesEarlier?: { keptPin: string | null; moved: { from: string; to: string; line: number } | null };
+      replacesOtherForm?: { keptPin: string | null };
     }
   // pinnedTo is set when the file on disk is the usabl draft pinned to a commit other than the one
   // this run would write. usabl leaves that pin alone, because someone chose it.
@@ -1094,12 +1151,16 @@ function triggerBranchOf(raw: string): { name: string; line: number } | null {
 // planCi, planDocsCi, and planHistoryCi answer the same question against different targets: given
 // the placeholder draft for a workflow, its path, and the engine commit to pin (or null to keep the
 // placeholder), may usabl write, or must it refuse? The logic is identical, so it lives here once.
+// otherForm is the same draft in the other submodule form: with the submodule setting when this
+// draft has none, and without it when this draft has it. A file that is that form, unedited, is
+// usabl's own text, so it is rewritten to this draft and keeps its pin.
 export async function planWorkflow(
   fs: InstallFs,
   path: string,
   placeholderDraft: string,
   engineRef: string | null,
   earlierDraft: string | null = null,
+  otherForm: string | null = null,
 ): Promise<CiPlan> {
   const draft = engineRef === null ? placeholderDraft : pinEngineRef(placeholderDraft, engineRef);
   const raw = await fs.readFile(path);
@@ -1128,6 +1189,19 @@ export async function planWorkflow(
         path,
         contents: ref === null ? placeholderDraft : pinEngineRef(placeholderDraft, ref),
         replacesEarlier: { keptPin, moved: from !== null && to !== null && from.name !== to.name ? { from: from.name, to: to.name, line: to.line } : null },
+      };
+    }
+  }
+  if (otherForm !== null) {
+    const other = matchWorkflow(raw, otherForm);
+    if (other.state === 'wired' || other.state === 'unpinned') {
+      const keptPin = other.state === 'wired' ? other.ref : null;
+      const ref = keptPin ?? engineRef;
+      return {
+        action: 'write',
+        path,
+        contents: ref === null ? placeholderDraft : pinEngineRef(placeholderDraft, ref),
+        replacesOtherForm: { keptPin },
       };
     }
   }
@@ -1220,10 +1294,17 @@ export async function applyWorkflowPlan(
       earlier?.moved == null
         ? ''
         : ` Its trigger moved from ${earlier.moved.from} to ${earlier.moved.to}, the default branch git records for origin. If ${earlier.moved.from} is still your default branch, put ${earlier.moved.from} back in place of ${earlier.moved.to} on line ${earlier.moved.line}.`;
+    const other = plan.replacesOtherForm;
     const message =
-      earlier === undefined
-        ? `Wrote ${plan.path}.`
-        : `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise.${moved}${earlier.keptPin === null ? '' : ` The engine pin ${earlier.keptPin} is kept.`} Review the file and commit it: the change is only on disk until you do.`;
+      earlier !== undefined
+        ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise.${moved}${earlier.keptPin === null ? '' : ` The engine pin ${earlier.keptPin} is kept.`} Review the file and commit it: the change is only on disk until you do.`
+        : other !== undefined
+          ? `Rewrote ${plan.path}. ${
+              setsUpSubmodules(plan.contents)
+                ? `It held the usabl draft that sets up no submodule, and this repository has a ${GITMODULES_PATH} file, so the checkout steps usabl reads or builds from now set up submodules.`
+                : `It held the usabl draft that sets up submodules, and this repository has no ${GITMODULES_PATH} file, so it is now the draft without them.`
+            }${other.keptPin === null ? '' : ` The engine pin ${other.keptPin} is kept.`} Review the file and commit it: the change is only on disk until you do.`
+          : `Wrote ${plan.path}.`;
     return {
       result: { exitCode: 0, action: 'written', path: plan.path, message },
       draft,
@@ -1299,6 +1380,24 @@ export function composeCiReport(input: {
     message: sections.join('\n\n'),
   };
 }
+
+/**
+ * The note the report states when it writes a workflow whose checkouts set up submodules. `jobs`
+ * names the jobs whose checkouts set them up, leaving out a refused file's. No workflow reads a
+ * token for submodules, because a token the person did not choose would widen what the job can
+ * read. The note stays short; the CI gate guide has what a token costs.
+ */
+export function submodulesNote(jobs: readonly string[]): string {
+  return [
+    `This repository has submodules, so the CI checkouts usabl reads (${jobs.join(', ')}) now set submodules: recursive, with no token.`,
+    'A private submodule fails these checkouts and keeps the gate red.',
+    'usabl never adds a token, because build-app runs pull request code.',
+    'Before you add one by hand, read "Submodules" in docs/guides/ci-gate.md.',
+  ].join(' ');
+}
+
+/** The jobs of a gate whose checkouts set up submodules, as the submodule note names them. */
+export const GATE_SUBMODULE_STEPS: readonly string[] = ['build-app', 'usabl-scan'];
 
 /** The facts the app gate report states once something is written. */
 export function appGateNotes(app: AppOrigin): string[] {
@@ -1470,16 +1569,20 @@ function classifyWorkflowLines(raw: string | null, draft: string): { state: Gate
 /**
  * The state of a workflow whose draft names a branch in its trigger. The branch the file names is
  * the one it is checked against, so usabl's own draft for any plain branch is recognised. A file
- * whose trigger is not in usabl's exact form names no branch usabl can read, so it is drifted.
+ * whose trigger is not in usabl's exact form names no branch usabl can read, so it is drifted. The
+ * draft with the submodule setting and the one without it are both usabl's own text. They differ in
+ * line count, so at most one of them can match.
  */
 export function classifyBranchedWorkflow(
   raw: string | null,
   event: 'pull_request' | 'push',
-  draftFor: (branch: string) => string,
+  draftFor: (branch: string, submodules?: boolean) => string,
 ): GateWorkflowState {
   if (raw === null) return 'missing';
   const branch = workflowTriggerBranch(raw, event);
-  return branch === null ? 'drifted' : classifyWorkflow(raw, draftFor(branch));
+  if (branch === null) return 'drifted';
+  const plain = classifyWorkflow(raw, draftFor(branch, false));
+  return plain === 'drifted' ? classifyWorkflow(raw, draftFor(branch, true)) : plain;
 }
 
 export function classifyGateWorkflow(raw: string | null): GateWorkflowState {

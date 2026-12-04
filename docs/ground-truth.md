@@ -1803,8 +1803,8 @@ A workspace pattern is read up to its first part with glob syntax, and a workspa
 cannot read reaches every folder. The workspace patterns, in the tree and at the trusted ref, are
 read once for a run, not once for each folder path. Any other
 folder path is nothing to check: it is listed under excluded files with its reason, because no
-file in it maps to a screen. So a clone that cannot read a submodule's commits, such as the CI
-checkout `usabl install ci` writes, passes a change to a submodule no glob reaches, such as one
+file in it maps to a screen. So a clone that cannot read a submodule's commits, such as a CI
+checkout that sets up no submodule, passes a change to a submodule no glob reaches, such as one
 that holds only build scripts. The git reader lists a submodule a change adds, removes, moves, or
 moves to another commit this way, beside its gitlink path, when it cannot read a commit the
 submodule recorded (see "Submodules a change removes or moves" and "Submodules a change moves to
@@ -1942,9 +1942,10 @@ inside that moves too is listed by the same rule, and one removed inside by the 
 usabl cannot read one of the two commits, which files differ is not known. The list then holds
 every file of the commit it can read and the path with a slash after it, so the run is NOT
 COVERED (exit 3), never VERIFIED, unless no glob can reach the path (see the folder path rule
-above). That happens in a clone that never fetched the commit, such as the CI checkout
-`usabl install ci` writes, which sets up no submodule (see "Submodules in CI" in 11.4), or one
-with a shallow submodule clone, and for a gitlink that names a commit no repository holds. The
+above). That happens in a clone that never fetched the commit, such as a CI checkout that sets up
+no submodule (the workflow `usabl install ci` writes sets them up when the repository has a
+`.gitmodules` file at install time; see "Submodules in CI" in 11.4), or one with a shallow
+submodule clone, and for a gitlink that names a commit no repository holds. The
 working tree list reads a submodule's files against the commit HEAD records, so a submodule checked
 out at another commit and not committed lists the files that differ on disk, as before. Cost: none
 when no gitlink moves. Each bump reads both commits and the folders whose ids differ: one submodule
@@ -1960,7 +1961,7 @@ committed list holds each of those files under the path, read from checked objec
 submodule repository that holds the commit, found as above by the names HEAD's `.gitmodules` gives
 the path and by the path itself, then by the git folder its own folder names. A gitlink inside
 that commit is listed by the same rule. When no such repository holds the commit (a clone that
-never set the submodule up, such as the CI checkout `usabl install ci` writes, or a branch brought
+never set the submodule up, such as a CI checkout that sets up no submodule, or a branch brought
 in without `git submodule update --init --recursive`), the list holds the path with a slash after
 it, and the run is NOT COVERED (exit 3), never VERIFIED, unless no glob can reach the path. Before
 the commit, the working tree list already holds each file of a newly added submodule as new. Cost:
@@ -6022,18 +6023,80 @@ the engine at `../usabl` skips the unpack when that path is the checkout itself 
 named usabl). It prints one line that also says an app installing usabl from `file:../usabl`
 cannot build there, and that renaming the repository fixes it.
 
-**Submodules in CI.** The step "Checkout pull request head as data" in `usabl-scan` sets up no
-submodule, so the clone holds no commit a submodule records. A pull request that adds, bumps, or
-removes a submodule then reads NOT COVERED (exit 3) when a glob, a named file, a workspace
-package, or a docs manifest can reach its folder (see the folder path rule in "How it works"), and
-nothing to check otherwise. To have such a pull request checked, add `submodules: recursive` under
-`with:` in that step. `fetch-depth: 0` is already set there, so each submodule is cloned with full
-history; a shallow submodule clone is not enough, because it lacks the old commit. That edit is
-not in the workflow usabl writes, and it has costs: a submodule in another private repository
-needs a token or deploy key that can read it, or the step fails on every pull request; the pull
-request's `.gitmodules` names the URLs the runner fetches from; and every run clones every
-submodule. A removed submodule a glob can reach stays a gap either way, because the head no longer
-names it.
+**Submodules in CI.** When the repository has a `.gitmodules` file at its root when
+`usabl install --ci` or `usabl install --docs-ci` runs, every checkout step usabl reads or builds
+from sets `submodules: recursive`, with no token: "Checkout pull request head" in `build-app` and
+"Checkout pull request head as data" in `usabl-scan`, in each gate, and "Checkout the default
+branch" in `history-scan`. A comment above each setting says why. No other checkout gets it: the
+engine checkout is usabl itself, `gate-comment` reads one config file, `usabl-policy` reads
+guarded files as git objects, and `history-append` only writes the history branch. Without
+`.gitmodules` each workflow is the same bytes it was before.
+
+The judge's step and the history scan's step already set `fetch-depth: 0`, and actions/checkout
+passes the step's fetch depth to `git submodule update` as `--depth` when it is above 0, so at 0
+each submodule is cloned with full history and normally holds both the commit the base records and
+the one the head records. That is the smallest setting that works for the judge: a shallow
+submodule clone lacks the base commit, so a bump there keeps the folder a gap, and actions/checkout
+has no input that sets the submodule depth apart from the outer one. So in that checkout a pull
+request that bumps or adds a submodule plans the screens of the files that changed, a nested
+submodule included, and passes when they pass. `build-app` builds what the judge serves and scans,
+so its tree must hold the same submodule files the judge reads at the head. Without them, the judge
+could plan a screen from a submodule file the build never had, and a build that tolerates a missing
+file (a documentation include, or a glob import of a folder of components) would pass that screen
+without the changed file. `build-app` needs only the head commit, so it keeps the default depth of
+1. A submodule whose `.gitmodules` entry sets `shallow = true` is still cloned shallow, so it stays
+a gap when a glob can reach its folder. A removed submodule a glob can reach stays a gap too,
+because the head no longer names it, so no checkout fetches it. A repository that adds its first
+submodule after install has no setting until `usabl install --ci` runs again, and `usabl doctor`
+reports usabl's draft without the setting as drifted in a repository with a `.gitmodules` file,
+with that step. Until then such a pull request reads NOT COVERED (exit 3) when a glob, a named
+file, a workspace package, or a docs manifest can reach its folder (see the folder path rule in
+"How it works"), and nothing to check otherwise.
+
+The setting has limits. The install report states them in a four-sentence note when it writes a
+file that has it: which jobs' checkouts set `submodules: recursive` with no token, that a private
+submodule fails them and keeps the gate red, that usabl never adds a token because `build-app`
+runs pull request code, and to read "Submodules" in the CI gate guide before adding one by hand.
+A refused file's jobs are left out of the list, and the docs gate has no history scan. A
+submodule in a private repository fails each checkout that cannot read it. usabl adds no token
+input anywhere, because a token the person did not choose would widen what the job can read. So
+with the generated workflow a private submodule the build checks out fails `build-app`, the judge
+is skipped, and `usabl-required` fails: the gate stays red, never green. The guide documents
+adding `token: ${{ secrets.<its name> }}` by hand to `build-app`, the judge's checkout and the
+history scan's checkout, which is what makes a private submodule pass, and the risks. `build-app`
+runs pull request code, which can read that token, so it is given to anyone who can push a branch
+here. It must be a fine-grained, read-only token scoped to this repository and the submodule
+repositories, because it fetches this repository too. Anyone who can push a branch can then read
+every repository the token reads, from build code or by naming one in `.gitmodules`: with one
+commit id from it, usabl lists that commit's file names for the added submodule in the Result and
+the pull request comment. In a public repository with private submodules, an honest pull request
+already shows the names of the private files it changes there. By default, GitHub gives Actions
+secrets only to workflows run from branches of this repository, so forks still fail the checkout,
+unless the repository's setting to send secrets to fork pull requests is on; keep it off, because
+then fork code in `build-app` gets the token too. Dependabot pull requests fail too unless the
+token is also a Dependabot secret. The judge's job comment
+says the job references no secret unless a token is added to its checkout for a private
+submodule. The token line is a hand edit, so `usabl doctor` reports the workflow as different
+from the draft and a later install refuses the file; on each upgrade the operator merges the new
+draft by hand. The pull request's `.gitmodules` names the URLs the runner
+fetches, so any pull request, from a fork too, can make the build and the judge fetch from an
+address it chooses. That costs time and makes network requests the pull request controls. The
+build already runs pull request code, which can fetch anything, so this gives it no new reach.
+actions/checkout sends its token only to the GitHub server, git runs no hook from fetched content,
+git refuses an `update = !command` from `.gitmodules`, so that checkout fails, and an
+`update = none` leaves the submodule unset, a gap. Each of these fails closed. Cost: every run
+clones every submodule, changed or not, in `build-app` at depth 1 and in the judge at full
+history. With real git over the file protocol at a load average of 9 to 12, the submodule step for
+20 submodules of 20 files and 51 commits each took 3.2 to 3.9 seconds at full history and 2.9
+seconds at depth 1, and for one submodule of 1,000 files and 1,001 commits it took 1.5 seconds
+(652 KiB) at full history and 0.6 seconds (268 KiB) at depth 1. A runner adds the network time,
+which grows with each submodule's history.
+
+A later `install --ci` or `install --docs-ci` keeps the rule. A file that is usabl's unedited draft
+in the other form, pinned or not, is rewritten to the form that fits the repository now, keeps
+the branch it names and the engine pin it holds, and the report says so. A file with any other
+edit is still refused. `usabl doctor` reads either form as usabl's own draft, except that the
+form without the setting is drifted in a repository with a `.gitmodules` file.
 
 **The engine pin and the install report.** `npm run build` ends with
 `scripts/write-build-info.mjs`, which writes `dist/build-info.json`: the package version, the
@@ -6046,7 +6109,8 @@ and it names the line to edit in each file. Nothing reads the network. A sentine
 that cannot be fetched from `usabl-dev/usabl`, makes the engine checkout fail, so the gate blocks. Each
 workflow file is written when absent, left alone when identical, filled in when it is the
 unedited sentinel draft and the build has a commit, left alone with its commit named when it is
-the draft pinned to another commit, and refused when anything else differs. `usabl doctor`
+the draft pinned to another commit, rewritten with its pin kept when it is the unedited draft in
+the other submodule form (see "Submodules in CI"), and refused when anything else differs. `usabl doctor`
 still reads a workflow that holds the sentinel as not wired: the gate on its `ci` line, the docs
 gate on its own `docs-ci` line, and the history workflow on its own `history-ci` line, each
 recognised for whichever branch its trigger names and labelled with that branch (no docs gate

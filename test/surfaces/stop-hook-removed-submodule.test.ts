@@ -790,9 +790,11 @@ describe('a submodule whose git folder sits inside its own folder', { timeout: R
   });
 });
 
-// The CI workflow usabl install ci writes clones the pull request head with full history and sets
-// up no submodule, then runs usabl check --trusted-ref with the base commit.
-describe('a submodule bump read the way the generated CI workflow reads it', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+// A CI checkout that clones the pull request head with full history and sets up no submodule, then
+// runs usabl check --trusted-ref with the base commit. The workflow usabl install ci writes is that
+// checkout when the repository had no .gitmodules file at install time; with one, it sets up
+// submodules (test/install/ci-submodules-clone.test.ts).
+describe('a submodule bump read by a CI checkout that sets up no submodule', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
   async function ciCheck(bumped: string, source: string, file: string): Promise<{ code: number; scanned: string[] }> {
     const tools = await sourceRepo('tools-source', { 'bin/run.sh': 'echo 1\n' });
     const lib = await libSource();
