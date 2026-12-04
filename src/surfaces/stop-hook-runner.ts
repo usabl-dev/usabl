@@ -67,6 +67,7 @@ import {
   scopeGapDetailPiece,
   scopeGapNextStep,
   scopeGit,
+  TRUSTED_BRANCH_PIECE,
   type BranchScope,
   type CheckCommand,
   type StartingCommit,
@@ -646,14 +647,22 @@ function mainTipDriftMessage(cause: MainTipDrift, continuation: boolean, pinPath
 }
 
 /** The block for guarded policy files the trusted branch changed after this branch left it. */
-function mainChangedPolicyMessage(paths: readonly string[], continuation: boolean): string {
+function mainChangedPolicyMessage(paths: readonly string[], branch: string | null, continuation: boolean): string {
   const text = mainChangedPolicyLines(paths.length, 'nothing on this stop', 'stop again');
   const lines = [text.head, text.why];
   if (continuation) {
     lines.push('usabl let this stop through without blocking again (continuation already active).');
   }
   lines.push(text.next);
-  return framedMessage(lines, [`${MAIN_CHANGED_PIECE}: ${paths.join(', ')}`]);
+  return framedMessage(lines, [
+    `${MAIN_CHANGED_PIECE}: ${paths.join(', ')}`,
+    ...(branch === null ? [] : [`${TRUSTED_BRANCH_PIECE}: ${branch}`]),
+  ]);
+}
+
+/** The line for a regression on a branch behind the trusted branch, with the branch in the frame. */
+function behindTrustedBranchMessage(branch: string | null): string {
+  return framedMessage([BEHIND_TRUSTED_BRANCH_LINE], branch === null ? [] : [`${TRUSTED_BRANCH_PIECE}: ${branch}`]);
 }
 
 /** The commit a main tip pin holds, or null when there is none or it cannot be read. */
@@ -1719,6 +1728,8 @@ type StopScope =
       // The tip of the trusted branch, and the tip this stop also judges against. See BranchScope.
       tip: string | null;
       mainTip: string | null;
+      // The trusted branch the starting commit was found on, or null. See BranchScope.
+      branch: string | null;
     }
   | Extract<BranchScope, { kind: 'gap' } | { kind: 'older-than-setup' }>;
 
@@ -1739,7 +1750,7 @@ type StopScope =
  */
 async function stopScope(ports: StopHookRunnerPorts, deps: Deps): Promise<StopScope> {
   if (ports.findStartingCommit === undefined) {
-    return { kind: 'scan', runOptions: {}, baseRevision: null, policyRef: null, policyFromBranch: false, note: null, tip: null, mainTip: null };
+    return { kind: 'scan', runOptions: {}, baseRevision: null, policyRef: null, policyFromBranch: false, note: null, tip: null, mainTip: null, branch: null };
   }
   const scope = await resolveBranchScope(ports.findStartingCommit, deps.git);
   if (scope.kind !== 'scan') {
@@ -1763,6 +1774,7 @@ async function stopScope(ports: StopHookRunnerPorts, deps: Deps): Promise<StopSc
     note: scope.note,
     tip: scope.tip,
     mainTip: scope.mainTip,
+    branch: scope.branch,
   };
 }
 
@@ -2322,18 +2334,17 @@ async function runStopChecks(
       }
       if (judged.kind === 'pin' && now !== null) {
         debt = { ...debt, pins: withPin(debt.pins, MAIN_TIP_NAME, mainTipPin(now)), tipStored: mainTipPin(now) };
-        // A first stop writes the tip with the accepted debt, which it always pins once its run
-        // reports the debt. A later stop holds its debt pin already, so it writes the tip now.
-        if (!debt.firstStop) {
-          const written = await ports.pins.replace(debt.pinName, JSON.stringify(debt.pins, null, 2));
-          if (written.status === 'refused') {
-            pinNotice = pinsNotRecorded(written, true);
-          }
+        // Written now, at every stop, before any block below returns. A first stop that blocks on
+        // policy the trusted branch changed ends before its run. Without this write it would pin no
+        // tip, and moving origin's branch back to the starting commit would clear the block.
+        const written = await ports.pins.replace(debt.pinName, JSON.stringify(debt.pins, null, 2));
+        if (written.status === 'refused') {
+          pinNotice = pinsNotRecorded(written, true);
         }
       }
     }
     if (mainChanged.length > 0) {
-      const message = mainChangedPolicyMessage(mainChanged, input.stopHookActive);
+      const message = mainChangedPolicyMessage(mainChanged, scope.branch, input.stopHookActive);
       if (input.stopHookActive) {
         await emitProtocolAllow(ports, { message, notices: pinNotices(pinNotice) }, options);
         return 0;
@@ -2474,7 +2485,7 @@ async function runStopChecks(
     // branch left it made the floor stricter, says that CI judges the same way and what to do.
     const behind =
       evaluated.block && result.accessibilityVerdict === 'regression' && tipDebt !== undefined && tipDebt.judged && tipDebt.lowered > 0;
-    const decision = behind ? { ...evaluated, message: `${evaluated.message}\n${BEHIND_TRUSTED_BRANCH_LINE}` } : evaluated;
+    const decision = behind ? { ...evaluated, message: `${evaluated.message}\n${behindTrustedBranchMessage(scope.branch)}` } : evaluated;
     const notices = [
       // The notice says a full check ran, so it is added only when the run reached a verdict. An
       // idle run checked nothing and a failed run proved nothing; either stop reads as it does

@@ -61,6 +61,7 @@ import {
   POLICY_FROM_BRANCH_VERDICT_NOTE,
   resolveBranchScope,
   scopeGit,
+  TRUSTED_BRANCH_PIECE,
 } from './surfaces/stop-hook-scope.js';
 import { frameUntrustedBlock, scrubString } from './surfaces/scrub.js';
 import { boundField } from './output/bounded-text.js';
@@ -1056,6 +1057,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     let scopeNote: string | null = null;
     // The tip of the trusted branch, when the branch is behind it. CI judges against that tip.
     let mainTip: string | null = null;
+    // The trusted branch the starting commit was found on, such as origin/main. It comes from the
+    // repository, so it is printed inside the untrusted frame.
+    let trustedBranch: string | null = null;
+    const trustedBranchPieces = (): string[] =>
+      trustedBranch === null ? [] : [boundField(`${TRUSTED_BRANCH_PIECE}: ${trustedBranch}`, 'gapReason')];
     if (opts.trustedRef !== null) {
       changedFiles = await listChangedFiles(deps.git, opts.trustedRef);
     } else if (opts.branchScope) {
@@ -1077,6 +1083,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       policyFromBranch = scope.policyFromBranch;
       scopeNote = scope.note;
       mainTip = scope.mainTip;
+      trustedBranch = scope.branch;
     }
 
     // CI compares guarded policy with the tip of the trusted branch. A guarded file the trusted
@@ -1092,7 +1099,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           const mainChanged = (await checkGuard(deps, mainTip)).filter((path) => !sinceStart.includes(path));
           if (mainChanged.length > 0) {
             const lines = mainChangedPolicyLines(mainChanged.length, 'nothing', 'run usabl check --branch-scope again');
-            const frame = frameUntrustedBlock([boundField(`${MAIN_CHANGED_PIECE}: ${mainChanged.join(', ')}`, 'gapReason')]);
+            const frame = frameUntrustedBlock([
+              boundField(`${MAIN_CHANGED_PIECE}: ${mainChanged.join(', ')}`, 'gapReason'),
+              ...trustedBranchPieces(),
+            ]);
             process.stderr.write(`usabl: ${[lines.head, lines.why, lines.next, frame].join('\n')}\n`);
             return 2;
           }
@@ -1173,9 +1183,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     // A regression the fixes main confirmed after this branch left it made stricter says so.
     const behind =
       result.accessibilityVerdict === 'regression' && tipDebt !== undefined && tipDebt.judged && tipDebt.lowered > 0;
+    const branchPieces = trustedBranchPieces();
+    const behindLines = !behind
+      ? []
+      : [BEHIND_TRUSTED_BRANCH_LINE, ...(branchPieces.length === 0 ? [] : [frameUntrustedBlock(branchPieces)])];
     if (opts.json) {
       process.stdout.write(projected.json + '\n');
-      if (behind) process.stderr.write(`usabl: ${BEHIND_TRUSTED_BRANCH_LINE}\n`);
+      if (behind) process.stderr.write(`usabl: ${behindLines.join('\n')}\n`);
       return projected.exitCode;
     }
     // A local run has no pull request to approve on, so it also says how to clear the state here.
@@ -1183,7 +1197,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       opts.trustedRef === null
         ? localApprovalNextSteps(result, policyRef === null ? 'last-commit' : 'starting-commit')
         : [];
-    process.stdout.write([projected.text, ...(behind ? [BEHIND_TRUSTED_BRANCH_LINE] : []), ...nextSteps].join('\n') + '\n');
+    process.stdout.write([projected.text, ...behindLines, ...nextSteps].join('\n') + '\n');
     return projected.exitCode;
   } finally {
     // Always close browser resources, even when run() throws before returning a Result.

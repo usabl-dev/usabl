@@ -600,6 +600,8 @@ export type BranchScope =
       // The tip when the check also judges against it: policy is read at the starting commit and the
       // tip is ahead of it, so CI, which judges against the tip, can see more. Null otherwise.
       mainTip: string | null;
+      // The trusted branch the starting commit was found on, such as origin/main, or null with none.
+      branch: string | null;
     }
   | { kind: 'gap'; problem: ScopeProblem; branch: string; detail: string | null }
   | { kind: 'older-than-setup'; branch: string };
@@ -828,7 +830,7 @@ export async function resolveBranchScope(
     if (link !== null) {
       return { kind: 'gap', problem: 'link-not-bound', branch: NO_TRUSTED_BRANCH_NAME, detail: firstLine(link) };
     }
-    return { kind: 'scan', baseRevision: null, policyRef: null, policyFromBranch: false, note: NO_TRUSTED_BRANCH_NOTE, tip: null, mainTip: null };
+    return { kind: 'scan', baseRevision: null, policyRef: null, policyFromBranch: false, note: NO_TRUSTED_BRANCH_NOTE, tip: null, mainTip: null, branch: null };
   }
   if (start.policy === 'branch-older-than-setup') {
     return { kind: 'older-than-setup', branch: start.branch };
@@ -852,6 +854,7 @@ export async function resolveBranchScope(
       note: POLICY_FROM_BRANCH_NOTE,
       tip: start.tip ?? null,
       mainTip: null,
+      branch: start.branch,
     };
   }
   const tip = start.tip ?? null;
@@ -864,26 +867,38 @@ export async function resolveBranchScope(
     note: null,
     tip,
     mainTip: tip !== null && tip !== start.commit ? tip : null,
+    branch: start.branch,
   };
 }
 
 /**
+ * The name of the untrusted piece that holds the trusted branch the check found, such as origin/main.
+ * The name comes from the repository, so it is printed inside the untrusted frame.
+ */
+export const TRUSTED_BRANCH_PIECE = 'trusted branch';
+
+/** The step to merge the trusted branch in, which names it through the untrusted piece. */
+const MERGE_TRUSTED_BRANCH =
+  `merge the trusted branch named under "${TRUSTED_BRANCH_PIECE}" in the untrusted text below into this branch, ` +
+  'for example with git merge and that name';
+
+/**
  * The line a check on a branch behind the trusted branch adds to a regression, when the fixes main
- * confirmed after the branch left it made the floor stricter. It is usabl's own text.
+ * confirmed after the branch left it made the floor stricter. It is usabl's own text. The caller
+ * prints the trusted branch inside the untrusted frame, under TRUSTED_BRANCH_PIECE.
  */
 export const BEHIND_TRUSTED_BRANCH_LINE =
   'This branch is behind the trusted branch. CI judges a pull request against the tip of the trusted branch, and main ' +
   'confirmed fixes there after this branch left it, so CI accepts fewer accessibility barriers than the commit where ' +
-  'this branch started, and usabl judged this check the same way. Next: merge the trusted branch into this branch, ' +
-  'for example git merge origin/main when the trusted branch is origin/main, then fix what is still reported.';
+  `this branch started, and usabl judged this check the same way. Next: ${MERGE_TRUSTED_BRANCH}, then fix what is still reported.`;
 
 /**
  * The lines for a check that found guarded policy files the trusted branch changed after this branch
  * left it. CI compares guarded policy with the tip of the trusted branch, so it reads those files as
  * changed by the pull request, asks a code owner to approve them, and judges accessibility with the
  * trusted branch's versions. `checked` says what was checked, `then` what to do after the merge. The
- * file names come from the repository, so the caller prints them inside the untrusted frame, under
- * MAIN_CHANGED_PIECE.
+ * file names and the trusted branch come from the repository, so the caller prints them inside the
+ * untrusted frame, under MAIN_CHANGED_PIECE and TRUSTED_BRANCH_PIECE.
  */
 export function mainChangedPolicyLines(count: number, checked: string, then: string): { head: string; why: string; next: string } {
   return {
@@ -893,9 +908,7 @@ export function mainChangedPolicyLines(count: number, checked: string, then: str
     why:
       'CI compares guarded policy with the tip of the trusted branch, so it reads these files as changed by this pull request, ' +
       'asks a code owner to approve them, and judges accessibility with the trusted branch\'s versions of them.',
-    next:
-      'Next: merge the trusted branch into this branch, for example git merge origin/main when the trusted branch is ' +
-      `origin/main, then ${then}. Do not edit those files to clear this.`,
+    next: `Next: ${MERGE_TRUSTED_BRANCH}, then ${then}. Do not edit those files to clear this.`,
   };
 }
 

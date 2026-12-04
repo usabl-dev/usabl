@@ -95,6 +95,8 @@ const FAST_PATH = 'stored receipt, not re-scanned';
 const BEHIND_LINE = /CI judges a pull request against the tip of the trusted branch/u;
 const MAIN_CHANGED = /the trusted branch changed \d+ guarded policy file/u;
 const NOT_JUDGED_NOTE = 'tip of the trusted branch not judged';
+// The step names the trusted branch through the untrusted text, never as a fixed origin/main.
+const MERGE_STEP = /merge the trusted branch named under "trusted branch" in the untrusted text below into this branch/u;
 
 type PinStore = ReturnType<typeof memoryPinStore>;
 
@@ -314,7 +316,8 @@ describe('the debt main confirmed after the branch left it', { timeout: REAL_PRO
     expect(stopped.decision).toBe('block');
     expect(stopped.reason).toMatch(/REGRESSION/u);
     expect(stopped.reason).toMatch(BEHIND_LINE);
-    expect(stopped.reason).toMatch(/merge the trusted branch into this branch/u);
+    expect(stopped.reason).toMatch(MERGE_STEP);
+    expect(stopped.reason).toContain('trusted branch: origin/main');
     expect(stopped.runOptions[0]?.mainTip).toBe(main.b);
   });
 
@@ -367,12 +370,12 @@ describe('the debt main confirmed after the branch left it', { timeout: REAL_PRO
       '.git/usabl/history-head',
       TIP_PIN,
     ]);
-    // The tip pin goes in the same write as the debt pin: two writes at the first stop, one more after.
-    expect(pins.writes).toHaveLength(2);
+    // The first pins, the tip as soon as it is judged, then the debt the run reported; one more after.
+    expect(pins.writes).toHaveLength(3);
     const second = await stop(pins);
     expect(second.reason).toMatch(/REGRESSION/u);
     expect(second.stdout + second.stderr).not.toMatch(/drift/u);
-    expect(pins.writes).toHaveLength(3);
+    expect(pins.writes).toHaveLength(4);
   });
 
   it('reads as before with no history at all', async () => {
@@ -390,6 +393,13 @@ describe('the debt main confirmed after the branch left it', { timeout: REAL_PRO
     const stopped = await stop(memoryPinStore());
     expect(stopped.decision).toBe('block');
     expect(stopped.reason).toMatch(BEHIND_LINE);
+    // The step names the trusted branch it found, inside the untrusted text, never origin/main.
+    expect(stopped.reason).toContain('trusted branch: origin/trunk');
+    expect(stopped.reason).not.toContain('origin/main');
+    const checked = await check();
+    expect(checked.text).toMatch(BEHIND_LINE);
+    expect(checked.text).toContain('trusted branch: origin/trunk');
+    expect(checked.text).not.toContain('origin/main');
   });
 });
 
@@ -447,7 +457,7 @@ describe('guarded policy main changed after the branch left it', { timeout: REAL
       expect(stopped.decision).toBe('block');
       expect(stopped.reason).toMatch(MAIN_CHANGED);
       expect(stopped.reason).toContain(`changed on the trusted branch: ${file}`);
-      expect(stopped.reason).toMatch(/merge the trusted branch into this branch/u);
+      expect(stopped.reason).toMatch(MERGE_STEP);
       expect(stopped.scanned).toEqual([]);
       const checked = await check();
       expect(checked.code).toBe(2);
@@ -474,6 +484,80 @@ describe('guarded policy main changed after the branch left it', { timeout: REAL
     expect(stopped.decision).toBe('block');
     expect(stopped.reason).toMatch(/REGRESSION/u);
     expect((await check(['check', '--ci', '--trusted-ref', main.b, '--json'])).code).toBe(1);
+  });
+
+  // A first stop that blocks here ends before its run. It still pins the tip, so moving origin's
+  // branch back to the starting commit cannot clear the block at a later stop.
+  for (const { name, setup, drafts } of cases.slice(0, 3)) {
+    it(`keeps blocking for ${name} when origin/main is moved back after the first stop`, async () => {
+      const main = await setUp(setup);
+      state.drafts = drafts;
+      const pins = memoryPinStore();
+      const first = await stop(pins);
+      expect(first.reason).toMatch(MAIN_CHANGED);
+      // The one new pin name. The first stop ended before its run, so there is no debt pin yet.
+      expect(Object.keys(storedPins(pins)).filter((pin) => pin.startsWith('.git/usabl/'))).toEqual([
+        '.git/usabl/checkout-start',
+        '.git/usabl/history-head',
+        TIP_PIN,
+      ]);
+      git('update-ref', 'refs/remotes/origin/main', main.a);
+      const second = await stop(pins);
+      expect(second.decision).toBe('block');
+      expect(second.reason).toMatch(/drift of the trusted branch during this session/u);
+      expect(second.stderr).not.toMatch(/^VERIFIED/mu);
+      expect(second.scanned).toEqual([]);
+      // A receipt saved after the move does not answer the stop either.
+      await check();
+      const third = await stop(pins);
+      expect(third.decision).toBe('block');
+      expect(third.reason).toMatch(/drift of the trusted branch during this session/u);
+      expect(third.stderr).not.toContain(FAST_PATH);
+      expect(third.stderr).not.toMatch(/^VERIFIED/mu);
+      expect((await check(['check', '--ci', '--trusted-ref', main.b, '--json'])).code).toBe(2);
+    });
+  }
+
+  it('judges as CI does when the user merges the trusted branch in after the first stop blocked', async () => {
+    const main = await setUp(cases[0]!.setup);
+    state.drafts = TWO_DIALOGS;
+    const pins = memoryPinStore();
+    expect((await stop(pins)).reason).toMatch(MAIN_CHANGED);
+    git('merge', '-q', '--no-edit', 'main');
+    // The merge changes a guarded file during the session, which the session pins report as guarded
+    // policy drift, as for any guarded change between stops. The tip did not move, so it is not drift.
+    const merged = await stop(pins);
+    expect(merged.decision).toBe('block');
+    expect(merged.reason).toMatch(/guarded policy drift during this session/u);
+    expect(merged.reason).not.toMatch(/drift of the trusted branch/u);
+    // The user reviews the change and deletes the pin file, as that message says.
+    pins.files.clear();
+    const next = await stop(pins);
+    expect(next.stdout + next.stderr).not.toMatch(/drift/u);
+    expect(next.reason).not.toMatch(MAIN_CHANGED);
+    expect(next.decision).toBe('block');
+    expect(next.reason).toMatch(/REGRESSION/u);
+    expect(Object.keys(storedPins(pins)).filter((pin) => pin.startsWith('.git/usabl/'))).toEqual([
+      DEBT_PIN,
+      '.git/usabl/checkout-start',
+      '.git/usabl/history-head',
+      TIP_PIN,
+    ]);
+    expect((await check(['check', '--ci', '--trusted-ref', main.b, '--json'])).code).toBe(1);
+  });
+
+  it('names the trusted branch it found, inside the untrusted text', async () => {
+    await setUp({ ...cases[0]!.setup, trustedBranch: 'trunk' });
+    state.drafts = TWO_DIALOGS;
+    const stopped = await stop(memoryPinStore());
+    expect(stopped.reason).toMatch(MAIN_CHANGED);
+    expect(stopped.reason).toMatch(MERGE_STEP);
+    expect(stopped.reason).toMatch(/\[BEGIN UNTRUSTED TEXT[^\]]*\][^[]*trusted branch: origin\/trunk/u);
+    expect(stopped.reason).not.toContain('origin/main');
+    const checked = await check();
+    expect(checked.code).toBe(2);
+    expect(checked.text).toContain('trusted branch: origin/trunk');
+    expect(checked.text).not.toContain('origin/main');
   });
 });
 
