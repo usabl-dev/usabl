@@ -46,7 +46,7 @@ import {
   ENGINE_JOB,
   engineRefFor,
   hasSubmodules,
-  JUDGE_CHECKOUT_STEP,
+  GATE_SUBMODULE_STEPS,
   submodulesNote,
   SUBMODULE_SETTING,
   PLACE_ENGINE_BESIDE_APP,
@@ -368,7 +368,7 @@ const HISTORY_CHECKOUT_STEP = '"Checkout the default branch" in history-scan';
 
 /** The submodule note for the checkout steps that set up submodules, or none when no file does. */
 function submodulesNotes(steps: readonly string[]): string[] {
-  return steps.length === 0 ? [] : [submodulesNote(steps.join(' and '))];
+  return steps.length === 0 ? [] : [submodulesNote(steps, 'usabl install --ci')];
 }
 
 const HISTORY_NOTES = [
@@ -387,7 +387,8 @@ export async function installCi(fs: InstallFs, pin: EnginePin = NO_BUILD_RECORD,
   const engineRef = engineRefFor(pin);
   const app = await readAppOrigin(fs);
   const defaultBranch = await findDefaultBranch(git);
-  // A repository with a .gitmodules file gets the submodule setting on each checkout usabl reads.
+  // A repository with a .gitmodules file gets the submodule setting on each checkout usabl reads or
+  // builds from.
   const submodules = await hasSubmodules(fs);
   const gateRaw = await fs.readFile(GATE_BRANCHED.path);
   const gateBranch = branchFor(gateRaw, GATE_BRANCHED, defaultBranch);
@@ -433,7 +434,7 @@ export async function installCi(fs: InstallFs, pin: EnginePin = NO_BUILD_RECORD,
     ...(gate.result.action === 'written' ? appGateNotes(app) : []),
     ...(history.result.action === 'written' ? HISTORY_NOTES : []),
     ...(submodules ? submodulesNotes([
-      ...(gate.result.action === 'refused' ? [] : [JUDGE_CHECKOUT_STEP]),
+      ...(gate.result.action === 'refused' ? [] : GATE_SUBMODULE_STEPS),
       ...(history.result.action === 'refused' ? [] : [HISTORY_CHECKOUT_STEP]),
     ]) : []),
     ...branchFacts.notes,

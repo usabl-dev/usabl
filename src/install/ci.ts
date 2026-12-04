@@ -447,7 +447,7 @@ const FIND_GATE_COMMENT = `            // A comment GitHub Actions wrote that st
                 comment.user?.type === 'Bot' && comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker),
             );`;
 
-/** The file whose presence at install time makes the checkouts usabl reads set up submodules. */
+/** The file whose presence at install time makes the checkouts usabl reads or builds from set up submodules. */
 export const GITMODULES_PATH = '.gitmodules';
 
 /**
@@ -463,9 +463,10 @@ export async function hasSubmodules(fs: InstallFs): Promise<boolean> {
   }
 }
 
-// The setting every checkout usabl reads from carries when the repository has submodules. Each
-// step that takes it already sets fetch-depth: 0, and actions/checkout passes that depth on to
-// `git submodule update`, so each submodule is cloned with full history.
+// The setting every checkout usabl reads or builds from carries when the repository has submodules.
+// actions/checkout passes the step's fetch depth on to `git submodule update`. The checkouts usabl
+// reads set fetch-depth: 0, so each submodule is cloned there with full history; the build checkout
+// needs only the head commit and keeps the default depth.
 export const SUBMODULE_SETTING = '          submodules: recursive\n';
 
 /** Whether a usabl workflow draft sets up submodules on a checkout. */
@@ -481,11 +482,29 @@ const JUDGE_SUBMODULE_LINES = `          # This repository has submodules. Each 
           # submodule is run.
 ${SUBMODULE_SETTING}`;
 
+// The build the judge serves and scans must hold the same submodule files the judge reads at the
+// head, or the judge could plan a screen from a file the build never had, and a build that
+// tolerates a missing file would pass it. The build needs only the head commit, so this step keeps
+// the default depth. It runs pull request code, so it gets no token, and a private submodule
+// fails it, which keeps the gate red.
+const BUILD_SUBMODULE_LINES = `          # This repository has submodules. The build gets their files, so the judge scans the
+          # files it plans. This job runs pull request code, which could read any token here, so
+          # usabl gives it none, and a private submodule fails this step and keeps the gate red.
+${SUBMODULE_SETTING}`;
+
+// The judge's job comment. With submodules, an operator may add a token to its head checkout for
+// a private submodule, so the comment does not say it references no secret.
+const JUDGE_SECRET_COMMENT = '    # origins. It references no secret and uses no cache.\n';
+const JUDGE_SECRET_COMMENT_WITH_SUBMODULES = `    # origins. It uses no cache. It references no secret unless someone adds a token to its
+    # head checkout for a private submodule.
+`;
+
 // The gate for an app whose default branch is `branch`. The name goes into the pull request trigger
 // and nowhere else, so only a plain name is taken: letters, digits, and . _ - /. It is written
 // quoted, so YAML reads it as text even when it looks like a number. submodules adds the submodule
-// setting to the judge's head checkout, for a repository with a .gitmodules file; without it the
-// draft is the same bytes it always was.
+// setting to the build checkout and the judge's head checkout, for a repository with a .gitmodules
+// file, and says in the judge's comment that a token may be added there. Without it the draft is
+// the same bytes it always was.
 function gateWorkflow(variant: GateVariant, branch: string, submodules = false): string {
   if (!isSafeBranchName(branch)) {
     throw new Error('the gate workflow branch must be letters, digits, and . _ - / only');
@@ -534,7 +553,7 @@ ${ENGINE_JOB}
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: \${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
+${submodules ? BUILD_SUBMODULE_LINES : ''}          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -562,8 +581,7 @@ ${variant.buildSteps}
     # lives under the runner temp directory, outside the head tree, so nothing the head commits,
     # such as a node_modules directory or an .npmrc, can be resolved by it. The head's build runs
     # only as page script, in a sandboxed Chromium whose requests are filtered to the trusted
-    # origins. It references no secret and uses no cache.
-    needs: [usabl-engine, build-app]
+${submodules ? JUDGE_SECRET_COMMENT_WITH_SUBMODULES : JUDGE_SECRET_COMMENT}    needs: [usabl-engine, build-app]
     if: >-
       always() && needs.usabl-engine.result == 'success' &&
       ((github.event_name == 'pull_request' && needs.build-app.result == 'success') ||
@@ -992,7 +1010,7 @@ const APP_GATE: GateVariant = {
   serveStep: APP_SERVE_STEP,
 };
 
-/** The app gate for pull requests into `branch`, with the judge's checkout setting up submodules when asked. */
+/** The app gate for pull requests into `branch`, with the build and judge checkouts setting up submodules when asked. */
 export function gateWorkflowFor(branch: string, submodules = false): string {
   return gateWorkflow(APP_GATE, branch, submodules);
 }
@@ -1016,7 +1034,7 @@ const DOCS_GATE: GateVariant = {
   serveStep: DOCS_SERVE_STEP,
 };
 
-/** The docs gate for pull requests into `branch`, with the judge's checkout setting up submodules when asked. */
+/** The docs gate for pull requests into `branch`, with the build and judge checkouts setting up submodules when asked. */
 export function docsGateWorkflowFor(branch: string, submodules = false): string {
   return gateWorkflow(DOCS_GATE, branch, submodules);
 }
@@ -1365,22 +1383,30 @@ export function composeCiReport(input: {
 
 /**
  * The note the report states when it writes a workflow whose checkouts set up submodules. `steps`
- * names those checkout steps. No workflow reads a token for submodules by default, because a token
- * the person did not choose would widen what the job can read.
+ * names those checkout steps, and `command` is the install command for that workflow. No workflow
+ * reads a token for submodules, because a token the person did not choose would widen what the job
+ * can read. The detail lives in the CI gate guide.
  */
-export function submodulesNote(steps: string): string {
-  return (
-    `This repository has a ${GITMODULES_PATH} file, so ${steps} set submodules: recursive. They already fetch full history (fetch-depth: 0), so each ` +
-    'submodule clone normally holds both the commit the base records and the one the head records, and a pull request that bumps or adds a submodule is checked. ' +
-    'A submodule in a private repository needs a token that can read it, or the checkout step fails. Store a fine-grained token that can only read ' +
-    'those repositories as a repository secret, and add "token: ${{ secrets.<its name> }}" under "with:" in each of those steps. GitHub gives no ' +
-    "secret to a pull request from a fork, so on a fork's pull request that step still fails. The pull request's .gitmodules names the URLs the " +
-    'runner fetches, so any pull request, from a fork too, can make the job fetch from an address it chooses. The checkout runs no hook or command from a submodule it fetches.'
-  );
+export function submodulesNote(steps: readonly string[], command: string): string {
+  const named = steps.length <= 2 ? steps.join(' and ') : `${steps.slice(0, -1).join(', ')}, and ${steps[steps.length - 1]}`;
+  return [
+    `This repository has a ${GITMODULES_PATH} file, so ${named} set submodules: recursive, with no token.`,
+    "The pull request's .gitmodules names the URLs they fetch.",
+    'A submodule in a private repository fails these checkouts.',
+    'usabl never gives build-app a token, because build-app runs pull request code, which can read any token on that job, so a private submodule keeps the gate red.',
+    'If you add a token by hand to another checkout, it must read this repository and its submodule repositories.',
+    "Anyone who can push a branch here can then make CI clone any repository the token reads, and that repository's file names appear in the Result and the pull request comment; in a public repository they are public, even from an honest pull request.",
+    'Forks and Dependabot get no Actions secrets, so their pull requests still fail.',
+    `After such an edit, usabl doctor reports the workflow as changed and "${command}" refuses to update it.`,
+    'Details: "Submodules" in docs/guides/ci-gate.md.',
+  ].join(' ');
 }
 
-/** The checkout step of the judge, as the submodule note names it. */
-export const JUDGE_CHECKOUT_STEP = '"Checkout pull request head as data" in usabl-scan';
+/** The checkout steps of a gate that set up submodules, as the submodule note names them. */
+export const GATE_SUBMODULE_STEPS: readonly string[] = [
+  '"Checkout pull request head" in build-app',
+  '"Checkout pull request head as data" in usabl-scan',
+];
 
 /** The facts the app gate report states once something is written. */
 export function appGateNotes(app: AppOrigin): string[] {

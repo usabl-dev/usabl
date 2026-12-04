@@ -16,7 +16,7 @@ import {
   DOCS_GATE_SETUP_STEPS,
   engineRefFor,
   hasSubmodules,
-  JUDGE_CHECKOUT_STEP,
+  GATE_SUBMODULE_STEPS,
   planWorkflow,
   submodulesNote,
 } from './ci.js';
@@ -28,7 +28,7 @@ export async function installDocsCi(fs: InstallFs, pin: EnginePin = NO_BUILD_REC
   const defaultBranch = await findDefaultBranch(git);
   const raw = await fs.readFile(DOCS_GATE_BRANCHED.path);
   const branch = branchFor(raw, DOCS_GATE_BRANCHED, defaultBranch);
-  // A repository with a .gitmodules file gets the submodule setting on the judge's checkout.
+  // A repository with a .gitmodules file gets the submodule setting on the build and judge checkouts.
   const submodules = await hasSubmodules(fs);
   const draft = DOCS_GATE_BRANCHED.draftFor(branch, submodules);
   const docsGate = await applyWorkflowPlan(
@@ -56,7 +56,7 @@ export async function installDocsCi(fs: InstallFs, pin: EnginePin = NO_BUILD_REC
   }
   const notes = [
     ...DOCS_GATE_NOTES,
-    ...(submodules && docsGate.result.action !== 'refused' ? [submodulesNote(JUDGE_CHECKOUT_STEP)] : []),
+    ...(submodules && docsGate.result.action !== 'refused' ? [submodulesNote(GATE_SUBMODULE_STEPS, 'usabl install --docs-ci')] : []),
     ...branchFacts.notes,
   ];
   return composeCiReport({ applied: [docsGate], pin, notes, setupSteps });
