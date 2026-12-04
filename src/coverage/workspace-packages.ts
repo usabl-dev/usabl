@@ -221,7 +221,7 @@ function dependencyTarget(value: unknown, fromDir: string): { name: string } | {
   const isPath = kind === 'file' || kind === 'link' || kind === 'portal' || rest.startsWith('.') || rest.startsWith('/');
   if (isPath) {
     if (rest.startsWith('/')) return null;
-    const dir = insideRepository(path.join(fromDir === '' ? '.' : fromDir, rest).replace(/\/+$/u, ''));
+    const dir = insideRepository(trimTrailingSlashes(path.join(fromDir === '' ? '.' : fromDir, rest)));
     return dir === null ? null : { dir: dir === '.' ? '' : dir };
   }
   // A name, then an optional @range. A scoped name keeps its leading @.
@@ -370,7 +370,7 @@ async function undeclaredLinks(fs: FsGlob, pkg: PackageManifest, workspace: read
 function dependsOn(current: PackageManifest, links: Undeclared, candidate: PackageManifest): boolean {
   if (current.dependencies === null || candidate.name === null || links.sources === null) return true;
   if (current.dependencies.has(candidate.name) || current.dependencyDirs.has(candidate.dir)) return true;
-  if (links.aliasTargets.some((target) => isInside(target.replace(/\/+$/u, ''), candidate.dir) || target.replace(/\/+$/u, '') === candidate.dir)) {
+  if (links.aliasTargets.some((target) => isInside(trimTrailingSlashes(target), candidate.dir) || trimTrailingSlashes(target) === candidate.dir)) {
     return true;
   }
   const name = candidate.name;
@@ -455,6 +455,48 @@ export async function workspacePackageDirs(fs: FsGlob): Promise<string[]> {
 }
 
 /**
+ * The workspace patterns the repository root lists in the tree and at the trusted ref, read once
+ * so that each folder path is then tested against them without reading again. Null when either
+ * root cannot be read, since its packages are then unknown.
+ */
+export async function workspaceReachPatterns(fs: FsGlob, trusted: TrustedRead | undefined): Promise<string[] | null> {
+  const patterns: string[] = [];
+  try {
+    patterns.push(...(await workspacePatterns((file) => fs.readFile(file))));
+    if (trusted !== undefined) patterns.push(...(await workspacePatterns(trusted)));
+  } catch (err) {
+    if (err instanceof UnreadableWorkspaceRoot) return null;
+    throw err;
+  }
+  return patterns;
+}
+
+/**
+ * Whether a workspace package could sit in a folder, or the folder in a package, by the patterns
+ * from workspaceReachPatterns. `folder` ends with a slash. Each pattern is read up to its first
+ * part with any glob syntax, so a package it names starts with that text. True when the patterns
+ * are null, since the packages are then unknown.
+ */
+export function workspaceCouldReach(patterns: readonly string[] | null, folder: string): boolean {
+  if (patterns === null) return true;
+  const lower = folder.toLowerCase();
+  return patterns.some((raw) => {
+    const trimmed = raw.trim();
+    const pattern = cleanPattern((trimmed.startsWith('!') ? trimmed.slice(1) : trimmed).replace(/\\/gu, '/')).replace(/^\/+/u, '');
+    const literal: string[] = [];
+    for (const part of pattern.split('/')) {
+      if (/[*?[\]{}()!+@]/u.test(part)) break;
+      literal.push(part);
+    }
+    // A pattern that names the root, or climbs above it, may hold any folder.
+    const joined = literal.length === 0 ? '.' : path.normalize(literal.join('/'));
+    const start = joined === '.' || joined === '..' || joined.startsWith('../') ? '' : `${trimTrailingSlashes(joined)}/`;
+    const shares = (a: string, b: string): boolean => a.startsWith(b) || b.startsWith(a);
+    return shares(start, folder) || shares(start.toLowerCase(), lower);
+  });
+}
+
+/**
  * The package names the app can import by a bare name, sorted: every name declared in the
  * dependency fields of a package.json on the climb from each place the config points into (the
  * router file, the folder of each uiFileGlobs pattern, and each surface file) to the repository
@@ -472,7 +514,7 @@ export async function declaredPackageNames(fs: FsGlob, config: UsablConfig): Pro
   for (const anchor of anchors) {
     const inside = insideRepository(anchor === '' ? '.' : anchor);
     if (inside === null) continue;
-    let dir = inside === '.' ? '' : inside.replace(/\/+$/u, '');
+    let dir = inside === '.' ? '' : trimTrailingSlashes(inside);
     while (dir !== '') {
       dirs.add(dir);
       const parent = path.dirname(dir);

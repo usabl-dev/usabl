@@ -4,6 +4,7 @@
  * `run()` calls this planner directly, so unmapped UI must stay explicit evidence.
  * Unmapped UI becomes a written gap so the gate can return not_covered.
  */
+import { posix as path } from 'node:path';
 import type { AffectedScreen, Coverage, CoverageGap, DiscoveryNote, ExcludedFile, FsGlob, UsablConfig } from '../contracts/index.js';
 import { type AliasConfig, loadAppAliasConfig } from './alias-config.js';
 import { aliasConfigConflictReason, buildUnresolvedReason, describeLoad } from './discovery-diagnostics.js';
@@ -18,13 +19,22 @@ import {
   testFileGapReason,
 } from './test-files.js';
 import { dependencyChanges, EVERY_SCREEN } from './dependency-changes.js';
-import { packageSourceFiles, type TrustedRead, workspaceDependencies, workspaceDependencyGaps } from './workspace-packages.js';
+import {
+  packageSourceFiles,
+  patternFolder,
+  type TrustedRead,
+  workspaceCouldReach,
+  workspaceDependencies,
+  workspaceDependencyGaps,
+  workspaceReachPatterns,
+} from './workspace-packages.js';
 import { parseRouteManifest, type RouteEntry, type RouteManifest } from './route-manifest.js';
 import { parseDocsManifest, type DocsManifest } from './docs-manifest.js';
 import { docsPageUrl } from './docs-planner.js';
 import { assertSurfaceIds } from '../intake/surface-ids.js';
 import { configError } from '../intake/config-error.js';
-import { GlobBudgetExhausted, globMatcher, RUN_GLOB_MATCH_STEPS } from '../primitives/match-glob.js';
+import { trimTrailingSlashes } from '../deps/fs-glob-reading.js';
+import { GlobBudgetExhausted, globCouldMatchUnder, globMatcher, RUN_GLOB_MATCH_STEPS } from '../primitives/match-glob.js';
 import { budgetOrder, globBudgetGapReason, globBudgetLoadsNote, PLACEMENT_GLOB_MATCH_STEPS, runGlobBudgets, type RunGlobBudgets } from './glob-budget.js';
 
 // Every git listing usabl reads runs with -z, which never quotes a name. A changed path that still
@@ -43,11 +53,65 @@ const QUOTED_PATH_REASON =
   'If it is a real file, rename it so the name does not start and end with a double quote.';
 
 // A changed path that ends with a slash names a folder, never a file. The git reader lists a
-// submodule a change removes or moves this way when it cannot read the commit the submodule
-// recorded, so which files left that folder is not known.
+// submodule a change adds, removes, moves, or moves to another commit this way when it cannot read
+// a commit the submodule recorded, so which files changed in that folder is not known.
 function namesFolder(file: string): boolean {
   return file.endsWith('/');
 }
+
+// A path the config names, read the way the app folders read it: a leading slash or ./ left off,
+// then each . and .. part resolved. Null when it climbs above the repository root.
+function resolvedPath(raw: string): string | null {
+  const stripped = raw.replace(/^(?:\.?\/)+/u, '');
+  const normalized = path.normalize(stripped === '' ? '.' : stripped);
+  if (normalized === '..' || normalized.startsWith('../')) return null;
+  return normalized === '.' ? '' : normalized;
+}
+
+// Whether a path the config names could sit in the folder. It is read as an exact path, never as a
+// glob, and compared as written, with a leading slash or ./ left off, and resolved, each also in
+// lower case. A path that climbs above the root is not understood, so it counts.
+function pathCouldSitUnder(raw: string, folder: string): boolean {
+  const resolved = resolvedPath(raw);
+  if (resolved === null) return true;
+  const lower = folder.toLowerCase();
+  return [raw, raw.replace(/^(?:\.?\/)+/u, ''), resolved].some((text) => text.startsWith(folder) || text.toLowerCase().startsWith(lower));
+}
+
+// Whether the folder a glob's matches sit in, read as the app folders read it, could be inside the
+// folder. A lockfile or package.json there, or in a folder above it, is a dependency change. A
+// glob whose folder is the root anchors only files at the root, which no folder path holds.
+function globFolderCouldSitUnder(glob: string, folder: string): boolean {
+  const anchor = patternFolder(glob.replace(/^\/+/u, ''));
+  const resolved = resolvedPath(anchor);
+  if (resolved === null) return true;
+  return resolved !== '' && pathCouldSitUnder(`${trimTrailingSlashes(resolved)}/`, folder);
+}
+
+// Whether a file in the folder could count for planning: a uiFileGlobs or wide blast pattern could
+// match it or its folder sits in the folder, the router file or a surface file sits in the folder,
+// a workspace package could sit in it or hold it, or a docs manifest is on, since any folder can
+// hold a changed .adoc file. Only a folder none of these can reach is left out, because no file in
+// it maps to a screen. The workspace patterns are read once for the run, and only when a folder
+// path gets that far.
+async function folderCouldCount(
+  config: UsablConfig,
+  docs: DocsManifest | null,
+  workspace: () => Promise<string[] | null>,
+  folder: string,
+): Promise<boolean> {
+  if (docs !== null) return true;
+  const globs = [...config.uiFileGlobs, ...config.discovery.wideBlastGlobs];
+  if (globs.some((glob) => globCouldMatchUnder(glob, folder) || globFolderCouldSitUnder(glob, folder))) return true;
+  const named = [config.discovery.routerFile, ...config.surfaces.flatMap((surface) => surface.files)];
+  if (named.some((file) => pathCouldSitUnder(file, folder))) return true;
+  return workspaceCouldReach(await workspace(), folder);
+}
+
+const UNREACHED_FOLDER_REASON =
+  'usabl could not list which files in this folder changed, such as a submodule whose recorded commit this clone ' +
+  'cannot read. No uiFileGlobs or discovery.wideBlastGlobs pattern, workspace package, router file, or surface ' +
+  'file can be in it, so no file in it maps to a screen.';
 
 const FOLDER_PATH_START =
   'This changed path ends with a slash, so it names a folder, not a file. usabl cannot tell which files in ' +
@@ -56,11 +120,12 @@ const FOLDER_PATH_START =
 // The git reader lists the gitlink path itself beside the folder path, so a folder path with its
 // gitlink in the same list is a submodule usabl could not read. Any other folder path came from
 // somewhere else, such as a list a person gave, and the reason does not guess where.
+// Every surface a person reads cuts a gap reason at 400 characters, so the steps come first and
+// the whole reason fits.
 const SUBMODULE_FOLDER_REASON =
-  `${FOLDER_PATH_START} usabl lists a submodule that a change removes or moves this way when it cannot ` +
-  'read the commit the submodule recorded: this clone does not have that commit, or the submodule was never ' +
-  'set up here. Check those screens by hand, or run git submodule update --init on a checkout that still has ' +
-  'the submodule, so the clone holds its commit, then run usabl again.';
+  'Run git submodule update --init --recursive, or git submodule absorbgitdirs if its .git folder is inside ' +
+  'it, then run usabl again. In CI, check out submodules with full history. usabl could not read a commit ' +
+  'this submodule records, so it cannot tell which files in it changed and did not check their screens.';
 
 const FOLDER_PATH_REASON =
   `${FOLDER_PATH_START} List each changed file by its own path, or check the screens of that folder by hand, ` +
@@ -291,7 +356,14 @@ export async function computeCoverage(
   const isTest = (file: string): boolean => isTestFile(file, storyToolPage);
 
   const quotedFiles = changedFiles.filter(looksQuoted);
-  const folderFiles = changedFiles.filter((file) => !looksQuoted(file) && namesFolder(file));
+  const folderFiles: string[] = [];
+  const unreachedFolders: string[] = [];
+  let workspacePatterns: Promise<string[] | null> | undefined;
+  const workspace = (): Promise<string[] | null> => (workspacePatterns ??= workspaceReachPatterns(fs, trustedRead));
+  for (const file of changedFiles.filter((candidate) => !looksQuoted(candidate) && namesFolder(candidate))) {
+    if (await folderCouldCount(config, docs, workspace, file)) folderFiles.push(file);
+    else unreachedFolders.push(file);
+  }
   const unread = (file: string): boolean => looksQuoted(file) || namesFolder(file);
   // Every glob match of this run charges a budget: test-file placement its own, the rest one
   // shared budget. A file usabl could not test against the globs before the budget ran out is a
@@ -357,7 +429,7 @@ export async function computeCoverage(
   const loadedTestFileNotes = new Map<string, string>();
   const testFileGaps: CoverageGap[] = [];
   const workspaceTestGaps: CoverageGap[] = [];
-  const excludedFiles: ExcludedFile[] = [];
+  const excludedFiles: ExcludedFile[] = unreachedFolders.map((ref) => ({ ref, reason: UNREACHED_FOLDER_REASON }));
   const placeable = workspaceTests.filter((entry) => entry.packageDir !== null);
   workspaceTestGaps.push(...workspaceTests.filter((entry) => entry.packageDir === null).map((entry) => entry.gap));
   if (testFiles.length > 0 || placeable.length > 0) {

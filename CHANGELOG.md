@@ -447,6 +447,63 @@
 
 ### Fixed
 
+- A submodule that a change moves to another commit has the screens of the files that differ
+  planned. After the first stop, a bump of `lib` (an initialized submodule holding `lib/ui/Lib.tsx`,
+  a screen file) to a commit that edits or deletes that file, and a commit, listed `lib` and the
+  other changed files, so a real stop said VERIFIED and scanned only the other screens.
+  `git rm lib`, a commit, another repository added at `lib`, and a commit did the same, and so did
+  the submodule folder replaced by a fresh `git init` repository, not committed. Now a gitlink both
+  sides hold at the same path with another commit lists every file that differs between the two
+  recorded commits (added, edited, deleted, or renamed), read from checked objects in the submodule
+  repository that holds each commit, a nested submodule included. A submodule folder whose
+  repository lacks the recorded commit lists that commit's files as deleted. When usabl cannot read
+  a commit, the files of the one it can read are listed, and the path with a slash after it makes
+  the run a coverage gap, NOT COVERED (exit 3), when a glob can reach that folder (see the next
+  entry). A bump that changes only files outside `uiFileGlobs` still passes with nothing more
+  planned when usabl can read both commits. The Stop hook, `usabl check` and the CI scan share
+  these lists. Cost: none when no gitlink moves. One submodule bumped with 1,000 files changed took
+  0.21 seconds for the committed list against 0.09 before at a load average near 3, and 0.32 to
+  0.36 seconds against 0.21 to 0.35 at a load average of 11 to 15. 20 submodules bumped at once
+  took 1.2 seconds against 0.09 at a load average near 3, about 55 ms each, and 2.35 to 2.84
+  seconds against 0.18 to 0.21 at a load average of 12 to 13, about 120 ms each. An honest
+  submodule a glob can reach that has not fetched the commit HEAD records, and a shallow clone of
+  one, now read as not covered until `git submodule update --init --recursive` fetches those
+  commits.
+- A submodule that a commit adds has its screens planned. After the first stop,
+  `git submodule add` of a repository holding a screen file at `lib`, and a commit, listed
+  `.gitmodules`, `lib` and the other changed files, so a real stop said VERIFIED and scanned only
+  the other screens. Now a gitlink HEAD holds and the merge base does not lists every file of the
+  commit it records, read from checked objects in the submodule's repository, a nested submodule
+  included, and the new path of a moved submodule is listed the same way. The repository is found
+  under `.git/modules`, or in the git folder the submodule's own folder names, as git keeps it when
+  `git submodule add` is run on a path that already holds a clone; that folder must be a real
+  folder inside the repository. When no repository in the clone holds that commit, the path with a
+  slash after it makes the run NOT COVERED (exit 3) when a glob can reach that folder: a branch
+  that adds such a submodule the clone never set up reads as not covered until
+  `git submodule update --init --recursive`. Cost: none when no gitlink is added. One added
+  submodule of 1,000 files took about 0.2 to 0.3 seconds for the committed list against 0.1, and
+  one of 20,000 files took about 0.5 seconds against 0.1, at a load average near 2. One of 5,000
+  files took 0.57 to 0.66 seconds against 0.20 to 0.25 at a load average near 13.
+- A submodule folder usabl cannot read is a coverage gap only when a file in it could count. The
+  git reader lists such a submodule as its path with a slash after it, and every such path was a
+  gap whatever the globs said. Now it is a gap only when a `uiFileGlobs` or
+  `discovery.wideBlastGlobs` pattern could match a path in it or its folder sits in it, the router
+  file or a surface file sits in it, a workspace package could sit in it or hold it, or a docs
+  manifest is on. The router file and surface files are read as exact paths, never as globs, and
+  each is compared, as is the folder of each glob, with a leading `/` or `./` left off and each `.`
+  and `..` part resolved. Any other folder is nothing to check, and it is listed under excluded
+  files with the reason. Cost: the workspace patterns are read once for a run. 200 folder paths no
+  glob reaches took 0.23 seconds with trusted reads through real git, at a load average near 15. The
+  gap
+  reason now leads with `git submodule update --init --recursive`, names
+  `git submodule absorbgitdirs` for a submodule that keeps its `.git` folder inside its own folder,
+  and fits in the 400 characters the Stop hook, the terminal summary and the pull request comment
+  show. The workflow `usabl install ci` writes checks out no submodule, so in CI a pull request
+  that adds, bumps or removes a submodule a glob can reach reads as not covered. To have it
+  checked, add `submodules: recursive` to the "Checkout pull request head as data" step, which
+  already sets `fetch-depth: 0`; a private submodule then needs a token that can read it. Known
+  limit: a commit that moves only a gitlink, with the folder left at the old commit, is answered
+  from the stored receipt at a stop; `usabl check` and CI plan it.
 - Rewinding, deleting, or damaging the local debt history during a session no longer turns a
   regression into a pass. Records on `usabl/history` close slots in the accepted debt. Rewinding or
   deleting the local `origin/usabl/history` ref, or overwriting a record's object in `.git/objects`,
@@ -491,15 +548,12 @@
   repository under `.git/modules`, or under a linked worktree's own git folder when that worktree
   set it up. When usabl cannot read that commit, because the clone lacks it or the submodule was
   never set up, the old path is listed with a slash after it, and the planner makes it a coverage
-  gap: NOT COVERED (exit 3). A move into `uiFileGlobs` stays NOT COVERED and now also plans the old
-  screens. The Stop hook, `usabl check` and the CI scan share these lists. Cost: none when no
-  gitlink is removed; each removed submodule adds about 60 ms, so removing 100 in one change took
-  about 6 seconds for either list. A CI checkout without the submodule's history reads a pull
-  request that removes a submodule as not covered. Known limit: a gitlink that moves to a new commit
-  at the same path still lists only its path, so a submodule bumped to a commit that changes or
-  deletes a screen file, a submodule removed and another repository added at the same path, or a
-  submodule folder replaced by a repository without the recorded commit does not plan that screen,
-  and a stop can say VERIFIED.
+  gap, NOT COVERED (exit 3), when a glob can reach that folder (see the entry on folders above). A
+  move into `uiFileGlobs` stays NOT COVERED and now also plans the old screens. The Stop hook,
+  `usabl check` and the CI scan share these lists. Cost: none when no gitlink is removed; each
+  removed submodule adds about 60 ms, so removing 100 in one change took about 6 seconds for either
+  list. A CI checkout without the submodule's history reads a pull request that removes a submodule
+  a glob can reach as not covered. A submodule moved to another commit is the entry above.
 - The guard looks up the literal part of every guarded entry, follows links inside the
   repository, matches names in another case, and keeps names by their bytes. Four routes changed
   what a guarded entry reads after the merge and passed the CI policy check with no approval:

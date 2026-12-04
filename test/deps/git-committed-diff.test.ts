@@ -9,7 +9,7 @@
  * Real git in a temporary folder, with a global config of the test's own.
  */
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -217,7 +217,65 @@ describe('local settings that make git diff quieter', { timeout: REAL_PROCESS_BU
     await git('commit', '-q', '-m', 'move the submodule');
     await git('config', 'diff.ignoreSubmodules', 'all');
     expect(await gitDiffNames('trusted')).toEqual([]);
-    expect(await listed('trusted')).toEqual(['lib']);
+    // No repository under .git/modules holds the two library commits, so which files differ is not
+    // known, and the folder path makes the move a gap.
+    expect(await listed('trusted')).toEqual(['lib', 'lib/']);
+  });
+});
+
+// git submodule add of a path that already holds a clone keeps that clone's .git folder there, so
+// no repository under .git/modules holds the submodule's commits. usabl reads them from the git
+// folder the submodule's own folder names, and only from a real folder inside the repository.
+describe('a submodule whose git folder its own folder names', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  // lib is a clone at its first commit, recorded on the trusted branch, then moved to its second
+  // commit, which edits Lib.tsx, and recorded on the feature branch.
+  async function bumpClonedLib(): Promise<void> {
+    const source = join(home, 'lib-source');
+    await newRepo(source);
+    await write('Lib.tsx', 'export const Lib = 1;\n', source);
+    await commitAll('lib', source);
+    const first = (await gitIn(source, 'rev-parse', 'HEAD')).trim();
+    await write('Lib.tsx', 'export const Lib = 2;\n', source);
+    await commitAll('lib two', source);
+    const second = (await gitIn(source, 'rev-parse', 'HEAD')).trim();
+    await gitIn(home, 'clone', '-q', source, join(repo, 'lib'));
+    await gitIn(join(repo, 'lib'), 'checkout', '-q', first);
+    await git('update-index', '--add', '--cacheinfo', `160000,${first},lib`);
+    await git('commit', '-q', '-m', 'add the submodule');
+    await git('branch', '-f', 'trusted');
+    await gitIn(join(repo, 'lib'), 'checkout', '-q', second);
+    await git('update-index', '--cacheinfo', `160000,${second},lib`);
+    await git('commit', '-q', '-m', 'move the submodule');
+  }
+
+  it('lists the files a bump changes, read from a .git folder inside the submodule folder', async () => {
+    await bumpClonedLib();
+    expect(await listed('trusted')).toEqual(['lib', 'lib/Lib.tsx']);
+  });
+
+  it('lists them from the folder a .git file names inside the repository', async () => {
+    await bumpClonedLib();
+    await rename(join(repo, 'lib/.git'), join(repo, '.git/lib-store'));
+    await writeFile(join(repo, 'lib/.git'), 'gitdir: ../.git/lib-store\n');
+    expect(await listed('trusted')).toEqual(['lib', 'lib/Lib.tsx']);
+  });
+
+  it('is a gap when the .git file names a folder outside the repository', async () => {
+    await bumpClonedLib();
+    await rename(join(repo, 'lib/.git'), join(home, 'lib-store'));
+    await writeFile(join(repo, 'lib/.git'), `gitdir: ${join(home, 'lib-store')}\n`);
+    expect(await listed('trusted')).toEqual(['lib', 'lib/']);
+  });
+
+  posixOnly('is a gap when the .git folder is a link, or the .git file names a link', async () => {
+    await bumpClonedLib();
+    await rename(join(repo, 'lib/.git'), join(home, 'lib-store'));
+    await symlink(join(home, 'lib-store'), join(repo, 'lib/.git'));
+    expect(await listed('trusted')).toEqual(['lib', 'lib/']);
+    await rm(join(repo, 'lib/.git'));
+    await symlink(join(home, 'lib-store'), join(repo, '.git/lib-store'));
+    await writeFile(join(repo, 'lib/.git'), 'gitdir: ../.git/lib-store\n');
+    expect(await listed('trusted')).toEqual(['lib', 'lib/']);
   });
 });
 
