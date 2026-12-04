@@ -1141,6 +1141,8 @@ describe('findStartingCommit reads exit codes, never a failure as "no"', () => {
       commit: COMMIT,
       policy: 'starting-commit',
       configOnTrustedBranch: true,
+      // The tip of the trusted branch, as git read it for the merge base.
+      tip: COMMIT,
     });
   });
 

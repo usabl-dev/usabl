@@ -539,6 +539,7 @@ describe('a first stop whose run fails', { timeout: REAL_PROCESS_BUDGET_MS }, ()
       DEBT_PIN,
       '.git/usabl/checkout-start',
       HISTORY_PIN,
+      '.git/usabl/main-tip',
     ]);
   });
 
@@ -591,6 +592,7 @@ describe('a first stop whose run fails', { timeout: REAL_PROCESS_BUDGET_MS }, ()
       DEBT_PIN,
       '.git/usabl/checkout-start',
       HISTORY_PIN,
+      '.git/usabl/main-tip',
     ]);
   });
 
@@ -625,11 +627,13 @@ describe('honest debt during a session', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     await setUp();
     await firstStopRegression(pins);
     expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:/u);
-    // The one new name. The checkout start and history head pins were there before.
+    // The debt pin's name. The checkout start and history head pins were there before it, and the tip
+    // of the trusted branch is pinned beside it (see stop-hook-main-tip.test.ts).
     expect(Object.keys(storedPins(pins)).filter((name) => name.startsWith('.git/usabl/'))).toEqual([
       DEBT_PIN,
       '.git/usabl/checkout-start',
       HISTORY_PIN,
+      '.git/usabl/main-tip',
     ]);
     await expectRegressionNoDrift(pins);
   });
