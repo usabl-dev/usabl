@@ -693,9 +693,9 @@ passing bundle from another run.
   screens those files map to are planned. When usabl cannot read that commit, because the clone
   lacks it or the submodule was never set up, the old path is listed with a slash after it, and the
   planner makes it a gap when a glob can reach its folder: NOT COVERED (exit 3), never VERIFIED.
-  That includes the CI checkout
-  `usabl install ci` writes, which sets up no submodule, so a pull request that removes a submodule
-  a glob can reach is not covered there until someone checks its screens.
+  That includes every CI checkout, even one that sets up submodules, because the head no longer
+  names the removed one, so a pull request that removes a submodule a glob can reach is not
+  covered there until someone checks its screens.
 - A submodule that a change moves to another commit at the same path changed its files without one
   of them in the changed list. After the first stop, a bump of `lib` to a commit that edits or
   deletes its screen file, and a commit, listed `lib` and the other changed files, so the stop said
@@ -706,11 +706,11 @@ passing bundle from another run.
   repositories. A gitlink inside that moves is listed by the same rule. When usabl cannot read one
   of the two commits, the files of the one it can read are listed with the path and a slash after
   it, and the planner makes that a gap when a glob can reach its folder: NOT COVERED (exit 3), never
-  VERIFIED. That includes the CI
-  checkout `usabl install ci` writes, which sets up no submodule, and a shallow submodule clone, so
-  a pull request that bumps a submodule a glob can reach is not covered there until someone checks
-  its screens or the checkout sets up submodules with full history (ground truth, "Submodules in
-  CI").
+  VERIFIED. That includes a CI checkout that sets up no submodule and a shallow submodule clone,
+  so a pull request that bumps a submodule a glob can reach is not covered there until someone
+  checks its screens or the checkout sets up submodules with full history. The workflow
+  `usabl install ci` writes does that when the repository has a `.gitmodules` file at install time
+  (ground truth, "Submodules in CI").
 - A submodule that a commit adds brought its files without one of them in the changed list. After
   the first stop, `git submodule add` of a repository holding a screen file at `lib`, and a commit,
   listed `.gitmodules`, `lib` and the other changed files, so the stop said VERIFIED and checked
@@ -718,8 +718,9 @@ passing bundle from another run.
   the same path is listed with every file of the commit it records, read from checked objects in
   the submodule's repository, a nested submodule included. When no repository in the clone holds
   that commit, the path with a slash after it makes the run NOT COVERED (exit 3), never VERIFIED,
-  when a glob can reach its folder. That includes the CI checkout `usabl install ci` writes, and a
-  branch brought in that adds such a submodule the clone never set up, until
+  when a glob can reach its folder. That includes a CI checkout that sets up no submodule (the
+  workflow `usabl install ci` wrote before the repository had a `.gitmodules` file, until install
+  runs again), and a branch brought in that adds such a submodule the clone never set up, until
   `git submodule update --init --recursive` fetches it.
 - Every such folder path was a gap whatever the globs said, so the generated CI workflow failed
   every pull request that bumped or added any submodule, one with no UI file included. A red check
@@ -2751,6 +2752,55 @@ nowhere else: the `pull_request` trigger of the gate and the docs gate, and the 
 the history workflow, which also names it in its scan job's `if:`. Any other name is not written:
 the file names `main` and the report prints a step to check it.
 
+The installer also reads whether the repository has a `.gitmodules` file. When it does, the
+build checkout and the judge's head checkout in each gate, and the history scan's checkout, set
+`submodules: recursive`, with no token, and the judge's job comment says it references no secret
+unless one is added to its checkout for a private submodule. Nothing else changes. The judge's
+step and the history scan's step keep `fetch-depth: 0`, so each submodule is cloned with full
+history and the judge can read both commits a pull request records for it. The build gets the same
+submodule files at the head, so the judge never plans a screen from a submodule file the build it
+scans never had. Without that, a build that tolerates a missing file, such as a documentation
+include or a glob import of a folder of components, would pass the screen without the changed
+file.
+
+No token is added anywhere. A submodule in a private repository fails each checkout that cannot
+read it. usabl never gives `build-app` a token, because it runs pull request code. So with the
+generated workflow a private submodule the build checks out fails `build-app` and keeps the gate
+red: it fails closed. The CI gate guide documents adding a token by hand to `build-app`, the
+judge's checkout and the history scan's checkout, which is what makes a private submodule pass.
+An operator who does that takes on these risks:
+
+- `build-app` runs pull request code, which can read that token. The checkout removes it from
+  git's settings after the step, but the pull request's code runs next in the same job, with root
+  on a hosted runner. So the token is given to anyone who can push a branch to this repository.
+- The token fetches this repository too, so it must read this repository and its submodule
+  repositories. It should be a fine-grained, read-only token scoped to those repositories only.
+- Anyone who can push a branch to this repository can read every repository the token reads: from
+  build code, or by pointing `.gitmodules` at one of them. With one commit id from that repository,
+  the git reader lists every file name of that commit for the added submodule, and those names
+  reach the Result artifact and the pull request comment. That is a disclosure to anyone with push
+  access, and in a public repository to everyone.
+- In a public repository with private submodules, an honest pull request already shows the names
+  of the private files it changes in the Result and the comment.
+- By default, GitHub gives Actions secrets only to workflows run from branches of this
+  repository. Forks get none, unless the repository's setting to send secrets to fork pull
+  requests is on; keep it off, because with it on, fork code in `build-app` gets the token too.
+  Dependabot pull requests get only Dependabot secrets. So both still fail the checkout, which
+  fails closed, unless the token is also stored as a Dependabot secret.
+- The judge then holds that secret, as its row in the table below says.
+- The token line is a hand edit, so `usabl doctor` reports the workflow as differing from the
+  draft and install refuses to update it. The operator merges each new draft by hand.
+
+The pull request's `.gitmodules` names the URLs the build and the judge fetch, so any pull request
+can make them fetch from an address it chooses. That costs run time and makes network requests
+the pull request controls. The build already runs pull request code, which can fetch anything, so
+it gains no new reach. In the judge nothing fetched is run: actions/checkout sends its token only
+to the GitHub server, git runs no hook from fetched content, git refuses an `update = !command`
+from `.gitmodules`, so that checkout fails, and the judge reads the submodule files as data, as it
+reads the head. An `update = none` leaves the submodule unset, a gap. A shallow submodule clone,
+which `shallow = true` in `.gitmodules` asks for, lacks the base commit, so the bump stays a gap,
+never a pass (ground truth, "Submodules in CI").
+
 The branch filter applies to the `pull_request` event only. GitHub takes no branch filter on
 `pull_request_review`, so a review on a pull request into any branch starts the gate. `build-app`
 does not run on a review. The judge looks for the `pull_request` run that built this exact pull
@@ -2763,8 +2813,8 @@ What runs where, and what each job holds:
 | Job | Runs head code? | Token | Secrets | Checks out |
 |---|---|---|---|---|
 | `usabl-engine` | No | `contents: read` | None | The pinned commit of the public engine repository |
-| `build-app` | Yes (`npm ci --ignore-scripts` and the build command), `pull_request` only | `contents: read` | None | The head |
-| `usabl-scan` (the judge) | Only as page script in a sandboxed Chromium | `contents: read`, `actions: read` | None | The head, as data, into `head/` |
+| `build-app` | Yes (`npm ci --ignore-scripts` and the build command), `pull_request` only | `contents: read` | None by default; usabl never adds a token here. A token the operator adds for a private submodule is readable by the pull request's code | The head, with its submodules at the head commit when the repository has a `.gitmodules` file |
+| `usabl-scan` (the judge) | Only as page script in a sandboxed Chromium | `contents: read`, `actions: read` | None by default; a token the operator adds to its checkout for a private submodule | The head, as data, into `head/`, with its submodules at full history when the repository has a `.gitmodules` file |
 | `gate-comment` | No | `contents: read`, `actions: read`, `pull-requests: write` | None | `usabl.config.json` at the base commit |
 | `usabl-policy` | No | `contents: read`, `actions: read`, `pull-requests: read` | `GITHUB_TOKEN` for the reviews API | The base commit; the head as git objects only |
 | `usabl-required` | No | `contents: read` | None | Nothing |
@@ -2865,8 +2915,9 @@ digest exception is the build on a review, which comes from another run whose jo
 of reach. A replaced build gains the author nothing, because the author already controls what the
 build emits, and the judge records the digest it scanned.
 
-Forks. Nothing in the gate needs a repository secret, and GitHub gives a fork's pull request
-none, so a pull request from a fork runs the same six jobs and gets the same verdict. Only the
+Forks. Nothing in the gate needs a repository secret, and by default GitHub gives a fork's pull
+request none (unless the repository's setting to send secrets to fork pull requests is on; keep
+it off), so a pull request from a fork runs the same six jobs and gets the same verdict. Only the
 comment moves, to the run summary. That says nothing about a fork that edits the workflow; see
 the first residual risk.
 

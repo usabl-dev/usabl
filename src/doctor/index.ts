@@ -23,7 +23,15 @@ import {
 import { planClaudeSkill, CLAUDE_SKILLS, type ClaudeSkillDescriptor } from '../install/claude-skill.js';
 import { CURSOR_HOOKS_JSON_PATH, CURSOR_STOP_SCRIPT_PATH, planCursor, readCursorUiFileGlobs, type CursorTimeoutProblem } from '../install/cursor.js';
 import { legacyDownloadDrift } from '../install/usabl-command.js';
-import { classifyGateWorkflow, USABL_GATE_WORKFLOW_PATH } from '../install/ci.js';
+import {
+  classifyGateWorkflow,
+  ENGINE_REF_PLACEHOLDER,
+  GITMODULES_PATH,
+  hasSubmodules,
+  setsUpSubmodules,
+  USABL_GATE_WORKFLOW_PATH,
+  type GateWorkflowState,
+} from '../install/ci.js';
 import { classifyHistoryWorkflow, USABL_HISTORY_WORKFLOW_PATH } from '../install/history-ci.js';
 import { gateBranchTarget, verifyBranchRule, REQUIRED_CHECK, type BranchTarget, type GhReader } from '../install/branch-rule.js';
 import { workflowTriggerBranch } from '../install/repo-git.js';
@@ -773,6 +781,27 @@ function earlierDraftStep(raw: string | null, workflow: BranchedWorkflow, what: 
   return `The ${what} is the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise. Run "${command}": ${rewrite}`;
 }
 
+// The next step for a workflow that is usabl's draft without the submodule setting in a repository
+// that has a .gitmodules file, or null otherwise. Such a file is never reported as wired: CI then
+// cannot read what a change to a submodule brings. Install rewrites it and keeps a pin it holds.
+async function missingSubmodulesStep(
+  deps: DoctorDeps,
+  raw: string | null,
+  state: GateWorkflowState,
+  what: { path: string; effect: string; command: string },
+): Promise<string | null> {
+  if ((state !== 'wired' && state !== 'unpinned') || raw === null || setsUpSubmodules(raw)) return null;
+  if (!(await hasSubmodules(deps.fs))) return null;
+  const rewrite =
+    state === 'wired'
+      ? 'it rewrites the file to the draft with the setting and keeps its engine pin.'
+      : `it rewrites the file to the draft with the setting. The engine ref is still the placeholder ${ENGINE_REF_PLACEHOLDER}: if install cannot fill it, replace it with a full 40-character commit SHA you trust.`;
+  return `This repository has a ${GITMODULES_PATH} file, but ${what.path} is the usabl draft without submodules: recursive, so ${what.effect}. Run "${what.command}": ${rewrite}`;
+}
+
+const GATE_WITHOUT_SUBMODULES =
+  'the gate cannot read what a pull request changes in a submodule, and reads such a change as not covered when a glob can reach its folder';
+
 async function collectCi(deps: DoctorDeps, label: string): Promise<SurfaceReport> {
   // doctor asks a finer question than planCi: is the gate workflow present, structurally
   // correct, AND pinned to a trusted engine commit? classifyGateWorkflow answers that from the
@@ -785,6 +814,12 @@ async function collectCi(deps: DoctorDeps, label: string): Promise<SurfaceReport
   //   drifted -> drifted: any structural difference from the draft.
   const raw = await deps.fs.readFile(USABL_GATE_WORKFLOW_PATH);
   const state = classifyGateWorkflow(raw);
+  const submodules = await missingSubmodulesStep(deps, raw, state, {
+    path: USABL_GATE_WORKFLOW_PATH,
+    effect: GATE_WITHOUT_SUBMODULES,
+    command: 'usabl install --ci',
+  });
+  if (submodules !== null) return { id: 'ci', label, state: 'drifted', nextStep: submodules };
   if (state === 'wired') {
     return { id: 'ci', label, state: 'wired', nextStep: '' };
   }
@@ -823,6 +858,12 @@ async function collectHistoryCi(deps: DoctorDeps, label: string): Promise<Surfac
   // file names. The history workflow is optional, so missing is information, not a fault.
   const raw = await deps.fs.readFile(USABL_HISTORY_WORKFLOW_PATH);
   const state = classifyHistoryWorkflow(raw);
+  const submodules = await missingSubmodulesStep(deps, raw, state, {
+    path: USABL_HISTORY_WORKFLOW_PATH,
+    effect: 'the history scan neither reads nor serves the files of your submodules',
+    command: 'usabl install --ci',
+  });
+  if (submodules !== null) return { id: 'history-ci', label, state: 'drifted', nextStep: submodules };
   if (state === 'wired') {
     return { id: 'history-ci', label, state: 'wired', nextStep: '' };
   }
@@ -860,6 +901,12 @@ async function collectDocsCi(deps: DoctorDeps, label: string): Promise<SurfaceRe
   // information, not a fault.
   const raw = await deps.fs.readFile(USABL_DOCS_GATE_WORKFLOW_PATH);
   const state = classifyDocsGateWorkflow(raw);
+  const submodules = await missingSubmodulesStep(deps, raw, state, {
+    path: USABL_DOCS_GATE_WORKFLOW_PATH,
+    effect: GATE_WITHOUT_SUBMODULES,
+    command: 'usabl install --docs-ci',
+  });
+  if (submodules !== null) return { id: 'docs-ci', label, state: 'drifted', nextStep: submodules };
   if (state === 'wired') {
     return { id: 'docs-ci', label, state: 'wired', nextStep: '' };
   }
