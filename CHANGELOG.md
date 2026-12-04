@@ -501,10 +501,13 @@
     tip, whether it was judged, and how many identities it lowered.
   - The guard runs once more, against the tip. A guarded file main changed after the branch left
     it blocks the stop with "NOT verified - the trusted branch changed N guarded policy files
-    after this branch left it", names the files, and says to merge the trusted branch in.
-    `--branch-scope` prints the same and exits 2.
-  - The Stop hook pins the tip under `.git/usabl/main-tip`, one new pin name. A later tip the
-    pinned one is an ancestor of is a fetch and is pinned. A tip that moved back or was
+    after this branch left it", names the files, and says to merge in the trusted branch, which
+    it names inside the untrusted text (for example `origin/trunk`). The regression line names it
+    the same way. `--branch-scope` prints the same and exits 2.
+  - The Stop hook pins the tip under `.git/usabl/main-tip`, one new pin name, at every stop with a
+    trusted branch, as soon as it judges the tip. So a first stop that blocks on policy main
+    changed, before its run, pins it too, and moving origin's branch back after it is drift. A
+    later tip the pinned one is an ancestor of is a fetch and is pinned. A tip that moved back or was
     rewritten, a trusted branch that is gone, a pin that cannot be read, and a stop that cannot
     compare policy with the tip when an earlier stop could are drift, which blocks and keeps the
     pins.
@@ -516,12 +519,19 @@
   - Cost per stop on a branch behind main: one more guard, 85 to 175 ms on a clone of this
     repository. The history read gets faster where the records sit after the starting commit: on
     a main of 100,000 commits it took 77 to 90 ms against 1.6 to 2.0 s, at a load of about 4. A
-    branch level with main runs neither check.
+    branch level with main runs neither check. A first stop with a trusted branch writes the pin
+    file once more, for the tip.
+  - Merging the trusted branch in during a session changes guarded files, so the next stop blocks
+    as guarded policy drift, as for any guarded change between stops, until the user reviews it
+    and deletes the pin file.
 
   Limits, local only: the tip is the one this clone records for origin, so an old fetch judges an
-  older tip than CI. A tip moved before the first stop of a session, and a first stop that blocks
-  on policy main changed (it ends before its run, so it pins neither the debt nor the tip), are
-  not caught locally. `usabl check` without `--branch-scope` judges only the ref it is given.
+  older tip than CI. A tip moved before the first stop of a session is not caught. A first stop
+  that blocks on policy main changed ends before its run, so it pins no accepted debt yet. An agent
+  that can write refs can point origin's branch at a commit of its own on top of the tip that puts
+  the branch's policy back: it reads as a fetch forward and clears the policy block. usabl cannot
+  tell it from a fetched commit without asking the remote; CI reads the real base and still fails
+  it. `usabl check` without `--branch-scope` judges only the ref it is given.
 
 - A submodule that a change moves to another commit has the screens of the files that differ
   planned. After the first stop, a bump of `lib` (an initialized submodule holding `lib/ui/Lib.tsx`,
