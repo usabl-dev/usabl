@@ -670,9 +670,9 @@ passing bundle from another run.
   screens those files map to are planned. When usabl cannot read that commit, because the clone
   lacks it or the submodule was never set up, the old path is listed with a slash after it, and the
   planner makes it a gap when a glob can reach its folder: NOT COVERED (exit 3), never VERIFIED.
-  That includes the CI checkout
-  `usabl install ci` writes, which sets up no submodule, so a pull request that removes a submodule
-  a glob can reach is not covered there until someone checks its screens.
+  That includes every CI checkout, even one that sets up submodules, because the head no longer
+  names the removed one, so a pull request that removes a submodule a glob can reach is not
+  covered there until someone checks its screens.
 - A submodule that a change moves to another commit at the same path changed its files without one
   of them in the changed list. After the first stop, a bump of `lib` to a commit that edits or
   deletes its screen file, and a commit, listed `lib` and the other changed files, so the stop said
@@ -683,11 +683,11 @@ passing bundle from another run.
   repositories. A gitlink inside that moves is listed by the same rule. When usabl cannot read one
   of the two commits, the files of the one it can read are listed with the path and a slash after
   it, and the planner makes that a gap when a glob can reach its folder: NOT COVERED (exit 3), never
-  VERIFIED. That includes the CI
-  checkout `usabl install ci` writes, which sets up no submodule, and a shallow submodule clone, so
-  a pull request that bumps a submodule a glob can reach is not covered there until someone checks
-  its screens or the checkout sets up submodules with full history (ground truth, "Submodules in
-  CI").
+  VERIFIED. That includes a CI checkout that sets up no submodule and a shallow submodule clone,
+  so a pull request that bumps a submodule a glob can reach is not covered there until someone
+  checks its screens or the checkout sets up submodules with full history. The workflow
+  `usabl install ci` writes does that when the repository has a `.gitmodules` file at install time
+  (ground truth, "Submodules in CI").
 - A submodule that a commit adds brought its files without one of them in the changed list. After
   the first stop, `git submodule add` of a repository holding a screen file at `lib`, and a commit,
   listed `.gitmodules`, `lib` and the other changed files, so the stop said VERIFIED and checked
@@ -695,8 +695,9 @@ passing bundle from another run.
   the same path is listed with every file of the commit it records, read from checked objects in
   the submodule's repository, a nested submodule included. When no repository in the clone holds
   that commit, the path with a slash after it makes the run NOT COVERED (exit 3), never VERIFIED,
-  when a glob can reach its folder. That includes the CI checkout `usabl install ci` writes, and a
-  branch brought in that adds such a submodule the clone never set up, until
+  when a glob can reach its folder. That includes a CI checkout that sets up no submodule (the
+  workflow `usabl install ci` wrote before the repository had a `.gitmodules` file, until install
+  runs again), and a branch brought in that adds such a submodule the clone never set up, until
   `git submodule update --init --recursive` fetches it.
 - Every such folder path was a gap whatever the globs said, so the generated CI workflow failed
   every pull request that bumped or added any submodule, one with no UI file included. A red check
@@ -2709,6 +2710,20 @@ nowhere else: the `pull_request` trigger of the gate and the docs gate, and the 
 the history workflow, which also names it in its scan job's `if:`. Any other name is not written:
 the file names `main` and the report prints a step to check it.
 
+The installer also reads whether the repository has a `.gitmodules` file. When it does, the
+judge's head checkout in each gate and the history scan's checkout set `submodules: recursive`,
+and nothing else changes. Those steps keep `fetch-depth: 0`, so each submodule is cloned with full
+history and the judge can read both commits a pull request records for it. No token is added, so a
+submodule in a private repository fails the checkout until the operator adds a token that can
+read it, and a fork's pull request, which gets no secret, still fails there: the gate fails
+closed. The pull request's `.gitmodules` names the URLs the judge fetches, so any pull request can
+make the judge fetch from an address it chooses. That costs run time and makes network requests
+the pull request controls, but nothing fetched is run: actions/checkout sends its token only to
+the GitHub server, git runs no hook from fetched content, git ignores an `update = !command` from
+`.gitmodules`, and the judge reads the submodule files as data, as it reads the head. A shallow
+submodule clone, which `shallow = true` in `.gitmodules` asks for, lacks the base commit, so the
+bump stays a gap, never a pass (ground truth, "Submodules in CI").
+
 The branch filter applies to the `pull_request` event only. GitHub takes no branch filter on
 `pull_request_review`, so a review on a pull request into any branch starts the gate. `build-app`
 does not run on a review. The judge looks for the `pull_request` run that built this exact pull
@@ -2722,7 +2737,7 @@ What runs where, and what each job holds:
 |---|---|---|---|---|
 | `usabl-engine` | No | `contents: read` | None | The pinned commit of the public engine repository |
 | `build-app` | Yes (`npm ci --ignore-scripts` and the build command), `pull_request` only | `contents: read` | None | The head |
-| `usabl-scan` (the judge) | Only as page script in a sandboxed Chromium | `contents: read`, `actions: read` | None | The head, as data, into `head/` |
+| `usabl-scan` (the judge) | Only as page script in a sandboxed Chromium | `contents: read`, `actions: read` | None | The head, as data, into `head/`, with its submodules when the repository has a `.gitmodules` file |
 | `gate-comment` | No | `contents: read`, `actions: read`, `pull-requests: write` | None | `usabl.config.json` at the base commit |
 | `usabl-policy` | No | `contents: read`, `actions: read`, `pull-requests: read` | `GITHUB_TOKEN` for the reviews API | The base commit; the head as git objects only |
 | `usabl-required` | No | `contents: read` | None | Nothing |

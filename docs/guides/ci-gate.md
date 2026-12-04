@@ -73,7 +73,39 @@ does not install usabl from that path needs no change.
 **No secrets.** The engine repository is public, so no job needs a token to fetch it. The
 only token any job reads is the run's own `GITHUB_TOKEN`. A pull request from a fork runs
 the gate the same way. A fork cannot write to its pull request, so its usabl comment
-appears in the run summary instead.
+appears in the run summary instead. A repository with private submodules is the one case
+where you add a token yourself (see below).
+
+**Submodules.** When your repository has a `.gitmodules` file at its root, the command adds
+`submodules: recursive` to each checkout that usabl reads from: "Checkout pull request head
+as data" in the judge (`usabl-scan`), in the gate and the docs gate, and "Checkout the
+default branch" in the history scan. Those steps already fetch full history
+(`fetch-depth: 0`), so each submodule is cloned with full history too. The judge can then
+read the commit the base records for a submodule and the one the pull request records, and
+check the screens a bump or an added submodule changes, nested submodules included. A shallow
+submodule clone is not enough: it lacks the base commit, so the change stays a coverage gap.
+Without `.gitmodules`, the workflows are the same as before.
+
+The command prints a note when it adds the setting. What it means for you:
+
+- A submodule in a private repository needs a token that can read it, or the checkout step
+  fails. usabl adds no token. Create a fine-grained token that can only read those
+  repositories, store it as a repository secret, and add
+  `token: ${{ secrets.<its name> }}` under `with:` in each step that sets submodules. Keep
+  `persist-credentials: false`. GitHub gives no secret to a pull request from a fork, so a
+  fork's pull request still fails that step, and the gate stays red, never green.
+- The pull request's `.gitmodules` names the URLs the runner fetches. So any pull request,
+  from a fork too, can make the judge fetch from an address it chooses. Nothing it fetches is
+  run, and the judge reads the files only as data.
+- Every run clones every submodule, changed or not, with its full history.
+- A pull request that removes a submodule whose folder a glob can reach still reads NOT
+  COVERED, because the head no longer names it. Check those screens by hand.
+- `build-app` checks out no submodule. If your build needs one, add the setting there
+  yourself, and never give that job a token: it runs pull request code.
+- If you add the first submodule after you ran the command, run it again. It rewrites its own
+  unedited workflow to the form with the setting and keeps your engine pin and branch. It also
+  goes back to the form without the setting when `.gitmodules` is gone. A file you edited is
+  refused as before.
 
 **The app's port.** Neither workflow assumes a port. The judge serves the built app on the
 origin of `appBaseUrl` in `usabl.config.json` at the base commit. The history scan reads
