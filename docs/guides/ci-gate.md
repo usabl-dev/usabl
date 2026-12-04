@@ -73,38 +73,73 @@ does not install usabl from that path needs no change.
 **No secrets.** The engine repository is public, so no job needs a token to fetch it. The
 only token any job reads is the run's own `GITHUB_TOKEN`. A pull request from a fork runs
 the gate the same way. A fork cannot write to its pull request, so its usabl comment
-appears in the run summary instead. A repository with private submodules is the one case
-where you add a token yourself (see below).
+appears in the run summary instead. usabl adds no token for submodules either (see below).
 
 **Submodules.** When your repository has a `.gitmodules` file at its root, the command adds
-`submodules: recursive` to each checkout that usabl reads from: "Checkout pull request head
-as data" in the judge (`usabl-scan`), in the gate and the docs gate, and "Checkout the
-default branch" in the history scan. Those steps already fetch full history
-(`fetch-depth: 0`), so each submodule is cloned with full history too. The judge can then
-read the commit the base records for a submodule and the one the pull request records, and
-check the screens a bump or an added submodule changes, nested submodules included. A shallow
-submodule clone is not enough: it lacks the base commit, so the change stays a coverage gap.
-Without `.gitmodules`, the workflows are the same as before.
+`submodules: recursive` to each checkout that usabl reads or builds from, with no token:
 
-The command prints a note when it adds the setting. What it means for you:
+- "Checkout pull request head" in `build-app`, in the gate and the docs gate. The judge
+  scans the build this job makes, so the build must hold the same submodule files the judge
+  reads. This step keeps the default depth, because the build needs only the head commit.
+- "Checkout pull request head as data" in the judge (`usabl-scan`), in the gate and the docs
+  gate. This step already fetches full history (`fetch-depth: 0`), so each submodule is
+  cloned with full history too. The judge can then read the commit the base records for a
+  submodule and the one the pull request records, and check the screens a bump or an added
+  submodule changes, nested submodules included.
+- "Checkout the default branch" in the history scan, which reads and serves the files of your
+  submodules too.
 
-- A submodule in a private repository needs a token that can read it, or the checkout step
-  fails. usabl adds no token. Create a fine-grained token that can only read those
-  repositories, store it as a repository secret, and add
-  `token: ${{ secrets.<its name> }}` under `with:` in each step that sets submodules. Keep
-  `persist-credentials: false`. GitHub gives no secret to a pull request from a fork, so a
-  fork's pull request still fails that step, and the gate stays red, never green.
-- The pull request's `.gitmodules` names the URLs the runner fetches. So any pull request,
-  from a fork too, can make the judge fetch from an address it chooses. Nothing it fetches is
-  run, and the judge reads the files only as data.
-- Every run clones every submodule, changed or not, with its full history.
-- A pull request that removes a submodule whose folder a glob can reach still reads NOT
-  COVERED, because the head no longer names it. Check those screens by hand.
-- `build-app` checks out no submodule. If your build needs one, add the setting there
-  yourself, and never give that job a token: it runs pull request code.
-- If you add the first submodule after you ran the command, run it again. It rewrites its own
-  unedited workflow to the form with the setting and keeps your engine pin and branch. It also
-  goes back to the form without the setting when `.gitmodules` is gone. A file you edited is
+A shallow submodule clone is not enough for the judge: it lacks the base commit, so the change
+stays a coverage gap. A submodule whose `.gitmodules` entry sets `shallow = true` is cloned
+shallow anyway, so its bumps stay gaps. Without `.gitmodules`, the workflows are the same as
+before.
+
+The command prints a short note when it adds the setting. What it means for you:
+
+- **The pull request names the URLs.** The pull request's `.gitmodules` names the URLs these
+  steps fetch, so any pull request, from a fork too, can make CI fetch from an address it
+  chooses. That costs run time. Git refuses an `update = !command` entry, so that checkout
+  fails, and it runs no hook from what it fetches. An `update = none` entry leaves the
+  submodule unset, which is a coverage gap. The judge reads the files only as data.
+- **A private submodule keeps the gate red.** A submodule in a private repository fails each
+  checkout that cannot read it. usabl never gives `build-app` a token: that job runs pull
+  request code, and that code can read any token the job holds. So a private submodule the
+  build checks out fails `build-app`, and the gate stays red. It never reads as a pass.
+- **A token on another checkout is your choice, and it has costs.** You can add
+  `token: ${{ secrets.<its name> }}` under `with:` on the judge's or the history scan's
+  checkout, for example so the history scan can read a private submodule. The gate stays red
+  while `build-app` cannot read it. If you add one:
+  - The token fetches this repository too, not only the submodules. It must read this
+    repository and its submodule repositories, or the whole checkout fails. Use a
+    fine-grained token with read access to only those repositories, and keep
+    `persist-credentials: false`.
+  - Anyone who can push a branch to this repository can change `.gitmodules` to name any
+    repository the token can read. With one commit id from that repository, usabl lists every
+    file name of that commit for the added submodule, and those names reach the Result and the
+    pull request comment.
+  - In a public repository with private submodules, even an honest pull request that changes
+    a private submodule shows the names of the files it changed in the Result and the comment,
+    and those are public.
+  - GitHub gives no Actions secret to a pull request from a fork, and Dependabot pull requests
+    get only Dependabot secrets. So a fork's pull request still fails that checkout, and so
+    does a Dependabot bump of a private submodule unless you also store the token as a
+    Dependabot secret under the same name.
+  - The judge's comment in the workflow says it references no secret unless a token is added
+    there for a private submodule. With your token it holds that one secret.
+  - The token line is a hand edit. `usabl doctor` then reports the workflow as different from
+    the usabl draft, and `usabl install --ci` refuses to update the file. After each usabl
+    upgrade, compare the file with the new draft by hand: move the file aside, run the
+    command, and add the token line back to the file it writes.
+- **Cost.** Every run clones every submodule, changed or not, in `build-app` at the head
+  commit and in the judge with full history.
+- **A removed submodule.** A pull request that removes a submodule whose folder a glob can
+  reach still reads NOT COVERED, because the head no longer names it. Check those screens by
+  hand.
+- **Adding the first submodule later.** If you add the first submodule after you ran the
+  command, run it again. `usabl doctor` says so: it reports usabl's draft without the setting
+  as drifted in a repository with a `.gitmodules` file. The command rewrites its own unedited
+  workflow to the form with the setting and keeps your engine pin and branch. It also goes
+  back to the form without the setting when `.gitmodules` is gone. A file you edited is
   refused as before.
 
 **The app's port.** Neither workflow assumes a port. The judge serves the built app on the

@@ -2711,18 +2711,44 @@ the history workflow, which also names it in its scan job's `if:`. Any other nam
 the file names `main` and the report prints a step to check it.
 
 The installer also reads whether the repository has a `.gitmodules` file. When it does, the
-judge's head checkout in each gate and the history scan's checkout set `submodules: recursive`,
-and nothing else changes. Those steps keep `fetch-depth: 0`, so each submodule is cloned with full
-history and the judge can read both commits a pull request records for it. No token is added, so a
-submodule in a private repository fails the checkout until the operator adds a token that can
-read it, and a fork's pull request, which gets no secret, still fails there: the gate fails
-closed. The pull request's `.gitmodules` names the URLs the judge fetches, so any pull request can
-make the judge fetch from an address it chooses. That costs run time and makes network requests
-the pull request controls, but nothing fetched is run: actions/checkout sends its token only to
-the GitHub server, git runs no hook from fetched content, git ignores an `update = !command` from
-`.gitmodules`, and the judge reads the submodule files as data, as it reads the head. A shallow
-submodule clone, which `shallow = true` in `.gitmodules` asks for, lacks the base commit, so the
-bump stays a gap, never a pass (ground truth, "Submodules in CI").
+build checkout and the judge's head checkout in each gate, and the history scan's checkout, set
+`submodules: recursive`, with no token, and the judge's job comment says it references no secret
+unless one is added to its checkout for a private submodule. Nothing else changes. The judge's
+step and the history scan's step keep `fetch-depth: 0`, so each submodule is cloned with full
+history and the judge can read both commits a pull request records for it. The build gets the same
+submodule files at the head, so the judge never plans a screen from a submodule file the build it
+scans never had. Without that, a build that tolerates a missing file, such as a documentation
+include or a glob import of a folder of components, would pass the screen without the changed
+file.
+
+No token is added anywhere. A submodule in a private repository fails each checkout that cannot
+read it. usabl never gives `build-app` a token, because it runs pull request code, which can read
+any token on that job. So a private submodule the build checks out fails `build-app` and keeps the
+gate red: it fails closed. An operator may add a token by hand to the judge's or the history scan's
+checkout. Then:
+
+- The token fetches this repository too, so it must read this repository and its submodule
+  repositories.
+- Anyone who can push a branch to this repository can point `.gitmodules` at any repository the
+  token can read. With one commit id from that repository, the git reader lists every file name
+  of that commit for the added submodule, and those names reach the Result artifact and the pull
+  request comment. That is a disclosure of file names to anyone with push access, and in a public
+  repository to everyone.
+- In a public repository with private submodules, an honest pull request already shows the names
+  of the private files it changes in the Result and the comment.
+- Forks get no Actions secret, and Dependabot pull requests get only Dependabot secrets, so both
+  still fail that checkout, which fails closed.
+- The judge then holds that secret, as its row in the table below says.
+
+The pull request's `.gitmodules` names the URLs the build and the judge fetch, so any pull request
+can make them fetch from an address it chooses. That costs run time and makes network requests
+the pull request controls. The build already runs pull request code, which can fetch anything, so
+it gains no new reach. In the judge nothing fetched is run: actions/checkout sends its token only
+to the GitHub server, git runs no hook from fetched content, git refuses an `update = !command`
+from `.gitmodules`, so that checkout fails, and the judge reads the submodule files as data, as it
+reads the head. An `update = none` leaves the submodule unset, a gap. A shallow submodule clone,
+which `shallow = true` in `.gitmodules` asks for, lacks the base commit, so the bump stays a gap,
+never a pass (ground truth, "Submodules in CI").
 
 The branch filter applies to the `pull_request` event only. GitHub takes no branch filter on
 `pull_request_review`, so a review on a pull request into any branch starts the gate. `build-app`
@@ -2736,8 +2762,8 @@ What runs where, and what each job holds:
 | Job | Runs head code? | Token | Secrets | Checks out |
 |---|---|---|---|---|
 | `usabl-engine` | No | `contents: read` | None | The pinned commit of the public engine repository |
-| `build-app` | Yes (`npm ci --ignore-scripts` and the build command), `pull_request` only | `contents: read` | None | The head |
-| `usabl-scan` (the judge) | Only as page script in a sandboxed Chromium | `contents: read`, `actions: read` | None | The head, as data, into `head/`, with its submodules when the repository has a `.gitmodules` file |
+| `build-app` | Yes (`npm ci --ignore-scripts` and the build command), `pull_request` only | `contents: read` | None; usabl never adds a token here | The head, with its submodules at the head commit when the repository has a `.gitmodules` file |
+| `usabl-scan` (the judge) | Only as page script in a sandboxed Chromium | `contents: read`, `actions: read` | None by default; a token the operator adds to its checkout for a private submodule | The head, as data, into `head/`, with its submodules at full history when the repository has a `.gitmodules` file |
 | `gate-comment` | No | `contents: read`, `actions: read`, `pull-requests: write` | None | `usabl.config.json` at the base commit |
 | `usabl-policy` | No | `contents: read`, `actions: read`, `pull-requests: read` | `GITHUB_TOKEN` for the reviews API | The base commit; the head as git objects only |
 | `usabl-required` | No | `contents: read` | None | Nothing |
