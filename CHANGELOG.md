@@ -360,6 +360,30 @@
 
 ### Changed
 
+- `usabl install --ci` and `usabl install --docs-ci` set up submodules in the CI checkouts usabl
+  reads when the repository has a `.gitmodules` file at install time. The judge's head checkout
+  ("Checkout pull request head as data" in `usabl-scan`, in the gate and the docs gate) and the
+  history scan's checkout ("Checkout the default branch") then set `submodules: recursive`, with a
+  comment that says why. They already set `fetch-depth: 0`, and actions/checkout uses that depth
+  for each submodule, so each one is cloned with full history and normally holds both commits a pull
+  request records for it. Gate effect: in that workflow a pull request that bumps or adds a
+  submodule a glob can reach plans the screens of the files that changed, a nested submodule
+  included, and passes when they pass. It read NOT COVERED (exit 3) before. A submodule cloned
+  shallow (`shallow = true` in `.gitmodules`) lacks the base commit, so its bump stays not covered,
+  and so does a removal, because the head no longer names the submodule. Without `.gitmodules`
+  each workflow is the same bytes as before. No other checkout gets the setting, and no workflow
+  reads a token for it. The report adds a note when it writes the setting: a submodule in a private
+  repository needs a token that can read it, or the checkout fails; store a fine-grained token that
+  can only read those repositories as a repository secret and add
+  `token: ${{ secrets.<its name> }}` under `with:` in those steps; a fork's pull request gets no
+  secret, so it still fails there; and the pull request's `.gitmodules` names the URLs the runner
+  fetches. A later install rewrites usabl's own unedited draft to the form that fits the
+  repository, in either direction, and keeps its branch and engine pin. A file with any other edit
+  is still refused, and `usabl doctor` reads either form as usabl's draft. Cost: every run clones
+  every submodule with full history. Over the file protocol at a load average of 9 to 12, the
+  submodule step took 3.2 to 3.9 seconds for 20 submodules of 20 files and 51 commits each
+  (2.9 seconds at depth 1), and 1.5 seconds for one submodule of 1,000 files and 1,001 commits
+  (0.6 seconds at depth 1). A runner adds the network time.
 - `usabl install --branch-rule` exits 2 with "cannot verify" when the gate names one branch and
   GitHub's default branch is another, or when usabl cannot read GitHub's default branch, even
   when the gate's branch is fully protected. It used to exit 0 with "verified", with one line
@@ -498,10 +522,10 @@
   reason now leads with `git submodule update --init --recursive`, names
   `git submodule absorbgitdirs` for a submodule that keeps its `.git` folder inside its own folder,
   and fits in the 400 characters the Stop hook, the terminal summary and the pull request comment
-  show. The workflow `usabl install ci` writes checks out no submodule, so in CI a pull request
-  that adds, bumps or removes a submodule a glob can reach reads as not covered. To have it
-  checked, add `submodules: recursive` to the "Checkout pull request head as data" step, which
-  already sets `fetch-depth: 0`; a private submodule then needs a token that can read it. Known
+  show. In a CI checkout that sets up no submodule, a pull request that adds, bumps or removes a
+  submodule a glob can reach reads as not covered. The workflow `usabl install --ci` writes sets
+  up submodules when the repository has a `.gitmodules` file (see the entry on submodules in the
+  generated CI checkouts), and a removal stays not covered there too. Known
   limit: a commit that moves only a gitlink, with the folder left at the old commit, is answered
   from the stored receipt at a stop; `usabl check` and CI plan it.
 - Rewinding, deleting, or damaging the local debt history during a session no longer turns a
