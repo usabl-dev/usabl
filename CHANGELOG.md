@@ -386,9 +386,11 @@
   pull request code can read the token, so anyone who can push a branch can read and list the
   submodule repositories in the Result and the pull request comment; it must be a fine-grained,
   read-only token for this repository and the submodule repositories only; in a public repository
-  even honest pull requests publish the private file names they change; forks get no Actions
-  secrets and Dependabot gets only Dependabot secrets, so both stay red; and after that edit `usabl doctor` reports the workflow as changed and install
-  refuses to update it. A later install rewrites usabl's own unedited draft to the form that fits
+  even honest pull requests publish the private file names they change; by default forks get no
+  Actions secrets, unless the repository's setting to send secrets to fork pull requests is on
+  (keep it off, or fork code in `build-app` gets the token too), and Dependabot gets only
+  Dependabot secrets, so both stay red; and after that edit `usabl doctor` reports the workflow as
+  changed and install refuses to update it. A later install rewrites usabl's own unedited draft to the form that fits
   the repository, in either direction, and keeps its branch and engine pin. A file with any other
   edit is still refused. `usabl doctor` reads either form as usabl's draft, except that the form
   without the setting is drifted in a repository with a `.gitmodules` file, with the step to run
