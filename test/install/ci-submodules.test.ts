@@ -7,6 +7,7 @@
  * workflow reads a secret by default. A later install rewrites usabl's own unedited draft to the
  * form that fits the repository, keeps a pin someone chose, and still refuses a hand-edited file.
  */
+import { createHash } from 'node:crypto';
 import { load } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
 import { matchGlob } from '../../src/primitives/match-glob.js';
@@ -130,30 +131,34 @@ function secretsIn(text: string): string[] {
   return text.match(/secrets\.[A-Za-z0-9_]+/g) ?? [];
 }
 
-// What the note must say: the setting, no token, who names the URLs, why a private submodule keeps
-// the gate red, what a token must read and what it exposes, who gets no secret, what a hand edit
-// does to doctor and install, and where the detail is.
-const NOTE_PARTS = [
-  'This repository has a .gitmodules file',
-  'submodules: recursive, with no token',
-  ".gitmodules names the URLs",
-  'private repository fails these checkouts',
-  'never gives build-app a token',
-  'runs pull request code',
-  'keeps the gate red',
-  'this repository and its submodule repositories',
-  'Anyone who can push a branch here',
-  'the Result and the pull request comment',
-  'in a public repository they are public, even from an honest pull request',
-  'Forks and Dependabot get no Actions secrets',
-  'usabl doctor reports the workflow as changed',
-  'refuses to update it',
-  'docs/guides/ci-gate.md',
-];
+// The note, word for word as the owner set it. Only the list of checkouts changes: the docs gate
+// has no history scan, and a refused file's checkouts are left out.
+const noteFor = (checkouts: string): string =>
+  `This repository has submodules, so the CI checkouts usabl reads (${checkouts}) now set submodules: recursive, with no token. ` +
+  'A private submodule fails these checkouts and keeps the gate red. usabl never adds a token, because build-app runs pull request code. ' +
+  'Before you add one by hand, read "Submodules" in docs/guides/ci-gate.md.';
 
-function expectNote(result: InstallResult): void {
-  for (const part of NOTE_PARTS) expect(result.message).toContain(part);
+function expectNote(result: InstallResult, checkouts = 'build-app, usabl-scan, history-scan'): void {
+  expect(result.message.split('\n')).toContain(noteFor(checkouts));
 }
+
+// sha256 of the drafts without submodules as main wrote them before submodules were set up. A
+// repository without a .gitmodules file must get exactly these bytes. A later change that edits a
+// draft on purpose updates these digests in that change.
+const MAIN_DRAFT_DIGESTS = {
+  main: {
+    gate: '7fcd768b21ecb5a5bd0dc56a5d59685a5bec9b53cb9f89557d41a98621fe74d0',
+    docs: '9a402514dedab40de015bdfd1df9c724c4333d60d45425ef86731c77965091ad',
+    history: '6dc6f103134e07cb3206421b425de29616ac82997af25fdd16adbc6f5e28d4ef',
+  },
+  trunk: {
+    gate: '265fc90826e39d9deda851069e1146965b984ef1893911d90932eba5f87ef2d2',
+    docs: 'd8ea063fd8d91b607d0238a8462091bce5c4bfbd7b3d998da7056ab34bb8ef12',
+    history: '2647b611df519ae1d74525289a408187444a6ae8ba29d6945234ba6bc9eb0c92',
+  },
+} as const;
+
+const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 
 describe('install --ci without a .gitmodules file', () => {
   it('writes the gate and the history workflow byte for byte as before, with no submodule setting and no note', async () => {
@@ -163,14 +168,22 @@ describe('install --ci without a .gitmodules file', () => {
     expect(fs.store[USABL_HISTORY_WORKFLOW_PATH]).toBe(pinEngineRef(USABL_HISTORY_WORKFLOW, SHA));
     expect(fs.store[USABL_GATE_WORKFLOW_PATH]).not.toContain('submodules');
     expect(fs.store[USABL_HISTORY_WORKFLOW_PATH]).not.toContain('submodules');
-    expect(result.message).not.toContain('.gitmodules');
+    expect(result.message).not.toContain('This repository has submodules');
   });
 
   it('writes the docs gate byte for byte as before', async () => {
     const fs = memoryFs(APP);
     const result = await installDocsCi(fs, FILLED, fakeGit('main'));
     expect(fs.store[USABL_DOCS_GATE_WORKFLOW_PATH]).toBe(pinEngineRef(USABL_DOCS_GATE_WORKFLOW, SHA));
-    expect(result.message).not.toContain('.gitmodules');
+    expect(result.message).not.toContain('This repository has submodules');
+  });
+
+  it('keeps every draft without submodules byte for byte as main wrote it', () => {
+    for (const branch of ['main', 'trunk'] as const) {
+      expect(sha256(gateWorkflowFor(branch)), branch).toBe(MAIN_DRAFT_DIGESTS[branch].gate);
+      expect(sha256(docsGateWorkflowFor(branch)), branch).toBe(MAIN_DRAFT_DIGESTS[branch].docs);
+      expect(sha256(historyWorkflow(branch)), branch).toBe(MAIN_DRAFT_DIGESTS[branch].history);
+    }
   });
 
   it('keeps the draft constants and the default drafts the same', () => {
@@ -221,7 +234,7 @@ describe('install --ci with a .gitmodules file', () => {
     expect(secretsIn(fs.store[USABL_HISTORY_WORKFLOW_PATH] ?? '')).toEqual([]);
   });
 
-  it('prints a note on private submodules, how to give a token, forks, and the URLs .gitmodules names', async () => {
+  it('prints the short note on submodules, a private submodule and a hand-added token', async () => {
     const result = await installCi(memoryFs(WITH_SUBMODULES), FILLED, fakeGit('main'));
     expectNote(result);
   });
@@ -243,7 +256,7 @@ describe('install --ci with a .gitmodules file', () => {
       pinEngineRef(USABL_DOCS_GATE_WORKFLOW, SHA),
     );
     expect(secretsIn(docs)).toEqual(['secrets.GITHUB_TOKEN']);
-    expectNote(result);
+    expectNote(result, 'build-app, usabl-scan');
   });
 });
 
@@ -260,7 +273,15 @@ describe('a later install --ci', () => {
     expect(fs.store[USABL_HISTORY_WORKFLOW_PATH]).toBe(pinEngineRef(historyWorkflow('main', true), SHA));
     expect(result.message).toContain(`Rewrote ${USABL_GATE_WORKFLOW_PATH}.`);
     expect(result.message).toContain(`The engine pin ${OTHER_SHA} is kept.`);
+    expect(result.message).toContain('so the checkout steps usabl reads or builds from now set up submodules.');
     expectNote(result);
+  });
+
+  it('leaves the checkouts of a refused file out of the note', async () => {
+    const edited = pinEngineRef(USABL_GATE_WORKFLOW, OTHER_SHA).replace('runs-on: ubuntu-latest', 'runs-on: self-hosted');
+    const result = await installCi(memoryFs({ ...WITH_SUBMODULES, [USABL_GATE_WORKFLOW_PATH]: edited }), FILLED, fakeGit('main'));
+    expect(result.exitCode).toBe(2);
+    expectNote(result, 'history-scan');
   });
 
   it('keeps a branch the file names when it rewrites it', async () => {
@@ -290,7 +311,7 @@ describe('a later install --ci', () => {
     const result = await installCi(fs, FILLED, fakeGit('main'));
     expect(fs.store[USABL_GATE_WORKFLOW_PATH]).toBe(pinEngineRef(USABL_GATE_WORKFLOW, OTHER_SHA));
     expect(result.message).toContain(`The engine pin ${OTHER_SHA} is kept.`);
-    expect(result.message).not.toContain('This repository has a .gitmodules file');
+    expect(result.message).not.toContain('This repository has submodules');
   });
 
   it('still refuses a hand-edited workflow, in either form, and leaves it as it was', async () => {
