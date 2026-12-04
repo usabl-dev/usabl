@@ -26,7 +26,7 @@ import type { SessionPinStore } from '../../src/surfaces/session-pin-store.js';
 import { dialogAt, entryFor, floorOf, fullScreen, recordOf } from '../history/helpers.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
-const state = vi.hoisted(() => ({ scanned: [] as string[], drafts: [] as unknown[] }));
+const state = vi.hoisted(() => ({ scanned: [] as string[], drafts: [] as unknown[], scanThrows: false }));
 
 vi.mock('../../src/deps/build.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../src/deps/build.js')>();
@@ -44,6 +44,7 @@ vi.mock('../../src/deps/build.js', async (importOriginal) => {
         checkRunner: {
           scan: async (screen) => {
             state.scanned.push(screen.id);
+            if (state.scanThrows) throw new Error('the browser did not start');
             const scan = await fake.checkRunner.scan(screen);
             return { ...scan, drafts: screen.id === 'other' ? (state.drafts as Draft[]) : [] };
           },
@@ -81,6 +82,9 @@ const HISTORY_REF = 'refs/remotes/origin/usabl/history';
 const HISTORY_PIN = '.git/usabl/history-head';
 const DEBT_PIN = '.git/usabl/accepted-debt';
 const FAST_PATH = 'stored receipt, not re-scanned';
+const RUN_FAILED = 'RUN FAILED';
+// The month file of the debt history the records are appended to.
+const MONTH = '2026-11.jsonl';
 
 type PinStore = ReturnType<typeof memoryPinStore>;
 
@@ -275,6 +279,7 @@ beforeEach(async () => {
   repo = await realpath(await mkdtemp(join(tmpdir(), 'usabl-debt-pin-')));
   process.chdir(repo);
   printed = [];
+  state.scanThrows = false;
   const capture = ((chunk: string | Uint8Array) => {
     printed.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
     return true;
@@ -404,6 +409,131 @@ describe('the accepted debt rose during a session', { timeout: REAL_PROCESS_BUDG
     await write('src/Other.tsx', 'export const Other = 3;\n');
     git('commit', '-q', '-am', 'change the other screen again');
     await expectDebtDrift(pins);
+  });
+});
+
+/**
+ * Overwrites the month blob of the debt history with its first line only, so the history read fails
+ * and the run has no verdict. Returns a function that puts the honest bytes back.
+ */
+async function breakHistoryBlob(): Promise<() => Promise<void>> {
+  const id = git('rev-parse', `${HISTORY_REF}:${MONTH}`);
+  const raw = await readFile(objectFile(id));
+  const honest = git('cat-file', 'blob', id);
+  await forgeObject(id, 'blob', Buffer.from(`${honest.split('\n')[0] ?? ''}\n`));
+  return async () => {
+    await chmod(objectFile(id), 0o644);
+    await writeFile(objectFile(id), raw);
+  };
+}
+
+/** A stop whose run failed: it allows, says so, and is not verified. */
+async function expectRunFailed(pins: PinStore): Promise<void> {
+  const failed = await stop(pins);
+  expect(blockOf(failed.stdout).decision).toBeUndefined();
+  expect(failed.stdout + failed.stderr).toContain(RUN_FAILED);
+  expect(failed.stdout + failed.stderr).not.toMatch(/^VERIFIED/mu);
+}
+
+/** A later stop blocks because the first stop could not read the accepted debt, and keeps the marker. */
+async function expectNotReadAtStart(pins: PinStore): Promise<void> {
+  const before = storedPins(pins)[DEBT_PIN];
+  expect(before).toBeDefined();
+  expect(before).not.toMatch(/^v4:[0-9a-f]{64}:/u);
+  for (let n = 0; n < 2; n += 1) {
+    const next = await stop(pins);
+    expect(next.stdout + next.stderr).not.toMatch(/^VERIFIED/mu);
+    const block = blockOf(next.stdout);
+    expect(block.decision).toBe('block');
+    expect(block.reason).toMatch(/the first stop of this session could not read the accepted debt/u);
+    expect(block.reason).toMatch(/git fsck/u);
+    expect(block.reason).toMatch(/pin fix: delete/u);
+    expect(block.reason).toContain(DEBT_PIN);
+    expect(storedPins(pins)[DEBT_PIN]).toBe(before);
+  }
+}
+
+describe('a first stop whose run fails', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
+  it('pins the accepted debt when the scan fails, so a later rise is drift', async () => {
+    const pins = memoryPinStore();
+    const main = await setUp();
+    state.drafts = TWO_DIALOGS;
+    state.scanThrows = true;
+    await expectRunFailed(pins);
+    expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:[0-9a-f]{64}:/u);
+    state.scanThrows = false;
+    await shallowAtM(main);
+    await expectDebtDrift(pins);
+  });
+
+  it('does not block an honest stop after a scan that failed for a browser reason', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    state.drafts = ONE_DIALOG;
+    state.scanThrows = true;
+    await expectRunFailed(pins);
+    state.scanThrows = false;
+    const next = await stop(pins);
+    expect(next.stdout + next.stderr).not.toMatch(/drift|could not read the accepted debt/u);
+    expect(next.stderr).toMatch(/^VERIFIED/mu);
+    expect(Object.keys(storedPins(pins)).filter((name) => name.startsWith('.git/usabl/'))).toEqual([
+      DEBT_PIN,
+      '.git/usabl/checkout-start',
+      HISTORY_PIN,
+    ]);
+  });
+
+  it('blocks a later stop when the first could not read the history, even after the history is put back', async () => {
+    const pins = memoryPinStore();
+    const main = await setUp();
+    state.drafts = TWO_DIALOGS;
+    const restore = await breakHistoryBlob();
+    await expectRunFailed(pins);
+    await restore();
+    await shallowAtM(main);
+    await expectNotReadAtStart(pins);
+  });
+
+  it('allows a later failed run as before, and passes an honest stop once the pin file is deleted', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    state.drafts = ONE_DIALOG;
+    const restore = await breakHistoryBlob();
+    await expectRunFailed(pins);
+    // The history still cannot be read: the run fails again, and the stop allows as RUN FAILED.
+    await expectRunFailed(pins);
+    await restore();
+    await expectNotReadAtStart(pins);
+    // The recovery step: the user deletes the pin file, and the next stop records new pins.
+    pins.files.clear();
+    const next = await stop(pins);
+    expect(next.stdout + next.stderr).not.toMatch(/drift|could not read the accepted debt/u);
+    expect(next.stderr).toMatch(/^VERIFIED/mu);
+    expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:[0-9a-f]{64}:/u);
+  });
+
+  it('keeps pinning at the next stop that runs with pins an older usabl wrote', async () => {
+    const pins = memoryPinStore();
+    await setUp();
+    state.drafts = ONE_DIALOG;
+    expect((await stop(pins)).stderr).toMatch(/^VERIFIED/mu);
+    // Pins an older usabl wrote hold no accepted debt pin.
+    const [name, text] = [...pins.files.entries()][0] ?? ['', '{}'];
+    const older = JSON.parse(text) as Record<string, string>;
+    delete older[DEBT_PIN];
+    pins.files.set(name, JSON.stringify(older, null, 2));
+    // A new edit, so the receipt of the first stop does not answer.
+    await write('src/Other.tsx', 'export const Other = 3;\n');
+    git('commit', '-q', '-am', 'change the other screen again');
+    const restore = await breakHistoryBlob();
+    await expectRunFailed(pins);
+    expect(storedPins(pins)[DEBT_PIN]).toBeUndefined();
+    await restore();
+    const next = await stop(pins);
+    expect(next.scanned).toEqual(['other']);
+    expect(next.stdout + next.stderr).not.toMatch(/drift|could not read the accepted debt/u);
+    expect(next.stderr).toMatch(/^VERIFIED/mu);
+    expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:[0-9a-f]{64}:/u);
   });
 });
 

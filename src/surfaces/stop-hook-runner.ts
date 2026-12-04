@@ -36,7 +36,14 @@ import {
   pinsAreCurrent,
   type SessionPins,
 } from '../trust/guard.js';
-import { ACCEPTED_DEBT_NAME, acceptedDebtPin, judgeAcceptedDebt, readAcceptedDebt, type DebtJudgment } from '../trust/debt-pin.js';
+import {
+  ACCEPTED_DEBT_NAME,
+  ACCEPTED_DEBT_NOT_READ,
+  acceptedDebtPin,
+  judgeAcceptedDebt,
+  readAcceptedDebt,
+  type DebtJudgment,
+} from '../trust/debt-pin.js';
 import { HISTORY_HEAD_NAME, NO_HISTORY } from '../trust/history-pin.js';
 import { HISTORY_REMOTE_REF, HistoryObjectError } from '../history/record.js';
 import { parseConfigText } from '../intake/load-config.js';
@@ -518,7 +525,7 @@ function guardedPinNameMessage(name: string, drift: readonly string[], continuat
 }
 
 // What the drift message says about a debt the stop could not compare with the pin.
-function debtDriftCause(judgment: Exclude<DebtJudgment, { kind: 'kept' }>): string {
+function debtDriftCause(judgment: Exclude<DebtJudgment, { kind: 'kept' | 'not-read-at-start' }>): string {
   if (judgment.kind === 'rose') {
     const where = judgment.identities === 1 ? 'one identity' : `${String(judgment.identities)} identities`;
     return `the floor now accepts more accessibility barriers than the session pinned, at ${where}`;
@@ -538,7 +545,11 @@ function debtDriftCause(judgment: Exclude<DebtJudgment, { kind: 'kept' }>): stri
  * barrier there could read as carried. The pin file path comes from the environment, so it goes
  * inside the frame.
  */
-function debtDriftMessage(judgment: Exclude<DebtJudgment, { kind: 'kept' }>, continuation: boolean, pinPath: string | null): string {
+function debtDriftMessage(
+  judgment: Exclude<DebtJudgment, { kind: 'kept' | 'not-read-at-start' }>,
+  continuation: boolean,
+  pinPath: string | null,
+): string {
   const head =
     `NOT verified - accepted debt drift during this session: ${debtDriftCause(judgment)}. The pin is named under ` +
     '"drifted files" in the untrusted text below.';
@@ -553,6 +564,32 @@ function debtDriftMessage(judgment: Exclude<DebtJudgment, { kind: 'kept' }>, con
     'change was meant, such as an intermittent record CI pushed, the user deletes the pin file named under ' +
     '"pin fix", and the next stop records new pins. If the user switched to a branch that is behind main, the ' +
     'user merges main into it instead of deleting the pin.';
+  const own = ' Do not change the history, the commits of main, or the pin file yourself to clear this block.';
+  const next = continuation
+    ? `usabl let this stop through without blocking again (continuation already active). Next: tell the user ${steps}${own}`
+    : `Next: tell the user ${steps}${own}`;
+  const pieces = [`drifted files: ${ACCEPTED_DEBT_NAME}`, ...(pinPath === null ? [] : [`pin fix: ${deletePinFileFix(pinPath)}`])];
+  return framedMessage([head, why, next], pieces);
+}
+
+/**
+ * The first stop of this session could not read the accepted debt, for example because the debt
+ * history could not be read, so it pinned a marker. No later run can be compared with it, and a
+ * rise in the debt since the first stop cannot be ruled out. The pin file path comes from the
+ * environment, so it goes inside the frame.
+ */
+function debtNotReadMessage(continuation: boolean, pinPath: string | null): string {
+  const head =
+    'NOT verified - the first stop of this session could not read the accepted debt, so usabl cannot rule out ' +
+    'that it rose during this session. The pin is named under "drifted files" in the untrusted text below.';
+  const why =
+    'Records on the debt history close slots in the accepted debt, and the first stop pins it so a later stop can ' +
+    'tell whether a slot was given back. usabl keeps the pins, so every later stop of this session that reaches a ' +
+    'verdict blocks the same way.';
+  const steps =
+    'that the first stop could not read the accepted debt. The user fetches the history again with git fetch ' +
+    'origin +refs/heads/usabl/history:refs/remotes/origin/usabl/history, checks the repository with git fsck, ' +
+    'then deletes the pin file named under "pin fix" to start again, and the next stop records new pins.';
   const own = ' Do not change the history, the commits of main, or the pin file yourself to clear this block.';
   const next = continuation
     ? `usabl let this stop through without blocking again (continuation already active). Next: tell the user ${steps}${own}`
@@ -931,24 +968,33 @@ interface SessionDebt {
   pins: SessionPins;
   stored: string | undefined;
   writable: boolean;
+  // True at the stop that recorded the session's first pins.
+  firstStop: boolean;
 }
 
 /**
  * What a run's accepted debt does to the session. With no stored pin, the stop pins it. With one,
  * the debt must keep the session (judgeAcceptedDebt): a lower debt becomes the pin, so a later stop
  * cannot rise back to the first count after CI confirmed a fix. A run that reached a verdict and
- * reported no debt cannot be compared, which is drift. A run that failed reached no verdict, so
- * there is nothing to compare and nothing to pin.
+ * reported no debt cannot be compared, which is drift. A run that failed before the floor was
+ * decided reported no debt and reached no verdict, so there is nothing to compare. At the first
+ * stop of a session, such a run pins a marker in place of the debt, and every later stop that
+ * reaches a verdict blocks, so the session never goes on with no debt pinned. Pins an older usabl
+ * wrote hold no debt pin, and the next stop that reports the debt pins it.
  */
 function judgeRunDebt(
   debt: SessionDebt,
   acceptedDebt: string | null,
   result: Pick<Result, 'verdict'>,
 ): { kind: 'none' } | { kind: 'pin'; value: string } | { kind: 'drift'; judgment: Exclude<DebtJudgment, { kind: 'kept' }> } {
+  if (debt.stored === ACCEPTED_DEBT_NOT_READ) {
+    return result.verdict === null ? { kind: 'none' } : { kind: 'drift', judgment: { kind: 'not-read-at-start' } };
+  }
   if (acceptedDebt === null) {
-    return debt.stored === undefined || result.verdict === null
-      ? { kind: 'none' }
-      : { kind: 'drift', judgment: { kind: 'unreadable', which: 'now' } };
+    if (debt.stored === undefined) {
+      return debt.firstStop ? { kind: 'pin', value: ACCEPTED_DEBT_NOT_READ } : { kind: 'none' };
+    }
+    return result.verdict === null ? { kind: 'none' } : { kind: 'drift', judgment: { kind: 'unreadable', which: 'now' } };
   }
   if (debt.stored === undefined) return { kind: 'pin', value: acceptedDebt };
   const judgment = judgeAcceptedDebt(debt.stored, acceptedDebt);
@@ -964,6 +1010,9 @@ function debtDriftMessageFor(
 ): string {
   if (judgment.kind === 'unreadable' && judgment.which === 'pinned' && guardedNames.has(ACCEPTED_DEBT_NAME)) {
     return guardedPinNameMessage(ACCEPTED_DEBT_NAME, [ACCEPTED_DEBT_NAME], continuation, pinPath);
+  }
+  if (judgment.kind === 'not-read-at-start') {
+    return debtNotReadMessage(continuation, pinPath);
   }
   return debtDriftMessage(judgment, continuation, pinPath);
 }
@@ -2081,6 +2130,7 @@ async function runStopChecks(
           // Pins an older usabl wrote hold no debt pin, so this stop pins the debt, as for a first stop.
           stored: previousPins === null ? undefined : storedDebt,
           writable: debtNameFree && pinNotice === null,
+          firstStop: previousPins === null,
         };
       }
     }

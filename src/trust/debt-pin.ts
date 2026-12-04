@@ -29,6 +29,14 @@ import { compareCodeUnits } from '../primitives/sortKey.js';
 /** The name the accepted debt is pinned under. git never stores a path under .git. */
 export const ACCEPTED_DEBT_NAME = '.git/usabl/accepted-debt';
 
+/**
+ * Pinned in place of the debt when the first stop of a session could not read it, for example
+ * because the debt history could not be read. It is never a debt pin, so every later run judged
+ * against it is drift, and the session cannot start with no debt pinned. It has the session pin
+ * format's prefix, so the pins still read as current.
+ */
+export const ACCEPTED_DEBT_NOT_READ = 'v4:accepted-debt-not-read';
+
 const LABEL = 'accepted debt';
 const PIN = /^v4:([0-9a-f]{64}):([A-Za-z0-9+/]*={0,2})$/u;
 
@@ -101,7 +109,9 @@ export type DebtJudgment =
   // The number of identities that accept more than the pin, counting ones the pin did not hold.
   | { kind: 'rose'; identities: number }
   | { kind: 'other-floor' }
-  | { kind: 'unreadable'; which: 'pinned' | 'now' };
+  | { kind: 'unreadable'; which: 'pinned' | 'now' }
+  // The first stop of the session could not read the debt, so nothing can be compared with it.
+  | { kind: 'not-read-at-start' };
 
 /**
  * Judges the debt a run judged with (`now`) against the pinned debt. Kept only when both read, the
@@ -109,6 +119,7 @@ export type DebtJudgment =
  * counting as zero there. Every other answer is drift.
  */
 export function judgeAcceptedDebt(pinned: string | undefined, now: string | undefined): DebtJudgment {
+  if (pinned === ACCEPTED_DEBT_NOT_READ) return { kind: 'not-read-at-start' };
   const before = readAcceptedDebt(pinned);
   if (before === null) return { kind: 'unreadable', which: 'pinned' };
   const after = readAcceptedDebt(now);
