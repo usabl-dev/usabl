@@ -489,7 +489,8 @@
   - The run reports the floor its gate judged with, and the Stop hook pins that accepted debt at
     the first stop, under one new pin name, `.git/usabl/accepted-debt`: the hash of the committed
     floor and the count accepted at each identity. The run reads the floor and the debt before its
-    scan, so a first stop whose scan fails still pins the debt. A first stop whose run cannot read
+    scan, and a stop with no debt pin yet pins it as soon as the run reports it, so a first stop
+    whose scan fails or runs out of time still pins the debt. A first stop whose run cannot read
     the debt at all, for example because the debt history cannot be read, pins a marker in its
     place, and every later stop that reaches a verdict blocks until the history is fixed and the
     pin file is deleted. A later stop blocks as `accepted debt drift`
@@ -524,7 +525,8 @@
   Limits, local only: a change before the first stop that leaves the history readable, a rise in
   `usabl check`, which keeps no pins, and a rise before the next stop that reports the debt when
   the pins hold no debt pin and no marker (pins an older usabl wrote, or a first stop that ended
-  before its run) cannot be caught. CI judges against the tip of main and a stop against the
+  before its run, such as at a scope gap, or ran out of time before its run reported the debt)
+  cannot be caught. CI judges against the tip of main and a stop against the
   commit the branch started from, so a branch that is behind main can read VERIFIED locally and
   REGRESSION in CI until main is merged into it.
 
