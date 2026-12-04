@@ -2740,9 +2740,11 @@ An operator who does that takes on these risks:
   access, and in a public repository to everyone.
 - In a public repository with private submodules, an honest pull request already shows the names
   of the private files it changes in the Result and the comment.
-- GitHub gives Actions secrets only to workflows run from branches of this repository. Forks get
-  none, and Dependabot pull requests get only Dependabot secrets, so both still fail the checkout,
-  which fails closed, unless the token is also stored as a Dependabot secret.
+- By default, GitHub gives Actions secrets only to workflows run from branches of this
+  repository. Forks get none, unless the repository's setting to send secrets to fork pull
+  requests is on; keep it off, because with it on, fork code in `build-app` gets the token too.
+  Dependabot pull requests get only Dependabot secrets. So both still fail the checkout, which
+  fails closed, unless the token is also stored as a Dependabot secret.
 - The judge then holds that secret, as its row in the table below says.
 - The token line is a hand edit, so `usabl doctor` reports the workflow as differing from the
   draft and install refuses to update it. The operator merges each new draft by hand.
@@ -2871,8 +2873,9 @@ digest exception is the build on a review, which comes from another run whose jo
 of reach. A replaced build gains the author nothing, because the author already controls what the
 build emits, and the judge records the digest it scanned.
 
-Forks. Nothing in the gate needs a repository secret, and GitHub gives a fork's pull request
-none, so a pull request from a fork runs the same six jobs and gets the same verdict. Only the
+Forks. Nothing in the gate needs a repository secret, and by default GitHub gives a fork's pull
+request none (unless the repository's setting to send secrets to fork pull requests is on; keep
+it off), so a pull request from a fork runs the same six jobs and gets the same verdict. Only the
 comment moves, to the run summary. That says nothing about a fork that edits the workflow; see
 the first residual risk.
 

@@ -128,9 +128,10 @@ The command prints a short note when it adds the setting. What it means for you:
   - **In a public repository the names are public.** Even an honest pull request that changes
     a private submodule shows the names of the files it changed in the Result and the pull
     request comment.
-  - **Forks and Dependabot stay red.** GitHub gives Actions secrets only to workflows run from
-    branches of this repository. A pull request from a fork gets none, so its checkout still
-    fails. A Dependabot pull request gets only Dependabot secrets, so a Dependabot bump of a
+  - **Forks and Dependabot stay red.** By default, GitHub gives Actions secrets only to
+    workflows run from branches of this repository. A pull request from a fork gets none, so
+    its checkout still fails, unless the repository's setting to send secrets to fork pull
+    requests is on. Keep it off: with it on, fork code in `build-app` gets the token too. A Dependabot pull request gets only Dependabot secrets, so a Dependabot bump of a
     private submodule fails too, unless you also store the token as a Dependabot secret under
     the same name.
   - **The judge then holds a secret.** Its comment in the workflow says it references no

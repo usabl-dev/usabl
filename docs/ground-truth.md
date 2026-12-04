@@ -6070,9 +6070,11 @@ repositories, because it fetches this repository too. Anyone who can push a bran
 every repository the token reads, from build code or by naming one in `.gitmodules`: with one
 commit id from it, usabl lists that commit's file names for the added submodule in the Result and
 the pull request comment. In a public repository with private submodules, an honest pull request
-already shows the names of the private files it changes there. GitHub gives Actions secrets only
-to workflows run from branches of this repository, so forks still fail the checkout, and so do
-Dependabot pull requests unless the token is also a Dependabot secret. The judge's job comment
+already shows the names of the private files it changes there. By default, GitHub gives Actions
+secrets only to workflows run from branches of this repository, so forks still fail the checkout,
+unless the repository's setting to send secrets to fork pull requests is on; keep it off, because
+then fork code in `build-app` gets the token too. Dependabot pull requests fail too unless the
+token is also a Dependabot secret. The judge's job comment
 says the job references no secret unless a token is added to its checkout for a private
 submodule. The token line is a hand edit, so `usabl doctor` reports the workflow as different
 from the draft and a later install refuses the file; on each upgrade the operator merges the new
