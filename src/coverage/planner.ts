@@ -4,6 +4,7 @@
  * `run()` calls this planner directly, so unmapped UI must stay explicit evidence.
  * Unmapped UI becomes a written gap so the gate can return not_covered.
  */
+import { posix as path } from 'node:path';
 import type { AffectedScreen, Coverage, CoverageGap, DiscoveryNote, ExcludedFile, FsGlob, UsablConfig } from '../contracts/index.js';
 import { type AliasConfig, loadAppAliasConfig } from './alias-config.js';
 import { aliasConfigConflictReason, buildUnresolvedReason, describeLoad } from './discovery-diagnostics.js';
@@ -18,7 +19,15 @@ import {
   testFileGapReason,
 } from './test-files.js';
 import { dependencyChanges, EVERY_SCREEN } from './dependency-changes.js';
-import { packageSourceFiles, type TrustedRead, workspaceCouldReach, workspaceDependencies, workspaceDependencyGaps } from './workspace-packages.js';
+import {
+  packageSourceFiles,
+  patternFolder,
+  type TrustedRead,
+  workspaceCouldReach,
+  workspaceDependencies,
+  workspaceDependencyGaps,
+  workspaceReachPatterns,
+} from './workspace-packages.js';
 import { parseRouteManifest, type RouteEntry, type RouteManifest } from './route-manifest.js';
 import { parseDocsManifest, type DocsManifest } from './docs-manifest.js';
 import { docsPageUrl } from './docs-planner.js';
@@ -49,23 +58,53 @@ function namesFolder(file: string): boolean {
   return file.endsWith('/');
 }
 
+// A path the config names, read the way the app folders read it: a leading slash or ./ left off,
+// then each . and .. part resolved. Null when it climbs above the repository root.
+function resolvedPath(raw: string): string | null {
+  const stripped = raw.replace(/^(?:\.?\/)+/u, '');
+  const normalized = path.normalize(stripped === '' ? '.' : stripped);
+  if (normalized === '..' || normalized.startsWith('../')) return null;
+  return normalized === '.' ? '' : normalized;
+}
+
+// Whether a path the config names could sit in the folder. It is read as an exact path, never as a
+// glob, and compared as written, with a leading slash or ./ left off, and resolved, each also in
+// lower case. A path that climbs above the root is not understood, so it counts.
+function pathCouldSitUnder(raw: string, folder: string): boolean {
+  const resolved = resolvedPath(raw);
+  if (resolved === null) return true;
+  const lower = folder.toLowerCase();
+  return [raw, raw.replace(/^(?:\.?\/)+/u, ''), resolved].some((text) => text.startsWith(folder) || text.toLowerCase().startsWith(lower));
+}
+
+// Whether the folder a glob's matches sit in, read as the app folders read it, could be inside the
+// folder. A lockfile or package.json there, or in a folder above it, is a dependency change. A
+// glob whose folder is the root anchors only files at the root, which no folder path holds.
+function globFolderCouldSitUnder(glob: string, folder: string): boolean {
+  const anchor = patternFolder(glob.replace(/^\/+/u, ''));
+  const resolved = resolvedPath(anchor);
+  if (resolved === null) return true;
+  return resolved !== '' && pathCouldSitUnder(`${resolved.replace(/\/+$/u, '')}/`, folder);
+}
+
 // Whether a file in the folder could count for planning: a uiFileGlobs or wide blast pattern could
-// match it, the router file or a surface file sits in the folder, a workspace package could sit in
-// it or hold it, or a docs manifest is on, since any folder can hold a changed .adoc file. Only a
-// folder none of these can reach is left out, because no file in it maps to a screen.
+// match it or its folder sits in the folder, the router file or a surface file sits in the folder,
+// a workspace package could sit in it or hold it, or a docs manifest is on, since any folder can
+// hold a changed .adoc file. Only a folder none of these can reach is left out, because no file in
+// it maps to a screen. The workspace patterns are read once for the run, and only when a folder
+// path gets that far.
 async function folderCouldCount(
-  fs: FsGlob,
   config: UsablConfig,
   docs: DocsManifest | null,
-  trustedRead: TrustedRead | undefined,
+  workspace: () => Promise<string[] | null>,
   folder: string,
 ): Promise<boolean> {
   if (docs !== null) return true;
   const globs = [...config.uiFileGlobs, ...config.discovery.wideBlastGlobs];
-  if (globs.some((glob) => globCouldMatchUnder(glob, folder))) return true;
+  if (globs.some((glob) => globCouldMatchUnder(glob, folder) || globFolderCouldSitUnder(glob, folder))) return true;
   const named = [config.discovery.routerFile, ...config.surfaces.flatMap((surface) => surface.files)];
-  if (named.some((file) => globCouldMatchUnder(file, folder))) return true;
-  return workspaceCouldReach(fs, trustedRead, folder);
+  if (named.some((file) => pathCouldSitUnder(file, folder))) return true;
+  return workspaceCouldReach(await workspace(), folder);
 }
 
 const UNREACHED_FOLDER_REASON =
@@ -318,8 +357,10 @@ export async function computeCoverage(
   const quotedFiles = changedFiles.filter(looksQuoted);
   const folderFiles: string[] = [];
   const unreachedFolders: string[] = [];
+  let workspacePatterns: Promise<string[] | null> | undefined;
+  const workspace = (): Promise<string[] | null> => (workspacePatterns ??= workspaceReachPatterns(fs, trustedRead));
   for (const file of changedFiles.filter((candidate) => !looksQuoted(candidate) && namesFolder(candidate))) {
-    if (await folderCouldCount(fs, config, docs, trustedRead, file)) folderFiles.push(file);
+    if (await folderCouldCount(config, docs, workspace, file)) folderFiles.push(file);
     else unreachedFolders.push(file);
   }
   const unread = (file: string): boolean => looksQuoted(file) || namesFolder(file);

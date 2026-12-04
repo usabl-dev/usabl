@@ -455,20 +455,30 @@ export async function workspacePackageDirs(fs: FsGlob): Promise<string[]> {
 }
 
 /**
- * Whether a workspace package could sit in a folder, or the folder in a package, by the patterns
- * the repository root lists in the tree and at the trusted ref. `folder` ends with a slash. Each
- * pattern is read up to its first part with any glob syntax, so a package it names starts with
- * that text. True when either root cannot be read, since its packages are then unknown.
+ * The workspace patterns the repository root lists in the tree and at the trusted ref, read once
+ * so that each folder path is then tested against them without reading again. Null when either
+ * root cannot be read, since its packages are then unknown.
  */
-export async function workspaceCouldReach(fs: FsGlob, trusted: TrustedRead | undefined, folder: string): Promise<boolean> {
+export async function workspaceReachPatterns(fs: FsGlob, trusted: TrustedRead | undefined): Promise<string[] | null> {
   const patterns: string[] = [];
   try {
     patterns.push(...(await workspacePatterns((file) => fs.readFile(file))));
     if (trusted !== undefined) patterns.push(...(await workspacePatterns(trusted)));
   } catch (err) {
-    if (err instanceof UnreadableWorkspaceRoot) return true;
+    if (err instanceof UnreadableWorkspaceRoot) return null;
     throw err;
   }
+  return patterns;
+}
+
+/**
+ * Whether a workspace package could sit in a folder, or the folder in a package, by the patterns
+ * from workspaceReachPatterns. `folder` ends with a slash. Each pattern is read up to its first
+ * part with any glob syntax, so a package it names starts with that text. True when the patterns
+ * are null, since the packages are then unknown.
+ */
+export function workspaceCouldReach(patterns: readonly string[] | null, folder: string): boolean {
+  if (patterns === null) return true;
   const lower = folder.toLowerCase();
   return patterns.some((raw) => {
     const trimmed = raw.trim();
