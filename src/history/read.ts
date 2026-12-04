@@ -18,9 +18,18 @@ import type { DebtTrackingOff, HistoryReader } from '../contracts/index.js';
 import { MissingCommitError, MissingObjectError, ObjectMismatchError } from '../deps/worktree.js';
 import { HistoryObjectError, HistoryRefusedError, isHistoryFile, parseHistoryFile, type HistoryRecord } from './record.js';
 
+/**
+ * The records that apply at the tip of the trusted branch, read with the base's. `not-judged` when
+ * they could not be read there; the records at the base are then the ones a read without the tip
+ * gives, and `detail` says what failed.
+ */
+export type TipRead =
+  | { kind: 'judged'; commit: string; records: HistoryRecord[] }
+  | { kind: 'not-judged'; commit: string; detail: string };
+
 export type HistoryRead =
   | { kind: 'off'; cause: DebtTrackingOff; detail: string | null; head: string | null }
-  | { kind: 'on'; head: string; base: string; records: HistoryRecord[] };
+  | { kind: 'on'; head: string; base: string; records: HistoryRecord[]; tip?: TipRead };
 
 export function off(cause: DebtTrackingOff, head: string | null, detail: string | null = null): HistoryRead {
   return { kind: 'off', cause, detail, head };
@@ -29,8 +38,15 @@ export function off(cause: DebtTrackingOff, head: string | null, detail: string 
 /**
  * The records that apply to a run whose base is `baseRef`, oldest first. Never throws: every
  * failure is an `off` result with its cause.
+ *
+ * With `mainTip`, the tip of the trusted branch, the result also carries the records that apply
+ * there, as `tip`. The history is read once. The walk starts at the tip, and the records at the base
+ * are those at the tip minus the ones on commits main gained after the base, which git lists. That
+ * holds only when the base is an ancestor of the tip, so the walk also looks for the base, and when
+ * it is not found the base is walked on its own, as without a tip. A failure while reading at the tip
+ * never fails the read: the tip is `not-judged`, and the base is read as without a tip.
  */
-export async function readHistory(reader: HistoryReader | undefined, baseRef: string): Promise<HistoryRead> {
+export async function readHistory(reader: HistoryReader | undefined, baseRef: string, mainTip?: string): Promise<HistoryRead> {
   if (reader === undefined) return off('no-reader', null);
   let head: string | null;
   try {
@@ -56,12 +72,58 @@ export async function readHistory(reader: HistoryReader | undefined, baseRef: st
       if (text === null) return off('unreadable', head, `${file} is listed but could not be read`);
       records.push(...parseHistoryFile(text, file));
     }
-    const applies = await ancestorsAmong(reader, [...new Set(records.map((record) => record.commit))], base);
-    return { kind: 'on', head, base, records: records.filter((record) => applies.has(record.commit)) };
+    const commits = [...new Set(records.map((record) => record.commit))];
+    if (mainTip === undefined) {
+      const applies = await ancestorsAmong(reader, commits, base);
+      return { kind: 'on', head, base, records: records.filter((record) => applies.has(record.commit)) };
+    }
+    const atTip = await readAtTip(reader, commits, base, mainTip);
+    const applies = atTip.atBase ?? (await ancestorsAmong(reader, commits, base));
+    return { kind: 'on', head, base, records: records.filter((record) => applies.has(record.commit)), tip: tipRead(atTip, records) };
   } catch (err) {
     if (err instanceof HistoryRefusedError) return off('unreadable', head, err.message);
     return off('unreadable', head, readFailure(err) ?? `git could not read ${reader.ref}`);
   }
+}
+
+interface AtTip {
+  // The tip as a commit id, or the name given when it did not resolve.
+  commit: string;
+  // The record commits at the tip, or the reason they could not be read.
+  applies: Set<string> | { failed: string };
+  // The record commits at the base, when the walk from the tip gave them. Null means walk the base.
+  atBase: Set<string> | null;
+}
+
+/**
+ * The record commits that apply at the tip, and at the base when the base is on the tip's line. A
+ * failure is kept as the reason, never thrown, so the base is still read as without a tip.
+ */
+async function readAtTip(reader: HistoryReader, commits: string[], base: string, mainTip: string): Promise<AtTip> {
+  let tip: string | null;
+  try {
+    tip = await reader.resolveCommit(mainTip);
+  } catch (err) {
+    return { commit: mainTip, applies: { failed: readFailure(err) ?? `git could not resolve ${mainTip}` }, atBase: null };
+  }
+  if (tip === null) return { commit: mainTip, applies: { failed: `git has no commit ${mainTip}` }, atBase: null };
+  try {
+    // The base is looked for too, so the walk tells whether it is on the tip's line.
+    const found = await ancestorsAmong(reader, [...new Set([...commits, base])], tip);
+    const applies = new Set(commits.filter((commit) => found.has(commit)));
+    if (!found.has(base) || reader.commitsAfter === undefined) return { commit: tip, applies, atBase: null };
+    const gained = await reader.commitsAfter(tip, base);
+    return { commit: tip, applies, atBase: new Set([...applies].filter((commit) => !gained.has(commit))) };
+  } catch (err) {
+    return { commit: tip, applies: { failed: readFailure(err) ?? `git could not walk main from ${tip}` }, atBase: null };
+  }
+}
+
+function tipRead(atTip: AtTip, records: HistoryRecord[]): TipRead {
+  const applies = atTip.applies;
+  return applies instanceof Set
+    ? { kind: 'judged', commit: atTip.commit, records: records.filter((record) => applies.has(record.commit)) }
+    : { kind: 'not-judged', commit: atTip.commit, detail: applies.failed };
 }
 
 // The record commits on the base's line. A reader that answers for many commits walks main once and

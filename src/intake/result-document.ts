@@ -41,6 +41,7 @@ import type {
   FloorHeadroom,
   FloorUnconfirmed,
   JudgeDisclosure,
+  MainTipDebt,
   ProviderNote,
   Receipt,
   Result,
@@ -538,6 +539,18 @@ function debt(value: unknown, field: string): DebtStatus {
     remaining: whole(source['remaining'], at(field, 'remaining')),
     oldestOpenDays: wholeOrNull(source['oldestOpenDays'], at(field, 'oldestOpenDays')),
     intermittent: whole(source['intermittent'], at(field, 'intermittent')),
+    ...(has(source, 'mainTip') ? { mainTip: mainTip(source['mainTip'], at(field, 'mainTip')) } : {}),
+  };
+}
+
+// Absent in a Result from CI, which judges against the tip itself.
+function mainTip(value: unknown, field: string): MainTipDebt {
+  const source = record(value, field);
+  return {
+    commit: text(source['commit'], at(field, 'commit')),
+    judged: flag(source['judged'], at(field, 'judged')),
+    lowered: whole(source['lowered'], at(field, 'lowered')),
+    detail: textOrNull(source['detail'], at(field, 'detail')),
   };
 }
 

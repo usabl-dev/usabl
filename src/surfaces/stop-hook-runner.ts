@@ -45,6 +45,7 @@ import {
   type DebtJudgment,
 } from '../trust/debt-pin.js';
 import { HISTORY_HEAD_NAME, NO_HISTORY } from '../trust/history-pin.js';
+import { judgeMainTip, MAIN_TIP_NAME, mainTipPin, readMainTipPin, type MainTip, type MainTipDrift } from '../trust/main-tip-pin.js';
 import { HISTORY_REMOTE_REF, HistoryObjectError } from '../history/record.js';
 import { parseConfigText } from '../intake/load-config.js';
 import { emptyUiFileGlobsRefusal, uiFileGlobsRefusal } from '../intake/ui-file-globs.js';
@@ -53,8 +54,12 @@ import { APPROVAL_REQUIRED_HOW_IT_CLEARS, APPROVAL_REQUIRED_HUMAN_LEVER, guarded
 import { firstLine } from '../primitives/first-line.js';
 import { GUARDED_FILES_LABEL } from './model-pieces.js';
 import {
+  BEHIND_TRUSTED_BRANCH_LINE,
   checkCommandFor,
   findStartingCommit,
+  MAIN_CHANGED_PIECE,
+  mainChangedPolicyLines,
+  mainTipNotJudgedLines,
   NO_TRUSTED_BRANCH_NOTE,
   olderThanSetupLines,
   resolveBranchScope,
@@ -443,7 +448,7 @@ function driftMessage(
  * and gives no verdict.
  */
 function historyAtHead(history: HistoryReader, head: string | null): HistoryReader {
-  const { ancestorsAmong, commitParents, listCommits } = history;
+  const { ancestorsAmong, commitParents, listCommits, commitsAfter } = history;
   return {
     ref: history.ref,
     resolveCommit: async (name) => {
@@ -461,6 +466,7 @@ function historyAtHead(history: HistoryReader, head: string | null): HistoryRead
     ...(ancestorsAmong === undefined ? {} : { ancestorsAmong: (commits: readonly string[], of: string) => ancestorsAmong.call(history, commits, of) }),
     ...(commitParents === undefined ? {} : { commitParents: (commits: readonly string[]) => commitParents.call(history, commits) }),
     ...(listCommits === undefined ? {} : { listCommits: (commit: string, limit: number) => listCommits.call(history, commit, limit) }),
+    ...(commitsAfter === undefined ? {} : { commitsAfter: (of: string, since: string) => commitsAfter.call(history, of, since) }),
   };
 }
 
@@ -596,6 +602,78 @@ function debtNotReadMessage(continuation: boolean, pinPath: string | null): stri
     : `Next: tell the user ${steps}${own}`;
   const pieces = [`drifted files: ${ACCEPTED_DEBT_NAME}`, ...(pinPath === null ? [] : [`pin fix: ${deletePinFileFix(pinPath)}`])];
   return framedMessage([head, why, next], pieces);
+}
+
+// Why a later stop's tip of the trusted branch does not keep the session, in usabl's words.
+const MAIN_TIP_DRIFT_CAUSES: Record<MainTipDrift, string> = {
+  moved:
+    'it moved to a commit that does not descend from the tip the session pinned, which a fetch never does: the ref was moved back, ' +
+    'or main was rewritten',
+  gone: 'git no longer records a trusted branch for origin, so this stop could not judge against its tip',
+  'not-judged':
+    'an earlier stop of this session compared guarded policy with the tip of the trusted branch, and this stop could not ' +
+    '(the reason is under "reason" in the untrusted text below)',
+  unreadable: 'usabl could not read the pinned tip, or could not ask git how the tip moved',
+};
+
+/**
+ * The tip of the trusted branch moved during this session in a way a fetch does not move it, or this
+ * stop could not compare policy with it when an earlier stop could. A stop on a branch behind that tip
+ * judges what CI judges there, so a tip moved back would let a later stop judge less. The pin file
+ * path and git's reason come from the environment, so they go inside the frame.
+ */
+function mainTipDriftMessage(cause: MainTipDrift, continuation: boolean, pinPath: string | null, reason: string | null): string {
+  const head =
+    `NOT verified - drift of the trusted branch during this session: ${MAIN_TIP_DRIFT_CAUSES[cause]}. The pin is named under ` +
+    '"drifted files" in the untrusted text below.';
+  const why =
+    'CI judges a pull request against the tip of the trusted branch, and this stop judges the same tip, so a tip that moved back ' +
+    'would let a stop judge less than CI does. usabl keeps the pins, so every later stop of this session blocks the same way.';
+  const steps =
+    'that the tip of the trusted branch moved during the session. The user fetches it again, for example with git fetch origin, ' +
+    'and checks the repository with git fsck. If the move was meant, such as after main was rewritten on origin, the user deletes ' +
+    'the pin file named under "pin fix", and the next stop records new pins.';
+  const own = ' Do not move the branches of origin or change the pin file yourself to clear this block.';
+  const next = continuation
+    ? `usabl let this stop through without blocking again (continuation already active). Next: tell the user ${steps}${own}`
+    : `Next: tell the user ${steps}${own}`;
+  const pieces = [
+    `drifted files: ${MAIN_TIP_NAME}`,
+    ...(reason === null ? [] : [`reason: ${reason}`]),
+    ...(pinPath === null ? [] : [`pin fix: ${deletePinFileFix(pinPath)}`]),
+  ];
+  return framedMessage([head, why, next], pieces);
+}
+
+/** The block for guarded policy files the trusted branch changed after this branch left it. */
+function mainChangedPolicyMessage(paths: readonly string[], continuation: boolean): string {
+  const text = mainChangedPolicyLines(paths.length, 'nothing on this stop', 'stop again');
+  const lines = [text.head, text.why];
+  if (continuation) {
+    lines.push('usabl let this stop through without blocking again (continuation already active).');
+  }
+  lines.push(text.next);
+  return framedMessage(lines, [`${MAIN_CHANGED_PIECE}: ${paths.join(', ')}`]);
+}
+
+/** The commit a main tip pin holds, or null when there is none or it cannot be read. */
+function readMainTipPinCommit(stored: string | undefined): string | null {
+  return readMainTipPin(stored)?.commit ?? null;
+}
+
+/**
+ * Whether `pinned` is an ancestor of `now`, as git answers from the commits it stores, or null when
+ * git gave another answer. Both are full commit ids: the pin reader and the starting commit lookup
+ * accept nothing else. Only asked when the tip moved, so a stop whose tip did not move asks nothing.
+ */
+async function tipDescends(cwd: string, pinned: string, now: string): Promise<boolean | null> {
+  const answer = await scopeGit(cwd)(['-c', 'core.commitGraph=false', 'merge-base', '--is-ancestor', pinned, now]);
+  return answer.code === 0 ? true : answer.code === 1 ? false : null;
+}
+
+/** The notice for a stop that could not judge against the tip of the trusted branch. */
+function mainTipNotJudgedNotice(reason: string): string {
+  return framedMessage(mainTipNotJudgedLines('stop again'), [`reason: ${reason}`]);
 }
 
 /** The paths the config guards, or none when they cannot be listed. Only a message reads it. */
@@ -970,6 +1048,10 @@ interface SessionDebt {
   writable: boolean;
   // True at the stop that recorded the session's first pins.
   firstStop: boolean;
+  // The stored main tip pin, carried in `pins` (see main-tip-pin.ts), and whether this stop may pin
+  // the tip: false when a guarded path has the pin's name or the pins could not be recorded.
+  tipStored: string | undefined;
+  tipWritable: boolean;
 }
 
 /**
@@ -1057,10 +1139,24 @@ async function verifyStoredReceipt(
   pins: StoredReceiptPinState,
   baseRevision: string | null,
   debt: SessionDebt | null = null,
+  mainTip: string | null = null,
 ): Promise<{ verified: boolean; details: string; notice: string | null; acceptedDebt: string | null }> {
   const receipt = await loadReceipt(ports.fs);
   if (receipt === null) {
     return { verified: false, details: 'no local receipt found', notice: null, acceptedDebt: null };
+  }
+  // A receipt judged against another tip of the trusted branch, or against none when this stop judges
+  // one, does not stand for what CI judges now, such as after a fetch moved the tip on.
+  if ((receipt.mainTip ?? null) !== mainTip) {
+    return {
+      verified: false,
+      details: 'receipt mismatch in mainTip',
+      notice: receiptNotUsedNotice(
+        ['the receipt was judged against another tip of the trusted branch than this stop judges against, so this stop runs the check'],
+        ['mainTip'],
+      ),
+      acceptedDebt: receipt.acceptedDebt ?? null,
+    };
   }
 
   // Fast-path verification reuses the same verifier as run() so trust rules cannot diverge. The
@@ -1620,6 +1716,9 @@ type StopScope =
       policyRef: string | null;
       policyFromBranch: boolean;
       note: string | null;
+      // The tip of the trusted branch, and the tip this stop also judges against. See BranchScope.
+      tip: string | null;
+      mainTip: string | null;
     }
   | Extract<BranchScope, { kind: 'gap' } | { kind: 'older-than-setup' }>;
 
@@ -1640,7 +1739,7 @@ type StopScope =
  */
 async function stopScope(ports: StopHookRunnerPorts, deps: Deps): Promise<StopScope> {
   if (ports.findStartingCommit === undefined) {
-    return { kind: 'scan', runOptions: {}, baseRevision: null, policyRef: null, policyFromBranch: false, note: null };
+    return { kind: 'scan', runOptions: {}, baseRevision: null, policyRef: null, policyFromBranch: false, note: null, tip: null, mainTip: null };
   }
   const scope = await resolveBranchScope(ports.findStartingCommit, deps.git);
   if (scope.kind !== 'scan') {
@@ -1653,6 +1752,7 @@ async function stopScope(ports: StopHookRunnerPorts, deps: Deps): Promise<StopSc
           changedFiles: scope.changedFiles,
           baseRevision: scope.baseRevision,
           ...(scope.policyRef === null ? {} : { trustedRef: scope.policyRef }),
+          ...(scope.mainTip === null ? {} : { mainTip: scope.mainTip }),
         };
   return {
     kind: 'scan',
@@ -1661,6 +1761,8 @@ async function stopScope(ports: StopHookRunnerPorts, deps: Deps): Promise<StopSc
     policyRef: scope.policyRef,
     policyFromBranch: scope.policyFromBranch,
     note: scope.note,
+    tip: scope.tip,
+    mainTip: scope.mainTip,
   };
 }
 
@@ -2091,8 +2193,13 @@ async function runStopChecks(
         // then never pinned: every later stop reads the stored pin as no debt pin and blocks.
         const debtNameFree = !(ACCEPTED_DEBT_NAME in computedPins);
         const storedDebt = previousPins?.[ACCEPTED_DEBT_NAME];
-        const nextPins =
+        // The tip of the trusted branch is pinned and judged after the scope is found, so the stored
+        // one is carried here too, the same way.
+        const tipNameFree = !(MAIN_TIP_NAME in computedPins);
+        const storedTip = tipNameFree ? previousPins?.[MAIN_TIP_NAME] : undefined;
+        const withDebt =
           debtNameFree && storedDebt !== undefined ? withPin(computedPins, ACCEPTED_DEBT_NAME, storedDebt) : computedPins;
+        const nextPins = storedTip !== undefined ? withPin(withDebt, MAIN_TIP_NAME, storedTip) : withDebt;
         const serialized = JSON.stringify(nextPins, null, 2);
 
         if (previousPins === null) {
@@ -2131,6 +2238,8 @@ async function runStopChecks(
           stored: previousPins === null ? undefined : storedDebt,
           writable: debtNameFree && pinNotice === null,
           firstStop: previousPins === null,
+          tipStored: storedTip,
+          tipWritable: tipNameFree && pinNotice === null,
         };
       }
     }
@@ -2177,8 +2286,68 @@ async function runStopChecks(
       dirtyGuardedPaths = [...new Set([...dirtyGuardedPaths, ...sinceStart])].sort();
     }
 
+    // CI compares guarded policy with the tip of the trusted branch, not with the starting commit. On
+    // a branch behind that tip, a guarded file the trusted branch changed after the branch left it is
+    // one CI reads as changed by the pull request, and judges accessibility with the trusted branch's
+    // version of. The guard is asked once more, at the tip. A path it finds that the stop did not find
+    // already is such a file. A guard that cannot read the tip never blocks as a guard failure: the
+    // stop is judged at the starting commit, as before, and says the tip was not judged.
+    let mainChanged: string[] = [];
+    let tipProblem: string | null = null;
+    if (scope.mainTip !== null) {
+      const tip = scope.mainTip;
+      try {
+        const atTip = await checkGuard(guardDeps, tip);
+        mainChanged = atTip.filter((path) => !dirtyGuardedPaths.includes(path));
+      } catch (err) {
+        tipProblem = errorMessage(err);
+      }
+    }
+    if (debt !== null && debt.tipWritable) {
+      const now: MainTip | null = scope.tip === null ? null : { commit: scope.tip, policyJudged: tipProblem === null };
+      const pinned = readMainTipPinCommit(debt.tipStored);
+      // git is asked only when the tip moved since the pin.
+      const moved = pinned !== null && now !== null && pinned !== now.commit;
+      const ancestor = moved ? await tipDescends(ports.cwd(), pinned, now.commit) : null;
+      const judged = judgeMainTip(debt.tipStored, now, ancestor);
+      if (judged.kind === 'drift') {
+        const reason = judged.cause === 'not-judged' ? tipProblem : null;
+        const message = mainTipDriftMessage(judged.cause, input.stopHookActive, ports.pins.locate(debt.pinName), reason);
+        if (input.stopHookActive) {
+          await emitProtocolAllow(ports, { message }, options);
+          return 0;
+        }
+        await emitProtocolBlock(ports, message, options);
+        return 0;
+      }
+      if (judged.kind === 'pin' && now !== null) {
+        debt = { ...debt, pins: withPin(debt.pins, MAIN_TIP_NAME, mainTipPin(now)), tipStored: mainTipPin(now) };
+        // A first stop writes the tip with the accepted debt, which it always pins once its run
+        // reports the debt. A later stop holds its debt pin already, so it writes the tip now.
+        if (!debt.firstStop) {
+          const written = await ports.pins.replace(debt.pinName, JSON.stringify(debt.pins, null, 2));
+          if (written.status === 'refused') {
+            pinNotice = pinsNotRecorded(written, true);
+          }
+        }
+      }
+    }
+    if (mainChanged.length > 0) {
+      const message = mainChangedPolicyMessage(mainChanged, input.stopHookActive);
+      if (input.stopHookActive) {
+        await emitProtocolAllow(ports, { message, notices: pinNotices(pinNotice) }, options);
+        return 0;
+      }
+      await emitProtocolBlock(ports, message, options);
+      for (const notice of pinNotices(pinNotice)) {
+        await writeStderr(ports, notice);
+      }
+      return 0;
+    }
+
     let receiptNotUsed: string | null = null;
-    if (dirtyGuardedPaths.length === 0) {
+    // A stop that could not compare policy with the tip runs the check, so it says so every time.
+    if (dirtyGuardedPaths.length === 0 && tipProblem === null) {
       // Receipt trust binds committed state, while checkGuard catches local guarded edits before any fast allow.
       // The stored receipt only offers a fast allow. A receipt the hook cannot read or check is no
       // guard failure: the hook drops the fast path and runs the full check below.
@@ -2188,7 +2357,7 @@ async function runStopChecks(
         ...(scope.policyFromBranch ? { policyFromBranch: true } : {}),
         ...(ports.repositoryFromOwnFolder === true ? { repositoryFromOwnFolder: true } : {}),
         ...(noTrustedBranch ? { noTrustedBranch: true } : {}),
-      }, scope.baseRevision, debt).catch(() => ({
+      }, scope.baseRevision, debt, scope.mainTip).catch(() => ({
         verified: false,
         details: 'the stored receipt could not be checked',
         notice: null,
@@ -2255,8 +2424,16 @@ async function runStopChecks(
       }
     }
     let receiptNotice: string | null = null;
-    // A stop that refused to read a path blocks (see emitProtocolAllow), so it saves no receipt.
-    const receipt = (ports.readRefusals?.() ?? []).length > 0 ? null : receiptToSave(result, { ci: false, acceptedDebt });
+    // Why this stop could not judge against the tip of the trusted branch, or null: the guard could
+    // not read policy there, or the run could not read the debt history there.
+    const tipDebt = result.debt?.mainTip;
+    const tipNotJudged = tipProblem ?? (tipDebt !== undefined && !tipDebt.judged ? (tipDebt.detail ?? 'no reason given') : null);
+    // A stop that refused to read a path blocks (see emitProtocolAllow), so it saves no receipt. Nor
+    // does a stop that could not judge against the tip: the next stop runs the check and says so again.
+    const receipt =
+      (ports.readRefusals?.() ?? []).length > 0 || tipNotJudged !== null
+        ? null
+        : receiptToSave(result, { ci: false, acceptedDebt, mainTip: scope.mainTip });
     // The run binds the root config's bytes when it starts, after this stop read them to plan. The
     // file is read once more here, and the receipt is saved only while it holds the planned bytes
     // and the receipt binds those bytes. See planned-config.ts.
@@ -2290,14 +2467,21 @@ async function runStopChecks(
       ...(ports.repositoryFromOwnFolder === true ? { repositoryFromOwnFolder: true } : {}),
       ...(pinNotice === null ? {} : { sessionDriftChecked: pinNotice.driftChecked }),
       ...(noTrustedBranch ? { noTrustedBranch: true } : {}),
+      ...(tipNotJudged === null ? {} : { mainTipNotJudged: true }),
     };
-    const decision = ports.evaluateDecision(result, ctx, config);
+    const evaluated = ports.evaluateDecision(result, ctx, config);
+    // A regression on a branch behind the trusted branch, where the fixes main confirmed after the
+    // branch left it made the floor stricter, says that CI judges the same way and what to do.
+    const behind =
+      evaluated.block && result.accessibilityVerdict === 'regression' && tipDebt !== undefined && tipDebt.judged && tipDebt.lowered > 0;
+    const decision = behind ? { ...evaluated, message: `${evaluated.message}\n${BEHIND_TRUSTED_BRANCH_LINE}` } : evaluated;
     const notices = [
       // The notice says a full check ran, so it is added only when the run reached a verdict. An
       // idle run checked nothing and a failed run proved nothing; either stop reads as it does
       // without a stored receipt.
       ...(receiptNotUsed === null || result.verdict === null ? [] : [receiptNotUsed]),
       ...(receiptNotice === null ? [] : [receiptNotice]),
+      ...(tipNotJudged === null ? [] : [mainTipNotJudgedNotice(tipNotJudged)]),
       // What this stop did not check goes with every decision, the idle one included.
       ...scopeNotes(scope),
       ...pinNotices(pinNotice),

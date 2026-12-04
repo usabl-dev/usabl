@@ -295,6 +295,22 @@ export interface DebtStatus {
   oldestOpenDays: number | null;
   // Barriers whose fix came back on an unchanged tree. They keep their slot and are not released.
   intermittent: number;
+  // Present only when the run was also judged against the tip of the trusted branch, because the
+  // branch is behind it: the Stop hook and usabl check --branch-scope ask for that, CI never does.
+  mainTip?: MainTipDebt;
+}
+
+/**
+ * The debt at the tip of the trusted branch. `judged` is false when the history could not be read
+ * there; the run is then judged at its base alone and `detail` says why. `lowered` is how many
+ * identities the tip's confirmed fixes lowered, so the floor the gate judged with is stricter than
+ * the base's when it is above zero.
+ */
+export interface MainTipDebt {
+  commit: string;
+  judged: boolean;
+  lowered: number;
+  detail: string | null;
 }
 
 export interface FloorUnconfirmed {
@@ -389,6 +405,10 @@ export interface Receipt {
   // The Stop hook answers from a receipt only when this debt is no higher than the session's pin,
   // so a receipt a check minted while the debt was raised does not answer a stop.
   acceptedDebt?: string;
+  // The tip of the trusted branch the run was also judged against, because the branch was behind it.
+  // The CLI and the Stop hook add it when they save the receipt. The Stop hook answers from a receipt
+  // only when it names the tip the stop would judge against, or none when the stop judges none.
+  mainTip?: string;
   mintedAt: string;
 }
 
@@ -1338,6 +1358,10 @@ export interface HistoryReader {
   // gives for each, from one walk that ends once every one of them is found. Optional; a reader
   // without it is asked one commit at a time.
   ancestorsAmong?(commits: readonly string[], of: string): Promise<Set<string>>;
+  // The commits reachable from `of` that are not reachable from `since`, as git rev-list of ^since
+  // lists them. Optional; without it, a run judged at the tip of the trusted branch walks main once
+  // for the base and once for the tip.
+  commitsAfter?(of: string, since: string): Promise<Set<string>>;
   // History commits by full id, each read from objects checked against their ids, with the
   // parents their bytes store. Throws when one cannot be read or does not check. The Stop hook
   // walks the history with it; a reader without it makes every move of the history head drift.

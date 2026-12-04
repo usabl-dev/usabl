@@ -49,15 +49,22 @@ import {
 import { preflightCli } from './surfaces/cli-commands.js';
 import { runStopHookFromStdin } from './surfaces/stop-hook-runner.js';
 import {
+  BEHIND_TRUSTED_BRANCH_LINE,
   branchScopeGapText,
   checkCommandFor,
   findStartingCommit,
+  MAIN_CHANGED_PIECE,
+  MAIN_TIP_NOT_JUDGED_VERDICT_NOTE,
+  mainChangedPolicyLines,
+  mainTipNotJudgedLines,
   olderThanSetupText,
   POLICY_FROM_BRANCH_VERDICT_NOTE,
   resolveBranchScope,
   scopeGit,
 } from './surfaces/stop-hook-scope.js';
-import { scrubString } from './surfaces/scrub.js';
+import { frameUntrustedBlock, scrubString } from './surfaces/scrub.js';
+import { boundField } from './output/bounded-text.js';
+import { checkGuard } from './trust/guard.js';
 import { formatInstallReport, type InstallFs, type InstallResult } from './install/index.js';
 import { planOverlay, writeOverlay } from './install/overlay.js';
 import { planClaude, writeClaude } from './install/claude.js';
@@ -1047,6 +1054,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     let scopePolicyRef: string | null = null;
     let policyFromBranch = false;
     let scopeNote: string | null = null;
+    // The tip of the trusted branch, when the branch is behind it. CI judges against that tip.
+    let mainTip: string | null = null;
     if (opts.trustedRef !== null) {
       changedFiles = await listChangedFiles(deps.git, opts.trustedRef);
     } else if (opts.branchScope) {
@@ -1067,6 +1076,30 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       scopePolicyRef = scope.policyRef;
       policyFromBranch = scope.policyFromBranch;
       scopeNote = scope.note;
+      mainTip = scope.mainTip;
+    }
+
+    // CI compares guarded policy with the tip of the trusted branch. A guarded file the trusted
+    // branch changed after this branch left it is one CI reads as changed by the pull request, so
+    // the check stops here, as the Stop hook does. A guard that cannot read the tip is not judged:
+    // the check runs at the starting commit, as before, and says so.
+    let tipProblem: string | null = null;
+    if (mainTip !== null && scopePolicyRef !== null) {
+      const startRef = scopePolicyRef;
+      const sinceStart = await checkGuard(deps, startRef).catch(() => null);
+      if (sinceStart !== null) {
+        try {
+          const mainChanged = (await checkGuard(deps, mainTip)).filter((path) => !sinceStart.includes(path));
+          if (mainChanged.length > 0) {
+            const lines = mainChangedPolicyLines(mainChanged.length, 'nothing', 'run usabl check --branch-scope again');
+            const frame = frameUntrustedBlock([boundField(`${MAIN_CHANGED_PIECE}: ${mainChanged.join(', ')}`, 'gapReason')]);
+            process.stderr.write(`usabl: ${[lines.head, lines.why, lines.next, frame].join('\n')}\n`);
+            return 2;
+          }
+        } catch (err) {
+          tipProblem = err instanceof Error ? err.message : String(err);
+        }
+      }
     }
 
     // With a starting commit, policy is read and guarded at that commit, as the Stop hook and CI
@@ -1082,6 +1115,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       ...(policyRef === null ? {} : { trustedRef: policyRef }),
       ...(changedFiles === undefined ? {} : { changedFiles }),
       ...(baseRevision === null ? {} : { baseRevision }),
+      ...(mainTip === null ? {} : { mainTip }),
       onEffectiveFloor: (used) => {
         acceptedDebt = acceptedDebtPin(used.floor, used.effectiveFloor);
       },
@@ -1090,11 +1124,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       process.stderr.write(scopeNote + '\n');
     }
     const result = judge === null ? ran : judge.finish(ran);
+    // Why the check could not judge against the tip of the trusted branch, or null.
+    const tipDebt = result.debt?.mainTip;
+    const tipNotJudged = tipProblem ?? (tipDebt !== undefined && !tipDebt.judged ? (tipDebt.detail ?? 'no reason given') : null);
     // Verified local checks persist local proof so the stop-hook fast path can re-check without a
     // browser. A CI run saves none. The write never follows a symbolic link.
     // A run planned with another config, or with the trusted ref's config through the judge, saves
     // none: its receipt would answer a stop planned with a config it did not read.
-    const receipt = receiptToSave(result, { ci: opts.ci, acceptedDebt });
+    // A check that could not judge against the tip saves no receipt, so the next stop runs the check.
+    const receipt = tipNotJudged === null ? receiptToSave(result, { ci: opts.ci, acceptedDebt, mainTip }) : null;
     // The root config is read once more just before the save. A second process that swapped it
     // while the check ran leaves bytes the check did not plan with, or a receipt bound to them.
     const configCheck =
@@ -1123,9 +1161,21 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       process.stdout.write(advisory.message + '\n');
       return advisory.advisoryExitCode;
     }
-    const projected = projectCli(result, policyFromBranch ? { verdictNote: POLICY_FROM_BRANCH_VERDICT_NOTE } : {});
+    const verdictNotes = [
+      ...(policyFromBranch ? [POLICY_FROM_BRANCH_VERDICT_NOTE] : []),
+      ...(tipNotJudged === null ? [] : [MAIN_TIP_NOT_JUDGED_VERDICT_NOTE]),
+    ];
+    const projected = projectCli(result, verdictNotes.length === 0 ? {} : { verdictNote: verdictNotes.join(', ') });
+    if (tipNotJudged !== null) {
+      const frame = frameUntrustedBlock([boundField(`reason: ${tipNotJudged}`, 'gapReason')]);
+      process.stderr.write(`usabl: ${[...mainTipNotJudgedLines('run usabl check --branch-scope again'), frame].join('\n')}\n`);
+    }
+    // A regression the fixes main confirmed after this branch left it made stricter says so.
+    const behind =
+      result.accessibilityVerdict === 'regression' && tipDebt !== undefined && tipDebt.judged && tipDebt.lowered > 0;
     if (opts.json) {
       process.stdout.write(projected.json + '\n');
+      if (behind) process.stderr.write(`usabl: ${BEHIND_TRUSTED_BRANCH_LINE}\n`);
       return projected.exitCode;
     }
     // A local run has no pull request to approve on, so it also says how to clear the state here.
@@ -1133,7 +1183,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       opts.trustedRef === null
         ? localApprovalNextSteps(result, policyRef === null ? 'last-commit' : 'starting-commit')
         : [];
-    process.stdout.write([projected.text, ...nextSteps].join('\n') + '\n');
+    process.stdout.write([projected.text, ...(behind ? [BEHIND_TRUSTED_BRANCH_LINE] : []), ...nextSteps].join('\n') + '\n');
     return projected.exitCode;
   } finally {
     // Always close browser resources, even when run() throws before returning a Result.

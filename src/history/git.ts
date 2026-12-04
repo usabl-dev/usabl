@@ -199,6 +199,12 @@ export function makeHistoryGit(options: { cwd?: string; ref?: string } = {}): Hi
     ancestorsAmong(commits, of) {
       return ancestorsIn(cwd, commits, of);
     },
+    async commitsAfter(of, since) {
+      // The commits main gained after `since`, as a list of ids only. The commit-graph file is not
+      // read, as in isAncestor, and the ids go after --end-of-options.
+      const out = await git(cwd, ['-c', 'core.commitGraph=false', 'rev-list', '--end-of-options', of, `^${since}`]);
+      return new Set(out.split('\n').filter((line) => line.length > 0));
+    },
     async commitFile(parent, path, contents, message) {
       const blob = (await gitWithInput(cwd, ['hash-object', '-w', '--stdin'], contents)).trim();
       const dir = await mkdtemp(join(tmpdir(), 'usabl-history-'));
