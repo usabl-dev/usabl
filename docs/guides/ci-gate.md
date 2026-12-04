@@ -102,34 +102,44 @@ The command prints a short note when it adds the setting. What it means for you:
   fails, and it runs no hook from what it fetches. An `update = none` entry leaves the
   submodule unset, which is a coverage gap. The judge reads the files only as data.
 - **A private submodule keeps the gate red.** A submodule in a private repository fails each
-  checkout that cannot read it. usabl never gives `build-app` a token: that job runs pull
-  request code, and that code can read any token the job holds. So a private submodule the
-  build checks out fails `build-app`, and the gate stays red. It never reads as a pass.
-- **A token on another checkout is your choice, and it has costs.** You can add
-  `token: ${{ secrets.<its name> }}` under `with:` on the judge's or the history scan's
-  checkout, for example so the history scan can read a private submodule. The gate stays red
-  while `build-app` cannot read it. If you add one:
-  - The token fetches this repository too, not only the submodules. It must read this
-    repository and its submodule repositories, or the whole checkout fails. Use a
-    fine-grained token with read access to only those repositories, and keep
-    `persist-credentials: false`.
-  - Anyone who can push a branch to this repository can change `.gitmodules` to name any
-    repository the token can read. With one commit id from that repository, usabl lists every
-    file name of that commit for the added submodule, and those names reach the Result and the
-    pull request comment.
-  - In a public repository with private submodules, even an honest pull request that changes
-    a private submodule shows the names of the files it changed in the Result and the comment,
-    and those are public.
-  - GitHub gives no Actions secret to a pull request from a fork, and Dependabot pull requests
-    get only Dependabot secrets. So a fork's pull request still fails that checkout, and so
-    does a Dependabot bump of a private submodule unless you also store the token as a
-    Dependabot secret under the same name.
-  - The judge's comment in the workflow says it references no secret unless a token is added
-    there for a private submodule. With your token it holds that one secret.
-  - The token line is a hand edit. `usabl doctor` then reports the workflow as different from
-    the usabl draft, and `usabl install --ci` refuses to update the file. After each usabl
-    upgrade, compare the file with the new draft by hand: move the file aside, run the
-    command, and add the token line back to the file it writes.
+  checkout that cannot read it. usabl never adds a token to any checkout, and never to
+  `build-app`, because that job runs pull request code. So with the workflow as usabl writes
+  it, a private submodule fails `build-app`, the judge is skipped, and the gate stays red. It
+  never reads as a pass.
+- **Adding a token by hand.** To check pull requests in a repository with private submodules,
+  you can add `token: ${{ secrets.<its name> }}` under `with:` on each checkout that sets
+  `submodules: recursive`: "Checkout pull request head" in `build-app`, "Checkout pull request
+  head as data" in `usabl-scan`, and "Checkout the default branch" in `history-scan`. The gate
+  passes a private submodule only when `build-app` and the judge can both read it. Keep
+  `persist-credentials: false` on each. Know what you take on:
+  - **`build-app` runs pull request code, which can read that token.** The checkout removes
+    the token from git's settings when the step ends, but the pull request's code runs next in
+    the same job, with root on a hosted runner, so treat the token as readable by it. That
+    means it is given to anyone who can push a branch to this repository.
+  - **Scope it as narrowly as GitHub allows.** Use a fine-grained token with read-only access
+    to the contents of this repository and the submodule repositories, and nothing else. The
+    token fetches this repository too, not only the submodules, so without read access to this
+    repository the whole checkout fails.
+  - **Anyone who can push a branch here can then read the submodule repositories**, and any
+    other repository the token reads. They can do it from build code, or by pointing
+    `.gitmodules` at such a repository: with one commit id from it, usabl lists every file name
+    of that commit for the added submodule, and those names reach the Result and the pull
+    request comment.
+  - **In a public repository the names are public.** Even an honest pull request that changes
+    a private submodule shows the names of the files it changed in the Result and the pull
+    request comment.
+  - **Forks and Dependabot stay red.** GitHub gives Actions secrets only to workflows run from
+    branches of this repository. A pull request from a fork gets none, so its checkout still
+    fails. A Dependabot pull request gets only Dependabot secrets, so a Dependabot bump of a
+    private submodule fails too, unless you also store the token as a Dependabot secret under
+    the same name.
+  - **The judge then holds a secret.** Its comment in the workflow says it references no
+    secret unless a token is added to its checkout for a private submodule.
+  - **The file is now yours to keep up.** The token line is a hand edit. `usabl doctor` then
+    reports the workflow as different from the usabl draft, and `usabl install --ci` (or
+    `--docs-ci`) refuses to update the file. On each usabl upgrade, move the file aside, run
+    the command so it writes the new draft, add the token lines back to the same steps, and
+    review the difference before you commit it.
 - **Cost.** Every run clones every submodule, changed or not, in `build-app` at the head
   commit and in the judge with full history.
 - **A removed submodule.** A pull request that removes a submodule whose folder a glob can

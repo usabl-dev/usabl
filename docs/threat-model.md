@@ -2722,23 +2722,30 @@ include or a glob import of a folder of components, would pass the screen withou
 file.
 
 No token is added anywhere. A submodule in a private repository fails each checkout that cannot
-read it. usabl never gives `build-app` a token, because it runs pull request code, which can read
-any token on that job. So a private submodule the build checks out fails `build-app` and keeps the
-gate red: it fails closed. An operator may add a token by hand to the judge's or the history scan's
-checkout. Then:
+read it. usabl never gives `build-app` a token, because it runs pull request code. So with the
+generated workflow a private submodule the build checks out fails `build-app` and keeps the gate
+red: it fails closed. The CI gate guide documents adding a token by hand to `build-app`, the
+judge's checkout and the history scan's checkout, which is what makes a private submodule pass.
+An operator who does that takes on these risks:
 
+- `build-app` runs pull request code, which can read that token. The checkout removes it from
+  git's settings after the step, but the pull request's code runs next in the same job, with root
+  on a hosted runner. So the token is given to anyone who can push a branch to this repository.
 - The token fetches this repository too, so it must read this repository and its submodule
-  repositories.
-- Anyone who can push a branch to this repository can point `.gitmodules` at any repository the
-  token can read. With one commit id from that repository, the git reader lists every file name
-  of that commit for the added submodule, and those names reach the Result artifact and the pull
-  request comment. That is a disclosure of file names to anyone with push access, and in a public
-  repository to everyone.
+  repositories. It should be a fine-grained, read-only token scoped to those repositories only.
+- Anyone who can push a branch to this repository can read every repository the token reads: from
+  build code, or by pointing `.gitmodules` at one of them. With one commit id from that repository,
+  the git reader lists every file name of that commit for the added submodule, and those names
+  reach the Result artifact and the pull request comment. That is a disclosure to anyone with push
+  access, and in a public repository to everyone.
 - In a public repository with private submodules, an honest pull request already shows the names
   of the private files it changes in the Result and the comment.
-- Forks get no Actions secret, and Dependabot pull requests get only Dependabot secrets, so both
-  still fail that checkout, which fails closed.
+- GitHub gives Actions secrets only to workflows run from branches of this repository. Forks get
+  none, and Dependabot pull requests get only Dependabot secrets, so both still fail the checkout,
+  which fails closed, unless the token is also stored as a Dependabot secret.
 - The judge then holds that secret, as its row in the table below says.
+- The token line is a hand edit, so `usabl doctor` reports the workflow as differing from the
+  draft and install refuses to update it. The operator merges each new draft by hand.
 
 The pull request's `.gitmodules` names the URLs the build and the judge fetch, so any pull request
 can make them fetch from an address it chooses. That costs run time and makes network requests
@@ -2762,7 +2769,7 @@ What runs where, and what each job holds:
 | Job | Runs head code? | Token | Secrets | Checks out |
 |---|---|---|---|---|
 | `usabl-engine` | No | `contents: read` | None | The pinned commit of the public engine repository |
-| `build-app` | Yes (`npm ci --ignore-scripts` and the build command), `pull_request` only | `contents: read` | None; usabl never adds a token here | The head, with its submodules at the head commit when the repository has a `.gitmodules` file |
+| `build-app` | Yes (`npm ci --ignore-scripts` and the build command), `pull_request` only | `contents: read` | None by default; usabl never adds a token here. A token the operator adds for a private submodule is readable by the pull request's code | The head, with its submodules at the head commit when the repository has a `.gitmodules` file |
 | `usabl-scan` (the judge) | Only as page script in a sandboxed Chromium | `contents: read`, `actions: read` | None by default; a token the operator adds to its checkout for a private submodule | The head, as data, into `head/`, with its submodules at full history when the repository has a `.gitmodules` file |
 | `gate-comment` | No | `contents: read`, `actions: read`, `pull-requests: write` | None | `usabl.config.json` at the base commit |
 | `usabl-policy` | No | `contents: read`, `actions: read`, `pull-requests: read` | `GITHUB_TOKEN` for the reviews API | The base commit; the head as git objects only |

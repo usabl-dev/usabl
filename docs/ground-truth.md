@@ -6053,23 +6053,30 @@ with that step. Until then such a pull request reads NOT COVERED (exit 3) when a
 file, a workspace package, or a docs manifest can reach its folder (see the folder path rule in
 "How it works"), and nothing to check otherwise.
 
-The setting has limits, and the install report states them in a short note when it writes a file
-that has it; the CI gate guide has the detail. A submodule in a private repository fails each
-checkout that cannot read it. usabl adds no token input anywhere, because a token the person did
-not choose would widen what the job can read. It never gives `build-app` a token: that job runs
-pull request code, which can read any token on it. So a private submodule the build checks out
-fails `build-app`, the judge is skipped, and `usabl-required` fails: the gate stays red, never
-green. An operator may add `token: ${{ secrets.<its name> }}` by hand to the judge's or the history
-scan's checkout. That token fetches this repository too, so it must read this repository and its
-submodule repositories. With it, anyone who can push a branch to this repository can name any
-repository the token reads in `.gitmodules`, and with one commit id from it, usabl lists that
-commit's file names for the added submodule in the Result and the pull request comment. In a
-public repository with private submodules, an honest pull request already shows the names of the
-private files it changes there. Forks get no Actions secret, and Dependabot pull requests get only
-Dependabot secrets, so both still fail that checkout. The judge's job comment then holds: it says
-the job references no secret unless a token is added to its checkout for a private submodule. The
-token line is a hand edit, so `usabl doctor` reports the workflow as different from the draft, and
-a later install refuses the file. The pull request's `.gitmodules` names the URLs the runner
+The setting has limits. The install report states them in a four-sentence note when it writes a
+file that has it: which jobs' checkouts set `submodules: recursive` with no token, that a private
+submodule fails them and keeps the gate red, that usabl never adds a token because `build-app`
+runs pull request code, and to read "Submodules" in the CI gate guide before adding one by hand.
+A refused file's jobs are left out of the list, and the docs gate has no history scan. A
+submodule in a private repository fails each checkout that cannot read it. usabl adds no token
+input anywhere, because a token the person did not choose would widen what the job can read. So
+with the generated workflow a private submodule the build checks out fails `build-app`, the judge
+is skipped, and `usabl-required` fails: the gate stays red, never green. The guide documents
+adding `token: ${{ secrets.<its name> }}` by hand to `build-app`, the judge's checkout and the
+history scan's checkout, which is what makes a private submodule pass, and the risks. `build-app`
+runs pull request code, which can read that token, so it is given to anyone who can push a branch
+here. It must be a fine-grained, read-only token scoped to this repository and the submodule
+repositories, because it fetches this repository too. Anyone who can push a branch can then read
+every repository the token reads, from build code or by naming one in `.gitmodules`: with one
+commit id from it, usabl lists that commit's file names for the added submodule in the Result and
+the pull request comment. In a public repository with private submodules, an honest pull request
+already shows the names of the private files it changes there. GitHub gives Actions secrets only
+to workflows run from branches of this repository, so forks still fail the checkout, and so do
+Dependabot pull requests unless the token is also a Dependabot secret. The judge's job comment
+says the job references no secret unless a token is added to its checkout for a private
+submodule. The token line is a hand edit, so `usabl doctor` reports the workflow as different
+from the draft and a later install refuses the file; on each upgrade the operator merges the new
+draft by hand. The pull request's `.gitmodules` names the URLs the runner
 fetches, so any pull request, from a fork too, can make the build and the judge fetch from an
 address it chooses. That costs time and makes network requests the pull request controls. The
 build already runs pull request code, which can fetch anything, so this gives it no new reach.
