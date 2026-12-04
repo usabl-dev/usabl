@@ -599,6 +599,17 @@ export function scrubResult(result: Result): Result {
             remaining: result.debt.remaining,
             oldestOpenDays: result.debt.oldestOpenDays,
             intermittent: result.debt.intermittent,
+            // The detail can carry git's words, which name refs and paths from the repository.
+            ...(result.debt.mainTip === undefined
+              ? {}
+              : {
+                  mainTip: {
+                    commit: scrubString(result.debt.mainTip.commit),
+                    judged: result.debt.mainTip.judged,
+                    lowered: result.debt.mainTip.lowered,
+                    detail: result.debt.mainTip.detail === null ? null : scrubString(result.debt.mainTip.detail),
+                  },
+                }),
           },
         }),
     // A boolean, a whole number, and a hex digest, all checked, so nothing here can carry page

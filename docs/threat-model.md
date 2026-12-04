@@ -175,6 +175,10 @@ re-baseline to green.
   that does not match its own hash. The stop's receipt check and run read the head its pins judged.
   A pin file with no history pin, which an earlier release wrote, takes the head of the next stop
   as its start. See Threat 13.
+- The pins also hold the tip of the trusted branch under `.git/usabl/main-tip`: `v4:`, the hash of
+  the text, then the text in base64. The text is the tip's commit id and whether the stop could
+  compare guarded policy with it. A pin that does not match its own hash, or holds anything else,
+  reads as a pin that cannot be read. See Threat 13.
 - A pin file written by an earlier release holds bare hashes with no version. Those say nothing
   this usabl can compare, so usabl cannot tell whether policy was weakened and committed earlier
   in the session. A full check would then run under that weaker policy and could pass, and
@@ -322,6 +326,33 @@ re-baseline to green.
   choose the policy a local stop reads: when that commit holds a weakened config, waiver, or
   floor, the guard against it is clean, so a local VERIFIED can rest on weakened policy. CI reads
   policy at the real base of the pull request, so only CI is authoritative there.
+- A branch that is behind the trusted branch. CI compares guarded policy between the tip of the
+  trusted branch and the head of the pull request, with no merge base. So a guarded file main
+  changed after the branch left it, such as a lowered floor entry, a removed waiver, wider
+  `uiFileGlobs`, or a new screen for a changed file, is one CI reads as changed by the pull
+  request: it asks for a code owner approval and judges with main's version. The Stop hook and
+  `usabl check --branch-scope` compared policy with the starting commit only, so they could say
+  VERIFIED or nothing to check where CI says APPROVAL REQUIRED or REGRESSION. Now, when the tip of
+  the trusted branch is ahead of the starting commit, they run the guard once more, against that
+  tip. A path it reports that the guard against the starting commit did not is a file main
+  changed. The stop blocks with `NOT verified - the trusted branch changed N guarded policy
+  files after this branch left it`, names the files inside the untrusted frame under `changed on
+  the trusted branch`, and says to merge in the trusted branch, which it names inside the frame
+  under `trusted branch`; one continuation is let through with the same text. `--branch-scope` prints the same and exits 2. A guard that cannot read the
+  tip never blocks as a guard failure: the check is judged at the starting commit as before, the
+  verdict line says `tip of the trusted branch not judged` in its brackets, a notice gives git's
+  reason, and no receipt is saved, so the next stop runs and says it again. Limits: the tip is
+  what the local clone records for origin, so a stale fetch judges an older tip than CI, which
+  judges the tip when the pull request event fired. A first stop that blocks here ends before its
+  run, so it does not pin the accepted debt yet. It does pin the tip before it returns, so moving
+  origin's branch back to the starting commit is drift at the next stop. An agent that can write
+  refs can still point origin's branch at a commit of its own on top of the tip that puts the
+  branch's policy back. That reads as a fetch forward, the guard at that commit finds nothing, and
+  the block clears locally. usabl cannot tell such a commit from a fetched one without asking the
+  remote, so this stays open locally; CI reads the real base of the pull request and still fails
+  it. Merging the trusted branch in during a session changes guarded files, so the next stop
+  blocks as guarded policy drift, as for any guarded change between stops, until the user reviews
+  it and deletes the pin file.
 - `usabl check --trusted-ref <name>` reads the name once. It finds the commit the name gives when the
   check starts, and every trusted read (the guard, the change listing, the config, the
   requirements, the floor, the waivers, and the history's base) is at that commit. Each read found
@@ -2340,6 +2371,29 @@ record's object in `.git/objects`, so a record that closed a slot goes away.
   signed (Threat 4). A receipt without a readable accepted debt, such as one an older usabl saved
   or one whose field was removed, never answers a stop of a session that has not pinned the debt;
   that stop runs, which pins it. An honest older receipt costs one full run in each session.
+- CI judges a pull request against the tip of the trusted branch, so it applies every fix main
+  confirmed up to that tip. A stop and `usabl check --branch-scope` on a branch behind that tip
+  now read the history at the tip too, in the same read, and the gate judges with the stricter of
+  the two effective floors (`src/trust/stricter-floor.ts`): at each identity the lower count, so
+  never more than the floor at the starting commit accepts. Before, a branch that left main before
+  CI confirmed a fix read VERIFIED locally and REGRESSION in CI. A regression judged this way adds
+  a line that says the branch is behind the trusted branch and to merge it in. When the history
+  cannot be read at the tip, the floor at the starting commit is used, the verdict line says `tip
+  of the trusted branch not judged`, a notice gives the reason, and no receipt is saved.
+- The Stop hook pins that tip (`.git/usabl/main-tip`), with whether it could compare guarded
+  policy there, at every stop that finds a trusted branch, as soon as it judges the tip and before
+  any block returns. So a first stop that blocks on policy main changed, before its run, pins it
+  too. A later tip that the pinned one is an ancestor
+  of is a fetch, and is pinned. A tip that moved back or was rewritten, a trusted branch that is
+  gone, a pin that cannot be read, a move git cannot answer, and a stop that cannot compare policy
+  with the tip when an earlier stop of the session could are drift: the stop blocks with `NOT
+  verified - drift of the trusted branch during this session`, names the pin, keeps the pins, and
+  says to fetch again and run `git fsck`, or to delete the pin file when the move was meant, such
+  as after main was rewritten on origin. The receipt binds the tip (`mainTip`), so a receipt
+  judged against another tip, or against none, does not answer the stop. A commit an agent writes
+  on top of the tip, and points origin's branch at, reads as a fetch forward. It cannot take back a
+  fix main confirmed, because the tip it sits on still holds the records, but it can put the
+  branch's policy back (Threat 1); CI reads the real tip.
 - In the generated workflow, the job that runs application code reads only. The job that writes
   runs only the trusted engine and pushes without force.
 
@@ -2362,13 +2416,14 @@ which hold no debt pin and no marker, so the next stop that reports the debt pin
 can set up such a first stop on purpose and raise the debt after it. Like a change before the first
 stop, that lets a regression pass locally, and CI still catches it. A value saved with the first
 pins that blocked later stops would close it only by blocking an honest session too, such as one
-whose first stop met a scope gap because `origin/main` was not fetched yet. The
-base is not the same commit in CI and locally: CI judges against the tip of main
-(`github.event.pull_request.base.sha`), and the Stop hook and `usabl check --branch-scope` against
-the commit the branch started from. So a branch that is behind main, where a record on a newer main
-commit confirmed a fix, can read VERIFIED locally and REGRESSION in CI until main is merged into the
-branch. The drift message says to merge main in, not to delete the pin, when the user switched to
-such a branch. The shallow file is still read so an honestly shallow clone keeps working. Deleting the pin
+whose first stop met a scope gap because `origin/main` was not fetched yet. CI
+judges against the tip of main (`github.event.pull_request.base.sha`). The Stop hook and `usabl
+check --branch-scope` judge against the commit the branch started from and against the tip of the
+trusted branch this clone records for origin, so a fetch older than the pull request event judges
+an older tip than CI does. A tip moved before the first stop of a session cannot be caught
+locally, as for the history ref, and `usabl check` without `--branch-scope` judges only the ref it
+is given. CI, which reads the tip itself, catches both. The accepted debt drift message says to
+merge main in, not to delete the pin, when the user switched to a branch that is behind main. The shallow file is still read so an honestly shallow clone keeps working. Deleting the pin
 file resets the baseline with no message, as for every pin. In a blobless partial clone the record blobs are not
 local and usabl never fetches, so a local run there fails until they are fetched. CI fetches the
 ref and checks every object it fetches, so it is not affected by any of these.

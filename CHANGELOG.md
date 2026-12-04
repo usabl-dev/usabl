@@ -486,6 +486,53 @@
 
 ### Fixed
 
+- A branch that is behind the trusted branch is judged against its tip, as CI judges a pull
+  request. CI reads the debt and compares guarded policy at the tip of main
+  (`github.event.pull_request.base.sha`), and the Stop hook and `usabl check --branch-scope` read
+  both at the commit where the branch left main. So a branch that left main before CI confirmed a
+  fix read VERIFIED locally and REGRESSION in CI, and a branch that left main before main lowered a
+  floor entry, removed a waiver, widened `uiFileGlobs`, or added a screen for a changed file read
+  VERIFIED or nothing to check locally and APPROVAL REQUIRED in CI. Now, when the tip of the
+  trusted branch is ahead of the starting commit:
+  - The run reads the history at the tip too, in the same read, and the gate judges with the
+    stricter of the two effective floors: at each identity the lower count, so never more than
+    the floor at the starting commit accepts. A regression judged this way adds a line that says
+    the branch is behind the trusted branch and to merge it in. `Result.debt.mainTip` gives the
+    tip, whether it was judged, and how many identities it lowered.
+  - The guard runs once more, against the tip. A guarded file main changed after the branch left
+    it blocks the stop with "NOT verified - the trusted branch changed N guarded policy files
+    after this branch left it", names the files, and says to merge in the trusted branch, which
+    it names inside the untrusted text (for example `origin/trunk`). The regression line names it
+    the same way. `--branch-scope` prints the same and exits 2.
+  - The Stop hook pins the tip under `.git/usabl/main-tip`, one new pin name, at every stop with a
+    trusted branch, as soon as it judges the tip. So a first stop that blocks on policy main
+    changed, before its run, pins it too, and moving origin's branch back after it is drift. A
+    later tip the pinned one is an ancestor of is a fetch and is pinned. A tip that moved back or was
+    rewritten, a trusted branch that is gone, a pin that cannot be read, and a stop that cannot
+    compare policy with the tip when an earlier stop could are drift, which blocks and keeps the
+    pins.
+  - The receipt carries the tip (`mainTip`), and a stop answers from it only when its own tip is
+    the same. Each fetch that moves main costs one full run on a branch behind it.
+  - When usabl cannot read the tip, the check is judged at the starting commit as before, the
+    verdict line says `tip of the trusted branch not judged`, a notice gives the reason, and no
+    receipt is saved.
+  - Cost per stop on a branch behind main: one more guard, 85 to 175 ms on a clone of this
+    repository. The history read gets faster where the records sit after the starting commit: on
+    a main of 100,000 commits it took 77 to 90 ms against 1.6 to 2.0 s, at a load of about 4. A
+    branch level with main runs neither check. A first stop with a trusted branch writes the pin
+    file once more, for the tip.
+  - Merging the trusted branch in during a session changes guarded files, so the next stop blocks
+    as guarded policy drift, as for any guarded change between stops, until the user reviews it
+    and deletes the pin file.
+
+  Limits, local only: the tip is the one this clone records for origin, so an old fetch judges an
+  older tip than CI. A tip moved before the first stop of a session is not caught. A first stop
+  that blocks on policy main changed ends before its run, so it pins no accepted debt yet. An agent
+  that can write refs can point origin's branch at a commit of its own on top of the tip that puts
+  the branch's policy back: it reads as a fetch forward and clears the policy block. usabl cannot
+  tell it from a fetched commit without asking the remote; CI reads the real base and still fails
+  it. `usabl check` without `--branch-scope` judges only the ref it is given.
+
 - A submodule that a change moves to another commit has the screens of the files that differ
   planned. After the first stop, a bump of `lib` (an initialized submodule holding `lib/ui/Lib.tsx`,
   a screen file) to a commit that edits or deletes that file, and a commit, listed `lib` and the
@@ -622,9 +669,8 @@
   `usabl check`, which keeps no pins, and a rise before the next stop that reports the debt when
   the pins hold no debt pin and no marker (pins an older usabl wrote, or a first stop that ended
   before its run, such as at a scope gap, or ran out of time before its run reported the debt)
-  cannot be caught. CI judges against the tip of main and a stop against the
-  commit the branch started from, so a branch that is behind main can read VERIFIED locally and
-  REGRESSION in CI until main is merged into it.
+  cannot be caught. A branch that is behind main is judged against the tip of the trusted branch
+  (see the entry on that above).
 
 - A submodule that a change removes, moves, or replaces with a file, a folder or a link has its
   screens planned. After the first stop, `git rm lib` (an initialized submodule holding

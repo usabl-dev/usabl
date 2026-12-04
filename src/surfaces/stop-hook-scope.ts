@@ -51,15 +51,24 @@ export type PolicySource = 'starting-commit' | 'branch-sets-usabl-up' | 'branch-
 
 /**
  * What the hook found. `found` carries the trusted branch as git names it (for example
- * origin/main), the full commit id where HEAD left it, where policy is read, and whether the tip of
- * the trusted branch holds a config. `no-trusted-branch`
+ * origin/main), the full commit id where HEAD left it, where policy is read, whether the tip of
+ * the trusted branch holds a config, and that tip. `no-trusted-branch`
  * means git records no default branch for origin. `not-found` means a trusted branch is named and
  * its starting commit could not be found or used; `detail` is git's first line for a git failure,
  * and for `trusted-branch-may-be-stale` the other branch of origin that holds a config, or null
  * when no such branch has a plain name.
  */
 export type StartingCommit =
-  | { kind: 'found'; branch: string; commit: string; policy: PolicySource; configOnTrustedBranch: boolean }
+  | {
+      kind: 'found';
+      branch: string;
+      commit: string;
+      policy: PolicySource;
+      configOnTrustedBranch: boolean;
+      // The commit at the tip of the trusted branch, as git read it for the merge base. Absent only
+      // in a value a test builds by hand.
+      tip?: string;
+    }
   | { kind: 'no-trusted-branch' }
   | { kind: 'not-found'; branch: string; problem: StartingCommitProblem; detail: string | null };
 
@@ -262,7 +271,7 @@ export async function findStartingCommit(run: ScopeGit): Promise<StartingCommit>
     : atTip.held
       ? 'branch-older-than-setup'
       : 'branch-sets-usabl-up';
-  return { kind: 'found', branch, commit, policy, configOnTrustedBranch: atTip.held };
+  return { kind: 'found', branch, commit, policy, configOnTrustedBranch: atTip.held, tip: tipCommit };
 }
 
 /** The config file whose place decides where policy is read. */
@@ -586,6 +595,13 @@ export type BranchScope =
       policyRef: string | null;
       policyFromBranch: boolean;
       note: string | null;
+      // The tip of the trusted branch, or null with no trusted branch.
+      tip: string | null;
+      // The tip when the check also judges against it: policy is read at the starting commit and the
+      // tip is ahead of it, so CI, which judges against the tip, can see more. Null otherwise.
+      mainTip: string | null;
+      // The trusted branch the starting commit was found on, such as origin/main, or null with none.
+      branch: string | null;
     }
   | { kind: 'gap'; problem: ScopeProblem; branch: string; detail: string | null }
   | { kind: 'older-than-setup'; branch: string };
@@ -642,7 +658,8 @@ export const NO_TRUSTED_BRANCH_NOTE =
   `(${TRUSTED_BRANCH_POINTER} is not set). So this stop checked only the changes that are not committed. ` +
   'Work already committed on this branch was not checked on this stop. To check it on every stop, run ' +
   'git remote set-head origin --auto, which records the default branch of origin. A repository with no remote ' +
-  'named origin needs one that holds the trusted branch first.';
+  'named origin needs one that holds the trusted branch first. Without a trusted branch, usabl also did not judge ' +
+  'this branch against the tip of a trusted branch, which CI judges a pull request against.';
 
 /** One plain reason per problem, in usabl's own words. */
 export const SCOPE_PROBLEM_REASONS: Record<ScopeProblem, string> = {
@@ -813,7 +830,7 @@ export async function resolveBranchScope(
     if (link !== null) {
       return { kind: 'gap', problem: 'link-not-bound', branch: NO_TRUSTED_BRANCH_NAME, detail: firstLine(link) };
     }
-    return { kind: 'scan', baseRevision: null, policyRef: null, policyFromBranch: false, note: NO_TRUSTED_BRANCH_NOTE };
+    return { kind: 'scan', baseRevision: null, policyRef: null, policyFromBranch: false, note: NO_TRUSTED_BRANCH_NOTE, tip: null, mainTip: null, branch: null };
   }
   if (start.policy === 'branch-older-than-setup') {
     return { kind: 'older-than-setup', branch: start.branch };
@@ -835,7 +852,84 @@ export async function resolveBranchScope(
       policyRef: null,
       policyFromBranch: true,
       note: POLICY_FROM_BRANCH_NOTE,
+      tip: start.tip ?? null,
+      mainTip: null,
+      branch: start.branch,
     };
   }
-  return { kind: 'scan', changedFiles, baseRevision: start.commit, policyRef: start.commit, policyFromBranch: false, note: null };
+  const tip = start.tip ?? null;
+  return {
+    kind: 'scan',
+    changedFiles,
+    baseRevision: start.commit,
+    policyRef: start.commit,
+    policyFromBranch: false,
+    note: null,
+    tip,
+    mainTip: tip !== null && tip !== start.commit ? tip : null,
+    branch: start.branch,
+  };
+}
+
+/**
+ * The name of the untrusted piece that holds the trusted branch the check found, such as origin/main.
+ * The name comes from the repository, so it is printed inside the untrusted frame.
+ */
+export const TRUSTED_BRANCH_PIECE = 'trusted branch';
+
+/** The step to merge the trusted branch in, which names it through the untrusted piece. */
+const MERGE_TRUSTED_BRANCH =
+  `merge the trusted branch named under "${TRUSTED_BRANCH_PIECE}" in the untrusted text below into this branch, ` +
+  'for example with git merge and that name';
+
+/**
+ * The line a check on a branch behind the trusted branch adds to a regression, when the fixes main
+ * confirmed after the branch left it made the floor stricter. It is usabl's own text. The caller
+ * prints the trusted branch inside the untrusted frame, under TRUSTED_BRANCH_PIECE.
+ */
+export const BEHIND_TRUSTED_BRANCH_LINE =
+  'This branch is behind the trusted branch. CI judges a pull request against the tip of the trusted branch, and main ' +
+  'confirmed fixes there after this branch left it, so CI accepts fewer accessibility barriers than the commit where ' +
+  `this branch started, and usabl judged this check the same way. Next: ${MERGE_TRUSTED_BRANCH}, then fix what is still reported.`;
+
+/**
+ * The lines for a check that found guarded policy files the trusted branch changed after this branch
+ * left it. CI compares guarded policy with the tip of the trusted branch, so it reads those files as
+ * changed by the pull request, asks a code owner to approve them, and judges accessibility with the
+ * trusted branch's versions. `checked` says what was checked, `then` what to do after the merge. The
+ * file names and the trusted branch come from the repository, so the caller prints them inside the
+ * untrusted frame, under MAIN_CHANGED_PIECE and TRUSTED_BRANCH_PIECE.
+ */
+export function mainChangedPolicyLines(count: number, checked: string, then: string): { head: string; why: string; next: string } {
+  return {
+    head:
+      `NOT verified - the trusted branch changed ${String(count)} guarded policy file${count === 1 ? '' : 's'} after this branch left it, ` +
+      `named under "${MAIN_CHANGED_PIECE}" in the untrusted text below, and usabl checked ${checked}.`,
+    why:
+      'CI compares guarded policy with the tip of the trusted branch, so it reads these files as changed by this pull request, ' +
+      'asks a code owner to approve them, and judges accessibility with the trusted branch\'s versions of them.',
+    next: `Next: ${MERGE_TRUSTED_BRANCH}, then ${then}. Do not edit those files to clear this.`,
+  };
+}
+
+/** The name of the untrusted piece that lists the guarded files the trusted branch changed. */
+export const MAIN_CHANGED_PIECE = 'changed on the trusted branch';
+
+/** The note a VERIFIED or idle line carries when usabl could not judge against the tip of the trusted branch. */
+export const MAIN_TIP_NOT_JUDGED_VERDICT_NOTE = 'tip of the trusted branch not judged';
+
+/**
+ * The notice for a check that could not judge against the tip of the trusted branch: the guard could
+ * not read policy there, or the debt history could not be read there. The check was judged at the
+ * starting commit, as before. `then` says what to do after the fix. The reason comes from git, so the
+ * caller prints it inside the untrusted frame, under "reason".
+ */
+export function mainTipNotJudgedLines(then: string): string[] {
+  return [
+    'NOT verified against the tip of the trusted branch - usabl could not judge this check against the tip of the trusted branch, ' +
+      'which CI judges a pull request against (the reason is under "reason" in the untrusted text below). usabl judged it against ' +
+      'the commit where this branch left the trusted branch, as before, so CI can find accessibility barriers or guarded policy ' +
+      'changes that this check did not.',
+    `Next: fetch the trusted branch again, for example git fetch origin, and run git fsck if this stays, then ${then}.`,
+  ];
 }

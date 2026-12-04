@@ -19,7 +19,7 @@ import {
   unrecognizedRunLine,
 } from './model-pieces.js';
 import { frameUntrustedBlock, scrubResult, scrubString } from './scrub.js';
-import { POLICY_FROM_BRANCH_VERDICT_NOTE, type CheckCommand } from './stop-hook-scope.js';
+import { MAIN_TIP_NOT_JUDGED_VERDICT_NOTE, POLICY_FROM_BRANCH_VERDICT_NOTE, type CheckCommand } from './stop-hook-scope.js';
 
 export interface HookContext {
   stopHookActive: boolean;
@@ -51,6 +51,11 @@ export interface HookContext {
   // repository the assistant stopped in instead. Every verdict line then says so in its brackets,
   // because that repository may not be the one the session changed.
   repositoryFromOwnFolder?: boolean;
+  // True when the stop could not judge against the tip of the trusted branch, which CI judges
+  // against, because the branch is behind it and git could not read policy or the debt history
+  // there. A VERIFIED or idle line then says so in its brackets. Absent means it was judged, or
+  // there was nothing ahead to judge.
+  mainTipNotJudged?: boolean;
 }
 
 /**
@@ -61,18 +66,20 @@ export const OWN_REPOSITORY_VERDICT_NOTE = 'checked the repository the assistant
 
 /**
  * The notes a VERIFIED or idle line carries in its brackets, joined, or undefined for none. The
- * order is fixed: session drift, then the branch's own policy, then the repository the assistant
+ * order is fixed: session drift, then the tip of the trusted branch, then the branch's own policy, then the repository the assistant
  * stopped in, then no trusted branch. Each note is added whenever its flag is set, so a line never
  * drops one for another.
  */
 function passNotes(notes: {
   sessionDriftChecked?: boolean;
+  mainTipNotJudged?: boolean;
   policyFromBranch?: boolean;
   repositoryFromOwnFolder?: boolean;
   noTrustedBranch?: boolean;
 }): string | undefined {
   const parts = [
     ...(notes.sessionDriftChecked === false ? [DRIFT_NOT_CHECKED] : []),
+    ...(notes.mainTipNotJudged === true ? [MAIN_TIP_NOT_JUDGED_VERDICT_NOTE] : []),
     ...(notes.policyFromBranch === true ? [POLICY_FROM_BRANCH_VERDICT_NOTE] : []),
     ...(notes.repositoryFromOwnFolder === true ? [OWN_REPOSITORY_VERDICT_NOTE] : []),
     ...(notes.noTrustedBranch === true ? [NO_TRUSTED_BRANCH_WARNING] : []),
