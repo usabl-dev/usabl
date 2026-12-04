@@ -900,6 +900,68 @@ describe('a folder path that no glob can reach', () => {
     expect(listed.unresolvedFiles).toEqual(['vendor/lib/']);
   });
 
+  it('reads the router file and surface files as exact paths, with . and .. resolved', async () => {
+    const app = { 'vendor/app/package.json': JSON.stringify({ dependencies: { x: '1' } }) };
+    const climbs = await computeCoverage(
+      fsOf(app),
+      config({ uiFileGlobs: ['src/**'], discovery: { routerFile: 'src/../vendor/app/routes.tsx', wideBlastGlobs: [] } }),
+      ['vendor/'],
+    );
+    expect(climbs.unresolvedFiles).toEqual(['vendor/']);
+
+    const braces = { '{a,b}/package.json': JSON.stringify({ dependencies: { x: '1' } }) };
+    const routed = await computeCoverage(
+      fsOf(braces),
+      config({ uiFileGlobs: ['src/**'], discovery: { routerFile: '{a,b}/routes.tsx', wideBlastGlobs: [] } }),
+      ['{a,b}/'],
+    );
+    expect(routed.unresolvedFiles).toEqual(['{a,b}/']);
+
+    const listed = await computeCoverage(
+      fsOf({ ...router, ...braces }),
+      config({ surfaces: [{ id: 'v', url: 'http://localhost:3000/v', files: ['{a,b}/Page.tsx'] }] }),
+      ['{a,b}/'],
+    );
+    expect(listed.unresolvedFiles).toEqual(['{a,b}/']);
+  });
+
+  it('stays a gap when the folder of a glob, with .. resolved, sits in the folder', async () => {
+    const app = { ...router, 'vendor/app/package.json': JSON.stringify({ dependencies: { x: '1' } }) };
+    const cov = await computeCoverage(fsOf(app), config({ uiFileGlobs: ['src/../vendor/app/src/**'] }), ['vendor/']);
+
+    expect(cov.unresolvedFiles).toEqual(['vendor/']);
+  });
+
+  it('plans a folder path quickly when the router file name holds many brace groups', async () => {
+    const routerFile = `${'{a,b}'.repeat(18)}/routes.tsx`;
+    const start = performance.now();
+    const cov = await computeCoverage(fsOf({}), config({ discovery: { routerFile, wideBlastGlobs: [] } }), ['vendor/']);
+    const ms = performance.now() - start;
+
+    expect(cov.unresolvedFiles).toEqual([]);
+    expect(cov.excludedFiles?.map((file) => file.ref)).toEqual(['vendor/']);
+    expect(ms).toBeLessThan(1000);
+  });
+
+  it('reads the workspace patterns once for every folder path, not once for each', async () => {
+    // The other planning steps read the root package.json too, a fixed number of times, so the
+    // count for 200 folder paths must equal the count for one.
+    const readsFor = async (count: number): Promise<number> => {
+      let reads = 0;
+      const trusted = async (file: string): Promise<string | null> => {
+        if (file === 'package.json' || file === 'pnpm-workspace.yaml') reads += 1;
+        return file === 'package.json' ? JSON.stringify({ private: true, workspaces: ['packages/*'] }) : null;
+      };
+      const folders = Array.from({ length: count }, (_, index) => [`tools/t${String(index)}`, `tools/t${String(index)}/`]).flat();
+      const cov = await computeCoverage(fsOf(router), config(), folders, undefined, trusted);
+      expect(cov.nothingToCheck).toBe(true);
+      expect(cov.excludedFiles).toHaveLength(count);
+      return reads;
+    };
+
+    expect(await readsFor(200)).toBe(await readsFor(1));
+  });
+
   it('stays a gap when a docs manifest is active, since any folder can hold a changed .adoc file', async () => {
     const docs = {
       format: 'asciidoc-modular',
