@@ -363,12 +363,12 @@ export async function planHistoryCi(fs: InstallFs, engineRef: string | null = nu
   );
 }
 
-/** The checkout step of the history scan, as the submodule note names it. */
-const HISTORY_CHECKOUT_STEP = '"Checkout the default branch" in history-scan';
+/** The job of the history workflow whose checkout sets up submodules, as the submodule note names it. */
+const HISTORY_CHECKOUT_STEP = 'history-scan';
 
 /** The submodule note for the checkout steps that set up submodules, or none when no file does. */
 function submodulesNotes(steps: readonly string[]): string[] {
-  return steps.length === 0 ? [] : [submodulesNote(steps, 'usabl install --ci')];
+  return steps.length === 0 ? [] : [submodulesNote(steps)];
 }
 
 const HISTORY_NOTES = [

@@ -56,7 +56,7 @@ export async function installDocsCi(fs: InstallFs, pin: EnginePin = NO_BUILD_REC
   }
   const notes = [
     ...DOCS_GATE_NOTES,
-    ...(submodules && docsGate.result.action !== 'refused' ? [submodulesNote(GATE_SUBMODULE_STEPS, 'usabl install --docs-ci')] : []),
+    ...(submodules && docsGate.result.action !== 'refused' ? [submodulesNote(GATE_SUBMODULE_STEPS)] : []),
     ...branchFacts.notes,
   ];
   return composeCiReport({ applied: [docsGate], pin, notes, setupSteps });

@@ -1301,7 +1301,7 @@ export async function applyWorkflowPlan(
         : other !== undefined
           ? `Rewrote ${plan.path}. ${
               setsUpSubmodules(plan.contents)
-                ? `It held the usabl draft that sets up no submodule, and this repository has a ${GITMODULES_PATH} file, so the checkout steps usabl reads from now set up submodules.`
+                ? `It held the usabl draft that sets up no submodule, and this repository has a ${GITMODULES_PATH} file, so the checkout steps usabl reads or builds from now set up submodules.`
                 : `It held the usabl draft that sets up submodules, and this repository has no ${GITMODULES_PATH} file, so it is now the draft without them.`
             }${other.keptPin === null ? '' : ` The engine pin ${other.keptPin} is kept.`} Review the file and commit it: the change is only on disk until you do.`
           : `Wrote ${plan.path}.`;
@@ -1382,31 +1382,22 @@ export function composeCiReport(input: {
 }
 
 /**
- * The note the report states when it writes a workflow whose checkouts set up submodules. `steps`
- * names those checkout steps, and `command` is the install command for that workflow. No workflow
- * reads a token for submodules, because a token the person did not choose would widen what the job
- * can read. The detail lives in the CI gate guide.
+ * The note the report states when it writes a workflow whose checkouts set up submodules. `jobs`
+ * names the jobs whose checkouts set them up, leaving out a refused file's. No workflow reads a
+ * token for submodules, because a token the person did not choose would widen what the job can
+ * read. The note stays short; the CI gate guide has what a token costs.
  */
-export function submodulesNote(steps: readonly string[], command: string): string {
-  const named = steps.length <= 2 ? steps.join(' and ') : `${steps.slice(0, -1).join(', ')}, and ${steps[steps.length - 1]}`;
+export function submodulesNote(jobs: readonly string[]): string {
   return [
-    `This repository has a ${GITMODULES_PATH} file, so ${named} set submodules: recursive, with no token.`,
-    "The pull request's .gitmodules names the URLs they fetch.",
-    'A submodule in a private repository fails these checkouts.',
-    'usabl never gives build-app a token, because build-app runs pull request code, which can read any token on that job, so a private submodule keeps the gate red.',
-    'If you add a token by hand to another checkout, it must read this repository and its submodule repositories.',
-    "Anyone who can push a branch here can then make CI clone any repository the token reads, and that repository's file names appear in the Result and the pull request comment; in a public repository they are public, even from an honest pull request.",
-    'Forks and Dependabot get no Actions secrets, so their pull requests still fail.',
-    `After such an edit, usabl doctor reports the workflow as changed and "${command}" refuses to update it.`,
-    'Details: "Submodules" in docs/guides/ci-gate.md.',
+    `This repository has submodules, so the CI checkouts usabl reads (${jobs.join(', ')}) now set submodules: recursive, with no token.`,
+    'A private submodule fails these checkouts and keeps the gate red.',
+    'usabl never adds a token, because build-app runs pull request code.',
+    'Before you add one by hand, read "Submodules" in docs/guides/ci-gate.md.',
   ].join(' ');
 }
 
-/** The checkout steps of a gate that set up submodules, as the submodule note names them. */
-export const GATE_SUBMODULE_STEPS: readonly string[] = [
-  '"Checkout pull request head" in build-app',
-  '"Checkout pull request head as data" in usabl-scan',
-];
+/** The jobs of a gate whose checkouts set up submodules, as the submodule note names them. */
+export const GATE_SUBMODULE_STEPS: readonly string[] = ['build-app', 'usabl-scan'];
 
 /** The facts the app gate report states once something is written. */
 export function appGateNotes(app: AppOrigin): string[] {
