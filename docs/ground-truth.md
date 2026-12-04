@@ -1793,8 +1793,15 @@ match a path in it, the router file or a surface file sits in it, a workspace pa
 lists could sit in it or hold it, or a docs manifest is on, since any folder can hold a changed
 `.adoc` file. A glob could match when the text every match starts with (up to its first star, for
 each brace choice) and the folder's path can start the same path, compared as written, in lower
-case, and with a leading `/` or `./` left off the glob. A workspace pattern is read up to its first
-part with glob syntax, and a workspace root usabl cannot read reaches every folder. Any other
+case, and with a leading `/` or `./` left off the glob. The folder of each glob, the part before
+its first segment with glob syntax, also counts when it sits in the folder, read the way the app's
+dependency files are found: a leading `/` or `./` left off and each `.` and `..` part resolved. The
+router file and each surface file are exact paths, never globs: each is compared as written, with a
+leading `/` or `./` left off, and resolved the same way, each also in lower case, so brace text in a
+name is read as text. A glob folder or named file that climbs above the root reaches every folder.
+A workspace pattern is read up to its first part with glob syntax, and a workspace root usabl
+cannot read reaches every folder. The workspace patterns, in the tree and at the trusted ref, are
+read once for a run, not once for each folder path. Any other
 folder path is nothing to check: it is listed under excluded files with its reason, because no
 file in it maps to a screen. So a clone that cannot read a submodule's commits, such as the CI
 checkout `usabl install ci` writes, passes a change to a submodule no glob reaches, such as one

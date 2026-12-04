@@ -669,7 +669,8 @@ passing bundle from another run.
   the submodule's repository under `.git/modules` (a linked worktree's own git folder first). The
   screens those files map to are planned. When usabl cannot read that commit, because the clone
   lacks it or the submodule was never set up, the old path is listed with a slash after it, and the
-  planner makes it a gap: NOT COVERED (exit 3), never VERIFIED. That includes the CI checkout
+  planner makes it a gap when a glob can reach its folder: NOT COVERED (exit 3), never VERIFIED.
+  That includes the CI checkout
   `usabl install ci` writes, which sets up no submodule, so a pull request that removes a submodule
   a glob can reach is not covered there until someone checks its screens.
 - A submodule that a change moves to another commit at the same path changed its files without one
@@ -681,7 +682,8 @@ passing bundle from another run.
   checked objects in the submodule repository that holds it, so a re-add compares the two
   repositories. A gitlink inside that moves is listed by the same rule. When usabl cannot read one
   of the two commits, the files of the one it can read are listed with the path and a slash after
-  it, and the planner makes that a gap: NOT COVERED (exit 3), never VERIFIED. That includes the CI
+  it, and the planner makes that a gap when a glob can reach its folder: NOT COVERED (exit 3), never
+  VERIFIED. That includes the CI
   checkout `usabl install ci` writes, which sets up no submodule, and a shallow submodule clone, so
   a pull request that bumps a submodule a glob can reach is not covered there until someone checks
   its screens or the checkout sets up submodules with full history (ground truth, "Submodules in
@@ -692,9 +694,10 @@ passing bundle from another run.
   only the other screens. Now a gitlink HEAD holds and the merge base does not hold as a gitlink at
   the same path is listed with every file of the commit it records, read from checked objects in
   the submodule's repository, a nested submodule included. When no repository in the clone holds
-  that commit, the path with a slash after it makes the run NOT COVERED (exit 3), never VERIFIED.
-  That includes the CI checkout `usabl install ci` writes, and a branch brought in that adds a
-  submodule the clone never set up, until `git submodule update --init --recursive` fetches it.
+  that commit, the path with a slash after it makes the run NOT COVERED (exit 3), never VERIFIED,
+  when a glob can reach its folder. That includes the CI checkout `usabl install ci` writes, and a
+  branch brought in that adds such a submodule the clone never set up, until
+  `git submodule update --init --recursive` fetches it.
 - Every such folder path was a gap whatever the globs said, so the generated CI workflow failed
   every pull request that bumped or added any submodule, one with no UI file included. A red check
   on every such pull request teaches people to merge past it. Now the folder path is a gap only
@@ -702,9 +705,16 @@ passing bundle from another run.
   the router file or a surface file sits in it, a workspace package could sit in it or hold it, or
   a docs manifest is on. The glob test answers "cannot" only when sure: it compares the text every
   match starts with, up to its first star and for each brace choice, with the folder's path, as
-  written and in lower case. Any other folder path is nothing to check and is listed as excluded
-  with its reason. The config the planner reads is the trusted policy in CI, so a pull request
-  cannot widen what is left out.
+  written and in lower case. The router file and surface files are exact paths, so they are never
+  read as globs: brace text in a name read as braces left out the folder that held it, and a name
+  with many brace groups took seconds to plan one folder path. Each is now compared, and the folder
+  of each glob too, with a leading `/` or `./` left off and each `.` and `..` part resolved, the
+  way the app's dependency files are found, so a lockfile in such a folder keeps it a gap. Any
+  other folder path is nothing to check and is listed as excluded with its reason. The config the
+  planner reads is the trusted policy in CI, so a pull request cannot widen what is left out. The
+  workspace patterns are read once for a run, so 200 folder paths no glob reaches took 0.23 s with
+  trusted reads through real git, against 16.8 to 17.8 s when they were read for each path, at a
+  load average near 15.
 - A submodule whose `.git` folder sits inside its own folder, as git keeps it when
   `git submodule add` is run on a path that already holds a clone, has no repository under
   `.git/modules`, so every add and bump of it read as a gap. Now usabl also reads the git folder
@@ -962,8 +972,9 @@ passing bundle from another run.
   That listed no file of the recorded commit as deleted, so a screen file that was there was not
   planned, and a stop said VERIFIED after checking only the other screens. Now the recorded
   commit's files are listed as deleted, read from the submodule's repository under the outer git
-  folder, or the path is a gap when that repository lacks the commit too. An honest submodule that
-  has not fetched the commit HEAD records is then a gap until `git submodule update --init`.
+  folder, or the path is a gap when that repository lacks the commit too and a glob can reach its
+  folder. An honest submodule a glob can reach that has not fetched the commit HEAD records is then
+  a gap until `git submodule update --init`.
 - The reader refuses a work tree other than the repository it runs in. With `core.worktree` in
   `.git/config`, git reads the files of another folder: a copy of the committed files in a sibling
   folder kept the tree and the list unchanged while the served files changed, and the stop answered
