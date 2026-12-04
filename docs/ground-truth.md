@@ -3944,8 +3944,19 @@ newer main, does not apply. The base is not the same commit in CI and locally. T
 workflow, and this repository's gate, pass `github.event.pull_request.base.sha`, which is the tip of
 main when the event fired, so CI reads the floor there and applies every record on main up to that
 tip. The Stop hook and `usabl check --branch-scope` judge against the commit the branch started
-from. So a branch that is behind main, where a record on a newer main commit confirmed a fix, can
-read VERIFIED locally and REGRESSION in CI until main is merged into the branch. Only records with the same floor hash count toward a release or an
+from and, when the tip of the trusted branch is ahead of it, against that tip too (`RunOptions.mainTip`).
+The history is read once, the floor is lowered by the fixes confirmed at each, and the gate judges
+with the stricter of the two: the lower count at each identity, so never more than the floor at
+the starting commit accepts (`stricterFloor` in `src/trust/stricter-floor.ts`). An identity whose
+lower count is zero is left out, and an entry for a keyboard walk that was cut short is kept as it
+is. So a branch that is behind main, where a record on a newer main commit confirmed a fix, reads
+REGRESSION locally as it does in CI, and the block adds "This branch is behind the trusted
+branch. CI judges a pull request against the tip of the trusted branch, and main confirmed fixes
+there after this branch left it ..." with the step to merge the trusted branch in.
+`Result.debt.mainTip` gives the tip, whether it was judged, how many identities it lowered, and
+why it was not judged. When the history cannot be read at the tip, the floor at the starting
+commit is used, the verdict line says "tip of the trusted branch not judged" in its brackets, a
+notice gives the reason, and no receipt is saved. Only records with the same floor hash count toward a release or an
 intermittent label, because a floor written again by `usabl baseline` or `usabl floor prune` is a
 new acceptance by a person and starts a new history. The effective floor has the floor's version
 and scope, never an identity the floor lacks, and never a count above the floor's. An identity whose
@@ -4736,7 +4747,13 @@ walk reads only the commits back to the oldest record. On the same main of 100,0
 records in the last 300 commits, at a load of about 21, it took 59 to 115 ms against 5.3 to 7.4 s
 for the walk of all of main. When a record names a commit that is not on the base's line, such as a
 scan of main newer than the starting commit of a branch, the walk still reads all of main, so its
-cost grows in step with the number of commits on main: 4.9 to 5.3 s in the same measure.
+cost grows in step with the number of commits on main: 4.9 to 5.3 s in the same measure. A stop
+on a branch behind main walks from the tip of the trusted branch instead, looking for the base as
+well, and takes the records at the base as those at the tip minus the ones on commits main gained
+after the base (`git rev-list <tip> ^<base>`). The records are the same, and the walk ends early
+again: on the same main with 30 records in the last 300 commits and the base 50 or 500 commits
+behind, the read took 77 to 90 ms against 1.6 to 2.0 s for the walk from the base, at a load of
+about 4. When the base is not on the tip's line, the base is walked on its own, as before.
 
 **The accepted debt.** The history head pin does not see a record that stops applying while the
 head stays, or a forward record that marks an identity intermittent. Each raises the count the
@@ -4800,6 +4817,56 @@ other pin. It adds work in proportion to the floor: making the pin and judging i
 for 100 identities, 38 to 85 ms for 1,000, and 0.28 to 0.47 s for 10,000, at a load of about 20,
 and the pin holds about 116 bytes for each identity. It writes the pin file once more at the first
 stop and when a count lowers.
+
+**The tip of the trusted branch.** CI judges a pull request against the tip of the trusted branch,
+both for the debt (above, "How a run is judged") and for guarded policy, which it compares between
+that tip and the head of the pull request. A stop whose starting commit is behind the tip of the
+trusted branch judges both there too:
+
+- The guard runs once more, against the tip. A path it reports that the guard against the
+  starting commit did not is a guarded file main changed after the branch left it. The stop
+  blocks with "NOT verified - the trusted branch changed N guarded policy file(s) after this
+  branch left it, ...", then "CI compares guarded policy with the tip of the trusted branch, so it
+  reads these files as changed by this pull request, asks a code owner to approve them, and judges
+  accessibility with the trusted branch's versions of them.", the files inside the untrusted frame
+  under `changed on the trusted branch:`, and the step to merge the trusted branch in, never to
+  edit those files. One continuation is let through
+  with the same text. `usabl check --branch-scope` prints it and exits 2. Such a stop ends before
+  its run, so a first stop that blocks here pins neither the accepted debt nor the tip, as at a
+  scope gap.
+- The run gets the tip as `RunOptions.mainTip`, and judges the debt with the stricter floor.
+- The pins hold the tip under `.git/usabl/main-tip`: `v4:`, the sha256 of a fixed label and the
+  text, then the text in base64. The text is `["main tip", <commit>, <policy compared>]`. The
+  first stop pins it with the accepted debt. A later stop judges its own tip in
+  `src/trust/main-tip-pin.ts`: the same tip keeps the session; a tip the pinned one is an ancestor
+  of (git answers with `merge-base --is-ancestor`, asked only when the tip moved) is a fetch, and
+  is written to the pins at once. A tip that moved back or was rewritten, a trusted branch that is
+  gone, a pin that cannot be read, a move git cannot answer, and a stop that cannot compare policy
+  with the tip when an earlier stop of the session could are drift. The stop blocks with "NOT
+  verified - drift of the trusted branch during this session: ...", the pin name under `drifted
+  files:`, and the steps to fetch again and run `git fsck`, or to delete the pin file under "pin
+  fix" when the move was meant. It keeps the pins, so every later stop blocks the same way; one
+  continuation is let through. The pin is written only when the stop found a trusted branch.
+- When usabl cannot compare policy with the tip, or cannot read the history there, the check is
+  judged at the starting commit as before. The verdict line says "tip of the trusted branch not
+  judged" in its brackets, so it never reads as a plain VERIFIED, and a notice says "NOT verified
+  against the tip of the trusted branch", with the reason inside the frame and the step to fetch
+  the trusted branch again and run `git fsck`. No receipt is saved and the stored receipt is not
+  used, so every such stop runs the check and says so. With no trusted branch, the note for that
+  case also says the branch was not judged against the tip of a trusted branch.
+- The receipt carries the tip it was judged against (`mainTip`). A stop answers from a stored
+  receipt only when its own tip is the same, or both have none, so each fetch that moves main
+  costs one full run on a branch behind it, and a receipt from an older usabl, which has no tip,
+  does not answer a stop on such a branch.
+
+A branch level with main, or with main merged in, has no tip ahead of its starting commit: neither
+check runs, and the stop reads as before, with one more pin name. Cost on a branch behind main: one
+more guard, 85 to 175 ms on a clone of this repository (84 to 151 ms on a small repository), and
+the history read above, which is faster than the walk from the base it replaces when the records
+sit after the base. Limits: the tip is the one this clone records for origin, so an old fetch
+judges an older tip than CI, which judges the tip when the pull request event fired. A tip moved
+before the first stop of a session cannot be caught locally. `usabl check` without
+`--branch-scope` and `usabl check --trusted-ref` judge only the ref they are given.
 
 A pin file from an earlier release holds bare hashes with no version. Those say nothing this
 usabl can compare, so usabl cannot tell whether policy was weakened and committed earlier in the
@@ -4905,6 +4972,10 @@ Six bindings are compared on re-verification, plus the waiver end below:
   before this comparison records null too, so it verifies only where a stop still checks
   uncommitted changes alone; anywhere else it costs one full check. The schema version stays 2,
   because a null value read under the new rule can only fail to verify where the scope widened.
+- `mainTip` (optional): the tip of the trusted branch the run also judged against, saved by the
+  Stop hook and `usabl check --branch-scope` on a branch behind that tip. A stop answers from the
+  receipt only when its own tip is the same, or both have none ("The tip of the trusted branch").
+  `verifyReceipt` does not read it.
 - `policyHash`: sha256 over sorted guarded-path modes and blob shas at the anchor.
 - `runnerVersion`: package version + sha256 over the engine's own shipped files
   (first-party `dist/*.js` in the installed package, or the `src` tree when run from
