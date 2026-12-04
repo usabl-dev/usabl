@@ -4674,8 +4674,11 @@ identity of the effective floor, the identity key and the count the run accepted
 code unit. The run reports the committed floor and the effective floor it judged with
 (`RunOptions.onEffectiveFloor`), so the stop compares the very debt the gate judged with, never a
 second reading of the history. The run reads the floor and the debt before its scan, so a run
-whose scan fails still reports the debt. The first stop of a session records it after its run, and
-a first stop the stored receipt answers records the debt the receipt carries. A later stop keeps
+whose scan fails still reports the debt. A stop with no debt pin yet records it as soon as the run
+reports it, before the scan, so a first stop that runs out of time while it scans still leaves it
+pinned: the pin store refuses writes once the deadline has answered. The pin is the debt the gate
+then judges with, so the judgment after the run finds it kept, and no write is added. A first stop
+the stored receipt answers records the debt the receipt carries. A later stop keeps
 the stored pin through the pin compare and judges the debt its own run reported in
 `src/trust/debt-pin.ts`:
 
@@ -4695,7 +4698,7 @@ reaches a verdict then blocks with `NOT verified - the first stop of this sessio
 the accepted debt, so usabl cannot rule out that it rose during this session`, the pin name under
 `drifted files:`, and a next step: fetch the history again, run `git fsck`, then delete the pin file
 to start again. A later stop whose run fails again allows as RUN FAILED, as before. So a session
-cannot start with no debt pinned and pin a raised debt later.
+whose first stop reaches its run cannot start with no debt pinned and pin a raised debt later.
 
 Drift blocks with `NOT verified - accepted debt drift during this session`, a cause, the pin name
 under `drifted files:`, and a next step: fetch the history again and run `git fsck`, and if the
@@ -4716,9 +4719,10 @@ answer: the stop runs the check, which pins the debt, so an honest older receipt
 in each session. A guarded
 path with the same name keeps its own pin, the debt is never pinned, and every later stop blocks
 with the message for a guarded path that has a pin name. Pins an older usabl wrote hold no debt pin
-and no marker, nor do the pins of a session whose first stop ended before its run, such as one that
-blocked on a scope gap. The next stop that reports the debt pins it then, so a rise before that stop
-is not caught. The pin adds one name to the pins of an honest repository and changes no
+and no marker, nor do the pins of a session whose first stop ended before its run (one that blocked
+on a scope gap, or the exit for a branch that started before usabl was set up) or ran out of time
+before its run reported the debt. The next stop that reports the debt pins it then, so a rise before
+that stop is not caught locally; CI still catches it, as it does a change before the first stop. The pin adds one name to the pins of an honest repository and changes no
 other pin. It adds work in proportion to the floor: making the pin and judging it took 4 to 11 ms
 for 100 identities, 38 to 85 ms for 1,000, and 0.28 to 0.47 s for 10,000, at a load of about 20,
 and the pin holds about 116 bytes for each identity. It writes the pin file once more at the first

@@ -2267,12 +2267,15 @@ record's object in `.git/objects`, so a record that closed a slot goes away.
   an identity intermittent. A lower count is a fix CI confirmed and becomes the pin, so a later
   stop cannot rise back to the first count. An honest intermittent record CI pushes during a
   session blocks too, by design; the person deletes the pin file when it was meant.
-- The run reads the floor and the debt before its scan, so a first stop whose scan fails (a browser
-  that does not start) still pins the debt. A first stop whose run cannot read the debt at all, for
-  example because the agent made the debt history unreadable, pins a marker in place of the debt,
-  and every later stop that reaches a verdict blocks until the person fixes the history and deletes
-  the pin file. So the agent cannot make the first stop report no debt, then raise the debt and
-  have a later stop pin the raised value.
+- The run reads the floor and the debt before its scan, and a stop with no debt pin yet pins the
+  debt as soon as the run reports it. So a first stop whose scan fails (a browser that does not
+  start) or runs out of time while it scans still pins the debt. A first stop whose run cannot read
+  the debt at all, for example because the agent made the debt history unreadable, pins a marker in
+  place of the debt, and every later stop that reaches a verdict blocks until the person fixes the
+  history and deletes the pin file. So, at a first stop that reaches its run, the agent cannot make
+  it report no debt, then raise the debt and have a later stop pin the raised value. A first stop
+  that ends before its run, or runs out of time before its run reports the debt, pins neither; that
+  is a stated limit below.
 - The receipt binds the history head, so a receipt minted before the history moved does not
   verify and the Stop hook runs a full check. A test confirms this for a rewind. The receipt also
   carries the accepted debt its run judged with, and a stop whose pins hold the accepted debt
@@ -2297,8 +2300,13 @@ marks a fixed identity intermittent each still give a slot back before the first
 `usabl check`; during a session the accepted debt pin blocks them. What the pin cannot catch: a
 change before the first stop of a session that leaves the history readable, since the first stop
 then pins the raised debt; `usabl check`, which keeps no pins; and pins an older usabl wrote, or a
-session whose first stop ended before its run (for example a stop that blocked on a scope gap),
-which hold no debt pin and no marker, so the next stop that reports the debt pins it then. The
+session whose first stop ended before its run (a stop that blocked on a scope gap, or the exit for a
+branch that started before usabl was set up) or ran out of time before its run reported the debt,
+which hold no debt pin and no marker, so the next stop that reports the debt pins it then. The agent
+can set up such a first stop on purpose and raise the debt after it. Like a change before the first
+stop, that lets a regression pass locally, and CI still catches it. A value saved with the first
+pins that blocked later stops would close it only by blocking an honest session too, such as one
+whose first stop met a scope gap because `origin/main` was not fetched yet. The
 base is not the same commit in CI and locally: CI judges against the tip of main
 (`github.event.pull_request.base.sha`), and the Stop hook and `usabl check --branch-scope` against
 the commit the branch started from. So a branch that is behind main, where a record on a newer main
