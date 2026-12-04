@@ -15,7 +15,10 @@ import {
   DOCS_GATE_NOTES,
   DOCS_GATE_SETUP_STEPS,
   engineRefFor,
+  hasSubmodules,
+  JUDGE_CHECKOUT_STEP,
   planWorkflow,
+  submodulesNote,
 } from './ci.js';
 import { filesOnDefaultBranch, findDefaultBranch, NO_GIT, presentFiles, ROUTES_PATH, type InstallGit } from './repo-git.js';
 import { branchAgreementStep, branchFor, branchReport, DOCS_GATE_BRANCHED, filesFirstStep } from './workflow-branch.js';
@@ -25,10 +28,19 @@ export async function installDocsCi(fs: InstallFs, pin: EnginePin = NO_BUILD_REC
   const defaultBranch = await findDefaultBranch(git);
   const raw = await fs.readFile(DOCS_GATE_BRANCHED.path);
   const branch = branchFor(raw, DOCS_GATE_BRANCHED, defaultBranch);
-  const draft = DOCS_GATE_BRANCHED.draftFor(branch);
+  // A repository with a .gitmodules file gets the submodule setting on the judge's checkout.
+  const submodules = await hasSubmodules(fs);
+  const draft = DOCS_GATE_BRANCHED.draftFor(branch, submodules);
   const docsGate = await applyWorkflowPlan(
     fs,
-    await planWorkflow(fs, DOCS_GATE_BRANCHED.path, draft, engineRefFor(pin), DOCS_GATE_BRANCHED.earlierFor(raw)),
+    await planWorkflow(
+      fs,
+      DOCS_GATE_BRANCHED.path,
+      draft,
+      engineRefFor(pin),
+      DOCS_GATE_BRANCHED.earlierFor(raw),
+      DOCS_GATE_BRANCHED.draftFor(branch, !submodules),
+    ),
     pin,
     draft,
     'docs gate workflow',
@@ -42,5 +54,10 @@ export async function installDocsCi(fs: InstallFs, pin: EnginePin = NO_BUILD_REC
   if (!(await filesOnDefaultBranch(fs, git, judgeFiles))) {
     setupSteps.push(filesFirstStep(defaultBranch, judgeFiles, 'the workflow'));
   }
-  return composeCiReport({ applied: [docsGate], pin, notes: [...DOCS_GATE_NOTES, ...branchFacts.notes], setupSteps });
+  const notes = [
+    ...DOCS_GATE_NOTES,
+    ...(submodules && docsGate.result.action !== 'refused' ? [submodulesNote(JUDGE_CHECKOUT_STEP)] : []),
+    ...branchFacts.notes,
+  ];
+  return composeCiReport({ applied: [docsGate], pin, notes, setupSteps });
 }

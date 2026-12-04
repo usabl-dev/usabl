@@ -28,7 +28,8 @@ export interface BranchedWorkflow {
   runsOn: string;
   // What goes wrong when the branch is not the default branch, for the step that says so.
   ifWrong: string;
-  draftFor(branch: string): string;
+  // The draft for a branch. submodules adds the submodule setting to the checkouts usabl reads.
+  draftFor(branch: string, submodules?: boolean): string;
   // The placeholder draft an earlier 0.3.0 build wrote that this file would be checked against, or
   // null when there is none.
   earlierFor(raw: string | null): string | null;

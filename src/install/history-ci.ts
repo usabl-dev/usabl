@@ -45,6 +45,10 @@ import {
   earlierForm,
   ENGINE_JOB,
   engineRefFor,
+  hasSubmodules,
+  JUDGE_CHECKOUT_STEP,
+  submodulesNote,
+  SUBMODULE_SETTING,
   PLACE_ENGINE_BESIDE_APP,
   type EarlierText,
   planWorkflow,
@@ -71,12 +75,19 @@ export const USABL_HISTORY_WORKFLOW_PATH = '.github/workflows/usabl-history.yml'
 const HISTORY_SCAN_ENGINE_UNPACK = `${UNPACK_ENGINE_IN_TEMP}
 ${PLACE_ENGINE_BESIDE_APP}`;
 
+// The scan job reads every screen file in the checkout and starts the app from it, so in a
+// repository with submodules it reads and serves their files too.
+const SCAN_SUBMODULE_LINES = `          # This repository has submodules. The scan reads and serves their files too.
+${SUBMODULE_SETTING}`;
+
 /**
  * The history workflow for an app whose default branch is `branch`. The name goes into the trigger
  * and into the scan job's `if:`, so only a plain name is taken: letters, digits, and . _ - /. It is
- * written quoted, so YAML reads it as text even when it looks like a number.
+ * written quoted, so YAML reads it as text even when it looks like a number. submodules adds the
+ * submodule setting to the scan job's checkout, for a repository with a .gitmodules file; without
+ * it the draft is the same bytes it always was.
  */
-export function historyWorkflow(branch: string): string {
+export function historyWorkflow(branch: string, submodules = false): string {
   if (!isSafeBranchName(branch)) {
     throw new Error('the history workflow branch must be letters, digits, and . _ - / only');
   }
@@ -124,7 +135,7 @@ ${ENGINE_JOB}
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
-          persist-credentials: false
+${submodules ? SCAN_SUBMODULE_LINES : ''}          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -341,8 +352,23 @@ export function classifyHistoryWorkflow(raw: string | null): GateWorkflowState {
   return classifyBranchedWorkflow(raw, 'push', historyWorkflow);
 }
 
-export async function planHistoryCi(fs: InstallFs, engineRef: string | null = null, branch = 'main'): Promise<CiPlan> {
-  return planWorkflow(fs, USABL_HISTORY_WORKFLOW_PATH, historyWorkflow(branch), engineRef, earlierHistoryWorkflow(branch));
+export async function planHistoryCi(fs: InstallFs, engineRef: string | null = null, branch = 'main', submodules = false): Promise<CiPlan> {
+  return planWorkflow(
+    fs,
+    USABL_HISTORY_WORKFLOW_PATH,
+    historyWorkflow(branch, submodules),
+    engineRef,
+    earlierHistoryWorkflow(branch),
+    historyWorkflow(branch, !submodules),
+  );
+}
+
+/** The checkout step of the history scan, as the submodule note names it. */
+const HISTORY_CHECKOUT_STEP = '"Checkout the default branch" in history-scan';
+
+/** The submodule note for the checkout steps that set up submodules, or none when no file does. */
+function submodulesNotes(steps: readonly string[]): string[] {
+  return steps.length === 0 ? [] : [submodulesNote(steps.join(' and '))];
 }
 
 const HISTORY_NOTES = [
@@ -361,14 +387,23 @@ export async function installCi(fs: InstallFs, pin: EnginePin = NO_BUILD_RECORD,
   const engineRef = engineRefFor(pin);
   const app = await readAppOrigin(fs);
   const defaultBranch = await findDefaultBranch(git);
+  // A repository with a .gitmodules file gets the submodule setting on each checkout usabl reads.
+  const submodules = await hasSubmodules(fs);
   const gateRaw = await fs.readFile(GATE_BRANCHED.path);
   const gateBranch = branchFor(gateRaw, GATE_BRANCHED, defaultBranch);
-  const gateDraft = GATE_BRANCHED.draftFor(gateBranch);
-  const gatePlan = await planWorkflow(fs, GATE_BRANCHED.path, gateDraft, engineRef, GATE_BRANCHED.earlierFor(gateRaw));
+  const gateDraft = GATE_BRANCHED.draftFor(gateBranch, submodules);
+  const gatePlan = await planWorkflow(
+    fs,
+    GATE_BRANCHED.path,
+    gateDraft,
+    engineRef,
+    GATE_BRANCHED.earlierFor(gateRaw),
+    GATE_BRANCHED.draftFor(gateBranch, !submodules),
+  );
   const gate = await applyWorkflowPlan(fs, gatePlan, pin, gateDraft, 'gate workflow');
   const branch = branchFor(await fs.readFile(USABL_HISTORY_WORKFLOW_PATH), HISTORY_BRANCHED, defaultBranch);
-  const historyDraft = historyWorkflow(branch);
-  const history = await applyWorkflowPlan(fs, await planHistoryCi(fs, engineRef, branch), pin, historyDraft, 'history workflow');
+  const historyDraft = historyWorkflow(branch, submodules);
+  const history = await applyWorkflowPlan(fs, await planHistoryCi(fs, engineRef, branch, submodules), pin, historyDraft, 'history workflow');
   const branchFacts = branchReport(
     [
       { workflow: GATE_BRANCHED, branch: gateBranch, action: gate.result.action },
@@ -397,6 +432,10 @@ export async function installCi(fs: InstallFs, pin: EnginePin = NO_BUILD_RECORD,
   const notes = [
     ...(gate.result.action === 'written' ? appGateNotes(app) : []),
     ...(history.result.action === 'written' ? HISTORY_NOTES : []),
+    ...(submodules ? submodulesNotes([
+      ...(gate.result.action === 'refused' ? [] : [JUDGE_CHECKOUT_STEP]),
+      ...(history.result.action === 'refused' ? [] : [HISTORY_CHECKOUT_STEP]),
+    ]) : []),
     ...branchFacts.notes,
   ];
   return composeCiReport({ applied: [gate, history], pin, notes, setupSteps });
