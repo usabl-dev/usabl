@@ -378,12 +378,16 @@
   never gives `build-app` a token, because that job runs pull request code, so the gate stays red.
   Git refuses an `update = !command` from `.gitmodules`, so the checkout fails, and
   `update = none` leaves a gap. Without `.gitmodules` each workflow is the same bytes as before.
-  The report adds a short note when it writes the setting, and the CI gate guide has the detail: a
-  token added by hand to another checkout must read this repository and its submodule
-  repositories; anyone who can push a branch can then make CI clone any repository the token reads
-  and show that repository's file names in the Result and the pull request comment, which in a
-  public repository are public, even from an honest pull request; forks and Dependabot get no
-  Actions secrets; and after that edit `usabl doctor` reports the workflow as changed and install
+  The report adds a four-sentence note when it writes the setting: which jobs' checkouts set it,
+  with no token; that a private submodule fails them and keeps the gate red; that usabl never adds
+  a token, because `build-app` runs pull request code; and to read "Submodules" in the CI gate
+  guide before adding one by hand. The guide documents adding a token by hand to `build-app`, the
+  judge and the history scan, which lets a private submodule pass, and its risks: `build-app`'s
+  pull request code can read the token, so anyone who can push a branch can read and list the
+  submodule repositories in the Result and the pull request comment; it must be a fine-grained,
+  read-only token for this repository and the submodule repositories only; in a public repository
+  even honest pull requests publish the private file names they change; forks get no Actions
+  secrets and Dependabot gets only Dependabot secrets, so both stay red; and after that edit `usabl doctor` reports the workflow as changed and install
   refuses to update it. A later install rewrites usabl's own unedited draft to the form that fits
   the repository, in either direction, and keeps its branch and engine pin. A file with any other
   edit is still refused. `usabl doctor` reads either form as usabl's draft, except that the form
