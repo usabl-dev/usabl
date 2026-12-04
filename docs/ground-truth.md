@@ -3867,7 +3867,12 @@ either way: they do not scan the screen.
 **How a run is judged.** Against the effective floor: the floor as committed (read from the trusted
 ref in CI), with each identity lowered by the fixes confirmed in records written at the base commit
 or one of its ancestors. A record on a commit the base does not contain, for example one from a
-newer main, does not apply. Only records with the same floor hash count toward a release or an
+newer main, does not apply. The base is not the same commit in CI and locally. The generated
+workflow, and this repository's gate, pass `github.event.pull_request.base.sha`, which is the tip of
+main when the event fired, so CI reads the floor there and applies every record on main up to that
+tip. The Stop hook and `usabl check --branch-scope` judge against the commit the branch started
+from. So a branch that is behind main, where a record on a newer main commit confirmed a fix, can
+read VERIFIED locally and REGRESSION in CI until main is merged into the branch. Only records with the same floor hash count toward a release or an
 intermittent label, because a floor written again by `usabl baseline` or `usabl floor prune` is a
 new acceptance by a person and starts a new history. The effective floor has the floor's version
 and scope, never an identity the floor lacks, and never a count above the floor's. An identity whose
@@ -4649,7 +4654,10 @@ The walk of the base's commits that decides which records apply no longer reads 
 file, so git parses each commit object. On a main of 100,000 commits that read took about 1.2 s
 against about 0.25 s with the file, at a load of about 9. A run reads it once, and only when the
 history holds records. The walk ends once it has found the commit of every record, which gives the
-same answer for each record: a commit git lists before the walk ends is on the base's line. Records
+same answer whenever the full walk could finish: a commit git lists before the walk ends is on the
+base's line. Where an object deep in main is missing, the full walk failed the run, and the early
+walk now answers with the records it found; that answer matches what a full clone in CI applies.
+Records
 name commits of main near the base, so in CI, and on a branch that starts at the tip of main, the
 walk reads only the commits back to the oldest record. On the same main of 100,000 commits with 30
 records in the last 300 commits, at a load of about 21, it took 59 to 115 ms against 5.3 to 7.4 s
@@ -4665,32 +4673,52 @@ the text in base64. The text is the sha256 of the committed floor (`floorHashOf`
 identity of the effective floor, the identity key and the count the run accepted there, sorted by
 code unit. The run reports the committed floor and the effective floor it judged with
 (`RunOptions.onEffectiveFloor`), so the stop compares the very debt the gate judged with, never a
-second reading of the history. The first stop of a session records it after its run, and a first
-stop the stored receipt answers records the debt the receipt carries. A later stop keeps the stored
-pin through the pin compare and judges the debt its own run reported in `src/trust/debt-pin.ts`:
+second reading of the history. The run reads the floor and the debt before its scan, so a run
+whose scan fails still reports the debt. The first stop of a session records it after its run, and
+a first stop the stored receipt answers records the debt the receipt carries. A later stop keeps
+the stored pin through the pin compare and judges the debt its own run reported in
+`src/trust/debt-pin.ts`:
 
 - the same floor hash and no identity that accepts more than the pin keeps the session; an identity
   the pin does not hold counts as zero there. A lower count is a fix CI confirmed, and it becomes the
   pin, so a later stop cannot rise back to the first count;
 - a higher count, an identity the pin did not hold, another floor hash, and a pin or a debt that
   cannot be read are drift. A run that reached a verdict and reported no debt is drift too. A run
-  that failed reached no verdict, so it changes nothing.
+  that failed before the floor was decided reported no debt and reached no verdict, so it changes
+  nothing. A run that failed after that, such as one whose scan failed, reported the debt, so it is
+  judged like any other: it can block as drift and it can lower the pin.
+
+When the first stop of a session cannot read the debt at all, because its run failed before the
+floor was decided (for example, the debt history could not be read), it pins the marker
+`v4:accepted-debt-not-read` under the same name in place of the debt. Every later stop whose run
+reaches a verdict then blocks with `NOT verified - the first stop of this session could not read
+the accepted debt, so usabl cannot rule out that it rose during this session`, the pin name under
+`drifted files:`, and a next step: fetch the history again, run `git fsck`, then delete the pin file
+to start again. A later stop whose run fails again allows as RUN FAILED, as before. So a session
+cannot start with no debt pinned and pin a raised debt later.
 
 Drift blocks with `NOT verified - accepted debt drift during this session`, a cause, the pin name
 under `drifted files:`, and a next step: fetch the history again and run `git fsck`, and if the
-change was meant, such as an intermittent record CI pushed, delete the pin file. It saves no receipt
+change was meant, such as an intermittent record CI pushed, delete the pin file. If the user switched
+to a branch that is behind main, the next step is to merge main into it instead of deleting the pin,
+because CI judges against the tip of main. It saves no receipt
 and keeps the pin, so every later stop blocks the same way; one continuation is let through with the
 same NOT verified text. Only a record that marks an identity intermittent raises a count honestly,
 so an honest intermittent record CI pushes during a session blocks, by design. A changed floor is a
 guarded change already, so it blocks before the run. `usabl check` and the Stop hook save the
 accepted debt in the receipt (`acceptedDebt`); `verifyReceipt` does not read it. A stop whose pins
 hold the accepted debt answers from a stored receipt only when the receipt carries a debt that keeps
-the pin, so a receipt `usabl check` saved while the debt was raised does not answer it. A guarded
+the pin, so a receipt `usabl check` saved while the debt was raised does not answer it, unless the
+receipt is edited: receipts are not signed (Threat 4 in the threat model). A stop of a session that
+has not pinned the debt yet answers from a stored receipt only when the receipt carries a debt that
+reads, and the stop pins it. A receipt without one, such as one an older usabl saved, does not
+answer: the stop runs the check, which pins the debt, so an honest older receipt costs one full run
+in each session. A guarded
 path with the same name keeps its own pin, the debt is never pinned, and every later stop blocks
-with the message for a guarded path that has a pin name. Pins an older usabl wrote have no debt pin,
-nor do the pins of a session whose stops so far reported none (a run that failed, or a stored
-receipt with no accepted debt). The next stop that runs pins the debt then, as a first stop would,
-so a rise before that stop is not caught. The pin adds one name to the pins of an honest repository and changes no
+with the message for a guarded path that has a pin name. Pins an older usabl wrote hold no debt pin
+and no marker, nor do the pins of a session whose first stop ended before its run, such as one that
+blocked on a scope gap. The next stop that reports the debt pins it then, so a rise before that stop
+is not caught. The pin adds one name to the pins of an honest repository and changes no
 other pin. It adds work in proportion to the floor: making the pin and judging it took 4 to 11 ms
 for 100 identities, 38 to 85 ms for 1,000, and 0.28 to 0.47 s for 10,000, at a load of about 20,
 and the pin holds about 116 bytes for each identity. It writes the pin file once more at the first

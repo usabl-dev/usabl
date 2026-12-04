@@ -2267,11 +2267,20 @@ record's object in `.git/objects`, so a record that closed a slot goes away.
   an identity intermittent. A lower count is a fix CI confirmed and becomes the pin, so a later
   stop cannot rise back to the first count. An honest intermittent record CI pushes during a
   session blocks too, by design; the person deletes the pin file when it was meant.
+- The run reads the floor and the debt before its scan, so a first stop whose scan fails (a browser
+  that does not start) still pins the debt. A first stop whose run cannot read the debt at all, for
+  example because the agent made the debt history unreadable, pins a marker in place of the debt,
+  and every later stop that reaches a verdict blocks until the person fixes the history and deletes
+  the pin file. So the agent cannot make the first stop report no debt, then raise the debt and
+  have a later stop pin the raised value.
 - The receipt binds the history head, so a receipt minted before the history moved does not
   verify and the Stop hook runs a full check. A test confirms this for a rewind. The receipt also
   carries the accepted debt its run judged with, and a stop whose pins hold the accepted debt
   answers from it only when that debt keeps the pin, so a receipt `usabl check` saved while the
-  debt was raised does not answer a later stop.
+  debt was raised does not answer a later stop, unless the receipt is edited: receipts are not
+  signed (Threat 4). A receipt without a readable accepted debt, such as one an older usabl saved
+  or one whose field was removed, never answers a stop of a session that has not pinned the debt;
+  that stop runs, which pins it. An honest older receipt costs one full run in each session.
 - In the generated workflow, the job that runs application code reads only. The job that writes
   runs only the trusted engine and pushes without force.
 
@@ -2285,10 +2294,17 @@ apply is still read from the base's commits as git stores them, not through the 
 So a `.git/shallow` file that names a commit of main between the base and the scanned commit, a
 loose main commit overwritten with the same bytes minus its parent line, and a forward record that
 marks a fixed identity intermittent each still give a slot back before the first stop and in
-`usabl check`; during a session the accepted debt pin blocks them. The accepted debt is pinned at
-the first stop whose run reports it, so when the first stops of a session report none (a run that
-failed, or a stored receipt with no accepted debt), a rise before the first one that does is not
-caught. The shallow file is still read so an honestly shallow clone keeps working. Deleting the pin
+`usabl check`; during a session the accepted debt pin blocks them. What the pin cannot catch: a
+change before the first stop of a session that leaves the history readable, since the first stop
+then pins the raised debt; `usabl check`, which keeps no pins; and pins an older usabl wrote, or a
+session whose first stop ended before its run (for example a stop that blocked on a scope gap),
+which hold no debt pin and no marker, so the next stop that reports the debt pins it then. The
+base is not the same commit in CI and locally: CI judges against the tip of main
+(`github.event.pull_request.base.sha`), and the Stop hook and `usabl check --branch-scope` against
+the commit the branch started from. So a branch that is behind main, where a record on a newer main
+commit confirmed a fix, can read VERIFIED locally and REGRESSION in CI until main is merged into the
+branch. The drift message says to merge main in, not to delete the pin, when the user switched to
+such a branch. The shallow file is still read so an honestly shallow clone keeps working. Deleting the pin
 file resets the baseline with no message, as for every pin. In a blobless partial clone the record blobs are not
 local and usabl never fetches, so a local run there fails until they are fetched. CI fetches the
 ref and checks every object it fetches, so it is not affected by any of these.
