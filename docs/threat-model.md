@@ -861,8 +861,10 @@ passing bundle from another run.
   - a link to a folder outside the hashed files, or to something else that is not a file, cannot
     be bound. The changed list stops with an error that names the link, so the stop, which reads
     that list first, blocks with a gap that names the link (inside the untrusted frame) and says
-    to commit what it points to or replace the link with the files. `usabl check` fails with the
-    same text. With no trusted branch, the stop reads the list for this before the run, because a
+    to commit what it points to or replace the link with the files. Like every scope gap, it
+    blocks a stop once, and the continuation after that block is let through, marked NOT
+    verified. `usabl check` prints the same gap, with the link inside the untrusted frame, and
+    exits 4. With no trusted branch, the stop reads the list for this before the run, because a
     run that fails does not block a stop. The tree id for such a repository never repeats, so no
     receipt answers.
 - Settings the two reads ignore, and why that is safe: the index's flags and saved file info,

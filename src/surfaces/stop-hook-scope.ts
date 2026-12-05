@@ -793,6 +793,21 @@ export function branchScopeGapText(scope: Extract<BranchScope, { kind: 'gap' }>)
   return [...lines, frameUntrustedBlock(pieces.map((piece) => boundField(piece, 'gapReason')))].join('\n');
 }
 
+/**
+ * What a plain `usabl check` prints when a link in this repository points at a folder, or at
+ * something else that is not a file, outside the files usabl hashes. It is the gap
+ * `--branch-scope` gives for the same link. The link's name comes from the repository, so it goes
+ * inside the untrusted frame.
+ */
+export function unboundLinkCheckText(link: string): string {
+  const detail = scopeGapDetailPiece({ problem: 'link-not-bound', detail: firstLine(link) }) ?? '';
+  return [
+    `usabl: ${scopeGapHeadline('link-not-bound', '')}`,
+    scopeGapNextStep('link-not-bound', 'run usabl check again'),
+    frameUntrustedBlock([boundField(detail, 'gapReason')]),
+  ].join('\n');
+}
+
 function errorText(err: unknown): string {
   return firstLine(err instanceof Error ? err.message : String(err));
 }

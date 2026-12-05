@@ -663,8 +663,28 @@ describe('a check planned with another config leaves no receipt a stop can use',
     const ran = await check();
     expect(ran.code).not.toBe(0);
     expect(ran.scanned).toEqual([]);
-    expect(ran.stdout + ran.stderr).toMatch(/x is a link to .*outside the files usabl hashes.*replace the link/su);
+    expect(ran.stdout + ran.stderr).toMatch(/outside the files usabl hashes.*replace the link.*link: x/su);
     expect(ran.stdout + ran.stderr).not.toContain('Wait until no editor');
+    await expect(readFile(join(repo, '.usabl', 'receipt.json'), 'utf8')).rejects.toThrow();
+  });
+
+  // A plain check gives the named gap that --branch-scope gives, with the link inside the
+  // untrusted frame. Before, it ended as a failed run, with the message outside the frame.
+  it('gives the named link gap from a plain check, with the link inside the untrusted frame', async () => {
+    await writeFile(join(repo, '.git', 'info', 'exclude'), '');
+    await write('src/App.tsx', 'export const App = 2;\n');
+
+    const ran = await check();
+    const text = ran.stdout + ran.stderr;
+    expect(ran.code).toBe(4);
+    expect(ran.scanned).toEqual([]);
+    expect(text).not.toContain('RUN FAILED');
+    expect(text).toContain('NOT verified - not covered: a link in this repository');
+    expect(text).toContain('then run usabl check again.');
+    const frameStart = text.indexOf('[BEGIN UNTRUSTED TEXT');
+    expect(frameStart).toBeGreaterThan(0);
+    expect(text.indexOf('link: x', frameStart)).toBeGreaterThan(frameStart);
+    expect(text.slice(0, frameStart)).not.toContain('link: x');
     await expect(readFile(join(repo, '.usabl', 'receipt.json'), 'utf8')).rejects.toThrow();
   });
 

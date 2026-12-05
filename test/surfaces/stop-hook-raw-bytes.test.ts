@@ -525,8 +525,9 @@ describe('a screen file that is a link out of the hashed files', { timeout: REAL
       expect(text).toMatch(/replace the link with/u);
     }
     const checked = await checkOutput();
-    expect(checked.code).not.toBe(0);
-    expect(checked.printed).toMatch(/src\/pages is a link/u);
+    expect(checked.code).toBe(4);
+    expect(checked.printed).toMatch(/NOT verified - not covered: a link in this repository/u);
+    expect(checked.printed).toMatch(/link: src\/pages/u);
     expect(checked.printed).not.toContain(WAIT);
   });
 });

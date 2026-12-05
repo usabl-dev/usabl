@@ -62,7 +62,9 @@ import {
   resolveBranchScope,
   scopeGit,
   TRUSTED_BRANCH_PIECE,
+  unboundLinkCheckText,
 } from './surfaces/stop-hook-scope.js';
+import { UnboundLinkError } from './deps/worktree.js';
 import { frameUntrustedBlock, scrubString } from './surfaces/scrub.js';
 import { boundField } from './output/bounded-text.js';
 import { checkGuard } from './trust/guard.js';
@@ -1084,6 +1086,19 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       scopeNote = scope.note;
       mainTip = scope.mainTip;
       trustedBranch = scope.branch;
+    } else if (!opts.selfCheck) {
+      // The run lists the changes itself here, and it reads a link no receipt can bind as a failed
+      // run, with the link's name outside the untrusted frame. So the changes are listed first,
+      // and such a link is the named gap --branch-scope gives. It checks nothing and exits 4. Any
+      // other listing failure is left to the run, which reports it.
+      const link = await deps.git.statusZ().then(
+        () => null,
+        (err: unknown) => (err instanceof UnboundLinkError ? err.link : null),
+      );
+      if (link !== null) {
+        process.stderr.write(unboundLinkCheckText(link) + '\n');
+        return 4;
+      }
     }
 
     // CI compares guarded policy with the tip of the trusted branch. A guarded file the trusted
