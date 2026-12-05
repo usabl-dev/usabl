@@ -176,8 +176,10 @@ re-baseline to green.
   A pin file with no history pin, which an earlier release wrote, takes the head of the next stop
   as its start. See Threat 13.
 - The pins also hold the tip of the trusted branch under `.git/usabl/main-tip`: `v4:`, the hash of
-  the text, then the text in base64. The text is the tip's commit id and whether the stop could
-  compare guarded policy with it. A pin that does not match its own hash, or holds anything else,
+  the text, then the text in base64. The text is the tip's commit id, whether the stop could
+  compare guarded policy with it, and the session's start tip: the tip the stop that created the
+  session pins found, carried unchanged by every later pin, or null when that stop pinned no tip.
+  A pin that does not match its own hash, or holds anything else,
   reads as a pin that cannot be read. See Threat 13.
 - A pin file written by an earlier release holds bare hashes with no version. Those say nothing
   this usabl can compare, so usabl cannot tell whether policy was weakened and committed earlier
@@ -350,9 +352,18 @@ re-baseline to green.
   branch's policy back. That reads as a fetch forward, the guard at that commit finds nothing, and
   the block clears locally. usabl cannot tell such a commit from a fetched one without asking the
   remote, so this stays open locally; CI reads the real base of the pull request and still fails
-  it. Merging the trusted branch in during a session changes guarded files, so the next stop
-  blocks as guarded policy drift, as for any guarded change between stops, until the user reviews
-  it and deletes the pin file.
+  it. The merge the block asks for changes guarded files during the session. A drifted guarded
+  file whose new identity is the one at the session's start tip (the tip the stop that created the
+  session pins found) is that merge and is not drift, when every drifted name is a guarded file
+  path and git answers that the start tip is an ancestor of HEAD. The pins take the merged values.
+  The start tip is never a later tip, because a later tip can be a commit an agent wrote on top of
+  it with a weaker policy and pointed origin's branch at; a merge of that commit still drifts.
+  Nothing is exempt for a tip first pinned at a later stop, a start tip that cannot be read, files
+  copied in without a merge, or the checkout state, history head, accepted debt and main tip pins.
+  A file a merge leaves at its old value does not drift, but the guard at the new starting commit
+  reports it, so the stop asks for approval, as CI does. Limit: a merge of a later tip, after a
+  fetch, still drifts on the guarded files main changed after the start tip, until the user reviews
+  them and deletes the pin file. That blocks an honest session; it never passes one CI fails.
 - `usabl check --trusted-ref <name>` reads the name once. It finds the commit the name gives when the
   check starts, and every trusted read (the guard, the change listing, the config, the
   requirements, the floor, the waivers, and the history's base) is at that commit. Each read found

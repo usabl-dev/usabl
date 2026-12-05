@@ -4835,13 +4835,30 @@ trusted branch judges both there too:
   `trusted branch:` in the same frame (the ref the stop found, such as `origin/main`), never to
   edit those files. One continuation is let through with the same text. `usabl check
   --branch-scope` prints it and exits 2. Such a stop ends before its run, so a first stop that
-  blocks here pins no accepted debt yet; it pins the tip before it returns (below). Merging the
-  trusted branch in during the session changes guarded files, so the next stop blocks as guarded
-  policy drift, as for any guarded change between stops; after the user reviews it and deletes the
-  pin file, the next stop judges as CI does.
+  blocks here pins no accepted debt yet; it pins the tip before it returns (below).
+- The merge the block asks for changes guarded files during the session, which the session pins
+  would report as guarded policy drift. A drifted guarded file whose new identity is the one the
+  session's start tip holds is that merge, and is not drift (`src/trust/merge-drift.ts`). The start
+  tip is the tip the stop that created the session pins found, kept in the main tip pin. The rule
+  applies only when every drifted name is a guarded file path, the pin holds a start tip, and git
+  answers that the start tip is an ancestor of HEAD (`merge-base --is-ancestor`, with
+  `core.commitGraph=false`). The identities at the start tip are read with the same expansion and
+  the same identity text as the session pins (`guardedFilePinsAt`), and an absent file matches only
+  an absent file. The pins then take the merged values, so the next stop's baseline is the merged
+  policy, and the stop judges as CI does at that tip. Everything else still drifts: the checkout
+  state names, the checkout start, the history head, the accepted debt and the main tip; a guarded
+  file at any other value; every file when the start tip cannot be read; a tip first pinned at a
+  later stop, which has no start tip; and files copied in from the trusted branch without a merge.
+  A merge of a later tip, after a fetch, still drifts on the guarded files main changed after the
+  start tip, until the user reviews them and deletes the pin file. A merge that keeps a file at its
+  old value does not drift there, but the starting commit is now the start tip, so the guard at the
+  starting commit reports the file and the stop asks for approval, as CI does.
 - The run gets the tip as `RunOptions.mainTip`, and judges the debt with the stricter floor.
 - The pins hold the tip under `.git/usabl/main-tip`: `v4:`, the sha256 of a fixed label and the
-  text, then the text in base64. The text is `["main tip", <commit>, <policy compared>]`. Every
+  text, then the text in base64. The text is `["main tip", <commit>, <policy compared>, <start
+  tip>]`, where the start tip is a commit id or null. The stop that creates the session pins sets
+  the start tip to the tip it found; every later pin carries it unchanged, and a tip first pinned at
+  a later stop has null. Every
   stop that finds a trusted branch writes it as soon as it judges the tip, before the policy block
   and before the run, so a first stop that blocks on policy main changed pins it too. That is one
   more write of the pin file at a first stop with a trusted branch. A later stop judges its own tip in
