@@ -344,9 +344,10 @@ const OBJECT_LINE = /^([0-9a-f]{40}|[0-9a-f]{64}) ([a-z]+) \d+$/;
  * Why git has no tree for these commits, asked only after a tree read failed. Each object is
  * asked for its type, with lazy fetch off. A commit whose tree is missing in a partial clone is
  * `notInClone`: the tree is on origin, and git ls-tree with the item's name loads it. A ref that
- * names a blob or a tree has no commit to read, and a missing commit, or a missing tree outside
- * a partial clone, is a broken repository; each of those is a failure that says so. Null when the
- * answer is not one usabl reads, so the caller keeps git's own error.
+ * names a blob has no commit to read, and a missing commit, or a missing tree outside a partial
+ * clone, is a broken repository; each of those is a failure that says so. A ref that names a tree
+ * never reaches this: git reads that tree as the root tree, so a tree that holds the config counts
+ * as held. Null when the answer is not one usabl reads, so the caller keeps git's own error.
  */
 async function whyTreesMissing(git: ScopeGit, items: readonly { commit: string; name: string }[]): Promise<LookupFailure | null> {
   const types = await git(['cat-file', '--batch-check'], { input: items.map((item) => `${item.commit}\n`).join('') });
@@ -371,8 +372,8 @@ async function whyTreesMissing(git: ScopeGit, items: readonly { commit: string; 
       return null;
     }
     const type = match[2] ?? '';
-    if (type === 'blob' || type === 'tree') {
-      return failure(`${item.name} names a ${type}, not a commit, so it has no tree to read`);
+    if (type === 'blob') {
+      return failure(`${item.name} names a blob, not a commit, so it has no tree to read`);
     }
     if (type !== 'commit') {
       return null;
@@ -469,9 +470,9 @@ const LISTING_LINE = /^((?:[0-9a-f]{40}|[0-9a-f]{64}))\t(refs\/[^\t]+)\t([* ])\t
  * root tree, so a clone with many branches costs two git calls. Whether the config is there comes
  * from the entry names in that tree, never from the config's own object, which a partial clone may
  * not have. A tree a partial clone does not have is `notInClone`, named for git ls-tree. A ref that
- * names something other than a commit, an answer git was not expected to print, and a call that
- * fails are a git failure, never "no config". A branch name reaches output only when it is a plain
- * name, and no branch name is ever passed to git.
+ * names a blob, an answer git was not expected to print, and a call that fails are a git failure,
+ * never "no config". A ref that names a tree is read as that root tree. A branch name reaches
+ * output only when it is a plain name, and no branch name is ever passed to git.
  *
  * This branch's own copy on origin is not evidence that usabl is set up elsewhere, so a branch
  * that sets usabl up and is pushed still reads as one. The branch of origin with the current

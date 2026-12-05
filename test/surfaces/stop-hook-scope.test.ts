@@ -949,6 +949,22 @@ describe('a stale origin/HEAD after the default branch moves', { timeout: REAL_P
     expect(detail).not.toContain('does not have the tree');
   });
 
+  // git reads a ref that names a tree as that root tree. A tree that holds the config counts as
+  // held, so the stop is the stale origin/HEAD gap, never a git failure and never the setup path.
+  it('reads a branch of origin that names a tree as that root tree', async () => {
+    await cloneWithStaleHead({ configOnMain: false });
+    // The first commit of master held the config, before master dropped it.
+    const tree = commitOf('origin/master~1^{tree}');
+    expect(git('ls-tree', '--name-only', tree)).toContain('usabl.config.json');
+    git('update-ref', 'refs/remotes/origin/odd', tree);
+    await expect(findStartingCommit(scopeGit(repo))).resolves.toEqual({
+      kind: 'not-found',
+      branch: 'origin/master',
+      problem: 'trusted-branch-may-be-stale',
+      detail: 'origin/odd',
+    });
+  });
+
   it('names git ls-tree, not a fetch, as the step for a tree that is not in the clone', () => {
     const text = branchScopeGapText({ kind: 'gap', problem: 'tree-not-in-clone', branch: 'origin/main', detail: 'origin/main' });
     expect(text).toContain('Next: run git ls-tree');

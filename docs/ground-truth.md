@@ -5452,9 +5452,10 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     the commit id, at most 10 and then the count of the rest. In a treeless clone this gap can
     follow every `git fetch` that moves the trusted branch, and on the setup path it follows
     while any other branch of origin has a tree that is not local, until those trees are loaded.
-    A branch of origin that names a blob or a tree is a git failure that says "<branch> names a
-    blob, not a commit, so it has no tree to read". A missing commit, or a missing tree outside a
-    partial clone, is a git failure that says so.
+    A branch of origin that names a blob is a git failure that says "<branch> names a blob, not a
+    commit, so it has no tree to read". git reads a branch of origin that names a tree as that root
+    tree, so a tree that holds `usabl.config.json` counts as held. A missing commit, or a missing
+    tree outside a partial clone, is a git failure that says so.
   - A branch that sets usabl up: neither the starting commit nor the tip of any branch of origin
     holds `usabl.config.json`. There is no trusted policy to read, so the stop checks the same
     changes (every change since the starting commit, and the receipt binds that commit), reads the
