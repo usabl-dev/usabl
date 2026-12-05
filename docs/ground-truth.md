@@ -6285,8 +6285,10 @@ it. The whole file is also read as YAML with the failsafe schema, which reads ev
 and builds no custom type, and its `on.pull_request.branches` must be exactly that one name. A file
 that holds U+0085, U+2028 or U+2029 anywhere, even in a comment, is a trigger it cannot read: a YAML
 1.1 reader counts each as a line break, js-yaml and the line reader do not, so a comment could hide
-a second trigger from both. So is a file with a top-level key that a YAML 1.1 reader reads as the
-same key as `on` (`true`, `yes`, `y`, or `on` in another case, such as `True:` or `ON:`). So is a
+a second trigger from both. So is a file with a top-level key named `true`, `yes`, `y`, or `on` in
+any case, quoted or not, other than `on` itself, such as `True:`, `ON:`, `"true":` or `tRuE:`. A
+YAML 1.1 reader reads some of these as the same key as `on`; usabl refuses them all, so it refuses
+more than that reader would mix up, never less. So is a
 file YAML cannot read (such as one with a duplicate key, a second `on:`), any other shape, or a
 different name. So text shaped like a trigger in a `run-name: |` block, in a quoted value that runs
 over several lines, in a comment behind one of those characters, or under one of those keys does not
