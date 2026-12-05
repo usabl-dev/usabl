@@ -131,6 +131,10 @@ function launcher(options: { deferred?: boolean } = {}): {
 
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
+// A session as usabl read it. The browser gets only the contents; the path is for redaction.
+const SESSION_CONTENTS = { cookies: [], origins: [] };
+const SESSION = { path: '/tmp/session.json', contents: SESSION_CONTENTS };
+
 describe('makeSharedBrowser', () => {
   it('launches once and opens every context with the options of its own run', async () => {
     const launched = fakeLaunched();
@@ -143,14 +147,14 @@ describe('makeSharedBrowser', () => {
     });
 
     const signedOut = shared.driver({});
-    const signedIn = shared.driver({ storageStatePath: '/tmp/session.json', readyTimeoutMs: 1000 });
+    const signedIn = shared.driver({ storageState: SESSION, readyTimeoutMs: 1000 });
     await signedOut.open('http://127.0.0.1:1/a');
     await signedIn.open('http://127.0.0.1:1/b');
     await signedOut.open('http://127.0.0.1:1/c');
 
     expect(launches).toBe(1);
     // The session is per run, applied on each open, not fixed at launch.
-    expect(launched.contextOptions).toEqual([{}, { storageState: '/tmp/session.json' }, {}]);
+    expect(launched.contextOptions).toEqual([{}, { storageState: SESSION_CONTENTS }, {}]);
 
     // A run's driver cannot close the process. Only the shared browser can, and it does so once.
     await signedIn.close();
@@ -216,7 +220,7 @@ describe('makeSharedBrowser', () => {
     // from the run's storage state stays alive with nothing holding it.
     const ports = launcher();
     const shared = makeSharedBrowser({ launch: ports.launch });
-    const driver = shared.driver({ storageStatePath: '/tmp/session.json' });
+    const driver = shared.driver({ storageState: SESSION });
     await driver.open('http://127.0.0.1:1/a');
     const process = ports.processes[0];
 
@@ -232,7 +236,7 @@ describe('makeSharedBrowser', () => {
   it('closes the context when navigation fails', async () => {
     const ports = launcher();
     const shared = makeSharedBrowser({ launch: ports.launch });
-    const driver = shared.driver({ storageStatePath: '/tmp/session.json' });
+    const driver = shared.driver({ storageState: SESSION });
     await driver.open('http://127.0.0.1:1/a');
     const process = ports.processes[0];
 
@@ -478,11 +482,11 @@ describe('makeRealBrowserDriver', () => {
   it('is the one-shot shape: same open path, and its close ends the process', async () => {
     const launched = fakeLaunched();
     const driver = makeRealBrowserDriver(
-      { storageStatePath: '/tmp/session.json' },
+      { storageState: SESSION },
       { launch: async () => launched.browser },
     );
     await driver.open('http://127.0.0.1:1/a');
-    expect(launched.contextOptions).toEqual([{ storageState: '/tmp/session.json' }]);
+    expect(launched.contextOptions).toEqual([{ storageState: SESSION_CONTENTS }]);
     await driver.close();
     expect(launched.closeCalls()).toBe(1);
   });
@@ -500,7 +504,7 @@ describe('a browser error never publishes the storage state path', () => {
   it('replaces a context error that quotes the path with a fixed sentence', async () => {
     const ports = launcher();
     const shared = makeSharedBrowser({ launch: ports.launch });
-    const driver = shared.driver({ storageStatePath: SECRET_PATH });
+    const driver = shared.driver({ storageState: { path: SECRET_PATH, contents: SESSION_CONTENTS } });
     await driver.open('http://127.0.0.1:1/a');
 
     ports.processes[0]?.failNextContext(
@@ -518,7 +522,7 @@ describe('a browser error never publishes the storage state path', () => {
   it('replaces a later open error that quotes the path', async () => {
     const ports = launcher();
     const shared = makeSharedBrowser({ launch: ports.launch });
-    const driver = shared.driver({ storageStatePath: SECRET_PATH });
+    const driver = shared.driver({ storageState: { path: SECRET_PATH, contents: SESSION_CONTENTS } });
     await driver.open('http://127.0.0.1:1/a');
 
     ports.processes[0]?.failNextGoto(new Error(`EACCES reading ${SECRET_PATH}`));
@@ -532,7 +536,7 @@ describe('a browser error never publishes the storage state path', () => {
     // wrong. Only a message that actually quotes this run's path is replaced.
     const ports = launcher();
     const shared = makeSharedBrowser({ launch: ports.launch });
-    const driver = shared.driver({ storageStatePath: SECRET_PATH });
+    const driver = shared.driver({ storageState: { path: SECRET_PATH, contents: SESSION_CONTENTS } });
     await driver.open('http://127.0.0.1:1/a');
 
     ports.processes[0]?.failNextContext(new Error('net::ERR_CONNECTION_REFUSED'));

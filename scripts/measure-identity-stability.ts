@@ -34,6 +34,7 @@ import type {
   UsablConfig,
 } from '../src/contracts/index.js';
 import { makeRealBrowserDriver } from '../src/deps/real.js';
+import { resolveStorageState } from '../src/deps/session.js';
 import {
   analyzeIdentityStability,
   identityKeysForDrafts,
@@ -213,9 +214,8 @@ async function runRound(
   storageStatePath: string | null,
   settleMs: number,
 ): Promise<StabilityRound> {
-  const browser = makeRealBrowserDriver(
-    storageStatePath === null ? {} : { storageStatePath },
-  );
+  const storageState = storageStatePath === null ? null : await resolveStorageState({ explicit: storageStatePath, env: {} });
+  const browser = makeRealBrowserDriver(storageState === null ? {} : { storageState });
   const observations: StabilityRound = [];
   try {
     for (const surface of surfaces) {

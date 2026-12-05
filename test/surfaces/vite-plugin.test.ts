@@ -1331,8 +1331,9 @@ describe('usablVitePluginFromConfig', () => {
     // run's own options through.
     expect(makeBrowserCalls).toBe(1);
     expect(buildDepsBrowserFor).toBeDefined();
-    buildDepsBrowserFor?.({ readyTimeoutMs: 1234, storageStatePath: '/tmp/session.json' });
-    expect(warm.driverOptions).toEqual([{ readyTimeoutMs: 1234, storageStatePath: '/tmp/session.json' }]);
+    const session = { path: '/tmp/session.json', contents: { cookies: [], origins: [] } };
+    buildDepsBrowserFor?.({ readyTimeoutMs: 1234, storageState: session });
+    expect(warm.driverOptions).toEqual([{ readyTimeoutMs: 1234, storageState: session }]);
     expect(runEngineDeps).toBe(deps);
     expect(runEngineConfig).toBe(config);
     // No close during a run. The process stays alive for the next refresh.
@@ -1412,20 +1413,22 @@ describe('usablVitePluginFromConfig', () => {
       const middleware = getMiddleware(plugin);
 
       await callMiddleware(middleware, '/__usabl/result');
-      expect(warm.driverOptions).toEqual([{ storageStatePath: sessionPath, readyTimeoutMs: 1234 }]);
+      const session = { path: sessionPath, contents: { cookies: [], origins: [] } };
+      expect(warm.driverOptions).toEqual([{ storageState: session, readyTimeoutMs: 1234 }]);
 
       // The config changed between saves. The next run must read the new budget, and the session
       // must still reach it.
       readyTimeoutMs = 5678;
       await callMiddleware(middleware, '/__usabl/result?fresh=1');
       expect(warm.driverOptions).toEqual([
-        { storageStatePath: sessionPath, readyTimeoutMs: 1234 },
-        { storageStatePath: sessionPath, readyTimeoutMs: 5678 },
+        { storageState: session, readyTimeoutMs: 1234 },
+        { storageState: session, readyTimeoutMs: 5678 },
       ]);
       // And the session reaches the context the process opens, not only the driver.
       const view = warm.shared.driver(warm.driverOptions[1]);
       await expect(view.open('http://127.0.0.1:1/never')).rejects.toThrow('fake open');
-      expect(warm.contextOptions).toEqual([{ storageState: sessionPath }]);
+      // The context gets the contents usabl read, never the path.
+      expect(warm.contextOptions).toEqual([{ storageState: session.contents }]);
 
       await plugin.closeBundle?.();
       expect(warm.closeCalls()).toBe(1);
@@ -1709,11 +1712,11 @@ type BuildDepsPort = (
 function fakeSharedBrowser(hooks: { onClose?: () => void }): {
   shared: SharedBrowser;
   driverOptions: RealBrowserOptions[];
-  contextOptions: Array<{ storageState?: string }>;
+  contextOptions: Array<{ storageState?: unknown }>;
   closeCalls: () => number;
 } {
   const driverOptions: RealBrowserOptions[] = [];
-  const contextOptions: Array<{ storageState?: string }> = [];
+  const contextOptions: Array<{ storageState?: unknown }> = [];
   let closed = 0;
   const shared: SharedBrowser = {
     driver(options = {}) {
@@ -1721,7 +1724,7 @@ function fakeSharedBrowser(hooks: { onClose?: () => void }): {
       return {
         open: async () => {
           contextOptions.push(
-            options.storageStatePath === undefined ? {} : { storageState: options.storageStatePath },
+            options.storageState === undefined ? {} : { storageState: options.storageState.contents },
           );
           throw new Error('fake open');
         },

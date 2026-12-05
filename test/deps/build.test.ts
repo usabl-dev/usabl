@@ -13,6 +13,7 @@ import {
   normalizeSeparators,
 } from "../../src/deps/build.js";
 import { makeFakePage } from "../../src/deps/fakes.js";
+import type { RealBrowserOptions } from "../../src/deps/real.js";
 import { registerPlaywrightPage } from "../../src/providers/engines/shared.js";
 import type { BrowserDriver } from "../../src/contracts/index.js";
 import { testConfig } from "../helpers.js";
@@ -128,7 +129,44 @@ describe("buildDeps", () => {
       await expect(
         deps.browser.open("http://127.0.0.1:5173/clusters"),
       ).rejects.toThrow("context options recorded");
-      expect(contextOptions).toEqual([{ storageState: storageStatePath }]);
+      // The context gets the contents usabl read and checked, never the path to read again.
+      expect(contextOptions).toEqual([{ storageState: { cookies: [], origins: [] } }]);
+    } finally {
+      vi.unstubAllEnvs();
+      launchSpy.mockRestore();
+      await rm(sessionDir, { recursive: true, force: true });
+    }
+  });
+
+  it("opens every context with the session as usabl read it, so a file changed later never reaches the browser", async () => {
+    // Playwright read the file again by its path for each page, after usabl checked it. A file
+    // swapped in between, such as a named pipe that holds the read, reached the browser.
+    const sessionDir = await mkdtemp(join(tmpdir(), "usabl-session-swap-"));
+    const storageStatePath = join(sessionDir, "storage-state.json");
+    const checked = {
+      cookies: [{ name: "sid", value: "SECRETPOISON", domain: "app.test", path: "/", expires: -1 }],
+      origins: [],
+    };
+    await writeFile(storageStatePath, JSON.stringify(checked), "utf8");
+    const contextOptions: Array<Record<string, unknown>> = [];
+    const launchSpy = vi.spyOn(chromium, "launch").mockResolvedValue({
+      newContext: async (options: Record<string, unknown>) => {
+        contextOptions.push(options);
+        throw new Error("context options recorded");
+      },
+      isConnected: () => true,
+      close: async () => {},
+    } as unknown as Browser);
+    vi.stubEnv("USABL_STORAGE_STATE", storageStatePath);
+
+    try {
+      const deps = await buildDeps(testConfig());
+      await writeFile(storageStatePath, JSON.stringify({ cookies: [], origins: [], swapped: true }), "utf8");
+      for (const url of ["http://127.0.0.1:5173/a", "http://127.0.0.1:5173/b"]) {
+        await expect(deps.browser.open(url)).rejects.toThrow("context options recorded");
+      }
+      expect(contextOptions).toEqual([{ storageState: checked }, { storageState: checked }]);
+      expect(JSON.stringify(contextOptions)).not.toContain(storageStatePath);
     } finally {
       vi.unstubAllEnvs();
       launchSpy.mockRestore();
@@ -355,8 +393,8 @@ describe("buildDeps", () => {
       );
       const opened: Array<string | undefined> = [];
       const warnings: string[] = [];
-      const browserFor = (options: { storageStatePath?: string }): BrowserDriver => {
-        opened.push(options.storageStatePath);
+      const browserFor = (options: RealBrowserOptions): BrowserDriver => {
+        opened.push(options.storageState?.path);
         return { open: async () => makeFakePage({}), close: async () => {} };
       };
       const build = (extra: { env: Record<string, string>; trustedRef?: string }) =>
@@ -373,17 +411,28 @@ describe("buildDeps", () => {
     }
   });
 
-  it("accepts storageStatePath and keeps browser launch lazy", async () => {
+  it("accepts storageStatePath, reads it once, and keeps browser launch lazy", async () => {
+    // The browser takes the contents, so buildDeps reads the file it is given. It needs a real
+    // file now: a path that does not exist stops the run, with no path in the message.
     const launchSpy = vi.spyOn(chromium, "launch");
-    const storageStatePath = "/tmp/fleet-insights-session.json";
+    const sessionDir = await mkdtemp(join(tmpdir(), "usabl-session-explicit-"));
+    const storageStatePath = join(sessionDir, "fleet-insights-session.json");
+    await writeFile(storageStatePath, JSON.stringify({ cookies: [], origins: [] }), "utf8");
 
     try {
       const deps = await buildDeps(testConfig(), { storageStatePath });
       expect(launchSpy).not.toHaveBeenCalled();
       expect(typeof deps.checkRunner.scan).toBe("function");
       await deps.browser.close();
+      const missing = join(sessionDir, "absent.json");
+      const refused = await buildDeps(testConfig(), { storageStatePath: missing }).catch((err: unknown) => err);
+      expect(refused).toBeInstanceOf(Error);
+      expect((refused as Error).message).toContain("cannot read the session file");
+      expect((refused as Error).message).not.toContain(missing);
+      expect(launchSpy).not.toHaveBeenCalled();
     } finally {
       launchSpy.mockRestore();
+      await rm(sessionDir, { recursive: true, force: true });
     }
   });
 });

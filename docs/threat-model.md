@@ -501,9 +501,9 @@ re-baseline to green.
   and a continuation is then let through. That is a delay, never a pass. The processes are found
   with `pgrep`, so where it is missing they are not killed, as before. That `pgrep` is found as git
   is, never in a `node_modules/.bin` folder or in the repository, so a `pgrep` written there cannot
-  choose what is killed (Threat 1). Playwright reads the saved session file by its path for each page,
-  after usabl checked it, so a pipe put there between the two reads, by a process that runs during
-  the stop, would hold that read. usabl's own installed files, which Node loads as code, are
+  choose what is killed (Threat 1). usabl reads the saved session file once, refusing a pipe, and
+  hands Playwright the parsed contents, so the browser never reads the file again by its path, and
+  a pipe put there later, by a process that runs during the stop, is never read. usabl's own installed files, which Node loads as code, are
   trusted, as the npm boundary bullet below states. usabl starts no other program by name from
   PATH than `git`, `pgrep`, and `gh`, and finds each of those itself. A
   worker that ends or fails before it answers gets the answer a failed check gets, "NOT verified -

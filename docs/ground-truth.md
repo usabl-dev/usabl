@@ -2930,7 +2930,11 @@ when git ignores it: a file git tracks or would commit stops the run with no ver
 the fix. The saved file is never loaded when a trusted ref is set or in CI (the `CI` variable),
 because there the code under review can write it and ignore it; only `USABL_STORAGE_STATE` signs
 in, and the run says once on stderr that it skipped the file. A saved file other users can read
-is used, with a warning on stderr that names `chmod 600`.
+is used, with a warning on stderr that names `chmod 600`. `buildDeps` reads the session file once,
+the one a library caller passes included, and every browser context gets the parsed contents,
+never the path. So Playwright does not read the file again for each page, and a file changed after
+usabl read it never reaches a context. A path a library caller passes that cannot be read, or that
+is not JSON, stops the run, and the message names no path.
 
 **Before the browser opens.** When the session file, named by the variable or saved by `usabl session`, is one in which every cookie carries
 an expiry, every one of those is already past, no origin holds local storage or IndexedDB, and
@@ -5707,8 +5711,9 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     `.git/config`, a ref, or `.gitignore` each gave the block "NOT verified - usabl ran out of
     time" at about 15.4 seconds against a 15 second deadline and a 30 second limit, with no git
     left running. The block does not name the pipe, and with the default limit the stop takes the
-    full 570 seconds. Limit: Playwright reads the saved session file again by its path, so a pipe
-    put there after usabl's check, by a process running during the stop, would hold that read.
+    full 570 seconds. usabl reads the saved session file once, refusing a pipe, and hands
+    Playwright the parsed contents, so the browser never reads the file again by its path, and a
+    pipe put there after usabl's check, by a process running during the stop, is never read.
   - The checks also carry their own bounds, for `usabl check` and CI, where no host limit applies
     but a stall is still a failure. The import reader reads in time that grows with the length of
     the text: the static import pattern took time that grew with the square of a line's length

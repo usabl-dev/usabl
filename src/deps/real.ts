@@ -24,6 +24,7 @@ import {
   decideWebSocket,
   type BrowserIsolation,
 } from '../judge/request-filter.js';
+import type { StorageStateContents } from './session.js';
 
 // Default budget for one screen to navigate, go quiet, and stop rendering. An authenticated
 // Ansible Automation Platform screen measured 12.4 s to network idle plus 13.3 s to a DOM that
@@ -3045,7 +3046,10 @@ export async function adoptPage(pw: PwPage, options: { readyTimeoutMs?: number }
  * per run rather than once at launch.
  */
 export interface RealBrowserOptions {
-  storageStatePath?: string;
+  // The session to open each context with, as usabl read and checked it. The browser gets the
+  // contents, never the path, so it does not read the file again for each page. The path is kept
+  // only so an error that quotes it is rewritten.
+  storageState?: { path: string; contents: StorageStateContents };
   readyTimeoutMs?: number;
   // What this run allows when Chromium cannot start its sandbox. Absent means auto.
   browserSandbox?: BrowserSandboxPolicy;
@@ -3192,10 +3196,11 @@ export interface SharedBrowser {
 /**
  * Replace any browser error that quotes the storage state path with a fixed sentence.
  *
- * The path never reaches a message on any path usabl controls, but the browser is not usabl. If
- * the session file is deleted or loses read permission between the pre-check and the moment a
- * context is created, Playwright raises its own ENOENT or EACCES naming the file in full. The
- * check runner turns a failed open into a coverage gap carrying that message, and that gap is
+ * The path never reaches a message on any path usabl controls, but the browser is not usabl.
+ * When Playwright read the session file by its path, a file deleted or made unreadable between
+ * the pre-check and the moment a context was created gave Playwright's own ENOENT or EACCES,
+ * naming the file in full. The browser now gets the contents usabl read, so it has no path to
+ * quote, and this stays in case any error quotes it anyway. The check runner turns a failed open into a coverage gap carrying that message, and that gap is
  * rendered by the CLI, the overlay, and the pull request comment. A private path would then be
  * published to a repository.
  *
@@ -3370,7 +3375,7 @@ export function makeSharedBrowser(
       // turns off routing for the workers it misses; and a suppressed worker can hide content
       // with no gap. Allowed, a worker runs and its requests pass the same context route below.
       context = await launched.newContext({
-        ...(options.storageStatePath === undefined ? {} : { storageState: options.storageStatePath }),
+        ...(options.storageState === undefined ? {} : { storageState: options.storageState.contents }),
       });
     } catch (error) {
       handle.contextFailures += 1;
@@ -3379,7 +3384,7 @@ export function makeSharedBrowser(
       if (!launched.isConnected() || handle.contextFailures >= maxContextFailures) {
         await discard(handle);
       }
-      throw redactStorageStatePath(error, options.storageStatePath);
+      throw redactStorageStatePath(error, options.storageState?.path);
     }
     handle.contextFailures = 0;
 
@@ -3536,10 +3541,10 @@ export function makeSharedBrowser(
       if (!launched.isConnected()) {
         await discard(handle);
       }
-      // Belt and braces. Nothing below newContext reads the storage state file, so no error here
+      // Belt and braces. Nothing in the browser reads the storage state file, so no error here
       // should carry the path, but this is the last point before the message becomes a coverage
       // gap in a pull request comment and the cost of being wrong is a leaked private path.
-      throw redactStorageStatePath(error, options.storageStatePath);
+      throw redactStorageStatePath(error, options.storageState?.path);
     }
   };
 
