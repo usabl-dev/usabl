@@ -368,6 +368,19 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the silent change rule i
       expect(shown).not.toContain('example.com');
     });
 
+    // The browser builds the cell's name, and the row's, from contents that hold the slider's value,
+    // so a click that moves the slider renames them. The slider speaks its own value, so that is
+    // the control's own change. Other text in the cell is a node of its own and still counts.
+    it('reports nothing for a click that only moves a slider in a table cell', async () => {
+      expect(await flow('slider-in-cell', click('#go'))).toEqual([]);
+    });
+
+    it('still reports a slider move that also rewrites other text in the cell', async () => {
+      const drafts = await flow('slider-in-cell-text', click('#go'));
+      expect(outcome(drafts)).toEqual(['finding']);
+      expect(drafts[0]?.evidence.extra?.changed).toEqual({ StaticText: 1 });
+    });
+
     // The rule compares the names the browser gives, so a control that holds a progress bar, or an
     // option whose text changes, is judged on its full name. Only the evidence leaves a value out.
     it('still reports a click that removes the progress bar inside the button and adds a row', async () => {

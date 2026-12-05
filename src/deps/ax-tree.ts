@@ -54,9 +54,13 @@ function roleOf(raw: unknown): string | null {
   return readString(getProp(getProp(raw, 'role'), 'value'));
 }
 
-function isValueControl(raw: unknown): boolean {
-  const role = roleOf(raw);
+/** Whether a role is one of a control that holds a value without being editable, such as a slider. */
+export function isValueRole(role: string | null): boolean {
   return role !== null && VALUE_ROLES.has(role);
+}
+
+function isValueControl(raw: unknown): boolean {
+  return isValueRole(roleOf(raw));
 }
 
 // A busy value is true, or 1 as Chromium reports it for aria-busy="true".

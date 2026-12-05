@@ -52,6 +52,49 @@ describe('compareAxTrees', () => {
     expect(compareAxTrees(after, renamed, 3)).toEqual({ ...NONE, changed: { option: 1 } });
   });
 
+  // A slider in a table cell. The browser builds the cell's and the row's names from their
+  // contents, which hold the slider's value, so moving the slider renames them. The slider speaks
+  // its own value, and any other text in the cell is a node of its own, so that rename is the
+  // control's own change.
+  function sliderInRow(value: string, extra: AxTreeNode[] = []): AxTreeNode[] {
+    return [
+      node(1, null, 'RootWebArea', 'Rows'),
+      node(2, 1, 'main', ''),
+      node(3, 2, 'table', ''),
+      node(4, 3, 'row', value, { nameMayShowValue: true }),
+      node(5, 4, 'LayoutTableCell', value, { nameMayShowValue: true }),
+      node(6, 5, 'slider', 'Age'),
+      ...extra,
+    ];
+  }
+
+  it('leaves out a rename of an ancestor whose name shows the value of the slider the step moved', () => {
+    expect(compareAxTrees(sliderInRow('10'), sliderInRow('57'), 6)).toEqual(NONE);
+  });
+
+  it('still counts other text in the cell that changed when the slider moved', () => {
+    const before = sliderInRow('10 Saved', [node(7, 5, 'StaticText', 'Saved')]);
+    const after = sliderInRow('57 Lost', [node(7, 5, 'StaticText', 'Lost')]);
+    expect(compareAxTrees(before, after, 6)).toEqual({ ...NONE, changed: { StaticText: 1 } });
+  });
+
+  it('still counts the rename when the ancestor holds another control with a value', () => {
+    // A progress bar in the same cell moved with the slider, and only the cell's name shows it.
+    const bar = [node(7, 5, 'progressbar', 'Upload')];
+    const before = sliderInRow('10 20', bar);
+    const after = sliderInRow('57 90', bar);
+    expect(compareAxTrees(before, after, 6)).toEqual({ ...NONE, changed: { LayoutTableCell: 1, row: 1 } });
+  });
+
+  it('still counts the rename when the step acted on a control with no value', () => {
+    // A button in the cell set the slider's value. The slider did not speak, so the rename counts.
+    const button = [node(7, 5, 'button', 'Reset')];
+    expect(compareAxTrees(sliderInRow('10', button), sliderInRow('0', button), 7)).toEqual({
+      ...NONE,
+      changed: { LayoutTableCell: 1, row: 1 },
+    });
+  });
+
   it('counts a node removed by role and never names it', () => {
     const before = [...base(), node(10, 2, 'row', 'alice@example.com'), node(11, 10, 'cell', 'alice@example.com')];
     const change = compareAxTrees(before, base(), 3);

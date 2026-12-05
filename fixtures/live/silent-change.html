@@ -61,6 +61,13 @@
       //                  outside it. Close closes the dialog in a later step.
       //   late-announce  Save writes "Saved" into the polite region 300 ms after the click, as after a
       //                  fetch.
+      //   slider-in-cell A table cell holds a range input. The step clicks it, which moves its value,
+      //                  and nothing else changes.
+      //   slider-in-cell-text  The same, and moving the range input also rewrites a note in the same
+      //                  cell. Nothing announces it.
+      //   select-into-label, slider-into-label
+      //                  A label "Owner" or "Age" is on the page. The click puts a select showing an
+      //                  email address, or a range input at 417, inside it. Nothing announces it.
       const params = new URLSearchParams(location.search);
       const which = params.get('case') ?? 'silent-save';
       const app = document.getElementById('app');
@@ -208,6 +215,26 @@
         on('add', () => {
           document.getElementById('rows').insertAdjacentHTML('beforeend', '<tr><td><input aria-label="Email" value="alice@example.com" /></td></tr>');
         });
+      } else if (which === 'slider-in-cell' || which === 'slider-in-cell-text') {
+        draw(
+          '<table><tbody><tr><td><input type="range" id="go" aria-label="Age" min="0" max="100" value="10" style="width: 300px" />' +
+            '<span id="note">Kept</span></td></tr></tbody></table>',
+        );
+        if (which === 'slider-in-cell-text') {
+          const rewrite = () => {
+            document.getElementById('note').firstChild.data = 'Changed';
+          };
+          document.getElementById('go').addEventListener('input', rewrite);
+          document.getElementById('go').addEventListener('change', rewrite);
+        }
+      } else if (which === 'select-into-label' || which === 'slider-into-label') {
+        const label = which === 'select-into-label' ? 'Owner' : 'Age';
+        const control =
+          which === 'select-into-label'
+            ? '<select><option>alice@example.com</option></select>'
+            : '<input type="range" min="0" max="999" value="417" />';
+        draw(`<label id="lab">${label} </label><button type="button" id="go">Add field</button>`);
+        on('go', () => document.getElementById('lab').insertAdjacentHTML('beforeend', control));
       } else if (which.endsWith('-row') && which !== 'field-row') {
         const controls = {
           'slider-row': '<input type="range" aria-label="Age" min="0" max="999" value="417" />',

@@ -1584,9 +1584,15 @@ never shown in evidence, a change of it never counts as a page change, and focus
 that node does not count as a move to a named control. An author-given name, such as
 `aria-label`, is kept. A control that holds a value without being editable (role `slider`,
 `spinbutton`, `progressbar`, `meter`, `scrollbar`, `combobox`, or `listbox`) is not a field
-here. The rule compares every name the browser gives around it, so a step that only moves a
-slider in a row, or rewrites the text of an option, is a page change, and a button that holds an
-empty progress bar keeps its name for the focus and re-render checks. The read marks each name
+here. The rule compares every name the browser gives around it, so a step that rewrites the text
+of an option is a page change, and a button that holds an empty progress bar keeps its name for
+the focus and re-render checks. One rename is the control's own change: when the step acts on such
+a control, such as a slider in a table cell, an ancestor whose name the browser built from
+contents that show the control's value is renamed when the value moves. The control speaks its
+own value, so that rename is left out, as the ancestor's states are, unless the ancestor holds
+another control with a value. Any other text under that ancestor is a node of its own, so a change
+of it still counts. Known limit: text that reaches the ancestor's name but is not a node the
+read keeps can change in the same step and not be counted. The rule is preview. The read marks each name
 that may show the control's value, and evidence never shows a marked name: a name built from
 contents that hold such a control, the control's own name when it is built from its contents, a
 name built from contents inside it, and the name of an option inside it, whatever its source.
