@@ -23,6 +23,7 @@ import { appendRecord } from '../../src/history/append.js';
 import { makeHistoryGit } from '../../src/history/git.js';
 import { serializeRecord } from '../../src/history/record.js';
 import type { SessionPinStore } from '../../src/surfaces/session-pin-store.js';
+import { readMainTipPin } from '../../src/trust/main-tip-pin.js';
 import { dialogAt, entryFor, floorOf, fullScreen, recordOf } from '../history/helpers.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
@@ -95,6 +96,14 @@ const FAST_PATH = 'stored receipt, not re-scanned';
 const BEHIND_LINE = /CI judges a pull request against the tip of the trusted branch/u;
 const MAIN_CHANGED = /the trusted branch changed \d+ guarded policy file/u;
 const NOT_JUDGED_NOTE = 'tip of the trusted branch not judged';
+const GUARDED_DRIFT = /guarded policy drift during this session/u;
+
+/** The paths a guarded policy drift block names under "drifted files". */
+function driftedFiles(reason: string): string[] {
+  const line = /drifted files: ([^\n]*)/u.exec(reason)?.[1] ?? '';
+  return line.split(', ').filter((path) => path.length > 0);
+}
+
 // The step names the trusted branch through the untrusted text, never as a fixed origin/main.
 const MERGE_STEP = /merge the trusted branch named under "trusted branch" in the untrusted text below into this branch/u;
 
@@ -518,32 +527,141 @@ describe('guarded policy main changed after the branch left it', { timeout: REAL
     });
   }
 
-  it('judges as CI does when the user merges the trusted branch in after the first stop blocked', async () => {
+  // The merge the block asks for changes guarded files during the session. A guarded file whose new
+  // identity is the one the start tip holds, the tip the first stop pinned, is that merge and not
+  // drift, so the next stop judges as CI does at that tip.
+  for (const { name, setup, drafts } of cases.slice(0, 3)) {
+    it(`judges as CI does after the user merges the trusted branch in for ${name}`, async () => {
+      const main = await setUp(setup);
+      state.drafts = drafts;
+      const pins = memoryPinStore();
+      expect((await stop(pins)).reason).toMatch(MAIN_CHANGED);
+      git('merge', '-q', '--no-edit', 'main');
+      const ci = await check(['check', '--ci', '--trusted-ref', main.b, '--json']);
+      expect(ci.code).toBe(1);
+      const next = await stop(pins);
+      expect(next.stdout + next.stderr).not.toMatch(/drift/u);
+      expect(next.reason).not.toMatch(MAIN_CHANGED);
+      expect(next.decision).toBe('block');
+      expect(next.reason).toMatch(/REGRESSION/u);
+      expect(Object.keys(storedPins(pins)).filter((pin) => pin.startsWith('.git/usabl/'))).toEqual([
+        DEBT_PIN,
+        '.git/usabl/checkout-start',
+        '.git/usabl/history-head',
+        TIP_PIN,
+      ]);
+      // The merged policy is the baseline now: the stop after it does not drift either.
+      const again = await stop(pins);
+      expect(again.stdout + again.stderr).not.toMatch(/drift/u);
+      expect(again.reason).toMatch(/REGRESSION/u);
+    });
+  }
+
+  it('gives no merge exemption for a tip first pinned at a later stop', async () => {
+    await setUp(cases[0]!.setup);
+    state.drafts = TWO_DIALOGS;
+    // The first stop finds no trusted branch, so it pins no tip.
+    git('symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
+    const pins = memoryPinStore();
+    expect((await stop(pins)).reason).not.toMatch(MAIN_CHANGED);
+    expect(storedPins(pins)[TIP_PIN]).toBeUndefined();
+    git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    expect((await stop(pins)).reason).toMatch(MAIN_CHANGED);
+    git('merge', '-q', '--no-edit', 'main');
+    const next = await stop(pins);
+    expect(next.decision).toBe('block');
+    expect(next.reason).toMatch(GUARDED_DRIFT);
+    expect(driftedFiles(next.reason)).toEqual(['.usabl-evidence.json']);
+  });
+
+  it('drifts when origin/main is moved to a commit on the start tip with a weaker floor, and that is merged', async () => {
     const main = await setUp(cases[0]!.setup);
     state.drafts = TWO_DIALOGS;
     const pins = memoryPinStore();
     expect((await stop(pins)).reason).toMatch(MAIN_CHANGED);
+    // F sits on the start tip, so it reads as a fetch forward, and accepts three dialogs.
+    git('switch', '-q', 'main');
+    await write('.usabl-evidence.json', json(floorOf([entryFor(DIALOG, 3)])));
+    git('commit', '-q', '-am', 'f');
+    git('update-ref', 'refs/remotes/origin/main', 'main');
+    git('switch', '-q', 'feature');
+    // A stop pins F as the tip, as a fetch forward, and blocks on policy again.
+    expect((await stop(pins)).reason).toMatch(MAIN_CHANGED);
+    expect(readMainTipPin(storedPins(pins)[TIP_PIN])?.commit).toBe(git('rev-parse', 'main'));
+    expect(readMainTipPin(storedPins(pins)[TIP_PIN])?.start).toBe(main.b);
     git('merge', '-q', '--no-edit', 'main');
-    // The merge changes a guarded file during the session, which the session pins report as guarded
-    // policy drift, as for any guarded change between stops. The tip did not move, so it is not drift.
-    const merged = await stop(pins);
-    expect(merged.decision).toBe('block');
-    expect(merged.reason).toMatch(/guarded policy drift during this session/u);
-    expect(merged.reason).not.toMatch(/drift of the trusted branch/u);
-    // The user reviews the change and deletes the pin file, as that message says.
-    pins.files.clear();
+    const next = await stop(pins);
+    expect(next.decision).toBe('block');
+    expect(next.reason).toMatch(GUARDED_DRIFT);
+    expect(driftedFiles(next.reason)).toEqual(['.usabl-evidence.json']);
+    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect((await check(['check', '--ci', '--trusted-ref', main.b, '--json'])).code).toBe(2);
+  });
+
+  it('accepts the files a later tip still holds as at the start tip, and drifts on the ones main changed since', async () => {
+    await setUp(cases[0]!.setup);
+    state.drafts = TWO_DIALOGS;
+    const pins = memoryPinStore();
+    expect((await stop(pins)).reason).toMatch(MAIN_CHANGED);
+    // A fetch brings T2, which adds a waiver file after the start tip.
+    git('switch', '-q', 'main');
+    await write('.usabl-waivers.json', json({ version: 1, waivers: [WAIVER] }));
+    git('add', '-A');
+    git('commit', '-q', '-m', 't2');
+    git('update-ref', 'refs/remotes/origin/main', 'main');
+    git('switch', '-q', 'feature');
+    git('merge', '-q', '--no-edit', 'main');
+    const next = await stop(pins);
+    expect(next.decision).toBe('block');
+    expect(next.reason).toMatch(GUARDED_DRIFT);
+    expect(driftedFiles(next.reason)).toEqual(['.usabl-waivers.json']);
+  });
+
+  it('asks for approval, as CI does, after a merge that keeps the old floor', async () => {
+    const main = await setUp(cases[0]!.setup);
+    state.drafts = TWO_DIALOGS;
+    const pins = memoryPinStore();
+    expect((await stop(pins)).reason).toMatch(MAIN_CHANGED);
+    git('merge', '-q', '-s', 'ours', '--no-edit', 'main');
     const next = await stop(pins);
     expect(next.stdout + next.stderr).not.toMatch(/drift/u);
-    expect(next.reason).not.toMatch(MAIN_CHANGED);
     expect(next.decision).toBe('block');
-    expect(next.reason).toMatch(/REGRESSION/u);
-    expect(Object.keys(storedPins(pins)).filter((pin) => pin.startsWith('.git/usabl/'))).toEqual([
-      DEBT_PIN,
-      '.git/usabl/checkout-start',
-      '.git/usabl/history-head',
-      TIP_PIN,
-    ]);
-    expect((await check(['check', '--ci', '--trusted-ref', main.b, '--json'])).code).toBe(1);
+    expect(next.reason).toMatch(/APPROVAL REQUIRED/iu);
+    expect(next.reason).toContain('.usabl-evidence.json');
+    expect((await check(['check', '--ci', '--trusted-ref', main.b, '--json'])).code).toBe(2);
+  });
+
+  it('gives no merge exemption when the start tip cannot be read', async () => {
+    const main = await setUp(cases[0]!.setup);
+    state.drafts = TWO_DIALOGS;
+    const pins = memoryPinStore();
+    expect((await stop(pins)).reason).toMatch(MAIN_CHANGED);
+    // A fetch moves main on with a new README, so the scope reads the new tip, and then the start
+    // tip's own tree is gone.
+    git('switch', '-q', 'main');
+    await write('README.md', 'three\n');
+    git('commit', '-q', '-am', 't2');
+    git('update-ref', 'refs/remotes/origin/main', 'main');
+    git('switch', '-q', 'feature');
+    git('merge', '-q', '--no-edit', 'main');
+    await dropObject(git('rev-parse', `${main.b}^{tree}`));
+    const next = await stop(pins);
+    expect(next.decision).toBe('block');
+    expect(next.reason).toMatch(GUARDED_DRIFT);
+    expect(driftedFiles(next.reason)).toEqual(['.usabl-evidence.json']);
+  });
+
+  it('gives no merge exemption when the start tip files are copied in without a merge', async () => {
+    await setUp(cases[0]!.setup);
+    state.drafts = TWO_DIALOGS;
+    const pins = memoryPinStore();
+    expect((await stop(pins)).reason).toMatch(MAIN_CHANGED);
+    git('checkout', 'main', '--', '.usabl-evidence.json');
+    git('commit', '-q', '-m', 'take the floor of main');
+    const next = await stop(pins);
+    expect(next.decision).toBe('block');
+    expect(next.reason).toMatch(GUARDED_DRIFT);
+    expect(driftedFiles(next.reason)).toEqual(['.usabl-evidence.json']);
   });
 
   it('names the trusted branch it found, inside the untrusted text', async () => {

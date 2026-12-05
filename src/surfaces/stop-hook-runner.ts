@@ -32,6 +32,7 @@ import {
   computeSessionPins,
   diffSessionPins,
   expandConfigGuardedSet,
+  guardedFilePinsAt,
   pinnedHistoryHead,
   pinsAreCurrent,
   type SessionPins,
@@ -45,7 +46,8 @@ import {
   type DebtJudgment,
 } from '../trust/debt-pin.js';
 import { HISTORY_HEAD_NAME, NO_HISTORY } from '../trust/history-pin.js';
-import { judgeMainTip, MAIN_TIP_NAME, mainTipPin, readMainTipPin, type MainTip, type MainTipDrift } from '../trust/main-tip-pin.js';
+import { judgeMainTip, MAIN_TIP_NAME, mainTipPin, readMainTipPin, startTipFor, type MainTip, type MainTipDrift } from '../trust/main-tip-pin.js';
+import { driftAfterMerge, isGuardedFilePinName } from '../trust/merge-drift.js';
 import { HISTORY_REMOTE_REF, HistoryObjectError } from '../history/record.js';
 import { parseConfigText } from '../intake/load-config.js';
 import { emptyUiFileGlobsRefusal, uiFileGlobsRefusal } from '../intake/ui-file-globs.js';
@@ -678,6 +680,32 @@ function readMainTipPinCommit(stored: string | undefined): string | null {
 async function tipDescends(cwd: string, pinned: string, now: string): Promise<boolean | null> {
   const answer = await scopeGit(cwd)(['-c', 'core.commitGraph=false', 'merge-base', '--is-ancestor', pinned, now]);
   return answer.code === 0 ? true : answer.code === 1 ? false : null;
+}
+
+/**
+ * The drifted names that still drift after a merge of the trusted branch. It judges only when every
+ * drifted name is a guarded file path, the stored main tip pin holds the session's start tip, and git
+ * answers that the start tip is an ancestor of HEAD, so a real merge brought it in. Otherwise, or
+ * when the guarded files at the start tip cannot be read, every name still drifts.
+ */
+async function driftAfterTrustedMerge(
+  cwd: string,
+  deps: Deps,
+  config: UsablConfig,
+  drift: string[],
+  next: SessionPins,
+  storedTip: string | undefined,
+): Promise<string[]> {
+  const start = readMainTipPin(storedTip)?.start ?? null;
+  if (start === null || !drift.every(isGuardedFilePinName)) return drift;
+  if ((await tipDescends(cwd, start, 'HEAD')) !== true) return drift;
+  let atStart: SessionPins | null;
+  try {
+    atStart = await guardedFilePinsAt(deps, config, start);
+  } catch {
+    atStart = null;
+  }
+  return driftAfterMerge(drift, next, atStart);
 }
 
 /** The notice for a stop that could not judge against the tip of the trusted branch. */
@@ -2222,7 +2250,11 @@ async function runStopChecks(
             pinNotice = pinsNotRecorded(written, false);
           }
         } else {
-          const drift = diffSessionPins(previousPins, nextPins);
+          const changed = diffSessionPins(previousPins, nextPins);
+          // Guarded files the user merged in from the trusted branch, at the start tip's identity,
+          // are that merge and not drift. Their new pins become the baseline below.
+          const drift =
+            changed.length === 0 ? changed : await driftAfterTrustedMerge(ports.cwd(), guardDeps, config, changed, nextPins, storedTip);
           if (drift.length > 0) {
             const pinPath = ports.pins.locate(pinName);
             const guardedNames = await guardedNamesOf(guardDeps, config);
@@ -2316,7 +2348,10 @@ async function runStopChecks(
       }
     }
     if (debt !== null && debt.tipWritable) {
-      const now: MainTip | null = scope.tip === null ? null : { commit: scope.tip, policyJudged: tipProblem === null };
+      const now: MainTip | null =
+        scope.tip === null
+          ? null
+          : { commit: scope.tip, policyJudged: tipProblem === null, start: startTipFor(debt.tipStored, scope.tip, debt.firstStop) };
       const pinned = readMainTipPinCommit(debt.tipStored);
       // git is asked only when the tip moved since the pin.
       const moved = pinned !== null && now !== null && pinned !== now.commit;
