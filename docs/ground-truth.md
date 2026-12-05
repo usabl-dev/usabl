@@ -5448,8 +5448,11 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     to read ...". Its next step is "Next: run git ls-tree once with each name under "tree not in
     this clone" in the untrusted text below ...", not a fetch: `git fetch` does not load trees in
     a treeless clone, and `git ls-tree <name>` reads the tree, so git loads it. The names go
-    inside the untrusted frame as "tree not in this clone: ...": a branch with a plain name, else
-    the commit id, at most 10 and then the count of the rest. In a treeless clone this gap can
+    inside the untrusted frame as "tree not in this clone: ...": the full ref of a branch with a
+    plain name, such as `refs/remotes/origin/main`, else the commit id, at most 10 and then the
+    count of the rest. The full ref is named because git looks a short name such as `origin/main`
+    up under `refs/heads/` and `refs/tags/` first, so a local branch or a tag of that name would
+    take the step, load its own tree, and leave the gap. In a treeless clone this gap can
     follow every `git fetch` that moves the trusted branch, and on the setup path it follows
     while any other branch of origin has a tree that is not local, until those trees are loaded.
     A branch of origin that names a blob is a git failure that says "<branch> names a blob, not a

@@ -244,7 +244,7 @@ export async function findStartingCommit(run: ScopeGit): Promise<StartingCommit>
   if ('notInClone' in atStart) {
     return notInClone(branch, atStart.notInClone);
   }
-  const atTip = await holdsConfig(git, tipCommit, isSafeBranchName(branch) ? branch : tipCommit);
+  const atTip = await holdsConfig(git, tipCommit, isSafeBranchName(branch) ? ref : tipCommit);
   if ('failed' in atTip) {
     return gitFailed(branch, atTip.failed);
   }
@@ -288,7 +288,8 @@ const CONFIG_FILE = 'usabl.config.json';
  * folder, or a submodule, counts as held, so a strange entry keeps the strict reading.
  *
  * A tree a partial clone does not have is `notInClone`, with `loadName`, the name a person passes
- * to git ls-tree to load it: a branch with a plain name, or the commit id.
+ * to git ls-tree to load it: the full ref of a branch with a plain name, or the commit id. A short
+ * name such as origin/main would find a local branch or a tag of that name first.
  */
 async function holdsConfig(git: ScopeGit, commit: string, loadName: string): Promise<{ held: boolean } | LookupFailure> {
   const tree = await git(['cat-file', '-e', `${commit}^{tree}`]);
@@ -555,8 +556,9 @@ async function configOnOtherBranch(
     if (trees[index] === true) {
       heldRefs.push(...refs);
     } else if (trees[index] === 'missing') {
-      // The name a person passes to git ls-tree: the first plain branch name, or the commit id.
-      missing.push({ commit, name: refs.map(branchName).filter(isSafeBranchName).sort()[0] ?? commit });
+      // The name a person passes to git ls-tree: the full ref of the first branch with a plain name,
+      // or the commit id. git looks a short name up under refs/heads/ and refs/tags/ first.
+      missing.push({ commit, name: refs.filter((ref) => isSafeBranchName(branchName(ref))).sort()[0] ?? commit });
     }
   }
   // A config found is the answer, even when some other trees are missing.
@@ -752,7 +754,7 @@ export function scopeGapNextStep(problem: ScopeProblem, then: string): string {
   if (problem === 'tree-not-in-clone') {
     return (
       'Next: run git ls-tree once with each name under "tree not in this clone" in the untrusted text below, ' +
-      `for example git ls-tree origin/main, so git loads that tree from origin, then ${then}.`
+      `for example git ls-tree refs/remotes/origin/main, so git loads that tree from origin, then ${then}.`
     );
   }
   const fetch =

@@ -814,13 +814,13 @@ describe('a stale origin/HEAD after the default branch moves', { timeout: REAL_P
         kind: 'not-found',
         branch: 'origin/master',
         problem: 'tree-not-in-clone',
-        detail: 'origin/main',
+        detail: 'refs/remotes/origin/main',
       });
       expect(holdsObject('origin/main^{tree}')).toBe(false);
 
       // The step the gap names loads the tree. The lookup then reads it, and the stale
       // origin/HEAD gap follows.
-      git('ls-tree', 'origin/main');
+      git('ls-tree', 'refs/remotes/origin/main');
       expect(holdsObject('origin/main^{tree}')).toBe(true);
       await expect(findStartingCommit(scopeGit(repo))).resolves.toEqual(STALE_MAIN);
     });
@@ -885,7 +885,7 @@ describe('a stale origin/HEAD after the default branch moves', { timeout: REAL_P
         found = await findStartingCommit(scopeGit(repo));
       });
       expect(children.filter((command) => command.includes('fetch'))).toEqual([]);
-      expect(found).toEqual({ kind: 'not-found', branch: 'origin/main', problem: 'tree-not-in-clone', detail: 'origin/main' });
+      expect(found).toEqual({ kind: 'not-found', branch: 'origin/main', problem: 'tree-not-in-clone', detail: 'refs/remotes/origin/main' });
       expect(holdsObject('origin/main^{tree}')).toBe(false);
 
       const h = hook();
@@ -894,10 +894,38 @@ describe('a stale origin/HEAD after the default branch moves', { timeout: REAL_P
       expect(text).toContain('a partial clone that does not have the tree');
       expect(text).toContain('Next: run git ls-tree');
       expect(text).not.toContain('git fetch origin');
-      expect(insideFrame(text, 'tree not in this clone: origin/main')).toBe(true);
+      expect(insideFrame(text, 'tree not in this clone: refs/remotes/origin/main')).toBe(true);
       expect(h.scanned).toEqual([]);
 
-      git('ls-tree', 'origin/main');
+      git('ls-tree', 'refs/remotes/origin/main');
+      await expect(findStartingCommit(scopeGit(repo))).resolves.toMatchObject({ kind: 'found', policy: 'starting-commit' });
+    });
+
+    // git looks up a short name under refs/heads/ before refs/remotes/, so a local branch named
+    // origin/main would take a step that names origin/main, load its own tree, and leave the gap.
+    // The gap names the full ref, so the step loads the tree of the branch of origin.
+    it('names the full ref of the branch of origin, so a local branch with the same name does not take the step', async () => {
+      await treelessCloneBehindOrigin();
+      git('branch', '-q', 'origin/main', 'main');
+      expect(holdsObject('refs/heads/origin/main^{tree}')).toBe(true);
+      expect(holdsObject('refs/remotes/origin/main^{tree}')).toBe(false);
+
+      const found = await findStartingCommit(scopeGit(repo));
+      expect(found).toEqual({
+        kind: 'not-found',
+        branch: 'origin/main',
+        problem: 'tree-not-in-clone',
+        detail: 'refs/remotes/origin/main',
+      });
+      const h = hook();
+      await runStopHookFromStdin('{}', h.ports);
+      const text = blockReason(h.stdout());
+      expect(text).toContain('for example git ls-tree refs/remotes/origin/main');
+      expect(insideFrame(text, 'tree not in this clone: refs/remotes/origin/main')).toBe(true);
+
+      // The step as the gap names it loads the tree of the branch of origin, and the gap clears.
+      git('ls-tree', found.kind === 'not-found' ? (found.detail ?? '') : '');
+      expect(holdsObject('refs/remotes/origin/main^{tree}')).toBe(true);
       await expect(findStartingCommit(scopeGit(repo))).resolves.toMatchObject({ kind: 'found', policy: 'starting-commit' });
     });
 
@@ -930,9 +958,9 @@ describe('a stale origin/HEAD after the default branch moves', { timeout: REAL_P
         kind: 'not-found',
         branch: 'origin/main',
         problem: 'tree-not-in-clone',
-        detail: 'origin/docs',
+        detail: 'refs/remotes/origin/docs',
       });
-      git('ls-tree', 'origin/docs');
+      git('ls-tree', 'refs/remotes/origin/docs');
       await expect(findStartingCommit(scopeGit(repo))).resolves.toMatchObject({ kind: 'found', policy: 'branch-sets-usabl-up' });
     });
   });
