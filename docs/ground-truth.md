@@ -5763,7 +5763,10 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     of it depends on which expansions it walks together. Past the bound
     the pattern is not run. Config load refuses that syntax and those patterns in every policy
     glob list, and a `workspaces` pattern past the bound makes the workspace root unreadable, so
-    every changed file the workspace check tests is a gap. A folder whose name usabl does not
+    every changed file the workspace check tests is a gap. The file reader that runs the pattern
+    answers whether it is past the bound, for the platform it reads as, so a reader a test sets to
+    Windows makes `C:/**` a gap on any host. A reader that cannot answer, such as a wrapper that
+    does not pass the question on, is answered for the platform Node runs on. A folder whose name usabl does not
     control (a workspace package folder, the requirements folder the loader reads, and each
     literal entry the local guard lists on the working tree) is listed with the folder as the
     walk's start, so its name is read as plain text, never as a pattern. One limit remains, in a

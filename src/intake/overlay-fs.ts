@@ -53,6 +53,8 @@ export function overlayRequirementsFs(
   };
 
   return {
+    // Working tree patterns run in the reader this one wraps, so it answers the bound question.
+    ...(fs.globBoundProblem === undefined ? {} : { globBoundProblem: fs.globBoundProblem.bind(fs) }),
     async glob(patterns) {
       const trustedPatterns = patterns.filter((pattern) => patternTargetsRoot(pattern, root));
       const workingPatterns = patterns.filter((pattern) => !patternTargetsRoot(pattern, root));

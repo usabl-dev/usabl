@@ -1282,6 +1282,11 @@ export interface FsGlob {
   // is checked against the limit after.
   readTextUpTo?(path: string, maxBytes: number): Promise<BoundedTextRead | null>;
   glob(patterns: string[]): Promise<string[]>;
+  // Why this reader would not run a pattern, or null when it runs it. A caller that must not read a
+  // pattern the reader skips as one that matched nothing asks first. The answer depends on the
+  // platform the reader reads as, which a test may set. It is optional: a reader without it is
+  // asked with fsGlobBoundProblem in deps/fs-glob-reading.ts for the platform Node runs on.
+  globBoundProblem?(pattern: string): string | null;
   // The files the patterns match under one folder, with the folder's name read as plain text,
   // never as a pattern: Node's glob has no escape, so a folder named `pkg[1]` put into a pattern
   // would be read as `pkg1`. Paths are from the repository root, as glob gives them. It is

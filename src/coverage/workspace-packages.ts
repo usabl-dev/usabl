@@ -74,7 +74,7 @@ function patternList(value: unknown): string[] | null {
 // or as { packages: [...] } (Yarn), and the packages list of pnpm-workspace.yaml. Throws
 // UnreadableWorkspaceRoot when either file exists and cannot be read, or holds the field in a shape
 // no package manager reads. A missing file lists no packages.
-async function workspacePatterns(read: (file: string) => Promise<string | null>): Promise<string[]> {
+async function workspacePatterns(read: (file: string) => Promise<string | null>, bound: GlobBound): Promise<string[]> {
   const patterns: string[] = [];
   const rawRoot = await read('package.json');
   if (rawRoot !== null) {
@@ -83,7 +83,7 @@ async function workspacePatterns(read: (file: string) => Promise<string | null>)
     const workspaces = root['workspaces'];
     const listed = isRecord(workspaces) ? patternList(workspaces['packages']) : patternList(workspaces);
     if (listed === null) throw new UnreadableWorkspaceRoot('package.json', 'has a "workspaces" field that is not a list of patterns');
-    checkGlobBound('package.json', listed);
+    checkGlobBound('package.json', listed, bound);
     patterns.push(...listed);
   }
   const pnpm = await read('pnpm-workspace.yaml');
@@ -98,7 +98,7 @@ async function workspacePatterns(read: (file: string) => Promise<string | null>)
     if (parsed !== undefined && parsed !== null) {
       const listed = isRecord(parsed) ? patternList(parsed['packages']) : null;
       if (listed === null) throw new UnreadableWorkspaceRoot('pnpm-workspace.yaml', 'does not hold a "packages" list of patterns');
-      checkGlobBound('pnpm-workspace.yaml', listed);
+      checkGlobBound('pnpm-workspace.yaml', listed, bound);
       patterns.push(...listed);
     }
   }
@@ -166,7 +166,16 @@ function listExpansionProblem(listed: readonly string[]): string | null {
   return null;
 }
 
-function checkGlobBound(file: string, listed: readonly string[]): void {
+// Why the reader that runs the patterns would not run one, or null. See FsGlob.globBoundProblem.
+type GlobBound = (pattern: string) => string | null;
+
+// The bound question for the reader that runs the patterns: its own answer, for the platform it
+// reads as, or Node's for the platform Node runs on.
+function boundOf(fs: FsGlob): GlobBound {
+  return fs.globBoundProblem === undefined ? (pattern) => fsGlobBoundProblem(pattern) : fs.globBoundProblem.bind(fs);
+}
+
+function checkGlobBound(file: string, listed: readonly string[], bound: GlobBound): void {
   if (listed.length > MAX_WORKSPACE_ENTRIES) {
     throw new UnreadableWorkspaceRoot(file, `lists ${listed.length} workspace patterns, more than the 1,000 entries usabl reads`);
   }
@@ -182,7 +191,7 @@ function checkGlobBound(file: string, listed: readonly string[]): void {
   if (total !== null) throw new UnreadableWorkspaceRoot(file, total);
   for (const raw of listed) {
     const glob = manifestGlob(raw);
-    const problem = glob === null ? null : fsGlobBoundProblem(glob);
+    const problem = glob === null ? null : bound(glob);
     if (problem !== null) {
       throw new UnreadableWorkspaceRoot(file, `lists the workspace pattern "${raw.slice(0, 200)}", which usabl does not run because ${problem}`);
     }
@@ -360,6 +369,7 @@ async function undeclaredLinks(fs: FsGlob, pkg: PackageManifest, workspace: read
   const scoped: FsGlob = {
     readFile: (file) => fs.readFile(`${prefix}${file}`),
     glob: (patterns) => fs.glob(patterns),
+    ...(fs.globBoundProblem === undefined ? {} : { globBoundProblem: fs.globBoundProblem.bind(fs) }),
     ...(fs.globUnder === undefined ? {} : { globUnder: fs.globUnder.bind(fs) }),
   };
   const aliasTargets = (await loadAliasConfig(scoped)).mappings.map(({ target }) => path.normalize(path.join(pkg.dir === '' ? '.' : pkg.dir, target)));
@@ -447,7 +457,7 @@ function unreadableRootGap(file: string, unreadable: UnreadableWorkspaceRoot, re
  */
 export async function workspacePackageDirs(fs: FsGlob): Promise<string[]> {
   try {
-    return await workspaceDirs(fs, [...new Set(await workspacePatterns((file) => fs.readFile(file)))]);
+    return await workspaceDirs(fs, [...new Set(await workspacePatterns((file) => fs.readFile(file), boundOf(fs)))]);
   } catch (err) {
     if (err instanceof UnreadableWorkspaceRoot) return [];
     throw err;
@@ -462,8 +472,8 @@ export async function workspacePackageDirs(fs: FsGlob): Promise<string[]> {
 export async function workspaceReachPatterns(fs: FsGlob, trusted: TrustedRead | undefined): Promise<string[] | null> {
   const patterns: string[] = [];
   try {
-    patterns.push(...(await workspacePatterns((file) => fs.readFile(file))));
-    if (trusted !== undefined) patterns.push(...(await workspacePatterns(trusted)));
+    patterns.push(...(await workspacePatterns((file) => fs.readFile(file), boundOf(fs))));
+    if (trusted !== undefined) patterns.push(...(await workspacePatterns(trusted, boundOf(fs))));
   } catch (err) {
     if (err instanceof UnreadableWorkspaceRoot) return null;
     throw err;
@@ -590,7 +600,7 @@ export async function workspaceDependencies(
     ...(trusted === undefined ? [] : [[trusted, ' at the trusted ref'] as const]),
   ] as const) {
     try {
-      patterns.push(...(await workspacePatterns(read)));
+      patterns.push(...(await workspacePatterns(read, boundOf(fs))));
     } catch (err) {
       if (!(err instanceof UnreadableWorkspaceRoot)) throw err;
       return { files: candidates.map((file) => ({ gap: unreadableRootGap(file, err, refLabel), packageDir: null })), dependedDirs: [] };
