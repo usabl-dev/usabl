@@ -4848,7 +4848,10 @@ trusted branch judges both there too:
   policy, and the stop judges as CI does at that tip. Everything else still drifts: the checkout
   state names, the checkout start, the history head, the accepted debt and the main tip; a guarded
   file at any other value; every file when the start tip cannot be read; a tip first pinned at a
-  later stop, which has no start tip; and files copied in from the trusted branch without a merge.
+  later stop, which has no start tip; and files copied in on a branch that does not hold the start
+  tip. On a branch that already holds the start tip, such as a level session, a commit that sets a
+  guarded file back to its value at the start tip is accepted too. That file then equals the trusted
+  policy at the starting commit, so the stop judges as CI does.
   A merge of a later tip, after a fetch, still drifts on the guarded files main changed after the
   start tip, until the user reviews them and deletes the pin file. A merge that keeps a file at its
   old value does not drift there, but the starting commit is now the start tip, so the guard at the

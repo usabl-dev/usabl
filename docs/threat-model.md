@@ -359,7 +359,10 @@ re-baseline to green.
   The start tip is never a later tip, because a later tip can be a commit an agent wrote on top of
   it with a weaker policy and pointed origin's branch at; a merge of that commit still drifts.
   Nothing is exempt for a tip first pinned at a later stop, a start tip that cannot be read, files
-  copied in without a merge, or the checkout state, history head, accepted debt and main tip pins.
+  copied in on a branch that does not hold the start tip, or the checkout state, history head,
+  accepted debt and main tip pins. On a branch that already holds the start tip, such as a level
+  session, a commit that sets a guarded file back to its value at the start tip is accepted too.
+  That file then equals the trusted policy at the starting commit, so the stop judges as CI does.
   A file a merge leaves at its old value does not drift, but the guard at the new starting commit
   reports it, so the stop asks for approval, as CI does. Limit: a merge of a later tip, after a
   fetch, still drifts on the guarded files main changed after the start tip, until the user reviews
