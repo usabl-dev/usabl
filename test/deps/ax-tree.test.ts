@@ -260,6 +260,49 @@ describe('axTreeFromCdp', () => {
       expect(labelledRead.nodes.find((entry) => entry.nodeId === 111)?.name).toBe('Owner alice@example.com');
     });
 
+    // A label element that wraps a control holds that control, but the browser leaves the
+    // control's own value out of the control's name. Only another value control in the label can
+    // put a value there.
+    it('keeps the name a label element that wraps the control gives it, unless the label holds another value control', () => {
+      const wrappedBy = (value: string, labelId: number): unknown => ({
+        value,
+        sources: [
+          { type: 'attribute', attribute: 'aria-labelledby' },
+          {
+            type: 'relatedElement',
+            nativeSource: 'labelwrapped',
+            value: { value },
+            nativeSourceValue: { type: 'nodeList', relatedNodes: [{ backendDOMNodeId: labelId }] },
+          },
+        ],
+      });
+      const WRAPPED = {
+        nodes: [
+          ...VALUES.nodes,
+          // <label>Owner <select>...</select></label>
+          node(120, 1, 'LabelText', contents('Owner')),
+          node(121, 120, 'combobox', wrappedBy('Owner ', 120), [prop('expanded', false)]),
+          node(122, 121, 'MenuListPopup', { value: '' }),
+          node(123, 122, 'option', contents('alice@example.com'), [prop('selected', true)]),
+          // <label>Age <input type="range"></label>
+          node(130, 1, 'LabelText', contents('Age')),
+          node(131, 130, 'slider', wrappedBy('Age ', 130)),
+          // <label>Size <input type="range"> <progress></progress></label>: the label holds another one.
+          node(140, 1, 'LabelText', contents('Size 40')),
+          node(141, 140, 'slider', wrappedBy('Size 40', 140)),
+          node(142, 140, 'progressbar', labelled('Load')),
+        ],
+      };
+      const wrappedRead = axTreeFromCdp(WRAPPED);
+      const marked = (nodeId: number) => wrappedRead.nodes.find((entry) => entry.nodeId === nodeId)?.nameMayShowValue;
+      expect([121, 123, 131, 141].map((nodeId) => [nodeId, marked(nodeId)])).toEqual([
+        [121, undefined],
+        [123, true],
+        [131, undefined],
+        [141, true],
+      ]);
+    });
+
     it('keeps each control, its own name, and the nodes under it with their states', () => {
       for (const nodeId of [52, 61, 71, 74, 80, 91, 93, 99]) expect({ nodeId, shown: shownOf(nodeId) }).toEqual({ nodeId, shown: undefined });
       expect(nameOf(52)).toBe('Age');

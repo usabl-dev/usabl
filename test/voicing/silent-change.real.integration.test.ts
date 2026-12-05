@@ -381,6 +381,21 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the silent change rule i
       expect(drafts[0]?.evidence.extra?.changed).toEqual({ StaticText: 1 });
     });
 
+    // The label is on the page before the step, and the click puts a control inside it. The
+    // control's name comes from the label that wraps it, and the browser leaves the control's own
+    // value out of that name, so the evidence shows it. The value never reaches the evidence.
+    it.each([
+      ['select-into-label', ['Owner']],
+      ['slider-into-label', ['Age']],
+    ])('shows the name a label that wraps the control gives it: %s', async (which, names) => {
+      const drafts = await flow(which, click('#go'));
+      expect(outcome(drafts)).toEqual(['finding']);
+      expect(drafts[0]?.evidence.extra?.addedNames).toEqual(names);
+      const shown = JSON.stringify(drafts);
+      expect(shown).not.toContain('417');
+      expect(shown).not.toContain('example.com');
+    });
+
     // The rule compares the names the browser gives, so a control that holds a progress bar, or an
     // option whose text changes, is judged on its full name. Only the evidence leaves a value out.
     it('still reports a click that removes the progress bar inside the button and adds a row', async () => {

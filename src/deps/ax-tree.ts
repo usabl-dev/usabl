@@ -132,7 +132,9 @@ export interface AxTreeOptions {
  * its contents, the name of a node inside it built from contents, the name of an option inside
  * it, whatever its source, a name built through aria-labelledby or a label element from such a
  * control, from a node inside one, or from a node that holds one, and a name built from contents
- * that hold a node with such a name.
+ * that hold a node with such a name. A label element that wraps the named control holds it, and
+ * counts only when it holds another such control, because the browser leaves the control's own
+ * value out of the control's name.
  *
  * With `browserNames`, every node with a DOM node is kept, the content of a field included, and
  * every name is the browser's own, so a second element with a design's name is always counted.
@@ -191,16 +193,56 @@ export function axTreeFromCdp(result: unknown, options: AxTreeOptions = {}): { d
     }
     return false;
   };
+  // How many value controls each node holds, counted as holding() finds holders.
+  const valueControlsUnder = new Map<unknown, number>();
+  if (!browserNames) {
+    for (const raw of rawNodes) {
+      if (!isValueControl(raw)) {
+        continue;
+      }
+      const seen = new Set<unknown>();
+      for (let ancestor = parentOf(raw); ancestor !== undefined && !seen.has(ancestor); ancestor = parentOf(ancestor)) {
+        seen.add(ancestor);
+        if (!hasProperty(ancestor, 'editable')) {
+          valueControlsUnder.set(ancestor, (valueControlsUnder.get(ancestor) ?? 0) + 1);
+        }
+      }
+    }
+  }
+  const isAncestorOf = (holder: unknown, raw: unknown): boolean => {
+    const seen = new Set<unknown>();
+    for (let ancestor = parentOf(raw); ancestor !== undefined && !seen.has(ancestor); ancestor = parentOf(ancestor)) {
+      seen.add(ancestor);
+      if (ancestor === holder) {
+        return true;
+      }
+    }
+    return false;
+  };
   // A name built from other elements takes their values too: a select gives its chosen option, a
   // slider its value. So it may show a value when one of them is a value control, is inside one, or
-  // holds one.
-  const builtFromValue = (rawName: unknown): boolean =>
-    relatedNodeIds(rawName).some((id) => {
+  // holds one. A label element that wraps the named control holds that control, but the browser
+  // leaves the control's own value out of the control's name, so such a label counts only when it
+  // holds another value control.
+  const builtFromValue = (raw: unknown): boolean =>
+    relatedNodeIds(getProp(raw, 'name')).some((id) => {
       const related = byDomId.get(id);
-      return related !== undefined && (isValueControl(related) || holdsValueControl.has(related) || hasValueControlAncestor(related));
+      if (related === undefined) {
+        return false;
+      }
+      if (isValueControl(related) || hasValueControlAncestor(related)) {
+        return true;
+      }
+      if (!holdsValueControl.has(related)) {
+        return false;
+      }
+      if (!isAncestorOf(related, raw)) {
+        return true;
+      }
+      return (valueControlsUnder.get(related) ?? 0) - (isValueControl(raw) ? 1 : 0) > 0;
     });
   // A name built from contents that hold such a name takes the value with it.
-  const holdsNameFromValue = browserNames ? new Set<unknown>() : holding((raw) => builtFromValue(getProp(raw, 'name')));
+  const holdsNameFromValue = browserNames ? new Set<unknown>() : holding(builtFromValue);
 
   let documentNodeId: number | null = null;
   const nodes: AxTreeNode[] = [];
@@ -241,7 +283,7 @@ export function axTreeFromCdp(result: unknown, options: AxTreeOptions = {}): { d
       name !== null &&
       (((holdsValueControl.has(raw) || holdsNameFromValue.has(raw) || isValueControl(raw) || insideValueControl) && fromContents) ||
         (insideValueControl && role === 'option') ||
-        builtFromValue(rawName));
+        builtFromValue(raw));
     if (role === 'RootWebArea' && documentNodeId === null) {
       documentNodeId = nodeId;
     }
