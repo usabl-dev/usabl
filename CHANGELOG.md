@@ -521,13 +521,20 @@
     a main of 100,000 commits it took 77 to 90 ms against 1.6 to 2.0 s, at a load of about 4. A
     branch level with main runs neither check. A first stop with a trusted branch writes the pin
     file once more, for the tip.
-  - Merging the trusted branch in during a session changes guarded files, so the next stop blocks
-    as guarded policy drift, as for any guarded change between stops, until the user reviews it
-    and deletes the pin file.
+  - The merge that block asks for no longer reads as guarded policy drift. A drifted guarded file
+    whose new identity is the one at the session's start tip, the tip the stop that created the
+    session pins found, is that merge when git answers that the start tip is an ancestor of HEAD.
+    The pins take the merged values and the stop judges as CI does. The main tip pin holds the
+    start tip as a fourth field. Everything else still drifts: a guarded file at any other value,
+    every file when the start tip cannot be read, a tip first pinned at a later stop, files copied
+    in without a merge, and the checkout state, history head, accepted debt and main tip pins. A
+    merge that keeps a file at its old value asks for approval, as CI does.
 
   Limits, local only: the tip is the one this clone records for origin, so an old fetch judges an
   older tip than CI. A tip moved before the first stop of a session is not caught. A first stop
-  that blocks on policy main changed ends before its run, so it pins no accepted debt yet. An agent
+  that blocks on policy main changed ends before its run, so it pins no accepted debt yet. A merge
+  of a later tip, after a fetch, still drifts on the guarded files main changed after the start
+  tip, until the user reviews them and deletes the pin file. An agent
   that can write refs can point origin's branch at a commit of its own on top of the tip that puts
   the branch's policy back: it reads as a fetch forward and clears the policy block. usabl cannot
   tell it from a fetched commit without asking the remote; CI reads the real base and still fails
