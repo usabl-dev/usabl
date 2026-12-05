@@ -42,6 +42,27 @@ describe('the debt field', () => {
   });
 });
 
+describe('the tip of the trusted branch in the debt field', () => {
+  const TIP = { commit: 'c'.repeat(40), judged: false, lowered: 0, detail: 'git rev-list exited 128' };
+
+  it('survives the Result document and the scrubbed copy', () => {
+    const withTip: Result = { ...RESULT, debt: { ...DEBT, mainTip: TIP } };
+    expect(parseResultDocument(JSON.parse(JSON.stringify(withTip))).debt).toEqual({ ...DEBT, mainTip: TIP });
+    expect(scrubResult(withTip).debt).toEqual({ ...DEBT, mainTip: TIP });
+  });
+
+  it('is optional, as a CI run writes no tip', () => {
+    expect(parseResultDocument(JSON.parse(JSON.stringify(RESULT))).debt).not.toHaveProperty('mainTip');
+  });
+
+  it('refuses a tip that is not in its shape', () => {
+    const forged = { ...RESULT, debt: { ...DEBT, mainTip: { ...TIP, lowered: -1 } } };
+    expect(() => parseResultDocument(JSON.parse(JSON.stringify(forged)))).toThrow(/debt\.mainTip\.lowered/);
+    const notJudged = { ...RESULT, debt: { ...DEBT, mainTip: { ...TIP, judged: 'yes' } } };
+    expect(() => parseResultDocument(JSON.parse(JSON.stringify(notJudged)))).toThrow(/debt\.mainTip\.judged/);
+  });
+});
+
 describe('a stored receipt from before the history binding', () => {
   it('is not read, so the Stop hook runs one full check', async () => {
     const v1 = {

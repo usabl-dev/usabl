@@ -101,6 +101,9 @@ function isReceipt(value: unknown): value is Receipt {
     // Absent in a receipt saved before the accepted debt was recorded. The Stop hook does not answer
     // a session from such a receipt.
     (value['acceptedDebt'] === undefined || typeof value['acceptedDebt'] === 'string') &&
+    // Absent in a receipt whose run judged no tip of the trusted branch, and in one an older usabl
+    // saved. The Stop hook then answers from it only when it judges no tip either.
+    (value['mainTip'] === undefined || typeof value['mainTip'] === 'string') &&
     typeof value['mintedAt'] === 'string'
   );
 }
@@ -173,16 +176,24 @@ export async function saveReceipt(
  * work tree there belongs to the pull request, and a CI runner never takes the stop hook fast path.
  * `acceptedDebt` is the pin of the debt the run judged with (see src/trust/debt-pin.ts), which the
  * receipt carries so the Stop hook can tell whether it was minted under more debt than a session pinned.
+ * `mainTip` is the tip of the trusted branch the run was also judged against, or null for none, so the
+ * Stop hook answers from the receipt only while it would judge against the same tip.
  */
 export function receiptToSave(
   result: Pick<Result, 'verdict' | 'receipt'>,
-  options: { ci: boolean; acceptedDebt?: string | null },
+  options: { ci: boolean; acceptedDebt?: string | null; mainTip?: string | null },
 ): Receipt | null {
   if (options.ci || result.verdict !== 'verified' || result.receipt === null) {
     return null;
   }
   const debt = options.acceptedDebt ?? null;
-  return debt === null ? result.receipt : { ...result.receipt, acceptedDebt: debt };
+  const tip = options.mainTip ?? null;
+  if (debt === null && tip === null) return result.receipt;
+  return {
+    ...result.receipt,
+    ...(debt === null ? {} : { acceptedDebt: debt }),
+    ...(tip === null ? {} : { mainTip: tip }),
+  };
 }
 
 // Zero where the platform has no such flag. The lstat check before the open covers that case.

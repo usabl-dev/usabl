@@ -7,9 +7,10 @@
  *
  * This unit folds and counts. It must never decide a verdict.
  */
-import type { DebtStatus, EvidenceFloor, FloorHeadroom, HistoryReader } from '../contracts/index.js';
+import type { DebtStatus, EvidenceFloor, FloorHeadroom, HistoryReader, MainTipDebt } from '../contracts/index.js';
 import { TRUNCATED_WALK_RULE } from '../gate/index.js';
 import { FLOOR_VERSION } from '../primitives/identity.js';
+import { stricterFloor } from '../trust/stricter-floor.js';
 import { off, readHistory, type HistoryRead } from './read.js';
 import { trackDebt, type TrackedIdentity } from './track.js';
 
@@ -21,6 +22,8 @@ export interface DebtTracking {
   read: HistoryRead;
   // Per identity, when tracking is on. Empty when it is off.
   identities: TrackedIdentity[];
+  // The debt at the tip of the trusted branch, when the run was asked to judge it. Absent otherwise.
+  mainTip?: MainTipDebt;
 }
 
 /**
@@ -43,23 +46,60 @@ export class HistoryUnreadableError extends Error {
  * A floor from before row keys (version 1 or 2) is not tracked. Its collapsed entries count rows
  * together, so an observation there cannot say which row was fixed, and the gate already asks for a
  * new baseline when such a floor meets a keyed row.
+ *
+ * `mainTip` is the tip of the trusted branch, given when the base is behind it. CI judges a pull
+ * request against that tip, so it applies the fixes main confirmed up to it. The floor is then
+ * lowered by those fixes too, from the same read of the history, and the effective floor is the
+ * stricter of the two (see src/trust/stricter-floor.ts): it never accepts more than the floor at the
+ * base, at any identity. When the history cannot be read at the tip, the floor is the base's, and
+ * `mainTip` says the tip was not judged and why. With tracking off at the base, nothing lowers the
+ * floor at the tip either.
  */
 export async function loadDebtTracking(
   reader: HistoryReader | undefined,
   floor: EvidenceFloor,
   baseRef: string,
-  options: { unreadable?: 'fail' | 'off' } = {},
+  options: { unreadable?: 'fail' | 'off'; mainTip?: string | undefined } = {},
 ): Promise<DebtTracking> {
-  const read = await readHistory(reader, baseRef);
+  const mainTip = options.mainTip;
+  const read = await readHistory(reader, baseRef, mainTip);
   if (read.kind === 'off' && read.cause === 'unreadable' && options.unreadable !== 'off') {
     throw new HistoryUnreadableError(unreadableMessage(reader?.ref ?? 'the history ref', read.detail));
   }
-  if (read.kind === 'off') return { floor, effectiveFloor: floor, read, identities: [] };
+  // Nothing at the tip lowered the floor: there was no history to read there, or none was asked.
+  const unlowered = mainTip === undefined ? {} : { mainTip: { commit: mainTip, judged: true, lowered: 0, detail: null } };
+  if (read.kind === 'off') {
+    const tip =
+      mainTip === undefined || read.cause !== 'no-base'
+        ? unlowered
+        : { mainTip: { commit: mainTip, judged: false, lowered: 0, detail: 'usabl could not resolve the base commit for the debt history' } };
+    return { floor, effectiveFloor: floor, read, identities: [], ...tip };
+  }
   if (floor.version < FLOOR_VERSION && floor.entries.length > 0) {
-    return { floor, effectiveFloor: floor, read: off('old-floor', read.head), identities: [] };
+    return { floor, effectiveFloor: floor, read: off('old-floor', read.head), identities: [], ...unlowered };
   }
   const track = trackDebt(floor, read.records);
-  return { floor, effectiveFloor: track.floor, read, identities: track.identities };
+  const tip = read.tip;
+  if (tip === undefined) {
+    return { floor, effectiveFloor: track.floor, read, identities: track.identities, ...unlowered };
+  }
+  if (tip.kind === 'not-judged') {
+    return {
+      floor,
+      effectiveFloor: track.floor,
+      read,
+      identities: track.identities,
+      mainTip: { commit: tip.commit, judged: false, lowered: 0, detail: tip.detail },
+    };
+  }
+  const judged = stricterFloor(track.floor, trackDebt(floor, tip.records).floor);
+  return {
+    floor,
+    effectiveFloor: judged.floor,
+    read,
+    identities: track.identities,
+    mainTip: { commit: tip.commit, judged: true, lowered: judged.lowered, detail: null },
+  };
 }
 
 // What happened, what it means, and what to do. The detail is text usabl wrote or a parser
@@ -119,5 +159,6 @@ export function debtStatusOf(tracking: DebtTracking, headroom: readonly FloorHea
     remaining: acceptedBarriers - fixedThisRun,
     oldestOpenDays,
     intermittent,
+    ...(tracking.mainTip === undefined ? {} : { mainTip: tracking.mainTip }),
   };
 }

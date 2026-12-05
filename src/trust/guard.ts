@@ -1581,12 +1581,7 @@ export async function computeSessionPins(
   config: UsablConfig,
   session: { previous: SessionPins | null } | null = null,
 ): Promise<SessionPins> {
-  const { paths, listings } = await expandWithListings(deps, readGuardedEntries(config), ['HEAD']);
-  const head = listings.get('HEAD') ?? new Map<string, TreeEntry>();
-  const texts = new Map<string, string>();
-  for (const path of paths) {
-    texts.set(path, (await refIdentity(deps.git, 'HEAD', path, head.get(path) ?? null)).text);
-  }
+  const texts = await guardedFileTexts(deps, config, 'HEAD');
   const guarded = new Set(texts.keys());
   const { state, facts } = await deps.git.checkoutFacts();
   for (const [name, text] of Object.entries(state)) {
@@ -1613,6 +1608,33 @@ export async function computeSessionPins(
     sorted[name] = pins.get(name) ?? '';
   }
   return sorted;
+}
+
+// What a ref stores at each guarded path, as refIdentity gives it, with the expansion the session
+// pins use: the config's entries, listed at the ref and found in the working tree.
+async function guardedFileTexts(deps: Deps, config: UsablConfig, ref: string): Promise<Map<string, string>> {
+  const { paths, listings } = await expandWithListings(deps, readGuardedEntries(config), [ref]);
+  const listing = listings.get(ref) ?? new Map<string, TreeEntry>();
+  const texts = new Map<string, string>();
+  for (const path of paths) {
+    texts.set(path, (await refIdentity(deps.git, ref, path, listing.get(path) ?? null)).text);
+  }
+  return texts;
+}
+
+/**
+ * The session pins of the guarded files alone, as a ref stores them: the same paths, the same
+ * identity text and the same pin format computeSessionPins gives for HEAD, with no checkout state,
+ * history head or other name. The Stop hook reads them at the session's start tip to judge a merge
+ * of the trusted branch (see merge-drift.ts). A ref that cannot be read throws.
+ */
+export async function guardedFilePinsAt(deps: Deps, config: UsablConfig, ref: string): Promise<SessionPins> {
+  const texts = await guardedFileTexts(deps, config, ref);
+  const pins: SessionPins = {};
+  for (const path of [...texts.keys()].sort()) {
+    pins[path] = pinOf({ text: texts.get(path) ?? '' });
+  }
+  return pins;
 }
 
 const CHECKOUT_STATE_NAMES = [SPARSE_STATE_NAME, EMPTY_SUBMODULES_NAME];

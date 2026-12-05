@@ -63,6 +63,10 @@ export interface RunOptions {
   // with, which the debt history lowered. The Stop hook pins the second at the first stop of a
   // session and compares it at every later one. Data only: it changes nothing the run decides.
   onEffectiveFloor?: (used: { floor: EvidenceFloor; effectiveFloor: EvidenceFloor }) => void;
+  // The tip of the trusted branch, when it is ahead of trustedRef. CI judges a pull request against
+  // that tip, so the run also lowers the floor by the fixes main confirmed up to it and judges with
+  // the stricter floor. Absent, as in CI and in a plain usabl check, the run is judged as before.
+  mainTip?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -177,7 +181,7 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
     // The floor lowered by the fixes main confirmed up to the base commit. It never holds an
     // identity the floor does not, nor a count above the floor's, and it is the floor itself when
     // there is no usable history. See src/history/.
-    const debt = await loadDebtTracking(deps.history, floor, opts.trustedRef ?? 'HEAD');
+    const debt = await loadDebtTracking(deps.history, floor, opts.trustedRef ?? 'HEAD', { mainTip: opts.mainTip });
     opts.onEffectiveFloor?.({ floor, effectiveFloor: debt.effectiveFloor });
 
     // Malformed intake cannot self-grade. The harness stays closed until policy is valid.
