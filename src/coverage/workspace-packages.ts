@@ -18,7 +18,8 @@
 import { posix as path } from 'node:path';
 import yaml from 'js-yaml';
 import type { CoverageGap, FsGlob, UsablConfig } from '../contracts/index.js';
-import { FS_GLOB_BOUND, fsGlobBoundProblem, globUnderFolder, trimTrailingSlashes } from '../deps/fs-glob-reading.js';
+import { FS_GLOB_BOUND, fsGlobBoundProblem, globUnderFolder } from '../deps/fs-glob-reading.js';
+import { trimTrailingSlashes } from '../primitives/trailing-text.js';
 import { countBraceExpansions } from '../primitives/match-glob.js';
 import { loadAliasConfig } from './alias-config.js';
 import { mentionsPackage } from './import-graph.js';

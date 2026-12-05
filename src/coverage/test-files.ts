@@ -38,6 +38,7 @@ import {
   type UnresolvableImport,
 } from './import-graph.js';
 import { GlobBudgetExhausted, type GlobMatchBudget } from '../primitives/match-glob.js';
+import { lastPathPart } from '../primitives/trailing-text.js';
 
 // The test file set. These are the files test tools load: tests, stories, test setup files, mocks,
 // and test helpers. Each one follows the same rule as any other test file. The names: a file
@@ -60,12 +61,14 @@ const TEST_FOLDERS = 'test, tests, __tests__, __mocks__, or test-utils';
 
 // A story, such as Button.stories.tsx.
 export function isStoryFile(file: string): boolean {
-  return /\.stories\.[^/]+$/u.test(file);
+  return /\.stories\.[^/]+$/u.test(lastPathPart(file));
 }
 
 // A file named like a test file, such as Button.test.tsx or Button.stories.tsx.
 export function isTestNamedFile(file: string, storyToolPage = false): boolean {
-  return (storyToolPage ? BASE_TEST_NAME : TEST_NAME).test(file);
+  // The last part is read on its own: a test over the whole path retries from every marker before
+  // a later `/`. The names hold no `/`, and `(^|\/)` reads the same at the start of the part.
+  return (storyToolPage ? BASE_TEST_NAME : TEST_NAME).test(lastPathPart(file));
 }
 
 // A file in a test folder, such as src/__tests__/ or src/__mocks__/.

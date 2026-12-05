@@ -70,6 +70,7 @@ import type { InstalledPackage } from '../providers/engines/shared.js';
 import type { ChromiumSandboxProbe } from './sandbox-probe.js';
 import { isOlderThanMinimum, MIN_GIT_VERSION, parseGitVersion, type GitVersionProbe } from './git-version.js';
 import { SANDBOX_FIX } from '../deps/sandbox.js';
+import { trimSlashes, trimTrailingSlashes } from '../primitives/trailing-text.js';
 
 // The code-owners file the policy gate reads. Doctor reconciles it against guardedPaths so the
 // two lists cannot drift silently.
@@ -1291,7 +1292,7 @@ async function collectWorkflowOwners(deps: DoctorDeps, branch: string): Promise<
 // A guarded prefix, leading and trailing slashes stripped, so a directory entry and a file entry
 // compare the same way.
 function normalizePolicyPath(path: string): string {
-  return path.replace(/^\/+/, '').replace(/\/+$/, '');
+  return trimSlashes(path);
 }
 
 interface CodeownersPatterns {
@@ -1320,7 +1321,7 @@ function codeownersOwnedPaths(raw: string): CodeownersPatterns {
     const hasGlob = /[*?[\]]/.test(token);
     // A separator at the start or middle anchors the pattern to the repo root (gitignore rule). A
     // token with no separator matches its name at any depth, which a plain prefix cannot express.
-    const rootAnchored = token.replace(/\/+$/, '').includes('/');
+    const rootAnchored = trimTrailingSlashes(token).includes('/');
     if (hasGlob || !rootAnchored) {
       unreconcilable.push(token);
       continue;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { trimTrailingSlashes } from '../../src/deps/fs-glob-reading.js';
+import { trimTrailingSlashes } from '../../src/primitives/trailing-text.js';
 
 describe('trimTrailingSlashes', () => {
   it('drops every trailing slash and keeps the rest of the name', () => {

@@ -16,7 +16,7 @@
  */
 import { posix as path } from 'node:path';
 import type { FsGlob, UsablConfig } from '../contracts/index.js';
-import { trimTrailingSlashes } from '../deps/fs-glob-reading.js';
+import { trimTrailingSlashes } from '../primitives/trailing-text.js';
 import { patternFolder, type TrustedRead } from './workspace-packages.js';
 
 const LOCKFILES: readonly string[] = ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb'];

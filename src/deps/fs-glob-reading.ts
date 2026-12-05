@@ -23,6 +23,7 @@
  */
 import type { FsGlob } from '../contracts/index.js';
 import { wildcardNameMatcher } from '../primitives/match-glob.js';
+import { trimTrailingSlashes } from '../primitives/trailing-text.js';
 
 /**
  * The bound on a pattern Node runs unchanged. Node backtracks on each `*` run in a part and on
@@ -575,15 +576,6 @@ export function fsGlobBoundProblem(pattern: string, platform: NodeJS.Platform = 
   }
   const reading = nodeGlobReading(pattern, { nocase: false, windows: platform === 'win32' });
   return reading.kind === 'past-bound' ? reading.reason : null;
-}
-
-// A name without its trailing `/` characters. A loop, not a regular expression: a pattern such as
-// one or more `/` anchored at the end retries from every position of a long run of `/` that is
-// not at the end, so its time grows with the square of the name's length.
-export function trimTrailingSlashes(name: string): string {
-  let end = name.length;
-  while (end > 0 && name.charCodeAt(end - 1) === 47) end -= 1;
-  return name.slice(0, end);
 }
 
 // A character Node's glob reads as syntax in a name, or `\`, which it reads as `/`.

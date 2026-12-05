@@ -5,6 +5,7 @@
  */
 import { posix as path } from 'node:path';
 import type { FsGlob } from '../contracts/index.js';
+import { trimTrailingSlashes } from '../primitives/trailing-text.js';
 
 export interface AliasMapping {
   prefix: string;
@@ -136,7 +137,7 @@ function tsconfigPathMappings(chain: readonly TsconfigLayer[]): AliasMapping[] {
     if (!pattern.includes('*') && !first.includes('*')) {
       mappings.push({
         prefix: ensureTrailingSlashForPrefix(pattern),
-        target: normalizeTarget(first, baseDir, pathsLayer.dir).replace(/\/+$/u, ''),
+        target: trimTrailingSlashes(normalizeTarget(first, baseDir, pathsLayer.dir)),
         exact: true,
       });
       continue;
@@ -540,7 +541,7 @@ export async function loadBaseUrlDirs(fs: FsGlob, fromFile: string): Promise<str
       const chain = await readTsconfigChain(fs, under(dir, candidate), new Set());
       const layer = chain.find((entry) => typeof entry.compilerOptions['baseUrl'] === 'string');
       if (layer === undefined) continue;
-      const baseDir = path.normalize(path.join(layer.dir, layer.compilerOptions['baseUrl'] as string)).replace(/\/+$/u, '');
+      const baseDir = trimTrailingSlashes(path.normalize(path.join(layer.dir, layer.compilerOptions['baseUrl'] as string)));
       if (baseDir === '..' || baseDir.startsWith('../') || baseDir.startsWith('/')) continue;
       found.add(baseDir === '' ? '.' : baseDir);
     }

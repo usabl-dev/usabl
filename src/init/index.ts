@@ -16,6 +16,7 @@ import { loadAliasConfig, resolveAliasSpecifier, type AliasMapping } from '../co
 import { workspacePackageDirs } from '../coverage/workspace-packages.js';
 import { withoutQueryOrHash } from '../coverage/import-graph.js';
 import { readViteServer, viteConfigReadable } from './vite-server.js';
+import { trimTrailingSlashes } from '../primitives/trailing-text.js';
 
 // Init writes only these two drafts. Waivers stay human-authored judgment.
 const POLICY_FILES = ['usabl.config.json', 'usabl.routes.json'] as const;
@@ -210,7 +211,7 @@ const shownPath = shownText;
  * match nothing in this tree, or that match several apps.
  */
 async function normalizeAppDir(fs: InitFs, appDir: string): Promise<{ dir: string; note: string | null }> {
-  const cleaned = posix.normalize(appDir.trim().split('\\').join('/')).replace(/\/+$/, '');
+  const cleaned = trimTrailingSlashes(posix.normalize(appDir.trim().split('\\').join('/')));
   if (cleaned === '.' || cleaned === '') {
     return { dir: '', note: null };
   }

@@ -34,6 +34,7 @@ import { foldName, nameFromBytes, nameToBytes } from '../primitives/tree-names.j
 import { GIT_ENVIRONMENT, gitProcess, type TrustedProcess } from './git-environment.js';
 import { PARTIAL_CLONE_KEYS, type PromisorDetails, REMOTE_DETAIL_KEYS, promisorDetails, promisorRemote } from './partial-clone.js';
 import { openRegularFile, readRegularFileSync } from './regular-file.js';
+import { trimTrailingSlashes } from '../primitives/trailing-text.js';
 
 /** One changed path, from the repository root, with a status letter like git status prints. */
 export interface WorktreeChange {
@@ -962,7 +963,7 @@ function ownGitFolder(work: string, raw: Buffer, within: readonly string[]): str
     }
     const named = /^gitdir: ([^\n]+)\n?$/u.exec(text)?.[1];
     if (named === undefined) return null;
-    gitDir = normalize(isAbsolute(named) ? named : join(folder, named)).replace(/\/+$/u, '');
+    gitDir = trimTrailingSlashes(normalize(isAbsolute(named) ? named : join(folder, named)));
   } else {
     return null;
   }

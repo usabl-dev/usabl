@@ -33,7 +33,7 @@ import { parseDocsManifest, type DocsManifest } from './docs-manifest.js';
 import { docsPageUrl } from './docs-planner.js';
 import { assertSurfaceIds } from '../intake/surface-ids.js';
 import { configError } from '../intake/config-error.js';
-import { trimTrailingSlashes } from '../deps/fs-glob-reading.js';
+import { trimTrailingSlashes } from '../primitives/trailing-text.js';
 import { GlobBudgetExhausted, globCouldMatchUnder, globMatcher, RUN_GLOB_MATCH_STEPS } from '../primitives/match-glob.js';
 import { budgetOrder, globBudgetGapReason, globBudgetLoadsNote, PLACEMENT_GLOB_MATCH_STEPS, runGlobBudgets, type RunGlobBudgets } from './glob-budget.js';
 
