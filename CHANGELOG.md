@@ -527,8 +527,10 @@
     The pins take the merged values and the stop judges as CI does. The main tip pin holds the
     start tip as a fourth field. Everything else still drifts: a guarded file at any other value,
     every file when the start tip cannot be read, a tip first pinned at a later stop, files copied
-    in without a merge, and the checkout state, history head, accepted debt and main tip pins. A
-    merge that keeps a file at its old value asks for approval, as CI does.
+    in on a branch that does not hold the start tip, and the checkout state, history head, accepted
+    debt and main tip pins. On a branch that already holds the start tip, a commit that sets a
+    guarded file back to its value there is accepted too, and the stop judges as CI does. A merge
+    that keeps a file at its old value asks for approval, as CI does.
 
   Limits, local only: the tip is the one this clone records for origin, so an old fetch judges an
   older tip than CI. A tip moved before the first stop of a session is not caught. A first stop
