@@ -23,6 +23,8 @@ import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 // in for a second process that writes while the check runs.
 const state = vi.hoisted(() => ({
   scanned: [] as string[],
+  // How many times the check listed the working tree's changes.
+  listings: 0,
   drafts: {} as Record<string, unknown[]>,
   onBuild: null as null | (() => Promise<void>),
 }));
@@ -39,9 +41,16 @@ vi.mock('../../src/deps/build.js', async (importOriginal) => {
         await onBuild();
       }
       const fake = makeFakeDeps();
+      const git = makeGitReader({ cwd });
       return {
         ...fake,
-        git: makeGitReader({ cwd }),
+        git: {
+          ...git,
+          statusZ: () => {
+            state.listings += 1;
+            return git.statusZ();
+          },
+        },
         fs: makeFsGlob({ cwd }),
         checkRunner: {
           scan: async (screen) => {
@@ -674,10 +683,13 @@ describe('a check planned with another config leaves no receipt a stop can use',
     await writeFile(join(repo, '.git', 'info', 'exclude'), '');
     await write('src/App.tsx', 'export const App = 2;\n');
 
+    state.listings = 0;
     const ran = await check();
     const text = ran.stdout + ran.stderr;
     expect(ran.code).toBe(4);
     expect(ran.scanned).toEqual([]);
+    // The check lists the changes once, inside the run.
+    expect(state.listings).toBe(1);
     expect(text).not.toContain('RUN FAILED');
     expect(text).toContain('NOT verified - not covered: a link in this repository');
     expect(text).toContain('then run usabl check again.');
@@ -685,6 +697,49 @@ describe('a check planned with another config leaves no receipt a stop can use',
     expect(frameStart).toBeGreaterThan(0);
     expect(text.indexOf('link: x', frameStart)).toBeGreaterThan(frameStart);
     expect(text.slice(0, frameStart)).not.toContain('link: x');
+    await expect(readFile(join(repo, '.usabl', 'receipt.json'), 'utf8')).rejects.toThrow();
+  });
+
+  it('lists the changes once in a plain check that runs', async () => {
+    state.drafts = {};
+    await write('src/App.tsx', 'export const App = 2;\n');
+    state.listings = 0;
+    const ran = await check();
+    expect(ran.code).toBe(0);
+    expect(ran.scanned).toEqual(['home']);
+    expect(state.listings).toBe(1);
+  });
+
+  // A check with a trusted ref gives the same named gap, with the link inside the untrusted frame.
+  // Before, the error left the check, and the link was printed outside the frame.
+  it('gives the named link gap from a check with a trusted ref', async () => {
+    await writeFile(join(repo, '.git', 'info', 'exclude'), '');
+    await write('src/App.tsx', 'export const App = 2;\n');
+
+    const ran = await check('--trusted-ref', 'main');
+    const text = ran.stdout + ran.stderr;
+    expect(ran.code).toBe(4);
+    expect(ran.scanned).toEqual([]);
+    expect(text).toContain('NOT verified - not covered: a link in this repository');
+    const frameStart = text.indexOf('[BEGIN UNTRUSTED TEXT');
+    expect(frameStart).toBeGreaterThan(0);
+    expect(text.indexOf('link: x', frameStart)).toBeGreaterThan(frameStart);
+    expect(text.slice(0, frameStart)).not.toContain('link: x');
+  });
+
+  // A self-check is advisory: it reads the link as a failed run, as before, and saves no receipt.
+  it('reports the link as a failed run from an advisory self-check', async () => {
+    await writeFile(join(repo, '.git', 'info', 'exclude'), '');
+    await write('src/App.tsx', 'export const App = 2;\n');
+
+    const ran = await check('--self-check');
+    const text = ran.stdout + ran.stderr;
+    expect(ran.code).toBe(0);
+    expect(ran.scanned).toEqual([]);
+    expect(text).toContain('NO VERDICT: RUN FAILED');
+    const frameStart = text.indexOf('[BEGIN UNTRUSTED TEXT');
+    expect(frameStart).toBeGreaterThan(0);
+    expect(text.slice(0, frameStart)).not.toContain('x is a link');
     await expect(readFile(join(repo, '.usabl', 'receipt.json'), 'utf8')).rejects.toThrow();
   });
 

@@ -863,10 +863,11 @@ passing bundle from another run.
     that list first, blocks with a gap that names the link (inside the untrusted frame) and says
     to commit what it points to or replace the link with the files. Like every scope gap, it
     blocks a stop once, and the continuation after that block is let through, marked NOT
-    verified. `usabl check` prints the same gap, with the link inside the untrusted frame, and
-    exits 4. With no trusted branch, the stop reads the list for this before the run, because a
-    run that fails does not block a stop. The tree id for such a repository never repeats, so no
-    receipt answers.
+    verified. `usabl check`, alone or with `--trusted-ref` or `--branch-scope`, prints the same
+    gap, with the link inside the untrusted frame, and exits 4; `--self-check`, which is
+    advisory, reports it as a failed run. With no trusted branch, the stop reads the list for
+    this before the run, because a run that fails does not block a stop. The tree id for such a
+    repository never repeats, so no receipt answers.
 - Settings the two reads ignore, and why that is safe: the index's flags and saved file info,
   `core.trustctime`, `core.checkStat`, `core.ignoreStat`, `core.fsmonitor`,
   `core.untrackedCache`, `core.ignorecase` (with it true on a file system that tells case apart,

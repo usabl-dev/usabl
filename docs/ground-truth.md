@@ -2192,9 +2192,10 @@ Known limits:
 - A link to a folder outside the hashed files, such as `public/assets` pointing into an ignored
   `dist/`, is the not-covered gap that names the link, until what it points to is committed or
   the link is replaced with the files. Like every scope gap, it blocks a stop once, and the
-  continuation after that block is let through, marked NOT verified. `usabl check` and
-  `usabl check --branch-scope` print the same gap, with the link inside the untrusted frame, check
-  nothing, and exit 4. A link to a single file outside them is always in the changed list, so a
+  continuation after that block is let through, marked NOT verified. `usabl check`, alone or with
+  `--trusted-ref` or `--branch-scope`, prints the same gap, with the link inside the untrusted
+  frame, checks nothing, and exits 4. `usabl check --self-check`, which is advisory, reports it as
+  a failed run. A link to a single file outside them is always in the changed list, so a
   stop that cannot answer from a receipt checks the screens it reaches. So when such a link's path
   matches `uiFileGlobs` and no screen or route reaches it, every stop and every CI run ends with
   the "unresolved" gap for that file. Map the file to a screen, or replace the link with the
