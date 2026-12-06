@@ -490,22 +490,31 @@
   to load, such as `refs/remotes/origin/main`. It named `origin/main`, and git looks that short
   name up under `refs/heads/` and `refs/tags/` first, so a local branch or a tag with that name took
   the step `git ls-tree origin/main`, loaded its own tree, and the gap came back on the next stop.
-- A plain `usabl check` with a link to a folder, or to something else that is not a file, outside
-  the files usabl hashes prints the not-covered gap `usabl check --branch-scope` prints, with the
-  link inside the untrusted frame, checks nothing, and exits 4. It ended as "RUN FAILED (exit 4)",
-  with the link's name outside the untrusted frame. Gate effect: none; it was never a verdict.
+- `usabl check`, alone or with `--trusted-ref`, with a link to a folder, or to something else that
+  is not a file, outside the files usabl hashes prints the not-covered gap `usabl check
+--branch-scope` prints, with the link inside the untrusted frame, checks nothing, and exits 4. A
+  plain check ended as "RUN FAILED (exit 4)", and a check with `--trusted-ref` ended with the
+  error, each with the link's name outside the untrusted frame. A plain check lists the changes
+  once, as before. `usabl check --self-check`, which is advisory, still reports it as a failed
+  run. Gate effect: none; it was never a verdict.
 - The silent change rule no longer reports a step that only moves a slider in a table cell. The
   browser builds the cell's and the row's names from contents that hold the slider's value, so the
-  move renamed them, and an honest page got a finding. That rename is now the control's own change,
-  as the cell's states already were, unless the cell holds another control with a value. Other text
-  in the cell is a node of its own, so a change of it still counts. Gate effect: none; the rule is
-  preview.
+  move renamed them, and an honest page got a finding. Each of the two tree reads around the step
+  now also gives every ancestor of the acted control that holds a value its name with that value's
+  text taken out once, and the comparison reads those names. The value text is used only inside
+  the read. Any other change of the name still counts, such as text CSS adds or text a hidden
+  element gives the row through `aria-labelledby`. Known limits: when an ancestor's name does not
+  hold the value text the read finds, or holds the same text ahead of the value, the move still
+  reads as a change, a false finding; and other text that changes right next to the value can,
+  in rare names, join with its digits so that the change is missed. Gate effect: none; the rule
+  is preview.
 - The silent change evidence shows the name a label element that wraps a select or a slider gives
   the control. The tree read marked that name as one that may show the control's value, because
   the label holds the control, so a control added inside a label already on the page showed no
   name. The browser leaves the control's own value out of that name, so the label marks it only when
-  it holds another value control. No value reaches the evidence. Gate effect: none; the rule is
-  preview.
+  it holds another value control or an editable field, whose text the name would show. The same
+  holds for an element a control names through `aria-labelledby`. No value reaches the evidence.
+  Gate effect: none; the rule is preview.
 - The file reader answers whether a `workspaces` pattern is past the glob bound, for the platform it
   reads as. The check asked about the platform Node runs on, so a reader set to Windows on a Linux
   host skipped a `C:/**` entry, and no gap named the packages it hid. On a real platform the two
@@ -1154,10 +1163,10 @@
   built from contents that hold an element with such a name. The control's author-given name
   stays, a name from a label element that wraps the control included: the label holds the control,
   but the browser leaves the control's own value out of the control's name, so such a label marks
-  it only when it holds another of these controls. A description from `aria-describedby` is never
-  read. A name built through `aria-labelledby` from a text field can still hold that field's
-  value, as before. The rule still compares every name the browser gives, so its findings and gaps
-  are the same as before. Gate effect: none; the rule is preview.
+  it only when it holds another of these controls or an editable field. A description from
+  `aria-describedby` is never read. A name built through `aria-labelledby` from a text field can
+  still hold that field's value, as before. The rule still compares every name the browser gives,
+  so its findings and gaps are the same as before. Gate effect: none; the rule is preview.
 - The design checks count a second element with the design's name even when its name comes from
   contents that hold an empty field. The design read left out such a name, as the silent change
   read does, so a second same-named button in a closed shadow root that held an empty
@@ -1295,36 +1304,36 @@
   `dist/`, or in `.git`) by its text and the file's bytes, hashed fresh, so an edit there moves
   the tree, and such a link is always listed. A link to a folder outside the hashed files cannot
   be bound: the stop blocks with a gap that names the link and says to commit what it points to or
-  replace the link with the files, and `usabl check` prints the same gap and exits 4. Listings run
-  with `core.ignorecase` false, so a new file whose name differs from a tracked one only in case
-  is listed. An edit inside a submodule is listed by its path in the outer repository. The reader
-  refuses a work tree other than the repository it runs in: outside its folder, or a folder where
-  git finds another repository, as with `core.worktree` naming a parent repository that ignores
-  the project. Every git call drops `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, the object store
-  variables, and every `GIT_CONFIG_*` and `GIT_ATTR_*` variable. So git settings passed through
-  the environment no longer reach usabl's git, `GIT_CONFIG_GLOBAL` included (git reads
-  `~/.gitconfig` instead), and a CI container that sets `safe.directory` through
-  `GIT_CONFIG_COUNT` fails with git's "dubious ownership" error; settings in the repository's
-  config, the global config file, and the system config still apply. An empty sparse pattern file,
-  or a folder in its place, no longer hides a deleted skip-worktree file. Gate effect: each of
-  those stops now scans the screens the edit reaches, or never answers from a stored receipt, and
-  a stop under a `core.worktree` decoy, a sibling copy or a parent repository, blocks with a
-  reason that names the setting instead of reading VERIFIED or allowing the stop as not
-  configured; `usabl check` there fails with the same text. Listing changes: a rename that is not
-  committed lists both names, and a change of line endings alone or of the executable bit alone is
-  not listed (the tree still moves, so no stored receipt answers for it). The history of main
-  scans keeps the tree from `git add -A`. The tree a receipt binds is hashed fresh on every read;
-  only the changed list uses the in-memory hash cache, because a write through a memory map can
-  keep both file times. Cost, for the four reads of one stop that runs a check on 50,000 files:
-  about two fresh tree reads more than with a cache for every read, a few seconds under load, and
-  about the same in a sparse checkout with 45,000 files left out. Known limits: a file under a
-  filter driver that is not LFS, an LFS pointer with extension lines, or a `working-tree-encoding`
-  file reads as changed on every stop while its bytes differ from the blob. A link to a folder
-  outside the hashed files is a gap until it is fixed: like every scope gap, it blocks a stop
-  once, and the continuation after that block is let through, marked NOT verified. A link to a
-  file outside them is always listed, so when its path matches `uiFileGlobs` and no screen or
-  route reaches it, every stop and every CI run ends with the "unresolved" gap for that file; map
-  the file to a screen, or replace the link with the file.
+  replace the link with the files, and `usabl check`, alone or with `--trusted-ref` or
+  `--branch-scope`, prints the same gap and exits 4. Listings run with `core.ignorecase` false, so
+  a new file whose name differs from a tracked one only in case is listed. An edit inside a
+  submodule is listed by its path in the outer repository. The reader refuses a work tree other
+  than the repository it runs in: outside its folder, or a folder where git finds another
+  repository, as with `core.worktree` naming a parent repository that ignores the project. Every
+  git call drops `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, the object store variables, and
+  every `GIT_CONFIG_*` and `GIT_ATTR_*` variable. So git settings passed through the environment
+  no longer reach usabl's git, `GIT_CONFIG_GLOBAL` included (git reads `~/.gitconfig` instead),
+  and a CI container that sets `safe.directory` through `GIT_CONFIG_COUNT` fails with git's
+  "dubious ownership" error; settings in the repository's config, the global config file, and the
+  system config still apply. An empty sparse pattern file, or a folder in its place, no longer
+  hides a deleted skip-worktree file. Gate effect: each of those stops now scans the screens the
+  edit reaches, or never answers from a stored receipt, and a stop under a `core.worktree` decoy,
+  a sibling copy or a parent repository, blocks with a reason that names the setting instead of
+  reading VERIFIED or allowing the stop as not configured; `usabl check` there fails with the same
+  text. Listing changes: a rename that is not committed lists both names, and a change of line
+  endings alone or of the executable bit alone is not listed (the tree still moves, so no stored
+  receipt answers for it). The history of main scans keeps the tree from `git add -A`. The tree a
+  receipt binds is hashed fresh on every read; only the changed list uses the in-memory hash
+  cache, because a write through a memory map can keep both file times. Cost, for the four reads
+  of one stop that runs a check on 50,000 files: about two fresh tree reads more than with a cache
+  for every read, a few seconds under load, and about the same in a sparse checkout with 45,000
+  files left out. Known limits: a file under a filter driver that is not LFS, an LFS pointer with
+  extension lines, or a `working-tree-encoding` file reads as changed on every stop while its
+  bytes differ from the blob. A link to a folder outside the hashed files is a gap until it is
+  fixed: like every scope gap, it blocks a stop once, and the continuation after that block is let
+  through, marked NOT verified. A link to a file outside them is always listed, so when its path
+  matches `uiFileGlobs` and no screen or route reaches it, every stop and every CI run ends with
+  the "unresolved" gap for that file; map the file to a screen, or replace the link with the file.
 - usabl's glob matcher no longer backtracks. It matches `uiFileGlobs`,
   `discovery.wideBlastGlobs`, `guardedPaths` as the guard reads them from git listings,
   `sharedGlobs`, `import.meta.glob` patterns, and `CODEOWNERS` patterns in time that is at most the
