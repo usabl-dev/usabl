@@ -1597,7 +1597,9 @@ other change of the ancestor's name still is, text CSS adds or text a hidden ele
 and kept nowhere. Known limits: when none of those texts is in an ancestor's name, the full names
 are compared, so the move reads as a page change, as before; and when the name holds the same
 text as the value ahead of it, the wrong copy is taken out and the move can read as a page change.
-Both are false findings, never a missed change. The rule is preview. The read marks each name
+In rare names, other text that changes right next to the value can join with the value's digits so
+that the two names read the same once one copy is taken out, and that change is missed. The rule
+is preview. The read marks each name
 that may show the control's value, and evidence never shows a marked name: a name built from
 contents that hold such a control, the control's own name when it is built from its contents, a
 name built from contents inside it, and the name of an option inside it, whatever its source.
