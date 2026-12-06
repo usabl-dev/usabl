@@ -132,9 +132,10 @@ export interface AxTreeOptions {
  * its contents, the name of a node inside it built from contents, the name of an option inside
  * it, whatever its source, a name built through aria-labelledby or a label element from such a
  * control, from a node inside one, or from a node that holds one, and a name built from contents
- * that hold a node with such a name. A label element that wraps the named control holds it, and
- * counts only when it holds another such control, because the browser leaves the control's own
- * value out of the control's name.
+ * that hold a node with such a name, and a name built that way from a node that holds an editable
+ * field. A label element that wraps the named control holds it, and counts only when it holds
+ * another such control or a field, because the browser leaves the control's own value out of the
+ * control's name.
  *
  * With `browserNames`, every node with a DOM node is kept, the content of a field included, and
  * every name is the browser's own, so a second element with a design's name is always counted.
@@ -193,22 +194,28 @@ export function axTreeFromCdp(result: unknown, options: AxTreeOptions = {}): { d
     }
     return false;
   };
-  // How many value controls each node holds, counted as holding() finds holders.
-  const valueControlsUnder = new Map<unknown, number>();
-  if (!browserNames) {
+  // How many nodes that match each node holds, counted as holding() finds holders.
+  const countUnder = (matches: (raw: unknown) => boolean): Map<unknown, number> => {
+    const counts = new Map<unknown, number>();
+    if (browserNames) {
+      return counts;
+    }
     for (const raw of rawNodes) {
-      if (!isValueControl(raw)) {
+      if (!matches(raw)) {
         continue;
       }
       const seen = new Set<unknown>();
       for (let ancestor = parentOf(raw); ancestor !== undefined && !seen.has(ancestor); ancestor = parentOf(ancestor)) {
         seen.add(ancestor);
         if (!hasProperty(ancestor, 'editable')) {
-          valueControlsUnder.set(ancestor, (valueControlsUnder.get(ancestor) ?? 0) + 1);
+          counts.set(ancestor, (counts.get(ancestor) ?? 0) + 1);
         }
       }
     }
-  }
+    return counts;
+  };
+  const valueControlsUnder = countUnder(isValueControl);
+  const fieldsUnder = countUnder((raw) => hasProperty(raw, 'editable'));
   const isAncestorOf = (holder: unknown, raw: unknown): boolean => {
     const seen = new Set<unknown>();
     for (let ancestor = parentOf(raw); ancestor !== undefined && !seen.has(ancestor); ancestor = parentOf(ancestor)) {
@@ -220,10 +227,10 @@ export function axTreeFromCdp(result: unknown, options: AxTreeOptions = {}): { d
     return false;
   };
   // A name built from other elements takes their values too: a select gives its chosen option, a
-  // slider its value. So it may show a value when one of them is a value control, is inside one, or
-  // holds one. A label element that wraps the named control holds that control, but the browser
-  // leaves the control's own value out of the control's name, so such a label counts only when it
-  // holds another value control.
+  // slider its value, a text field its text. So it may show a value when one of them is a value
+  // control, is inside one, or holds a value control or a field. A label element that wraps the
+  // named control holds that control, but the browser leaves the control's own value out of the
+  // control's name, so such a label counts only when it holds another value control or field.
   const builtFromValue = (raw: unknown): boolean =>
     relatedNodeIds(getProp(raw, 'name')).some((id) => {
       const related = byDomId.get(id);
@@ -233,13 +240,15 @@ export function axTreeFromCdp(result: unknown, options: AxTreeOptions = {}): { d
       if (isValueControl(related) || hasValueControlAncestor(related)) {
         return true;
       }
-      if (!holdsValueControl.has(related)) {
+      if (!holdsValueControl.has(related) && !holdsField.has(related)) {
         return false;
       }
       if (!isAncestorOf(related, raw)) {
         return true;
       }
-      return (valueControlsUnder.get(related) ?? 0) - (isValueControl(raw) ? 1 : 0) > 0;
+      const otherValueControls = (valueControlsUnder.get(related) ?? 0) - (isValueControl(raw) ? 1 : 0);
+      const otherFields = (fieldsUnder.get(related) ?? 0) - (hasProperty(raw, 'editable') ? 1 : 0);
+      return otherValueControls > 0 || otherFields > 0;
     });
   // A name built from contents that hold such a name takes the value with it.
   const holdsNameFromValue = browserNames ? new Set<unknown>() : holding(builtFromValue);

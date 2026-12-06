@@ -291,15 +291,41 @@ describe('axTreeFromCdp', () => {
           node(140, 1, 'LabelText', contents('Size 40')),
           node(141, 140, 'slider', wrappedBy('Size 40', 140)),
           node(142, 140, 'progressbar', labelled('Load')),
+          // <label>Owner <select></select> <input value="carol@example.com"></label>: a text field
+          // in the label puts its value into the select's name.
+          node(150, 1, 'LabelText', contents('Owner')),
+          node(151, 150, 'combobox', wrappedBy('Owner carol@example.com', 150), [prop('expanded', false)]),
+          node(152, 150, 'textbox', wrappedBy('Owner Pick', 150), [prop('editable', 'plaintext', 'token')]),
+          // <label>Email <input value="dave@example.com"></label>: the field's own name.
+          node(160, 1, 'LabelText', contents('Email')),
+          node(161, 160, 'textbox', wrappedBy('Email ', 160), [prop('editable', 'plaintext', 'token')]),
+          // <div id="d">Note <input value="erin@example.com"></div><button aria-labelledby="d">.
+          node(170, 1, 'generic', contents('Note')),
+          node(171, 170, 'textbox', labelled('Note field'), [prop('editable', 'plaintext', 'token')]),
+          node(172, 1, 'button', {
+            value: 'Note erin@example.com',
+            sources: [
+              {
+                type: 'relatedElement',
+                attribute: 'aria-labelledby',
+                value: { value: 'Note erin@example.com' },
+                attributeValue: { type: 'idrefList', relatedNodes: [{ backendDOMNodeId: 170 }] },
+              },
+            ],
+          }),
         ],
       };
       const wrappedRead = axTreeFromCdp(WRAPPED);
       const marked = (nodeId: number) => wrappedRead.nodes.find((entry) => entry.nodeId === nodeId)?.nameMayShowValue;
-      expect([121, 123, 131, 141].map((nodeId) => [nodeId, marked(nodeId)])).toEqual([
+      expect([121, 123, 131, 141, 151, 152, 161, 172].map((nodeId) => [nodeId, marked(nodeId)])).toEqual([
         [121, undefined],
         [123, true],
         [131, undefined],
         [141, true],
+        [151, true],
+        [152, true],
+        [161, undefined],
+        [172, true],
       ]);
     });
 
