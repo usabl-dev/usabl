@@ -486,6 +486,25 @@
 
 ### Fixed
 
+- A link inside the glob part of a guarded entry is followed, locally and in CI. For the entry
+  `policies/**/*.json`, the link `policies/sub` does not end in `.json`, so the matcher never
+  selected it, and git stores nothing below a link. A pull request that added
+  `policies/sub -> ../evil` with a weaker `evil/p.json` passed the CI policy check,
+  `usabl check --trusted-ref` exited 0, and a stop said VERIFIED. The same held for
+  `*/policy.json` with `x1 -> deep/er`, and for an edit behind such a link the base already held.
+  Now each link and each submodule below an entry's literal part that the pattern could pass
+  through is compared by its text and by where it leads, and each file behind a link to a folder
+  that the entry matches under the link's path is compared by its own path, up to 8 links in a
+  row. An unchanged link, and an edit behind it to a file the entry does not match, need no
+  approval. On the working tree, a link that git ignores and does not track, such as one in a pnpm
+  `node_modules` folder, is skipped; a link added to the index is reported. A link there that leads
+  to a submodule reads as changed on every local check, while the CI policy check compares the
+  commit. Session pins gain these paths, which reads as drift once in a repository that holds such
+  a link; the receipt policy hash does not change. Cost: with 1,000 committed links to folders that
+  each hold a matched file, a local guard call takes about 1.15 s against 0.45 s and the CI policy
+  check about 0.54 s against 0.42 s; with no link, 10,000 tracked files under `**/*.json` add 0.06
+  to 0.25 s locally.
+
 - A branch that is behind the trusted branch is judged against its tip, as CI judges a pull
   request. CI reads the debt and compares guarded policy at the tip of main
   (`github.event.pull_request.base.sha`), and the Stop hook and `usabl check --branch-scope` read
@@ -760,11 +779,7 @@
   CI policy check 2.65 to 4.12 s against 2.00 to 3.07 s; with 20 glob entries each behind 8 links
   of 62 parts, the CI policy check takes 12.9 to 14.3 s (5.5 to 6.5 s with commit ids) against
   0.10 to 0.19 s, and reports every entry. Not covered: the local guard looks up a link above an
-  entry on the working tree only, so its removal is reported by the CI policy check only. A link inside
-  the glob part of an entry is not followed, locally or in CI: for `policies/**/*.json`, a pull
-  request that adds `policies/sub -> ../evil` and `evil/p.json` still passes, because the link's
-  own path does not match the entry. Until that is fixed, guard the folders such links point at
-  too, or keep links out of guarded folders.
+  entry on the working tree only, so its removal is reported by the CI policy check only.
 
 - In a partial clone (one made with `git clone --filter`, such as a blobless or treeless clone), a
   read of an object the clone left on the remote said to run `git fsck`. `git fsck` finds nothing
