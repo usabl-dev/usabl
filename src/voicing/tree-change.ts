@@ -5,7 +5,6 @@
  * names a removed node, so a deleted row's text cannot reach evidence through it.
  */
 import type { AxTreeNode } from '../contracts/index.js';
-import { isValueRole } from '../deps/ax-tree.js';
 
 /**
  * Counts by role, and the names of added nodes. A count map's keys are sorted, so two equal
@@ -66,15 +65,14 @@ function stateChanged(before: Tree, after: Tree, nodeId: number): boolean {
   return old !== undefined && now !== undefined && !sameStates(old.states, now.states);
 }
 
-// Whether a node, in one tree, holds a control with a value other than the acted control and the
-// nodes inside it.
-function holdsOtherValueControl(tree: Tree, nodeId: number, acted: number): boolean {
-  for (const entry of tree.values()) {
-    if (entry.nodeId === nodeId || !isValueRole(entry.role)) continue;
-    if (entry.nodeId === acted || ancestorsIn(tree, entry.nodeId).includes(acted)) continue;
-    if (ancestorsIn(tree, entry.nodeId).includes(nodeId)) return true;
+// Whether a node's name changed. On an ancestor of the acted control whose name both reads gave with
+// the control's value taken out, those names are compared, so a move of the value alone is not a
+// rename and any other change of the name still is.
+function renamed(old: AxTreeNode, now: AxTreeNode, actedAncestors: ReadonlySet<number>): boolean {
+  if (actedAncestors.has(now.nodeId) && old.nameWithoutActedValue !== undefined && now.nameWithoutActedValue !== undefined) {
+    return old.nameWithoutActedValue !== now.nameWithoutActedValue;
   }
-  return false;
+  return old.name !== now.name;
 }
 
 function controlsOf(before: Tree, after: Tree, nodeId: number): number[] {
@@ -101,10 +99,9 @@ function sortedCounts(counts: Map<string, number>): Record<string, number> {
  * step, every node its aria-controls names and everything under those. A tab that becomes
  * selected deselects the tab it replaces, which shares its parent and role and is still in the tree
  * after the step, so that tab's state, and the nodes its aria-controls names, are the control's own
- * change too. When the control holds a value, such as a slider, the rename of an ancestor whose
- * name the browser built from contents that show that value is the control's own change too, as
- * long as that ancestor holds no other control with a value. With no acted control, nothing is
- * left out.
+ * change too. When the control holds a value, such as a slider, an ancestor's name is compared
+ * with that value taken out, as the tree read gives it, so the value's move alone is not a rename.
+ * With no acted control, nothing is left out.
  */
 export function compareAxTrees(beforeNodes: readonly AxTreeNode[], afterNodes: readonly AxTreeNode[], acted: number | null): TreeChange {
   const before = index(beforeNodes);
@@ -112,34 +109,16 @@ export function compareAxTrees(beforeNodes: readonly AxTreeNode[], afterNodes: r
 
   // Nodes whose state changes are the control's own.
   const ownStates = new Set<number>();
-  // Ancestors whose rename is the control's own: the acted control holds a value, such as a
-  // slider, and the browser built the ancestor's name from contents that show that value. The
-  // control speaks its own value. Any other text under the ancestor is a node of its own, so a
-  // change of it still counts. An ancestor that holds another control with a value is not one of
-  // these, because only its name may show that control's change.
-  const ownNames = new Set<number>();
+  // Ancestors of the acted control. When that control holds a value, the tree read gives each of
+  // them its name with the value taken out, and the comparison reads that name.
+  const actedAncestors = new Set<number>();
   // Subtrees whose every change is the control's own.
   const ownSubtrees = new Set<number>();
   if (acted !== null) {
     ownStates.add(acted);
     for (const ancestor of [...ancestorsIn(before, acted), ...ancestorsIn(after, acted)]) {
       ownStates.add(ancestor);
-    }
-    const actedHoldsValue = isValueRole(before.get(acted)?.role ?? null) && isValueRole(after.get(acted)?.role ?? null);
-    if (actedHoldsValue) {
-      for (const ancestor of ancestorsIn(after, acted)) {
-        const old = before.get(ancestor);
-        const now = after.get(ancestor);
-        if (
-          old?.nameMayShowValue === true &&
-          now?.nameMayShowValue === true &&
-          ancestorsIn(before, acted).includes(ancestor) &&
-          !holdsOtherValueControl(before, ancestor, acted) &&
-          !holdsOtherValueControl(after, ancestor, acted)
-        ) {
-          ownNames.add(ancestor);
-        }
-      }
+      actedAncestors.add(ancestor);
     }
     if (stateChanged(before, after, acted)) {
       for (const controlled of controlsOf(before, after, acted)) ownSubtrees.add(controlled);
@@ -178,7 +157,7 @@ export function compareAxTrees(beforeNodes: readonly AxTreeNode[], afterNodes: r
       continue;
     }
     if (ownInAfter(now.nodeId) || ownInBefore(now.nodeId)) continue;
-    const nameChanged = old.name !== now.name && !ownNames.has(now.nodeId);
+    const nameChanged = renamed(old, now, actedAncestors);
     const statesChanged = !ownStates.has(now.nodeId) && !sameStates(old.states, now.states);
     if (nameChanged || statesChanged) bump(changed, now.role);
   }

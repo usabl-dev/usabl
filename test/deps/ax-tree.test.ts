@@ -329,6 +329,30 @@ describe('axTreeFromCdp', () => {
       ]);
     });
 
+    // The silent change rule names the control a step acts on before both reads. When it holds a
+    // value, each ancestor whose name shows that value also gets its name with the value taken out
+    // once, so a move of the value alone reads as the same name. The value is kept nowhere else.
+    it('gives each ancestor of the acted value control its name with the value taken out once', () => {
+      const ACTED = {
+        nodes: [
+          ...VALUES.nodes,
+          node(200, 1, 'row', contents('417 Kept 417')),
+          node(201, 200, 'cell', contents('417 Kept 417')),
+          node(202, 201, 'slider', labelled('Age')),
+          node(203, 1, 'cell', contents('Other 417')),
+        ],
+      };
+      const actedRead = axTreeFromCdp(ACTED, { actedValue: { nodeId: 202, texts: ['four hundred', '417'] } });
+      const stripped = (nodeId: number) => actedRead.nodes.find((entry) => entry.nodeId === nodeId)?.nameWithoutActedValue;
+      expect([200, 201, 202, 203, 1].map(stripped)).toEqual([' Kept 417', ' Kept 417', undefined, undefined, undefined]);
+      expect(actedRead.nodes.find((entry) => entry.nodeId === 201)?.name).toBe('417 Kept 417');
+      // Without an acted control, or with one the read does not hold, no name is changed.
+      expect(axTreeFromCdp(ACTED).nodes.some((entry) => entry.nameWithoutActedValue !== undefined)).toBe(false);
+      expect(
+        axTreeFromCdp(ACTED, { actedValue: { nodeId: 999, texts: ['417'] } }).nodes.some((entry) => entry.nameWithoutActedValue !== undefined),
+      ).toBe(false);
+    });
+
     it('keeps each control, its own name, and the nodes under it with their states', () => {
       for (const nodeId of [52, 61, 71, 74, 80, 91, 93, 99]) expect({ nodeId, shown: shownOf(nodeId) }).toEqual({ nodeId, shown: undefined });
       expect(nameOf(52)).toBe('Age');
@@ -386,6 +410,49 @@ describe('readFullAxTree', () => {
       ['Accessibility.getFullAXTree', undefined],
       ['DOM.describeNode', { backendNodeId: 2 }],
     ]);
+  });
+
+  // The acted control's value texts: aria-valuetext from the DOM, then the browser's value text
+  // and value. Only a control that holds a value is read.
+  it('takes the acted value control\'s value out of the names of its ancestors', async () => {
+    const tree = {
+      nodes: [
+        { nodeId: '1', backendDOMNodeId: 1, ignored: false, role: { value: 'RootWebArea' }, name: { value: '' }, childIds: ['2'] },
+        { nodeId: '2', backendDOMNodeId: 2, ignored: false, role: { value: 'cell' }, name: { value: 'five units Kept' }, parentId: '1', childIds: ['3', '4'] },
+        {
+          nodeId: '3',
+          backendDOMNodeId: 3,
+          ignored: false,
+          role: { value: 'slider' },
+          name: { value: 'Q' },
+          value: { type: 'number', value: 5 },
+          properties: [prop('valuetext', '', 'string')],
+          parentId: '2',
+          childIds: [],
+        },
+        { nodeId: '4', backendDOMNodeId: 4, ignored: false, role: { value: 'button' }, name: { value: 'Go' }, parentId: '2', childIds: [] },
+      ],
+    };
+    const calls: Array<[string, unknown]> = [];
+    const send = async (method: string, params?: Record<string, unknown>): Promise<unknown> => {
+      calls.push([method, params]);
+      if (method === 'Accessibility.getFullAXTree') return tree;
+      return { node: { attributes: ['role', 'slider', 'aria-valuetext', 'five units'] } };
+    };
+    const read = await readFullAxTree(send, () => 0, 3);
+    expect(read.kind).toBe('tree');
+    if (read.kind !== 'tree') return;
+    expect(read.nodes.find((node) => node.nodeId === 2)?.nameWithoutActedValue).toBe(' Kept');
+    expect(calls).toEqual([
+      ['Accessibility.getFullAXTree', undefined],
+      ['DOM.describeNode', { backendNodeId: 3 }],
+    ]);
+
+    // A button holds no value: nothing more is read, and no name changes.
+    calls.length = 0;
+    const button = await readFullAxTree(send, () => 0, 4);
+    expect(button.kind === 'tree' && button.nodes.some((node) => node.nameWithoutActedValue !== undefined)).toBe(false);
+    expect(calls).toEqual([['Accessibility.getFullAXTree', undefined]]);
   });
 
   it(`is over budget past ${AX_TREE_NODE_BUDGET} nodes, before it reads any of them`, async () => {

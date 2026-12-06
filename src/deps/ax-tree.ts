@@ -54,11 +54,6 @@ function roleOf(raw: unknown): string | null {
   return readString(getProp(getProp(raw, 'role'), 'value'));
 }
 
-/** Whether a role is one of a control that holds a value without being editable, such as a slider. */
-export function isValueRole(role: string | null): boolean {
-  return role !== null && VALUE_ROLES.has(role);
-}
-
 function isValueControl(raw: unknown): boolean {
   return isValueRole(roleOf(raw));
 }
@@ -113,6 +108,14 @@ export interface AxTreeOptions {
   // Keep every node and every name as the browser gives them, with no field rule and no value mark.
   // For the design checks, which only count names and never show them.
   browserNames?: boolean;
+  // The control a step acts on, by its DOM node, and the texts its value may show as, in the order
+  // to try. Each ancestor whose name holds one of them gets nameWithoutActedValue.
+  actedValue?: { nodeId: number; texts: readonly string[] };
+}
+
+/** Whether a role is one of a control that holds a value without being editable, such as a slider. */
+function isValueRole(role: string | null): boolean {
+  return role !== null && VALUE_ROLES.has(role);
 }
 
 /**
@@ -338,7 +341,60 @@ export function axTreeFromCdp(result: unknown, options: AxTreeOptions = {}): { d
       ...(mayShowValue ? { nameMayShowValue: true as const } : {}),
     });
   }
+  if (options.actedValue !== undefined) {
+    takeOutActedValue(nodes, options.actedValue);
+  }
   return { documentNodeId, nodes };
+}
+
+// Gives each ancestor of the acted control whose name holds one of its value texts that name with
+// the first such text taken out once. Only the first occurrence goes, so text the step adds that
+// equals the value still changes the name.
+function takeOutActedValue(nodes: AxTreeNode[], acted: { nodeId: number; texts: readonly string[] }): void {
+  const texts = acted.texts.filter((text) => text.length > 0);
+  const byId = new Map(nodes.map((entry) => [entry.nodeId, entry]));
+  if (texts.length === 0 || !byId.has(acted.nodeId)) {
+    return;
+  }
+  const seen = new Set<number>([acted.nodeId]);
+  for (let parent = byId.get(acted.nodeId)?.parentId ?? null; parent !== null && !seen.has(parent); parent = byId.get(parent)?.parentId ?? null) {
+    seen.add(parent);
+    const ancestor = byId.get(parent);
+    const name = ancestor?.name ?? null;
+    if (ancestor === undefined || name === null) {
+      continue;
+    }
+    const text = texts.find((candidate) => name.includes(candidate));
+    if (text !== undefined) {
+      const at = name.indexOf(text);
+      ancestor.nameWithoutActedValue = name.slice(0, at) + name.slice(at + text.length);
+    }
+  }
+}
+
+// The texts a value control's value may show as in a name built from contents, in the order to
+// try: aria-valuetext, the browser's value text, then its value. They are used only to take the
+// value out of names in the same read, and are kept nowhere.
+function valueTexts(raw: unknown, attributes: unknown): string[] {
+  const texts: string[] = [];
+  if (Array.isArray(attributes)) {
+    for (let index = 0; index + 1 < attributes.length; index += 2) {
+      if (attributes[index] === 'aria-valuetext' && typeof attributes[index + 1] === 'string') {
+        texts.push((attributes[index + 1] as string).trim());
+      }
+    }
+  }
+  for (const property of properties(raw)) {
+    if (getProp(property, 'name') === 'valuetext') {
+      const text = getProp(getProp(property, 'value'), 'value');
+      if (typeof text === 'string') texts.push(text.trim());
+    }
+  }
+  const value = getProp(getProp(raw, 'value'), 'value');
+  if (typeof value === 'string' || typeof value === 'number') {
+    texts.push(String(value).trim());
+  }
+  return [...new Set(texts.filter((text) => text.length > 0))];
 }
 
 /**
@@ -368,7 +424,7 @@ const OUT_OF_TIME: unique symbol = Symbol('out of time');
  * start of the read plus the budget, so a call that is slow or never returns cannot hold the scan:
  * when the timer wins, the read is over budget at once.
  */
-export async function readFullAxTree(send: CdpSend, now: () => number = Date.now): Promise<AxTreeRead> {
+export async function readFullAxTree(send: CdpSend, now: () => number = Date.now, acted: number | null = null): Promise<AxTreeRead> {
   const start = now();
   const deadline = start + AX_TREE_TIME_BUDGET_MS;
   const overTime = (): boolean => now() - start > AX_TREE_TIME_BUDGET_MS;
@@ -399,7 +455,19 @@ export async function readFullAxTree(send: CdpSend, now: () => number = Date.now
   if (overTime()) {
     return overBudgetTime;
   }
-  const tree = axTreeFromCdp(result);
+  // The acted control, when it holds a value: its aria-valuetext is read from the DOM, as the sort
+  // state is, because the browser does not always give it in the tree.
+  const actedRaw =
+    acted === null || !Array.isArray(rawNodes) ? undefined : rawNodes.find((raw) => readNumber(getProp(raw, 'backendDOMNodeId')) === acted);
+  let actedValue: AxTreeOptions['actedValue'];
+  if (acted !== null && actedRaw !== undefined && isValueControl(actedRaw) && getProp(actedRaw, 'ignored') !== true) {
+    const described = await timed('DOM.describeNode', { backendNodeId: acted });
+    if (described === OUT_OF_TIME || overTime()) {
+      return overBudgetTime;
+    }
+    actedValue = { nodeId: acted, texts: valueTexts(actedRaw, getProp(getProp(described, 'node'), 'attributes')) };
+  }
+  const tree = axTreeFromCdp(result, actedValue === undefined ? {} : { actedValue });
   for (const node of tree.nodes) {
     if (node.ignored || node.role === null || !HEADER_ROLES.has(node.role)) {
       continue;

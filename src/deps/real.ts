@@ -2901,8 +2901,8 @@ function wrapPage(
     async controlNodeId(selector: string): Promise<number | null> {
       return backendNodeIdForControl(cdp, selector);
     },
-    async fullAxTree(): Promise<AxTreeRead> {
-      return readFullAxTree((method, params) => cdp.send(method as never, params as never));
+    async fullAxTree(acted?: number | null): Promise<AxTreeRead> {
+      return readFullAxTree((method, params) => cdp.send(method as never, params as never), Date.now, acted ?? null);
     },
     async designAxTree(): Promise<DesignAxTreeRead> {
       return readDesignAxTree((method, params) => cdp.send(method as never, params as never));

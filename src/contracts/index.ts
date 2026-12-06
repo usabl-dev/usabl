@@ -786,6 +786,11 @@ export interface AxTreeNode {
   // The name may show the value of a slider, a select, or another control with a value, or it is
   // the text of an option inside one. A comparison reads it. Evidence never shows it.
   nameMayShowValue?: true;
+  // On an ancestor of the control a step acts on, when that control holds a value such as a
+  // slider's: the name with the control's value text taken out once. It is set only when the name
+  // holds that text. A comparison reads it, so a move of the value alone is not a rename. Evidence
+  // never shows it.
+  nameWithoutActedValue?: string;
 }
 // What one read of the whole accessibility tree returned. A read that needs more than the budget
 // in time or in nodes is not a tree: a check that compares trees cannot use it, and says so.
@@ -1064,8 +1069,10 @@ export interface Page {
   controlNodeId(selector: string): Promise<number | null>;
   // The whole accessibility tree of the main frame, read from the browser over
   // Accessibility.getFullAXTree. It covers open shadow roots, because the browser builds the tree
-  // from the flat tree, and it does not cover child frames. See AxTreeRead for the budget.
-  fullAxTree(): Promise<AxTreeRead>;
+  // from the flat tree, and it does not cover child frames. See AxTreeRead for the budget. With
+  // `acted`, the DOM node a step acts on, each ancestor of that control gets
+  // nameWithoutActedValue when the control holds a value.
+  fullAxTree(acted?: number | null): Promise<AxTreeRead>;
   // The same tree, read for the design checks: one Accessibility.getFullAXTree call, bounded by a
   // node count only, with no timer and no sort state read. See DesignAxTreeRead.
   designAxTree(): Promise<DesignAxTreeRead>;

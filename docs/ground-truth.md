@@ -1586,13 +1586,18 @@ that node does not count as a move to a named control. An author-given name, suc
 `spinbutton`, `progressbar`, `meter`, `scrollbar`, `combobox`, or `listbox`) is not a field
 here. The rule compares every name the browser gives around it, so a step that rewrites the text
 of an option is a page change, and a button that holds an empty progress bar keeps its name for
-the focus and re-render checks. One rename is the control's own change: when the step acts on such
-a control, such as a slider in a table cell, an ancestor whose name the browser built from
-contents that show the control's value is renamed when the value moves. The control speaks its
-own value, so that rename is left out, as the ancestor's states are, unless the ancestor holds
-another control with a value. Any other text under that ancestor is a node of its own, so a change
-of it still counts. Known limit: text that reaches the ancestor's name but is not a node the
-read keeps can change in the same step and not be counted. The rule is preview. The read marks each name
+the focus and re-render checks. When the step acts on such a control, such as a slider in a table
+cell, an ancestor whose name holds the control's value, built from its contents or through
+`aria-labelledby`, is renamed when the value moves. So each of the two reads around the step also
+gives every ancestor of the acted control its name with the control's value text taken out once,
+and the comparison reads those names. A move of the value alone is then no page change, and any
+other change of the ancestor's name still is, text CSS adds or text a hidden element gives through
+`aria-labelledby` included. The value texts tried, in order, are the control's `aria-valuetext`
+(read from the DOM), the browser's value text, and its value; they are used only inside the read
+and kept nowhere. Known limits: when none of those texts is in an ancestor's name, the full names
+are compared, so the move reads as a page change, as before; and when the name holds the same
+text as the value ahead of it, the wrong copy is taken out and the move can read as a page change.
+Both are false findings, never a missed change. The rule is preview. The read marks each name
 that may show the control's value, and evidence never shows a marked name: a name built from
 contents that hold such a control, the control's own name when it is built from its contents, a
 name built from contents inside it, and the name of an option inside it, whatever its source.
