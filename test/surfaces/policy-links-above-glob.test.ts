@@ -142,8 +142,19 @@ function approvalPaths(message: string): string[] {
 }
 
 // usabl check refuses a link to a folder that holds no file its walk hashes, before the guard
-// runs: no verdict, exit 4 from the CLI.
-const UNBOUND_LINK = /outside the files usabl hashes/u;
+// runs: the not-covered gap that names the link inside the untrusted frame, no verdict, exit 4.
+const UNBOUND_LINK_GAP = 'NOT verified - not covered: a link in this repository';
+let written: string[] = [];
+
+async function expectUnboundLinkGap(): Promise<void> {
+  written = [];
+  expect(await check()).toBe(4);
+  const text = written.join('');
+  expect(text).toContain(UNBOUND_LINK_GAP);
+  const frameStart = text.indexOf('[BEGIN UNTRUSTED TEXT');
+  expect(frameStart).toBeGreaterThan(0);
+  expect(text.indexOf('link: a', frameStart)).toBeGreaterThan(frameStart);
+}
 
 async function check(): Promise<number> {
   return main(['check', '--trusted-ref', 'origin/main']);
@@ -162,7 +173,11 @@ beforeEach(async () => {
   process.env['GIT_CONFIG_NOSYSTEM'] = '1';
   repo = await realpath(await mkdtemp(join(tmpdir(), 'usabl-links-glob-')));
   process.chdir(repo);
-  const capture = (() => true) as typeof process.stdout.write;
+  written = [];
+  const capture = ((chunk: unknown) => {
+    written.push(String(chunk));
+    return true;
+  }) as typeof process.stdout.write;
   vi.spyOn(process.stdout, 'write').mockImplementation(capture);
   vi.spyOn(process.stderr, 'write').mockImplementation(capture);
 });
@@ -255,7 +270,7 @@ describe('a link inside the folder a committed link above the entry points at', 
     expect(ci.exitCode).toBe(2);
     expect(approvalPaths(ci.message)).toEqual(['stuff/policy/p.json']);
     // stuff holds no file the walk hashes, so usabl check stops with no verdict before the guard.
-    await expect(check()).rejects.toThrow(UNBOUND_LINK);
+    await expectUnboundLinkGap();
   });
 
   posixOnly('needs approval in usabl check too when the target also holds a real file', async () => {
@@ -286,7 +301,7 @@ describe('a link inside the folder a committed link above the entry points at', 
     const ci = await ciPolicy();
     expect(ci.exitCode).toBe(2);
     expect(approvalPaths(ci.message)).toEqual(['stuff/policy/p.json']);
-    await expect(check()).rejects.toThrow(UNBOUND_LINK);
+    await expectUnboundLinkGap();
   });
 
   posixOnly('needs approval when the entry is a link in the target to another folder', async () => {
@@ -303,7 +318,7 @@ describe('a link inside the folder a committed link above the entry points at', 
     const ci = await ciPolicy();
     expect(ci.exitCode).toBe(2);
     expect(approvalPaths(ci.message)).toEqual(['other/new.json', 'other/p.json', 'stuff/policy']);
-    await expect(check()).rejects.toThrow(UNBOUND_LINK);
+    await expectUnboundLinkGap();
   });
 
   posixOnly('reports a link in the target that leads outside the repository on every pull request', async () => {
