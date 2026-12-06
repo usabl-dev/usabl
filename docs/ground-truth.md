@@ -1616,13 +1616,13 @@ editable field takes that value too (a select gives its chosen option, a slider 
 field its text), so the read marks it the same way and `addedNames` leaves it out, and so does a
 name built from contents that hold an element with such a name. A name built through
 `aria-labelledby` from a field itself can still hold that field's value, and the rule does not
-take a name apart. A description, from `aria-describedby`, is never read, so it never reaches evidence. Background announcements are found only from
-the drain taken before the first step: a ticker that first writes inside a step's window, or
-between two steps, reads as speech that step caused. A live region that is drawn again, as a new
-element, counts as a new region, so a ticker that draws its region again is not known as
-background. The settle element count still runs in the page's own world, so
-a page that patches `getElementsByTagName` can end the window early. Moving that count to an
-isolated world is planned, with this rule's patched-page test.
+take a name apart. A description, from `aria-describedby`, is never read, so it never reaches
+evidence. Background announcements are found only from the drain taken before the first step: a
+ticker that first writes inside a step's window, or between two steps, reads as speech that step
+caused. A live region that is drawn again, as a new element, counts as a new region, so a ticker
+that draws its region again is not known as background. The settle element count still runs in the
+page's own world, so a page that patches `getElementsByTagName` can end the window early. Moving
+that count to an isolated world is planned, with this rule's patched-page test.
 
 What it never does. It never minds the words: "Saved" after Delete passes this rule and fails a
 contract that requires "deleted". It never blocks: the class is preview, so the gate ignores it
@@ -5780,18 +5780,17 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     every changed file the workspace check tests is a gap. The file reader that runs the pattern
     answers whether it is past the bound, for the platform it reads as, so a reader a test sets to
     Windows makes `C:/**` a gap on any host. A reader that cannot answer, such as a wrapper that
-    does not pass the question on, is answered for the platform Node runs on. A folder whose name usabl does not
-    control (a workspace package folder, the requirements folder the loader reads, and each
-    literal entry the local guard lists on the working tree) is listed with the folder as the
-    walk's start, so its name is read as plain text, never as a pattern. One limit remains, in a
-    guarded path: when `usabl.routes.json` or `usabl.docs.json` diverged, coverage reads the
+    does not pass the question on, is answered for the platform Node runs on. A folder whose name
+    usabl does not control (a workspace package folder, the requirements folder the loader reads,
+    and each literal entry the local guard lists on the working tree) is listed with the folder as
+    the walk's start, so its name is read as plain text, never as a pattern. One limit remains, in
+    a guarded path: when `usabl.routes.json` or `usabl.docs.json` diverged, coverage reads the
     working tree through a wrapper in `src/run.ts` that cannot list a folder with the folder as
-    the walk's start, so a workspace
-    package folder named with glob syntax has unknown sources: its test files keep their gaps, but
-    another unreached test file that only that package loads can be excluded. That run's verdict
-    is `approval_required`, never a pass. Node's own walk can also hold the worker's thread for
-    seconds in one deep folder with many files; on a stop the deadline still fires (threat model,
-    Threat 8).
+    the walk's start, so a workspace package folder named with glob syntax has unknown sources:
+    its test files keep their gaps, but another unreached test file that only that package loads
+    can be excluded. That run's verdict is `approval_required`, never a pass. Node's own walk can
+    also hold the worker's thread for seconds in one deep folder with many files; on a stop the
+    deadline still fires (threat model, Threat 8).
   - The deadline is the host's limit less 30 seconds (570 seconds for Claude Code, 270 for
     Cursor). The 30 seconds cover npm starting the hook before the runner's clock starts, up to
     10 seconds to finish or write the answer, up to 10 seconds to close the browser, and the
