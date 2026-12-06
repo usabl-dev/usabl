@@ -89,6 +89,28 @@ export function makeFsGlob(
     }
   };
   const namesInFlight = new Map<string, Promise<readonly string[] | null>>();
+  // What a folder entry is, as kindAt reads it from lstat. The entry's type comes from the same
+  // folder read, and Node looks the name up itself when the file system does not say.
+  const kindOfEntry = (entry: Dirent<string> | Dirent<Buffer>): PathKind =>
+    entry.isSymbolicLink() ? 'link' : entry.isDirectory() ? 'folder' : entry.isFile() ? 'file' : 'other';
+  // The names in a folder with their kinds. A folder whose names hold U+FFFD is read again by bytes,
+  // as readFolderNames does.
+  const readFolderKinds = async (path: string): Promise<ReadonlyArray<readonly [string, PathKind]> | null> => {
+    const folder = path === '' ? resolve(cwd) : onDisk(path);
+    try {
+      const entries = await readdir(folder, { withFileTypes: true });
+      if (!entries.some((entry) => entry.name.includes(REPLACEMENT_CHARACTER))) {
+        return entries.map((entry) => [entry.name, kindOfEntry(entry)] as const);
+      }
+      const byBytes = await readdir(folder, { withFileTypes: true, encoding: 'buffer' });
+      return byBytes.map((entry) => [nameFromBytes(entry.name), kindOfEntry(entry)] as const);
+    } catch (err) {
+      const code = typeof err === 'object' && err !== null ? Reflect.get(err, 'code') : undefined;
+      // Nothing there, or not a folder. Any other error is thrown, as pathKind does.
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+      throw err;
+    }
+  };
   // What is at a path, never following a link at its last part. See pathKind.
   const kindAt = async (path: string): Promise<PathKind> => {
     try {
@@ -347,6 +369,9 @@ export function makeFsGlob(
         namesInFlight.set(path, read);
       }
       return read;
+    },
+    async folderKinds(path) {
+      return readFolderKinds(path);
     },
     async globUnder(folder, patterns) {
       // The folder is the walk's starting folder, so Node never parses its name. A folder that is

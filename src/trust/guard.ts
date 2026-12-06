@@ -11,6 +11,7 @@ import { operatorText } from '../intake/config-error.js';
 import { braceRangeIn, countBraceExpansions, expandBraces, globMatcher, UNSUPPORTED_GLOB_CHARACTERS } from '../primitives/match-glob.js';
 import { foldName, nameToBytes, printableName, REPLACEMENT_CHARACTER } from '../primitives/tree-names.js';
 import { checkoutDrift, startReadingMatchesGit } from './checkout-drift.js';
+import { globStates, stateAt, type GlobState, type GlobStates } from './glob-states.js';
 import { HISTORY_HEAD_NAME, historyKept, readHistoryHead } from './history-pin.js';
 
 const CONFIG_PATH = 'usabl.config.json';
@@ -1008,7 +1009,7 @@ async function expandWithListings(
   deps: Deps,
   entries: GuardedEntry[],
   refs: readonly string[],
-): Promise<{ paths: string[]; listings: Map<string, Map<string, TreeEntry>> }> {
+): Promise<{ paths: string[]; listings: Map<string, Map<string, TreeEntry>>; pass: PassScope }> {
   const prefixes = listingPrefixes(entries);
   const unique = [...new Set(refs)];
   // Each prefix is listed with names folded, so the listing also holds every folder at the ref
@@ -1021,11 +1022,15 @@ async function expandWithListings(
   // A file a ref holds in such a folder is guarded when the entry matches it under the entry's own
   // spelling, as the working tree lookup takes it, so a file the ref holds and the working tree
   // lacks is compared, and its deletion is reported.
-  const paths = selectGuarded(
-    entries,
-    listed,
-    entries.map((entry, index) => [...(workingByEntry[index] ?? []), ...foldedTwinFiles(entry, listed)]),
-  );
+  const alsoByEntry = entries.map((entry, index) => [...(workingByEntry[index] ?? []), ...foldedTwinFiles(entry, listed)]);
+  const selected = selectGuarded(entries, listed, alsoByEntry);
+  // Links inside the glob part of each entry, at each ref and on the working tree.
+  // The walk also starts at each folder whose name folds to the entry's literal part, at a ref or on
+  // the working tree, as the CI check starts at each folder its lookup of the literal part finds.
+  const refSides = unique.map((ref, index) => new RefPassSide(deps.git, ref, refListings[index] ?? new Map(), prefixes));
+  const rootsByEntry = await Promise.all(entries.map((entry) => foldedTwinFolders(deps.fs, entry, listed)));
+  const pass = await passScope(entries, refSides, workingPassSide(deps), new Set(selected), rootsByEntry);
+  const paths = withPassPaths(selected, pass);
   // The working tree lookup adds paths outside every listed prefix: a link or a file above an
   // entry, and the files of a folder whose name differs from the entry's only in case or accent
   // form, which the folded listing above already holds. Each is looked up at each ref by its exact
@@ -1034,7 +1039,9 @@ async function expandWithListings(
   // guard reports a link above an entry on every check anyway, since it resolves to a folder, and
   // leaving it out keeps the guard from following its chain at the ref. It then reads as absent
   // there, which compares as changed, as before.
-  const outside = paths.filter((path) => !isUnder(path, prefixes));
+  // The walk of links inside the glob part lists every folder it reads at each ref, so the paths it
+  // adds are read from those listings instead.
+  const outside = selected.filter((path) => !isUnder(path, prefixes));
   const exact =
     outside.length === 0
       ? unique.map(() => new Map<string, TreeEntry>())
@@ -1042,9 +1049,16 @@ async function expandWithListings(
   const notLinks = (listing: Map<string, TreeEntry> | undefined): Array<[string, TreeEntry]> =>
     [...(listing ?? new Map<string, TreeEntry>())].filter(([, entry]) => entry.mode !== SYMLINK_MODE);
   const listings = new Map(
-    unique.map((ref, index) => [ref, new Map([...(refListings[index] ?? new Map<string, TreeEntry>()), ...notLinks(exact[index])])]),
+    unique.map((ref, index) => [
+      ref,
+      new Map([
+        ...(refListings[index] ?? new Map<string, TreeEntry>()),
+        ...(refSides[index]?.entries ?? new Map<string, TreeEntry>()),
+        ...notLinks(exact[index]),
+      ]),
+    ]),
   );
-  return { paths, listings };
+  return { paths, listings, pass };
 }
 
 // The listed paths under a folder whose name differs from the entry's literal part only in case or
@@ -1067,6 +1081,599 @@ function foldedTwinFiles(entry: GuardedEntry, listed: readonly string[]): string
     if (matches([prefix, ...parts.slice(depth)].join('/'))) found.push(path);
   }
   return found;
+}
+
+/*
+ * Links inside the glob part of an entry.
+ *
+ * The matcher selects a link by its own path, and git stores nothing below a link. So for the entry
+ * `policies/**\/*.json`, the link `policies/sub` (whose name does not end in `.json`) was never
+ * selected, and a pull request that added `policies/sub -> ../evil` with a weaker `evil/p.json`
+ * changed what `policies/sub/p.json` reads with no approval. Now, at each ref and on the working
+ * tree, every link and submodule below the entry's listing prefix that the pattern could pass
+ * through is selected by its own path: a pass link. A pass link is compared by its text and by
+ * where it leads: the path, and whether a folder, a file, or a submodule at a commit is there
+ * (passIdentity). A link to a folder is followed: each path there is selected when the entry
+ * matches it under the link's path, and compared by its own path, as any guarded file is. A link
+ * in that folder is read the same way, up to MAX_GUARDED_LINKS links in a row; past that, it reads
+ * as changed. A link whose own path matches the entry keeps the guard's handling of a guarded link.
+ *
+ * Each folder the walk lists is listed at every ref and on the working tree, so a file one side
+ * holds and the other lacks is compared. On the working tree, the walk skips a folder or a name
+ * git ignores and does not track, so the links of an installed package folder are not changes.
+ */
+
+const SUBMODULE_MODE = '160000';
+
+/** What a side holds at a path below a folder the walk lists. Folders are not listed. */
+type PassItem = { kind: 'link'; text: string } | { kind: 'submodule' } | { kind: 'other' };
+
+/** A real folder whose paths the entry matches as if they were below another path. */
+interface PassMount {
+  real: string;
+  virtual: string;
+  state: GlobState;
+  links: number;
+  // Whether the real folder was reached by following a link one part at a time, so every part of
+  // it is a real folder.
+  resolved: boolean;
+}
+
+function passItemOf(entry: TreeEntry): PassItem {
+  if (entry.mode === SYMLINK_MODE) return { kind: 'link', text: linkTextOf(entry) };
+  return entry.mode === SUBMODULE_MODE ? { kind: 'submodule' } : { kind: 'other' };
+}
+
+function joinPath(folder: string, rest: string): string {
+  return folder === '' ? rest : rest === '' ? folder : `${folder}/${rest}`;
+}
+
+function isBelow(path: string, folder: string): boolean {
+  return folder === '' ? path !== '' : path.startsWith(`${folder}/`);
+}
+
+// Code unit order, as every listing here is sorted.
+function byCodeUnit(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * How many file system reads the guard runs at once for many paths. Each answer is kept at its
+ * path's place in the list, so no result depends on which read ends first, and the bound keeps the
+ * open files well under the usual limit.
+ */
+const READS_AT_ONCE = 32;
+
+async function eachInGroups<T, R>(items: readonly T[], read: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let start = 0; start < items.length; start += READS_AT_ONCE) {
+    results.push(...(await Promise.all(items.slice(start, start + READS_AT_ONCE).map(read))));
+  }
+  return results;
+}
+
+/** The paths some ref holds below the walk's folders, and each folder above them. */
+class TrackedPaths {
+  private readonly paths = new Set<string>();
+
+  add(path: string): void {
+    let at = path;
+    while (at !== '' && !this.paths.has(at)) {
+      this.paths.add(at);
+      const slash = at.lastIndexOf('/');
+      at = slash < 0 ? '' : at.slice(0, slash);
+    }
+  }
+
+  holds(path: string): boolean {
+    return this.paths.has(path);
+  }
+}
+
+/** One side the walk reads: a ref, or the working tree. */
+interface PassSide {
+  /** For each mount, every path this side holds below its real folder that is not a folder, sorted. */
+  list(mounts: readonly PassMount[], states: GlobStates, tracked: TrackedPaths): Promise<Array<Array<[string, PassItem]>>>;
+  /** Where a link leads on this side: a folder or not, or null when it does not resolve. */
+  leadsTo(path: string, text: string): Promise<{ path: string; folder: boolean } | null>;
+  /** Reads ahead what the links of one step will look up, so that is one read, not one per link. */
+  prepare(links: ReadonlyArray<readonly [string, string]>): Promise<void>;
+}
+
+/**
+ * A ref for the walk. It starts from the recursive listing the guard already holds for the listing
+ * prefixes, and lists each other folder once. Every link it follows looks each part up once for the
+ * life of the check, and the parts the links of one step need are read in one listing.
+ */
+class RefPassSide implements PassSide {
+  readonly entries = new Map<string, TreeEntry>();
+  readonly folders: string[];
+  private sorted: string[] | null = null;
+  private readonly parts = new Map<string, TreeEntry | null>();
+  private readonly resolved = new Map<string, { path: string; step: LinkStep<TreeEntry> } | null>();
+
+  constructor(
+    private readonly reader: EntryReader,
+    readonly ref: string,
+    listed: ReadonlyMap<string, TreeEntry>,
+    folders: readonly string[],
+  ) {
+    for (const [path, entry] of listed) this.entries.set(path, entry);
+    this.folders = [...folders];
+  }
+
+  async list(mounts: readonly PassMount[]): Promise<Array<Array<[string, PassItem]>>> {
+    const missing = [...new Set(mounts.map((mount) => mount.real))].filter((folder) => !isUnder(folder, this.folders)).sort();
+    if (missing.length > 0) {
+      for (const [path, entry] of await this.reader.listEntries(this.ref, missing, { recursive: true, text: 'links' })) {
+        this.entries.set(path, entry);
+      }
+      this.folders.push(...missing);
+      this.sorted = null;
+    }
+    // Below the listing prefix itself, the guard's own listing already selects every file the entry
+    // matches, so only links and submodules are given there.
+    return mounts.map((mount) => {
+      const found: Array<[string, PassItem]> = [];
+      for (const path of this.below(mount.real)) {
+        const entry = this.entries.get(path);
+        if (entry === undefined) continue;
+        const item = passItemOf(entry);
+        if (item.kind !== 'other' || mount.links > 0) found.push([path, item]);
+      }
+      return found;
+    });
+  }
+
+  /** Every path this ref holds below the folder, from what it has listed, sorted. */
+  *below(folder: string): Generator<string> {
+    this.sorted ??= [...this.entries.keys()].sort(byCodeUnit);
+    const sorted = this.sorted;
+    for (let at = folder === '' ? 0 : lowerBound(sorted, `${folder}/`); at < sorted.length; at += 1) {
+      const path = sorted[at] ?? '';
+      if (!isBelow(path, folder)) return;
+      yield path;
+    }
+  }
+
+  async prepare(links: ReadonlyArray<readonly [string, string]>): Promise<void> {
+    const wanted = new Set<string>();
+    for (const [path, text] of links) {
+      const segments = joinLinkText(path.split('/').slice(0, -1), text) ?? [];
+      for (let end = 1; end <= segments.length; end += 1) wanted.add(segments.slice(0, end).join('/'));
+    }
+    const ask = [...wanted].filter((path) => !this.parts.has(path)).sort();
+    if (ask.length === 0) return;
+    const found = await this.reader.listEntries(this.ref, ask, { recursive: false, text: 'links' });
+    for (const path of ask) this.parts.set(path, found.get(path) ?? null);
+  }
+
+  private readonly lookup = async (path: string): Promise<LinkStep<TreeEntry> | null> => {
+    let entry = this.parts.get(path);
+    if (entry === undefined) {
+      entry = (await this.reader.listEntries(this.ref, [path], { recursive: false, text: 'links' })).get(path) ?? null;
+      this.parts.set(path, entry);
+    }
+    if (entry === null) return null;
+    if (entry.mode === SYMLINK_MODE) return { kind: 'link', text: linkTextOf(entry) };
+    return entry.type === 'tree' ? { kind: 'folder', value: entry } : { kind: 'leaf', value: entry };
+  };
+
+  /** Where the link at the path leads at this ref, as resolveLink follows it. */
+  async resolution(path: string, text: string): Promise<{ path: string; step: LinkStep<TreeEntry> } | null> {
+    if (!this.resolved.has(path)) this.resolved.set(path, await resolveLink(path, text, this.lookup));
+    return this.resolved.get(path) ?? null;
+  }
+
+  async leadsTo(path: string, text: string): Promise<{ path: string; folder: boolean } | null> {
+    const target = await this.resolution(path, text);
+    return target === null || target.step.kind === 'link' ? null : { path: target.path, folder: target.step.kind === 'folder' };
+  }
+}
+
+// The first place in the sorted list whose path is not before `text`.
+function lowerBound(sorted: readonly string[], text: string): number {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if ((sorted[middle] ?? '') < text) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+/**
+ * The working tree for the walk. Each folder is listed by name and each name looked up without
+ * following a link, so a link is found and never entered. A folder or a name that no ref holds
+ * there is skipped when git ignores it, asked in one batch for each step down, so a pnpm
+ * `node_modules` folder costs one question.
+ */
+class WorkingPassSide implements PassSide {
+  private readonly resolved = new Map<string, { path: string; step: LinkStep<null> } | null>();
+
+  constructor(
+    private readonly folderNames: (path: string) => Promise<readonly string[] | null>,
+    private readonly folderKinds: ((path: string) => Promise<ReadonlyArray<readonly [string, PathKind]> | null>) | null,
+    private readonly kindOf: (path: string) => Promise<PathKind>,
+    private readonly readBytes: (path: string) => Promise<StoredEntry | null>,
+    private readonly git: GitReader,
+  ) {}
+
+  async list(mounts: readonly PassMount[], states: GlobStates, tracked: TrackedPaths): Promise<Array<Array<[string, PassItem]>>> {
+    return eachInGroups(mounts, (mount) => this.walk(mount, states, tracked));
+  }
+
+  private async walk(mount: PassMount, states: GlobStates, tracked: TrackedPaths): Promise<Array<[string, PassItem]>> {
+    const found: Array<[string, PassItem]> = [];
+    // The walk starts only at a real folder, with no link above it: a link above an entry is the
+    // literal part's lookup. A followed link's target needs no check, since it was resolved one
+    // part at a time through every link on the way.
+    if (!mount.resolved && mount.real !== '' && (await firstNonFolder(this.kindOf, mount.real)) !== null) {
+      return found;
+    }
+    if (!mount.resolved && mount.real !== '' && (await this.kindOf(mount.real)) !== 'folder') {
+      return found;
+    }
+    let level: Array<[string, GlobState]> = [[mount.real, mount.state]];
+    while (level.length > 0) {
+      const folders: Array<[string, GlobState]> = [];
+      const others: Array<[string, PathKind]> = [];
+      for (const [folder, state] of level) {
+        for (const [name, kind] of await this.kindsIn(folder, (name) => name !== '.git' && states.canMatchBelow(states.step(state, name)))) {
+          const path = joinPath(folder, name);
+          if (kind === 'folder') folders.push([path, states.step(state, name)]);
+          else if (kind !== null) others.push([path, kind]);
+        }
+      }
+      // Below the listing prefix itself, only links are wanted: the guard's own listing has the files.
+      const wanted = others.filter(([, kind]) => kind === 'link' || mount.links > 0);
+      const ignored = await this.ignoredAmong([...folders, ...wanted].map(([path]) => path).filter((path) => !tracked.holds(path)));
+      const kept = wanted.filter(([path]) => !ignored.has(path));
+      const texts = await eachInGroups(kept, ([path, kind]) => (kind === 'link' ? this.linkText(path) : Promise.resolve(null)));
+      for (const [index, [path]] of kept.entries()) {
+        const text = texts[index] ?? null;
+        found.push([path, text === null ? { kind: 'other' } : { kind: 'link', text }]);
+      }
+      level = folders.filter(([path]) => !ignored.has(path)).sort(([a], [b]) => byCodeUnit(a, b));
+    }
+    return found.sort(([a], [b]) => byCodeUnit(a, b));
+  }
+
+  // The names in a folder that `wanted` keeps, sorted, each with what it is: from one typed read of
+  // the folder when the reader has one, or else a look up of each name, never following a link.
+  private async kindsIn(folder: string, wanted: (name: string) => boolean): Promise<Array<readonly [string, PathKind]>> {
+    if (this.folderKinds !== null) {
+      return [...((await this.folderKinds(folder)) ?? [])].filter(([name]) => wanted(name)).sort(([a], [b]) => byCodeUnit(a, b));
+    }
+    const names = [...((await this.folderNames(folder)) ?? [])].filter(wanted).sort(byCodeUnit);
+    const kinds = await eachInGroups(names, (name) => this.kindOf(joinPath(folder, name)));
+    return names.map((name, index) => [name, kinds[index] ?? null] as const);
+  }
+
+  // The paths git ignores among these: one question for all of them when the reader can, or one
+  // each. A reader that cannot ask ignores nothing, so every path counts.
+  private async ignoredAmong(paths: readonly string[]): Promise<Set<string>> {
+    if (paths.length === 0) return new Set();
+    const many = this.git.ignoredAmong;
+    if (many !== undefined) return many.call(this.git, paths);
+    const one = this.git.ignores;
+    if (one === undefined) return new Set();
+    const ignored = new Set<string>();
+    for (const path of paths) {
+      if (await one.call(this.git, path)) ignored.add(path);
+    }
+    return ignored;
+  }
+
+  // What the walk read at each link it found. The guard compares that same read, so the link's text
+  // and where it leads come from one read.
+  private readonly linkReads = new Map<string, StoredEntry | null>();
+
+  /** The walk's read of a link it found, or undefined when it found none at the path. */
+  readOf(path: string): StoredEntry | null | undefined {
+    return this.linkReads.get(path);
+  }
+
+  // A link's text as git would store it. A link gone or changed since the listing reads as empty
+  // text, which resolves to nothing, so it compares as changed.
+  private async linkText(path: string): Promise<string> {
+    const entry = await this.readBytes(path);
+    this.linkReads.set(path, entry);
+    return entry?.kind === 'symlink' ? decodeText(entry.target) : '';
+  }
+
+  async prepare(): Promise<void> {}
+
+  // Each path a link's walk looks up is looked up once for the life of the check, so links that lead
+  // through the same folders look each folder up once. Only what is there counts, never a file's
+  // bytes: nothing is below a file. resolveLink looks up each part only after every part above it
+  // read as a real folder, so the look up follows no link above the path.
+  private readonly parts = new Map<string, Promise<LinkStep<null> | null>>();
+  private readonly lookup = (path: string): Promise<LinkStep<null> | null> => {
+    let step = this.parts.get(path);
+    if (step === undefined) {
+      step = this.stepAt(path);
+      this.parts.set(path, step);
+    }
+    return step;
+  };
+
+  private async stepAt(path: string): Promise<LinkStep<null> | null> {
+    const kind = await this.kindOf(path);
+    if (kind === null) return null;
+    if (kind === 'folder') return { kind: 'folder', value: null };
+    if (kind !== 'link') return { kind: 'leaf', value: null };
+    const entry = await this.readBytes(path);
+    return entry?.kind === 'symlink' ? { kind: 'link', text: decodeText(entry.target) } : null;
+  }
+
+  /** Where the link at the path leads on the working tree, as resolveLink follows it. */
+  async resolution(path: string, text: string): Promise<{ path: string; step: LinkStep<null> } | null> {
+    if (!this.resolved.has(path)) this.resolved.set(path, await resolveLink(path, text, this.lookup));
+    return this.resolved.get(path) ?? null;
+  }
+
+  async leadsTo(path: string, text: string): Promise<{ path: string; folder: boolean } | null> {
+    const target = await this.resolution(path, text);
+    return target === null || target.step.kind === 'link' ? null : { path: target.path, folder: target.step.kind === 'folder' };
+  }
+}
+
+/** What the walk found for one entry, by real path. */
+interface PassWalk {
+  // Pass links and submodules: selected below the prefix, where the pattern could pass through.
+  links: string[];
+  // Paths in a folder a pass link leads to that the entry matches under the link's path.
+  files: string[];
+  // Pass links past MAX_GUARDED_LINKS in a row, which read as changed.
+  unresolved: string[];
+}
+
+/**
+ * The walk for one glob entry, at every side in step. It starts at the entry's listing prefix, and
+ * at each folder a link above the entry leads to (`roots`, from the CI lookup of the literal part).
+ * One step lists each folder at every ref, then on the working tree, and follows the links found
+ * there. A folder is listed once for each state of the pattern it is reached in, so links that lead
+ * to the same folder cost one listing, and a loop ends.
+ */
+async function walkGlobPart(
+  entry: GuardedEntry,
+  refSides: readonly RefPassSide[],
+  working: WorkingPassSide | null,
+  roots: readonly string[] = [],
+): Promise<PassWalk> {
+  const links = new Set<string>();
+  const files = new Set<string>();
+  const unresolved = new Set<string>();
+  const done = (): PassWalk => ({ links: [...links].sort(), files: [...files].sort(), unresolved: [...unresolved].sort() });
+  if (!entry.glob || entry.readWide !== null) {
+    return done();
+  }
+  const states = globStates(entry.path);
+  const matches = guardedEntryMatcher(entry);
+  const prefix = listingPrefix(entry);
+  const start = stateAt(states, prefix);
+  const seen = new Set<string>();
+  const mountKey = (real: string, state: GlobState): string => JSON.stringify([real, states.key(state)]);
+  let level: PassMount[] = [];
+  for (const [real, linksAbove] of [[prefix, 0] as const, ...roots.map((root) => [root, 1] as const)]) {
+    const key = mountKey(real, start);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    level.push({ real, virtual: prefix, state: start, links: linksAbove, resolved: false });
+  }
+  // What some ref holds where the working tree walk goes, so the walk asks git only about the rest.
+  const tracked = new TrackedPaths();
+  const sides: PassSide[] = [...refSides, ...(working === null ? [] : [working])];
+  while (level.length > 0) {
+    const listed: Array<Array<Array<[string, PassItem]>>> = [];
+    for (const side of refSides) {
+      listed.push(await side.list(level));
+      if (working === null) continue;
+      for (const mount of level) for (const path of side.below(mount.real)) tracked.add(path);
+    }
+    if (working !== null) listed.push(await working.list(level, states, tracked));
+    const next: PassMount[] = [];
+    for (const [sideIndex, side] of sides.entries()) {
+      const toFollow: Array<{ mount: PassMount; path: string; text: string; virtual: string; state: GlobState }> = [];
+      for (const [mountIndex, mount] of level.entries()) {
+        for (const [path, item] of listed[sideIndex]?.[mountIndex] ?? []) {
+          // Below the prefix itself, the guard's own listing already selects every file the entry
+          // matches.
+          if (item.kind === 'other' && mount.links === 0) continue;
+          const rest = mount.real === '' ? path : path.slice(mount.real.length + 1);
+          const virtual = joinPath(mount.virtual, rest);
+          const matched = matches(virtual);
+          if (mount.links > 0 && matched) files.add(path);
+          if (item.kind === 'other' || matched) continue;
+          let state = mount.state;
+          for (const name of rest.split('/')) state = states.step(state, name);
+          if (!states.canMatchBelow(state)) continue;
+          links.add(path);
+          if (item.kind === 'link') toFollow.push({ mount, path, text: item.text, virtual, state });
+        }
+      }
+      await side.prepare(toFollow.map(({ path, text }) => [path, text] as const));
+      const targets = await eachInGroups(toFollow, ({ path, text }) => side.leadsTo(path, text));
+      for (const [index, { mount, path, virtual, state }] of toFollow.entries()) {
+        const target = targets[index] ?? null;
+        if (target === null || !target.folder) continue;
+        if (mount.links >= MAX_GUARDED_LINKS) {
+          unresolved.add(path);
+          continue;
+        }
+        const key = mountKey(target.path, state);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        next.push({ real: target.path, virtual, state, links: mount.links + 1, resolved: true });
+      }
+    }
+    level = next.sort((a, b) => byCodeUnit(mountKey(a.real, a.state), mountKey(b.real, b.state)));
+  }
+  return done();
+}
+
+/**
+ * What a ref stores at a pass link, as text that is equal for two refs exactly when the link reads
+ * the same: nothing, or the mode and the id, and for a link also the path it resolves to and what is
+ * there: a folder, a file, or a submodule with its commit. The entry does not match the link's own
+ * path, so only what is below the link counts. A file holds nothing below it, so its bytes do not
+ * count. A folder's id does not count either: the walk compares each path there that the entry
+ * matches on its own, so an edit there to a file the entry does not match is no change. A submodule
+ * is checked out as a folder, so a new commit there is a change. A link that does not resolve
+ * compares as changed.
+ */
+async function passIdentity(side: RefPassSide, path: string, entry: TreeEntry | null): Promise<{ text: string; resolved: boolean }> {
+  if (entry === null) {
+    return { text: JSON.stringify(['absent']), resolved: true };
+  }
+  if (entry.mode !== SYMLINK_MODE) {
+    return { text: JSON.stringify([entry.mode, entry.id]), resolved: true };
+  }
+  const target = await side.resolution(path, linkTextOf(entry));
+  if (target === null || target.step.kind === 'link') {
+    return { text: JSON.stringify([entry.mode, entry.id, 'unresolved']), resolved: false };
+  }
+  const there =
+    target.step.kind === 'folder'
+      ? ['folder']
+      : target.step.value.mode === SUBMODULE_MODE
+        ? ['submodule', target.step.value.id]
+        : ['file'];
+  return { text: JSON.stringify([entry.mode, entry.id, target.path, ...there]), resolved: true };
+}
+
+/** What the walk found for every entry of a check, and the sides it read. */
+interface PassScope {
+  // The paths each entry's walk adds to its selection.
+  byEntry: string[][];
+  // The pass links no other rule selects, which compare by passIdentity or samePassLocal.
+  only: Set<string>;
+  unresolved: Set<string>;
+  refs: Map<string, RefPassSide>;
+  working: WorkingPassSide | null;
+}
+
+// The working tree side, when the file reader can list a folder by name, look a path up, and read a
+// link's text. A reader without them lists no link inside the glob part.
+function workingPassSide(deps: Deps): WorkingPassSide | null {
+  const fs = deps.fs;
+  const folderNames = fs.folderNames;
+  const kindOf = kindReader(fs);
+  const readBytes = fs.readBytes;
+  if (folderNames === undefined || kindOf === null || readBytes === undefined) {
+    return null;
+  }
+  const folderKinds = fs.folderKinds;
+  return new WorkingPassSide(
+    (path) => folderNames.call(fs, path),
+    folderKinds === undefined ? null : (path) => folderKinds.call(fs, path),
+    kindOf,
+    (path) => readBytes.call(fs, path),
+    deps.git,
+  );
+}
+
+/**
+ * The walk for every entry at the given sides. `selectedBefore` is what the guard selects without
+ * the walk, so a pass link it already selects keeps the guard's handling.
+ */
+async function passScope(
+  entries: readonly GuardedEntry[],
+  refSides: readonly RefPassSide[],
+  working: WorkingPassSide | null,
+  selectedBefore: ReadonlySet<string>,
+  rootsByEntry: readonly (readonly string[])[] = [],
+): Promise<PassScope> {
+  const walks: PassWalk[] = [];
+  for (const [index, entry] of entries.entries()) {
+    walks.push(await walkGlobPart(entry, refSides, working, rootsByEntry[index] ?? []));
+  }
+  const ownMatchers = entries.map(guardedEntryMatcher);
+  const only = new Set(
+    walks.flatMap((walk) => walk.links).filter((path) => !selectedBefore.has(path) && !ownMatchers.some((matches) => matches(path))),
+  );
+  return {
+    byEntry: walks.map((walk) => [...walk.links, ...walk.files]),
+    only,
+    unresolved: new Set(walks.flatMap((walk) => walk.unresolved)),
+    refs: new Map(refSides.map((side) => [side.ref, side])),
+    working,
+  };
+}
+
+// The folders other than a glob entry's literal part whose names fold to it: from the listed paths
+// at the refs, and on the working tree. Nothing for a literal entry or one with no literal part.
+async function foldedTwinFolders(fs: FsGlob, entry: GuardedEntry, listed: readonly string[]): Promise<string[]> {
+  const prefix = listingPrefix(entry);
+  if (!entry.glob || entry.readWide !== null || prefix === '') {
+    return [];
+  }
+  const depth = prefix.split('/').length;
+  const key = foldName(prefix);
+  const twins = new Set<string>();
+  for (const path of listed) {
+    const parts = path.split('/');
+    if (parts.length <= depth) continue;
+    const head = parts.slice(0, depth).join('/');
+    if (head !== prefix && foldName(head) === key) twins.add(head);
+  }
+  for (const twin of (await foldedWorkingParts(fs, prefix)).twins) twins.add(twin);
+  return [...twins].sort();
+}
+
+// The selection with the paths the walk adds, sorted. The walk adds paths for glob entries only,
+// and selectGuarded adds a path of its own only for a literal entry, so the union is what
+// selectGuarded gives with those paths added.
+function withPassPaths(selected: readonly string[], pass: PassScope): string[] {
+  return [...new Set([...selected, ...pass.byEntry.flat()])].sort();
+}
+
+/**
+ * A pass link on the working tree against its trusted entry. A submodule is read as the commit HEAD
+ * records, since the file reader has no git: equal when the trusted ref and HEAD record the same
+ * commit and the working tree holds a folder or nothing there. A link is equal when its text is
+ * equal and both sides resolve, inside the repository, to the same path holding a folder on both,
+ * or a file on both. A link that leads to a submodule reads as a folder on the working tree and as
+ * a submodule at the ref, so it compares as changed. Anything else compares as sameLocal does.
+ */
+async function samePassLocal(
+  reads: LocalReads,
+  scope: PassScope,
+  path: string,
+  working: StoredEntry | null,
+  trusted: TreeEntry | null,
+  head: TreeEntry | null,
+): Promise<boolean> {
+  if (trusted?.mode === SUBMODULE_MODE || head?.mode === SUBMODULE_MODE) {
+    return (
+      trusted !== null &&
+      head !== null &&
+      trusted.mode === head.mode &&
+      trusted.id === head.id &&
+      (working === null || working.kind === 'folder')
+    );
+  }
+  if (working?.kind !== 'symlink' || trusted === null || trusted.mode !== SYMLINK_MODE) {
+    return sameLocal(reads, path, working, trusted);
+  }
+  if (blobIdLike(working.target, trusted.id) !== trusted.id) {
+    return false;
+  }
+  const text = decodeText(working.target);
+  const atRef = scope.refs.get(reads.trustedRef);
+  const [local, ref] = await Promise.all([
+    scope.working === null ? resolveLink(path, text, workingLookup(reads.readBytes)) : scope.working.resolution(path, text),
+    atRef === undefined ? resolveLink(path, text, refLookup(reads.git, reads.trustedRef)) : atRef.resolution(path, text),
+  ]);
+  if (local === null || ref === null || local.path !== ref.path) {
+    return false;
+  }
+  if (local.step.kind === 'folder' && ref.step.kind === 'folder') {
+    return true;
+  }
+  return local.step.kind === 'leaf' && ref.step.kind === 'leaf' && ref.step.value.mode !== SUBMODULE_MODE;
 }
 
 // The scope config, or null when the config the guard must read from does not parse. With the
@@ -1130,19 +1737,26 @@ export async function checkGuard(deps: Deps, trustedRef = 'HEAD'): Promise<strin
   // a wrong "unchanged" here would let a stop take the fast path past a moved submodule. The CI
   // policy check compares two refs, where git records the commit, so it reads a submodule at the
   // same commit as unchanged.
-  const { paths, listings } = await expandWithListings(deps, readGuardedEntries(scope), [trustedRef, 'HEAD']);
+  const { paths, listings, pass } = await expandWithListings(deps, readGuardedEntries(scope), [trustedRef, 'HEAD']);
   const trustedEntries = listings.get(trustedRef) ?? new Map<string, TreeEntry>();
+  const headEntries = listings.get('HEAD') ?? new Map<string, TreeEntry>();
   await readPolicyTextAtRef(deps.git, trustedRef, scope, trustedEntries);
-  const diverged: string[] = [];
-  for (const path of paths) {
-    const working = await reads.readBytes(path);
+  // Each path is compared on its own, a group at a time, and each answer kept at its path's place.
+  const same = await eachInGroups(paths, async (path) => {
+    // A link inside a glob part past MAX_GUARDED_LINKS links in a row reads as changed.
+    if (pass.unresolved.has(path)) {
+      return false;
+    }
+    // A link the walk found on the working tree is compared as the walk read it.
+    const walked = pass.only.has(path) ? pass.working?.readOf(path) : undefined;
+    const working = walked === undefined ? await reads.readBytes(path) : walked;
     const trusted = trustedEntries.get(path) ?? null;
     // Optional ledgers may be absent in both places early in a repo lifecycle.
-    if (!(await sameLocal(reads, path, working, trusted))) {
-      diverged.push(path);
-    }
-  }
-  return diverged.sort();
+    return pass.only.has(path)
+      ? samePassLocal(reads, pass, path, working, trusted, headEntries.get(path) ?? null)
+      : sameLocal(reads, path, working, trusted);
+  });
+  return paths.filter((_, index) => same[index] !== true).sort();
 }
 
 // The requirement files the loader reads under the requirements folder.
@@ -1306,25 +1920,38 @@ export async function guardScopeAtRefs(
     }
     return [...found].sort();
   });
-  const expanded = selectGuarded(entries, [...trustedEntries.keys(), ...workingEntries.keys()], aboveByEntry);
+  const listedKeys = [...trustedEntries.keys(), ...workingEntries.keys()];
+  const selectedBefore = selectGuarded(entries, listedKeys, aboveByEntry);
+  // Links inside the glob part of each entry, at both refs, from the listing prefixes and from each
+  // folder a link above the entry leads to.
+  const folders = [...prefixes, ...targets];
+  const trustedSide = new RefPassSide(reader, trustedRef, new Map([...trustedEntries, ...trustedTargets]), folders);
+  const workingSide = new RefPassSide(reader, workingRef, new Map([...workingEntries, ...workingTargets]), folders);
+  const rootsByEntry = entries.map((_, index) =>
+    [...new Set([trustedWalks[index], workingWalks[index]].flatMap((walk) => walk?.targets ?? []))].sort(),
+  );
+  const pass = await passScope(entries, [trustedSide, workingSide], null, new Set(selectedBefore), rootsByEntry);
+  const expanded = withPassPaths(selectedBefore, pass);
 
   const diverged: string[] = [];
   for (const path of expanded) {
     // A link the walk could not resolve has no target to compare, so it reads as changed.
-    if (unresolved.has(path)) {
+    if (unresolved.has(path) || pass.unresolved.has(path)) {
       diverged.push(path);
       continue;
     }
-    const listed = isUnder(path, [...prefixes, ...targets]);
-    const working = workingEntries.get(path) ?? workingTargets.get(path) ?? (listed ? null : await workingLookup.entryAt(path));
-    const trusted = trustedEntries.get(path) ?? trustedTargets.get(path) ?? (listed ? null : await trustedLookup.entryAt(path));
+    const working =
+      workingSide.entries.get(path) ?? (isUnder(path, workingSide.folders) ? null : await workingLookup.entryAt(path));
+    const trusted =
+      trustedSide.entries.get(path) ?? (isUnder(path, trustedSide.folders) ? null : await trustedLookup.entryAt(path));
     if (working === null && trusted === null) {
       continue;
     }
-    const [atWorking, atTrusted] = await Promise.all([
-      refIdentity(reader, workingRef, path, working),
-      refIdentity(reader, trustedRef, path, trusted),
-    ]);
+    // A link inside a glob part compares by its text and where it leads; the files there compare
+    // on their own.
+    const [atWorking, atTrusted] = pass.only.has(path)
+      ? await Promise.all([passIdentity(workingSide, path, working), passIdentity(trustedSide, path, trusted)])
+      : await Promise.all([refIdentity(reader, workingRef, path, working), refIdentity(reader, trustedRef, path, trusted)]);
     if (!sameIdentity(atWorking, atTrusted)) {
       diverged.push(path);
     }
@@ -1613,11 +2240,16 @@ export async function computeSessionPins(
 // What a ref stores at each guarded path, as refIdentity gives it, with the expansion the session
 // pins use: the config's entries, listed at the ref and found in the working tree.
 async function guardedFileTexts(deps: Deps, config: UsablConfig, ref: string): Promise<Map<string, string>> {
-  const { paths, listings } = await expandWithListings(deps, readGuardedEntries(config), [ref]);
+  const { paths, listings, pass } = await expandWithListings(deps, readGuardedEntries(config), [ref]);
   const listing = listings.get(ref) ?? new Map<string, TreeEntry>();
+  const side = pass.refs.get(ref);
   const texts = new Map<string, string>();
   for (const path of paths) {
-    texts.set(path, (await refIdentity(deps.git, ref, path, listing.get(path) ?? null)).text);
+    const entry = listing.get(path) ?? null;
+    // A link inside a glob part pins its text and where it leads; the files there pin on their own.
+    const identity =
+      side !== undefined && pass.only.has(path) ? await passIdentity(side, path, entry) : await refIdentity(deps.git, ref, path, entry);
+    texts.set(path, identity.text);
   }
   return texts;
 }

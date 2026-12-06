@@ -53,3 +53,46 @@ describe('ignores', () => {
     await expect(makeGitReader({ cwd: root }).ignores!('anything')).resolves.toBe(false);
   });
 });
+
+describe('ignoredAmong', () => {
+  it('gives the same answer as ignores for each path, in one question', async () => {
+    const root = await repo();
+    await writeFile(join(root, '.gitignore'), 'node_modules/\n*.log\npolicies/cache\n');
+    await mkdir(join(root, 'node_modules/.pnpm'), { recursive: true });
+    await mkdir(join(root, 'policies'), { recursive: true });
+    await mkdir(join(root, 'sub/deeper'), { recursive: true });
+    await writeFile(join(root, 'policies/tracked.log'), 'kept\n');
+    execFileSync('git', ['add', '-f', 'policies/tracked.log'], { cwd: root });
+    const git = makeGitReader({ cwd: join(root, 'sub/deeper') });
+    const paths = [
+      'node_modules',
+      'node_modules/react',
+      'policies',
+      'policies/cache',
+      'policies/new.log',
+      'policies/tracked.log',
+      'sub/deeper',
+      'name with spaces',
+      'line\nbreak.log',
+      '',
+      ':(glob)*',
+      nameFromBytes(Buffer.from('p\xff.log', 'latin1')),
+    ];
+    const ignored = await git.ignoredAmong!(paths);
+    expect([...ignored].sort()).toEqual(['line\nbreak.log', 'node_modules', 'node_modules/react', 'policies/cache', 'policies/new.log']);
+    for (const path of paths) {
+      expect(ignored.has(path), path).toBe(await git.ignores!(path));
+    }
+  });
+
+  it('reads nothing as ignored outside any repository', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'usabl-git-ignores-none-')));
+    roots.push(root);
+    expect(await makeGitReader({ cwd: root }).ignoredAmong!(['anything'])).toEqual(new Set());
+  });
+
+  it('asks nothing for no paths', async () => {
+    const root = await repo();
+    expect(await makeGitReader({ cwd: root }).ignoredAmong!([])).toEqual(new Set());
+  });
+});

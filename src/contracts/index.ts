@@ -1255,6 +1255,10 @@ export interface GitReader {
   // failure, so a caller that passes over what git ignores passes over nothing it cannot prove.
   // It is optional: a reader without it ignores nothing.
   ignores?(path: string): Promise<boolean>;
+  // The paths among these that git ignores, by the same rule as ignores, read with one git process
+  // for many paths. A path it cannot ask about, and any failure, reads as not ignored. It is
+  // optional: a caller without it asks ignores for each path.
+  ignoredAmong?(paths: readonly string[]): Promise<Set<string>>;
   // Whether git reads the executable bit of working tree files: core.fileMode, true when unset.
   // With false, git keeps the mode it has recorded and ignores the bit on disk, so the local guard
   // does the same.
@@ -1302,6 +1306,11 @@ export interface FsGlob {
   // without it looks each path up by its exact name, so it cannot find a name in another case on a
   // file system that keeps case.
   folderNames?(path: string): Promise<readonly string[] | null>;
+  // The names in a folder, each with what it is, as pathKind gives it, read with the names in one
+  // folder read. Names are keyed as folderNames keys them. Null when the path is not there or is not
+  // a folder; any other failure is thrown. It is optional: a caller without it asks pathKind for
+  // each name.
+  folderKinds?(path: string): Promise<ReadonlyArray<readonly [string, PathKind]> | null>;
   // The files, links and anything else under a folder that Node's glob cannot list: those below a
   // folder whose name is not valid UTF-8. Node reads that name as U+FFFD text, cannot open the
   // folder, and lists nothing below it, with no error. Each path is from the repository root and
