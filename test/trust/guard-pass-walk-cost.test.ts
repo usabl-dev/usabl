@@ -238,9 +238,9 @@ describe('the cost of the walk of links inside the glob part', { timeout: TEST_B
   });
 });
 
-// A folder that holds more folders than the walk lists in one check. The working tree and the refs
-// are the real ones, with that folder's contents made up by the readers, so the test needs no tree
-// that large on disk.
+// A link inside the glob part that leads to a folder holding more folders than the walk lists
+// behind links in one check. The working tree and the refs are the real ones, with that folder's
+// contents made up by the readers, so the test needs no tree that large on disk.
 describe('a walk past MAX_PASS_FOLDERS folders', { timeout: TEST_BUDGET_MS }, () => {
   let root = '';
 
@@ -249,10 +249,10 @@ describe('a walk past MAX_PASS_FOLDERS folders', { timeout: TEST_BUDGET_MS }, ()
     root = '';
   }, TEST_BUDGET_MS);
 
-  const big = 'policies/big';
+  const big = 'big';
   const names = (): string[] => Array.from({ length: MAX_PASS_FOLDERS + 1 }, (_, index) => `d${String(index)}`);
 
-  // The real file reader, with `policies/big` holding MAX_PASS_FOLDERS + 1 empty folders.
+  // The real file reader, with `big` holding MAX_PASS_FOLDERS + 1 empty folders.
   function wideFs(at: string): FsGlob {
     const fs = makeFsGlob({ cwd: at });
     const folderKinds = fs.folderKinds!;
@@ -280,7 +280,7 @@ describe('a walk past MAX_PASS_FOLDERS folders', { timeout: TEST_BUDGET_MS }, ()
       ...real,
       listEntries: async (ref, paths, options) => {
         const listed = await real.listEntries(ref, paths, options);
-        if (!options.recursive || !paths.some((path) => path === 'policies' || path === big)) return listed;
+        if (!options.recursive || !paths.includes(big)) return listed;
         const added = new Map<string, TreeEntry>(listed);
         for (const name of names()) {
           added.set(`${big}/${name}/notes.txt`, { mode: '100644', type: 'blob', id: '0123456789abcdef0123456789abcdef01234567' });
@@ -296,6 +296,7 @@ describe('a walk past MAX_PASS_FOLDERS folders', { timeout: TEST_BUDGET_MS }, ()
     repository(at, ['policies/**/*.json'], () => {
       write(at, 'policies/base.json', '{}\n');
       write(at, `${big}/readme.md`, 'r\n');
+      link(at, `../${big}`, 'policies/l');
     });
     const deps: Deps = { ...makeFakeDeps(), git: makeGitReader({ cwd: at }), fs: wideFs(at) };
     expect(await checkGuard(deps, 'trusted')).toEqual(['policies']);
@@ -312,6 +313,7 @@ describe('a walk past MAX_PASS_FOLDERS folders', { timeout: TEST_BUDGET_MS }, ()
     repository(at, ['policies/**/*.json'], () => {
       write(at, 'policies/base.json', '{}\n');
       write(at, `${big}/readme.md`, 'r\n');
+      link(at, `../${big}`, 'policies/l');
     });
     const deps: Deps = { ...makeFakeDeps(), git: makeGitReader({ cwd: at }), fs: makeFsGlob({ cwd: at }) };
     expect(await checkGuard(deps, 'trusted')).toEqual([]);
