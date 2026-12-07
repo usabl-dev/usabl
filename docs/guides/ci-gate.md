@@ -262,6 +262,33 @@ the default branch when you clone, and does not update it when a team renames th
 Review the change and commit it; it is only on disk until you do. A file you edited is still
 refused: reconcile it by hand.
 
+A later build of 0.3.0 wrote a gate whose "Enforce accessibility" step printed "see the usabl
+comment for the accessibility barriers" for every result that was not a pass, even when no
+accessibility barrier held it. That gate decides the same way as this one, so `usabl doctor`
+still reads it as usabl's draft. Run `usabl install --ci` (or `--docs-ci`) to get the new
+lines: the command rewrites that file, unedited, to this draft, and keeps its engine pin and
+branch.
+
+## When the gate fails
+
+The "Enforce accessibility" step in the judge (`usabl-scan`) fails for every result that is not
+a pass, and prints one line that says what holds the merge. Each line starts
+`accessibility verdict is`.
+
+- A regression:
+  `fail; see the usabl comment for the accessibility barriers`.
+- A screen or check usabl could not run, a changed file it could not map to a screen, or a
+  check it could not decide:
+  `fail; usabl could not check or decide all of this change; see the usabl comment for what is left`.
+- A run that reached no verdict:
+  `fail; the usabl run reached no accessibility verdict; see the usabl comment for why`.
+- No valid Result from the judge:
+  `fail; the judge produced no valid Result, so there is no usabl comment; see the log of the step that resolves the verdict`.
+- No verdict published:
+  `missing; the judge did not publish one, so there is no usabl comment; see the usabl-scan log`.
+
+Only a regression has accessibility barriers. `usabl-required` blocks the merge in every case.
+
 ## Settings you may need
 
 - `USABL_APP_BUILD_COMMAND` and `USABL_APP_BUILD_DIR`, repository variables, when your app
@@ -335,5 +362,6 @@ The pin fill, the port read, the branch read, and the printed steps are covered 
 tests. The package smoke test installs the packed usabl and runs `install --ci` from it, and
 checks that the written pin matches the build record. The gate an earlier 0.3.0 build wrote
 ran with no hand edits on a GitHub runner for a fixture app, and its engine and build jobs
-passed. The changes since then (the branch in each trigger, and the guard for a repository
-named usabl) are covered by unit tests and have not yet run on a GitHub runner.
+passed. The changes since then (the branch in each trigger, the guard for a repository
+named usabl, and the line the Enforce accessibility step prints) are covered by unit tests and
+have not yet run on a GitHub runner.
