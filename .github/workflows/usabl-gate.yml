@@ -41,7 +41,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: usabl-dev/usabl
-          ref: eb096b7fa792918067c9e89165ce7ba9ba63c34d
+          ref: ce2db367547a1ee97c63676d9f433504eb82bfc2
           path: usabl-engine
           persist-credentials: false
 
@@ -877,11 +877,13 @@ jobs:
             echo "the judge produced no valid Result; reporting the accessibility verdict as fail"
           fi
           echo "accessibility verdict: ${verdict}"
-          # The exit code of enforce accessibility, empty when there was no valid Result. It only
-          # picks the line the Enforce accessibility step prints; it decides nothing.
-          echo "enforce_exit=${enforce_exit}" >> "$GITHUB_OUTPUT"
-          echo "verdict=${verdict}" >> "$GITHUB_OUTPUT"
-          echo "result_digest=${digest}" >> "$GITHUB_OUTPUT"
+          {
+            # The exit code of enforce accessibility, empty when there was no valid Result. It only
+            # picks the line the Enforce accessibility step prints; it decides nothing.
+            echo "enforce_exit=${enforce_exit}"
+            echo "verdict=${verdict}"
+            echo "result_digest=${digest}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload Result JSON
         # Uploaded before enforcement, so the comment can explain a failed scan.
