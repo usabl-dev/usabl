@@ -11,7 +11,7 @@ import { operatorText } from '../intake/config-error.js';
 import { braceRangeIn, countBraceExpansions, expandBraces, globMatcher, UNSUPPORTED_GLOB_CHARACTERS } from '../primitives/match-glob.js';
 import { foldName, nameToBytes, printableName, REPLACEMENT_CHARACTER } from '../primitives/tree-names.js';
 import { checkoutDrift, startReadingMatchesGit } from './checkout-drift.js';
-import { globStates, stateAt, type GlobState, type GlobStates } from './glob-states.js';
+import { globStates, stateAt, type GlobState } from './glob-states.js';
 import { HISTORY_HEAD_NAME, historyKept, readHistoryHead } from './history-pin.js';
 
 const CONFIG_PATH = 'usabl.config.json';
@@ -1128,10 +1128,6 @@ function joinPath(folder: string, rest: string): string {
   return folder === '' ? rest : rest === '' ? folder : `${folder}/${rest}`;
 }
 
-function isBelow(path: string, folder: string): boolean {
-  return folder === '' ? path !== '' : path.startsWith(`${folder}/`);
-}
-
 // Code unit order, as every listing here is sorted.
 function byCodeUnit(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -1152,28 +1148,33 @@ async function eachInGroups<T, R>(items: readonly T[], read: (item: T) => Promis
   return results;
 }
 
-/** The paths some ref holds below the walk's folders, and each folder above them. */
-class TrackedPaths {
-  private readonly paths = new Set<string>();
+/**
+ * How many folders the walk lists in one check, over every entry, at the refs and on the working
+ * tree together. A folder counts once for each state of an entry's pattern it is listed in. Past
+ * this, the walk stops, and the entry reads as changed, so a code owner must approve. On this kind
+ * of machine one folder listed costs a few microseconds once its names are read, so the bound keeps
+ * the walk to a few seconds, and it is far above the folders of a large honest repository under one
+ * entry.
+ */
+export const MAX_PASS_FOLDERS = 200_000;
 
-  add(path: string): void {
-    let at = path;
-    while (at !== '' && !this.paths.has(at)) {
-      this.paths.add(at);
-      const slash = at.lastIndexOf('/');
-      at = slash < 0 ? '' : at.slice(0, slash);
+/** The folders the walk has listed in one check, against MAX_PASS_FOLDERS. */
+class PassBudget {
+  private listed = 0;
+
+  /** Counts `count` more folders. False when that passes the bound; every later call is false too. */
+  take(count: number): boolean {
+    if (this.listed + count > MAX_PASS_FOLDERS) {
+      this.listed = MAX_PASS_FOLDERS + 1;
+      return false;
     }
-  }
-
-  holds(path: string): boolean {
-    return this.paths.has(path);
+    this.listed += count;
+    return true;
   }
 }
 
 /** One side the walk reads: a ref, or the working tree. */
 interface PassSide {
-  /** For each mount, every path this side holds below its real folder that is not a folder, sorted. */
-  list(mounts: readonly PassMount[], states: GlobStates, tracked: TrackedPaths): Promise<Array<Array<[string, PassItem]>>>;
   /** Where a link leads on this side: a folder or not, or null when it does not resolve. */
   leadsTo(path: string, text: string): Promise<{ path: string; folder: boolean } | null>;
   /** Reads ahead what the links of one step will look up, so that is one read, not one per link. */
@@ -1187,8 +1188,13 @@ interface PassSide {
  */
 class RefPassSide implements PassSide {
   readonly entries = new Map<string, TreeEntry>();
-  readonly folders: string[];
-  private sorted: string[] | null = null;
+  // The folders listed in full at this ref, and whether a path is below one, kept per path.
+  private readonly folders = new Set<string>();
+  private readonly underListed = new Map<string, boolean>();
+  // The names in each folder this ref holds, from what it has listed: the entry there, or null for a
+  // folder. Built when the walk first asks, so a check with no glob entry does not build it.
+  private tree: Map<string, Map<string, TreeEntry | null>> | null = null;
+  private readonly sortedNames = new Map<string, Array<readonly [string, TreeEntry | null]>>();
   private readonly parts = new Map<string, TreeEntry | null>();
   private readonly resolved = new Map<string, { path: string; step: LinkStep<TreeEntry> } | null>();
 
@@ -1199,41 +1205,58 @@ class RefPassSide implements PassSide {
     folders: readonly string[],
   ) {
     for (const [path, entry] of listed) this.entries.set(path, entry);
-    this.folders = [...folders];
+    for (const folder of folders) this.folders.add(folder);
   }
 
-  async list(mounts: readonly PassMount[]): Promise<Array<Array<[string, PassItem]>>> {
-    const missing = [...new Set(mounts.map((mount) => mount.real))].filter((folder) => !isUnder(folder, this.folders)).sort();
-    if (missing.length > 0) {
-      for (const [path, entry] of await this.reader.listEntries(this.ref, missing, { recursive: true, text: 'links' })) {
-        this.entries.set(path, entry);
-      }
-      this.folders.push(...missing);
-      this.sorted = null;
-    }
-    // Below the listing prefix itself, the guard's own listing already selects every file the entry
-    // matches, so only links and submodules are given there.
-    return mounts.map((mount) => {
-      const found: Array<[string, PassItem]> = [];
-      for (const path of this.below(mount.real)) {
-        const entry = this.entries.get(path);
-        if (entry === undefined) continue;
-        const item = passItemOf(entry);
-        if (item.kind !== 'other' || mount.links > 0) found.push([path, item]);
-      }
-      return found;
-    });
+  /** Whether the path is a folder this ref listed in full, or below one. */
+  isListed(path: string): boolean {
+    const known = this.underListed.get(path);
+    if (known !== undefined) return known;
+    const slash = path.lastIndexOf('/');
+    const listed = this.folders.has('') || this.folders.has(path) || (path !== '' && this.isListed(slash < 0 ? '' : path.slice(0, slash)));
+    this.underListed.set(path, listed);
+    return listed;
   }
 
-  /** Every path this ref holds below the folder, from what it has listed, sorted. */
-  *below(folder: string): Generator<string> {
-    this.sorted ??= [...this.entries.keys()].sort(byCodeUnit);
-    const sorted = this.sorted;
-    for (let at = folder === '' ? 0 : lowerBound(sorted, `${folder}/`); at < sorted.length; at += 1) {
-      const path = sorted[at] ?? '';
-      if (!isBelow(path, folder)) return;
-      yield path;
+  /**
+   * Lists the folders this ref has not listed yet, in one listing. The listing reads a folder below
+   * another one in the same call once, as part of the folder above it.
+   */
+  async list(folders: readonly string[]): Promise<void> {
+    const missing = [...new Set(folders)].filter((folder) => !this.isListed(folder)).sort(byCodeUnit);
+    if (missing.length === 0) return;
+    for (const [path, entry] of await this.reader.listEntries(this.ref, missing, { recursive: true, text: 'links' })) {
+      this.entries.set(path, entry);
+      if (this.tree !== null) addToTree(this.tree, path, entry);
     }
+    for (const folder of missing) this.folders.add(folder);
+    this.underListed.clear();
+    this.sortedNames.clear();
+  }
+
+  private names(): Map<string, Map<string, TreeEntry | null>> {
+    if (this.tree === null) {
+      const tree = new Map<string, Map<string, TreeEntry | null>>();
+      for (const [path, entry] of this.entries) addToTree(tree, path, entry);
+      this.tree = tree;
+    }
+    return this.tree;
+  }
+
+  /** The names this ref holds in a folder it has listed, sorted, each with its entry or null for a folder. */
+  children(folder: string): ReadonlyArray<readonly [string, TreeEntry | null]> {
+    if (!this.isListed(folder)) return [];
+    let sorted = this.sortedNames.get(folder);
+    if (sorted === undefined) {
+      sorted = [...(this.names().get(folder) ?? new Map<string, TreeEntry | null>())].sort(([a], [b]) => byCodeUnit(a, b));
+      this.sortedNames.set(folder, sorted);
+    }
+    return sorted;
+  }
+
+  /** Whether this ref holds the path, as a folder or as an entry, in what it has listed. */
+  holds(path: string): boolean {
+    return this.entries.has(path) || this.names().has(path);
   }
 
   async prepare(links: ReadonlyArray<readonly [string, string]>): Promise<void> {
@@ -1271,26 +1294,42 @@ class RefPassSide implements PassSide {
   }
 }
 
-// The first place in the sorted list whose path is not before `text`.
-function lowerBound(sorted: readonly string[], text: string): number {
-  let low = 0;
-  let high = sorted.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if ((sorted[middle] ?? '') < text) low = middle + 1;
-    else high = middle;
+// Adds a listed path to the names of its folder, and each folder above it to the names of its own
+// folder, up to the first folder already there. A folder's entry from a listing reads as a folder.
+function addToTree(tree: Map<string, Map<string, TreeEntry | null>>, path: string, entry: TreeEntry): void {
+  let child = path;
+  let value: TreeEntry | null = entry.type === 'tree' ? null : entry;
+  for (;;) {
+    const slash = child.lastIndexOf('/');
+    const folder = slash < 0 ? '' : child.slice(0, slash);
+    const name = child.slice(slash + 1);
+    let names = tree.get(folder);
+    const known = names !== undefined;
+    if (names === undefined) {
+      names = new Map();
+      tree.set(folder, names);
+    }
+    if (value !== null || !names.has(name)) names.set(name, value);
+    if (known || folder === '') return;
+    child = folder;
+    value = null;
   }
-  return low;
 }
 
 /**
  * The working tree for the walk. Each folder is listed by name and each name looked up without
- * following a link, so a link is found and never entered. A folder or a name that no ref holds
- * there is skipped when git ignores it, asked in one batch for each step down, so a pnpm
+ * following a link, so a link is found and never entered. Each folder is read once for the life of
+ * the check, whatever entry or link reaches it. A folder or a name that no ref holds there is
+ * skipped when git ignores it; the walk asks in one batch for each step down, so a pnpm
  * `node_modules` folder costs one question.
  */
 class WorkingPassSide implements PassSide {
   private readonly resolved = new Map<string, { path: string; step: LinkStep<null> } | null>();
+  // Each read is kept as it is started, so two walks that reach a folder at once share one read.
+  private readonly typedReads = new Map<string, Promise<ReadonlyArray<readonly [string, PathKind]>>>();
+  private readonly nameReads = new Map<string, Promise<readonly string[]>>();
+  private readonly kindReads = new Map<string, Promise<PathKind>>();
+  private readonly textReads = new Map<string, Promise<string>>();
 
   constructor(
     private readonly folderNames: (path: string) => Promise<readonly string[] | null>,
@@ -1300,60 +1339,60 @@ class WorkingPassSide implements PassSide {
     private readonly git: GitReader,
   ) {}
 
-  async list(mounts: readonly PassMount[], states: GlobStates, tracked: TrackedPaths): Promise<Array<Array<[string, PassItem]>>> {
-    return eachInGroups(mounts, (mount) => this.walk(mount, states, tracked));
+  /**
+   * Whether the walk lists the mount's folder here. It starts only at a real folder, with no link
+   * above it: a link above an entry is the literal part's lookup. A followed link's target needs no
+   * check, since it was resolved one part at a time through every link on the way.
+   */
+  async startsAt(mount: PassMount): Promise<boolean> {
+    if (mount.resolved || mount.real === '') return true;
+    return (await firstNonFolder(this.kindOf, mount.real)) === null && (await this.kindOf(mount.real)) === 'folder';
   }
 
-  private async walk(mount: PassMount, states: GlobStates, tracked: TrackedPaths): Promise<Array<[string, PassItem]>> {
-    const found: Array<[string, PassItem]> = [];
-    // The walk starts only at a real folder, with no link above it: a link above an entry is the
-    // literal part's lookup. A followed link's target needs no check, since it was resolved one
-    // part at a time through every link on the way.
-    if (!mount.resolved && mount.real !== '' && (await firstNonFolder(this.kindOf, mount.real)) !== null) {
-      return found;
-    }
-    if (!mount.resolved && mount.real !== '' && (await this.kindOf(mount.real)) !== 'folder') {
-      return found;
-    }
-    let level: Array<[string, GlobState]> = [[mount.real, mount.state]];
-    while (level.length > 0) {
-      const folders: Array<[string, GlobState]> = [];
-      const others: Array<[string, PathKind]> = [];
-      for (const [folder, state] of level) {
-        for (const [name, kind] of await this.kindsIn(folder, (name) => name !== '.git' && states.canMatchBelow(states.step(state, name)))) {
-          const path = joinPath(folder, name);
-          if (kind === 'folder') folders.push([path, states.step(state, name)]);
-          else if (kind !== null) others.push([path, kind]);
-        }
-      }
-      // Below the listing prefix itself, only links are wanted: the guard's own listing has the files.
-      const wanted = others.filter(([, kind]) => kind === 'link' || mount.links > 0);
-      const ignored = await this.ignoredAmong([...folders, ...wanted].map(([path]) => path).filter((path) => !tracked.holds(path)));
-      const kept = wanted.filter(([path]) => !ignored.has(path));
-      const texts = await eachInGroups(kept, ([path, kind]) => (kind === 'link' ? this.linkText(path) : Promise.resolve(null)));
-      for (const [index, [path]] of kept.entries()) {
-        const text = texts[index] ?? null;
-        found.push([path, text === null ? { kind: 'other' } : { kind: 'link', text }]);
-      }
-      level = folders.filter(([path]) => !ignored.has(path)).sort(([a], [b]) => byCodeUnit(a, b));
-    }
-    return found.sort(([a], [b]) => byCodeUnit(a, b));
-  }
-
-  // The names in a folder that `wanted` keeps, sorted, each with what it is: from one typed read of
-  // the folder when the reader has one, or else a look up of each name, never following a link.
-  private async kindsIn(folder: string, wanted: (name: string) => boolean): Promise<Array<readonly [string, PathKind]>> {
+  /**
+   * The names in a folder that `wanted` keeps, sorted, each with what it is: from one typed read of
+   * the folder when the reader has one, or else a look up of each name, never following a link.
+   */
+  async kindsIn(folder: string, wanted: (name: string) => boolean): Promise<Array<readonly [string, PathKind]>> {
     if (this.folderKinds !== null) {
-      return [...((await this.folderKinds(folder)) ?? [])].filter(([name]) => wanted(name)).sort(([a], [b]) => byCodeUnit(a, b));
+      return (await this.typedRead(folder)).filter(([name]) => wanted(name));
     }
-    const names = [...((await this.folderNames(folder)) ?? [])].filter(wanted).sort(byCodeUnit);
-    const kinds = await eachInGroups(names, (name) => this.kindOf(joinPath(folder, name)));
+    const names = (await this.nameRead(folder)).filter(wanted);
+    const kinds = await eachInGroups(names, (name) => this.kindRead(joinPath(folder, name)));
     return names.map((name, index) => [name, kinds[index] ?? null] as const);
+  }
+
+  private typedRead(folder: string): Promise<ReadonlyArray<readonly [string, PathKind]>> {
+    const folderKinds = this.folderKinds;
+    let read = this.typedReads.get(folder);
+    if (read === undefined && folderKinds !== null) {
+      read = folderKinds(folder).then((kinds) => [...(kinds ?? [])].sort(([a], [b]) => byCodeUnit(a, b)));
+      this.typedReads.set(folder, read);
+    }
+    return read ?? Promise.resolve([]);
+  }
+
+  private nameRead(folder: string): Promise<readonly string[]> {
+    let read = this.nameReads.get(folder);
+    if (read === undefined) {
+      read = this.folderNames(folder).then((names) => [...(names ?? [])].sort(byCodeUnit));
+      this.nameReads.set(folder, read);
+    }
+    return read;
+  }
+
+  private kindRead(path: string): Promise<PathKind> {
+    let read = this.kindReads.get(path);
+    if (read === undefined) {
+      read = this.kindOf(path);
+      this.kindReads.set(path, read);
+    }
+    return read;
   }
 
   // The paths git ignores among these: one question for all of them when the reader can, or one
   // each. A reader that cannot ask ignores nothing, so every path counts.
-  private async ignoredAmong(paths: readonly string[]): Promise<Set<string>> {
+  async ignoredAmong(paths: readonly string[]): Promise<Set<string>> {
     if (paths.length === 0) return new Set();
     const many = this.git.ignoredAmong;
     if (many !== undefined) return many.call(this.git, paths);
@@ -1375,12 +1414,18 @@ class WorkingPassSide implements PassSide {
     return this.linkReads.get(path);
   }
 
-  // A link's text as git would store it. A link gone or changed since the listing reads as empty
-  // text, which resolves to nothing, so it compares as changed.
-  private async linkText(path: string): Promise<string> {
-    const entry = await this.readBytes(path);
-    this.linkReads.set(path, entry);
-    return entry?.kind === 'symlink' ? decodeText(entry.target) : '';
+  // A link's text as git would store it, read once for the life of the check. A link gone or changed
+  // since the listing reads as empty text, which resolves to nothing, so it compares as changed.
+  linkText(path: string): Promise<string> {
+    let read = this.textReads.get(path);
+    if (read === undefined) {
+      read = this.readBytes(path).then((entry) => {
+        this.linkReads.set(path, entry);
+        return entry?.kind === 'symlink' ? decodeText(entry.target) : '';
+      });
+      this.textReads.set(path, read);
+    }
+    return read;
   }
 
   async prepare(): Promise<void> {}
@@ -1428,88 +1473,208 @@ interface PassWalk {
   files: string[];
   // Pass links past MAX_GUARDED_LINKS in a row, which read as changed.
   unresolved: string[];
+  // Whether the walk passed MAX_PASS_FOLDERS and stopped.
+  stopped: boolean;
+}
+
+/** A folder the walk lists, as a real path, the path the entry reads it at, and the sides that hold it. */
+interface PassNode {
+  key: string;
+  folder: string;
+  virtual: string;
+  state: GlobState;
+  mount: PassMount;
+  refs: boolean;
+  working: boolean;
+}
+
+/** A link the walk found, to follow at the side that holds it once the step's listing is done. */
+interface PassFollow {
+  mount: PassMount;
+  path: string;
+  text: string;
+  virtual: string;
+  state: GlobState;
 }
 
 /**
  * The walk for one glob entry, at every side in step. It starts at the entry's listing prefix, and
  * at each folder a link above the entry leads to (`roots`, from the CI lookup of the literal part).
- * One step lists each folder at every ref, then on the working tree, and follows the links found
- * there. A folder is listed once for each state of the pattern it is reached in, so links that lead
- * to the same folder cost one listing, and a loop ends.
+ * Each round lists the folders the links of the round before lead to, one level of folders at a
+ * time for all of them together, at every ref and on the working tree, and then follows the links
+ * found there. A folder is listed once at each side for each state of the pattern it is reached in,
+ * whatever link or path reaches it, so links that lead into the same folders cost one listing, and
+ * a loop ends. What the walk finds in a folder depends only on that state: the entry matches a path
+ * below it, or can match below it, by the state alone (see glob-states.ts). A round lists folders
+ * reached through fewer links first, so a folder is listed with the fewest links in a row.
  */
 async function walkGlobPart(
   entry: GuardedEntry,
   refSides: readonly RefPassSide[],
   working: WorkingPassSide | null,
-  roots: readonly string[] = [],
+  roots: readonly string[],
+  budget: PassBudget,
 ): Promise<PassWalk> {
   const links = new Set<string>();
   const files = new Set<string>();
   const unresolved = new Set<string>();
-  const done = (): PassWalk => ({ links: [...links].sort(), files: [...files].sort(), unresolved: [...unresolved].sort() });
+  let stopped = false;
+  const done = (): PassWalk => ({ links: [...links].sort(), files: [...files].sort(), unresolved: [...unresolved].sort(), stopped });
   if (!entry.glob || entry.readWide !== null) {
     return done();
   }
   const states = globStates(entry.path);
-  const matches = guardedEntryMatcher(entry);
+  // Each path is matched once, though every side may list it.
+  const matcher = guardedEntryMatcher(entry);
+  const matchedPaths = new Map<string, boolean>();
+  const matches = (path: string): boolean => {
+    let matched = matchedPaths.get(path);
+    if (matched === undefined) {
+      matched = matcher(path);
+      matchedPaths.set(path, matched);
+    }
+    return matched;
+  };
   const prefix = listingPrefix(entry);
   const start = stateAt(states, prefix);
   const seen = new Set<string>();
-  const mountKey = (real: string, state: GlobState): string => JSON.stringify([real, states.key(state)]);
+  // The state's key holds no space, so the first space ends it.
+  const keyOf = (real: string, state: GlobState): string => `${states.key(state)} ${real}`;
+  // The sides at which each folder has been listed, in each state.
+  const listedAt = new Map<string, { refs: boolean; working: boolean }>();
   let level: PassMount[] = [];
   for (const [real, linksAbove] of [[prefix, 0] as const, ...roots.map((root) => [root, 1] as const)]) {
-    const key = mountKey(real, start);
+    const key = keyOf(real, start);
     if (seen.has(key)) continue;
     seen.add(key);
     level.push({ real, virtual: prefix, state: start, links: linksAbove, resolved: false });
   }
-  // What some ref holds where the working tree walk goes, so the walk asks git only about the rest.
-  const tracked = new TrackedPaths();
   const sides: PassSide[] = [...refSides, ...(working === null ? [] : [working])];
+  const workingIndex = refSides.length;
   while (level.length > 0) {
-    const listed: Array<Array<Array<[string, PassItem]>>> = [];
-    for (const side of refSides) {
-      listed.push(await side.list(level));
-      if (working === null) continue;
-      for (const mount of level) for (const path of side.below(mount.real)) tracked.add(path);
-    }
-    if (working !== null) listed.push(await working.list(level, states, tracked));
-    const next: PassMount[] = [];
-    for (const [sideIndex, side] of sides.entries()) {
-      const toFollow: Array<{ mount: PassMount; path: string; text: string; virtual: string; state: GlobState }> = [];
-      for (const [mountIndex, mount] of level.entries()) {
-        for (const [path, item] of listed[sideIndex]?.[mountIndex] ?? []) {
-          // Below the prefix itself, the guard's own listing already selects every file the entry
-          // matches.
-          if (item.kind === 'other' && mount.links === 0) continue;
-          const rest = mount.real === '' ? path : path.slice(mount.real.length + 1);
-          const virtual = joinPath(mount.virtual, rest);
-          const matched = matches(virtual);
-          if (mount.links > 0 && matched) files.add(path);
-          if (item.kind === 'other' || matched) continue;
-          let state = mount.state;
-          for (const name of rest.split('/')) state = states.step(state, name);
-          if (!states.canMatchBelow(state)) continue;
-          links.add(path);
-          if (item.kind === 'link') toFollow.push({ mount, path, text: item.text, virtual, state });
+    for (const side of refSides) await side.list(level.map((mount) => mount.real));
+    const startsAt = working === null ? [] : await eachInGroups(level, (mount) => working.startsAt(mount));
+    const toFollow: PassFollow[][] = sides.map(() => []);
+    // A path the entry can match at or below. Below the prefix itself, the guard's own listing
+    // already selects every file the entry matches, so only links and submodules count there.
+    const found = (sideIndex: number, node: PassNode, name: string, state: GlobState, item: PassItem): void => {
+      if (item.kind === 'other' && node.mount.links === 0) return;
+      const path = joinPath(node.folder, name);
+      const virtual = joinPath(node.virtual, name);
+      const matched = matches(virtual);
+      if (node.mount.links > 0 && matched) files.add(path);
+      if (item.kind === 'other' || matched) return;
+      links.add(path);
+      if (item.kind === 'link') toFollow[sideIndex]?.push({ mount: node.mount, path, text: item.text, virtual, state });
+    };
+    let nodes: PassNode[] = level.map((mount, index) => ({
+      key: keyOf(mount.real, mount.state),
+      folder: mount.real,
+      virtual: mount.virtual,
+      state: mount.state,
+      mount,
+      refs: true,
+      working: startsAt[index] === true,
+    }));
+    while (nodes.length > 0) {
+      // Each folder is listed at a side once in each state.
+      const fresh: PassNode[] = [];
+      for (const node of nodes) {
+        const before = listedAt.get(node.key);
+        const refs = node.refs && before?.refs !== true;
+        const atWorking = node.working && before?.working !== true;
+        if (!refs && !atWorking) continue;
+        listedAt.set(node.key, { refs: refs || before?.refs === true, working: atWorking || before?.working === true });
+        fresh.push({ ...node, refs, working: atWorking });
+      }
+      if (fresh.length === 0) break;
+      if (!budget.take(fresh.length)) {
+        stopped = true;
+        return done();
+      }
+      // The folders of the next level, by real path and state. The first node to reach one gives
+      // its path under the entry; any other gives the same state, so the same answers.
+      const below = new Map<string, PassNode>();
+      const reach = (node: PassNode, name: string, state: GlobState, at: 'refs' | 'working'): void => {
+        const folder = joinPath(node.folder, name);
+        const key = keyOf(folder, state);
+        const known = below.get(key);
+        if (known !== undefined) {
+          known[at] = true;
+          return;
+        }
+        below.set(key, {
+          key,
+          folder,
+          virtual: joinPath(node.virtual, name),
+          state,
+          mount: node.mount,
+          refs: at === 'refs',
+          working: at === 'working',
+        });
+      };
+      for (const [sideIndex, side] of refSides.entries()) {
+        for (const node of fresh) {
+          if (!node.refs) continue;
+          for (const [name, item] of side.children(node.folder)) {
+            const state = states.step(node.state, name);
+            if (!states.canMatchBelow(state)) continue;
+            if (item === null) reach(node, name, state, 'refs');
+            else found(sideIndex, node, name, state, passItemOf(item));
+          }
         }
       }
-      await side.prepare(toFollow.map(({ path, text }) => [path, text] as const));
-      const targets = await eachInGroups(toFollow, ({ path, text }) => side.leadsTo(path, text));
-      for (const [index, { mount, path, virtual, state }] of toFollow.entries()) {
+      if (working !== null) {
+        const atWorking = fresh.filter((node) => node.working);
+        const listed = await eachInGroups(atWorking, (node) =>
+          working.kindsIn(node.folder, (name) => name !== '.git' && states.canMatchBelow(states.step(node.state, name))),
+        );
+        const folders: Array<{ node: PassNode; name: string; path: string }> = [];
+        const wanted: Array<{ node: PassNode; name: string; path: string; kind: PathKind }> = [];
+        for (const [index, node] of atWorking.entries()) {
+          for (const [name, kind] of listed[index] ?? []) {
+            const path = joinPath(node.folder, name);
+            if (kind === 'folder') folders.push({ node, name, path });
+            // Below the listing prefix itself, only links are wanted: the guard's own listing has the files.
+            else if (kind !== null && (kind === 'link' || node.mount.links > 0)) wanted.push({ node, name, path, kind });
+          }
+        }
+        // One question to git for the whole level, about the paths no ref holds.
+        const ask = [...new Set([...folders, ...wanted].map(({ path }) => path))].filter(
+          (path) => !refSides.some((side) => side.holds(path)),
+        );
+        const ignored = await working.ignoredAmong(ask.sort(byCodeUnit));
+        const kept = wanted.filter(({ path }) => !ignored.has(path));
+        const texts = await eachInGroups(kept, ({ path, kind }) => (kind === 'link' ? working.linkText(path) : Promise.resolve(null)));
+        for (const [index, { node, name }] of kept.entries()) {
+          const text = texts[index] ?? null;
+          found(workingIndex, node, name, states.step(node.state, name), text === null ? { kind: 'other' } : { kind: 'link', text });
+        }
+        for (const { node, name, path } of folders) {
+          if (!ignored.has(path)) reach(node, name, states.step(node.state, name), 'working');
+        }
+      }
+      nodes = [...below].sort(([a], [b]) => byCodeUnit(a, b)).map(([, node]) => node);
+    }
+    const next: PassMount[] = [];
+    for (const [sideIndex, side] of sides.entries()) {
+      const following = toFollow[sideIndex] ?? [];
+      await side.prepare(following.map(({ path, text }) => [path, text] as const));
+      const targets = await eachInGroups(following, ({ path, text }) => side.leadsTo(path, text));
+      for (const [index, { mount, path, virtual, state }] of following.entries()) {
         const target = targets[index] ?? null;
         if (target === null || !target.folder) continue;
         if (mount.links >= MAX_GUARDED_LINKS) {
           unresolved.add(path);
           continue;
         }
-        const key = mountKey(target.path, state);
+        const key = keyOf(target.path, state);
         if (seen.has(key)) continue;
         seen.add(key);
         next.push({ real: target.path, virtual, state, links: mount.links + 1, resolved: true });
       }
     }
-    level = next.sort((a, b) => byCodeUnit(mountKey(a.real, a.state), mountKey(b.real, b.state)));
+    level = next.sort((a, b) => byCodeUnit(keyOf(a.real, a.state), keyOf(b.real, b.state)));
   }
   return done();
 }
@@ -1551,6 +1716,8 @@ interface PassScope {
   // The pass links no other rule selects, which compare by passIdentity or samePassLocal.
   only: Set<string>;
   unresolved: Set<string>;
+  // The entries whose walk passed MAX_PASS_FOLDERS.
+  stopped: GuardedEntry[];
   refs: Map<string, RefPassSide>;
   working: WorkingPassSide | null;
 }
@@ -1586,21 +1753,49 @@ async function passScope(
   selectedBefore: ReadonlySet<string>,
   rootsByEntry: readonly (readonly string[])[] = [],
 ): Promise<PassScope> {
+  // One bound for the whole check. The entries are walked one after another, in the config's order,
+  // so which entry passes it does not depend on timing.
+  const budget = new PassBudget();
   const walks: PassWalk[] = [];
   for (const [index, entry] of entries.entries()) {
-    walks.push(await walkGlobPart(entry, refSides, working, rootsByEntry[index] ?? []));
+    walks.push(await walkGlobPart(entry, refSides, working, rootsByEntry[index] ?? [], budget));
   }
   const ownMatchers = entries.map(guardedEntryMatcher);
   const only = new Set(
-    walks.flatMap((walk) => walk.links).filter((path) => !selectedBefore.has(path) && !ownMatchers.some((matches) => matches(path))),
+    [...new Set(walks.flatMap((walk) => walk.links))].filter(
+      (path) => !selectedBefore.has(path) && !ownMatchers.some((matches) => matches(path)),
+    ),
   );
+  const stopped = entries.filter((_, index) => walks[index]?.stopped === true);
   return {
-    byEntry: walks.map((walk) => [...walk.links, ...walk.files]),
+    byEntry: walks.map((walk, index) => {
+      const entry = entries[index];
+      return [...walk.links, ...walk.files, ...(walk.stopped && entry !== undefined ? [passStoppedPath(entry)] : [])];
+    }),
     only,
-    unresolved: new Set(walks.flatMap((walk) => walk.unresolved)),
+    unresolved: new Set([...walks.flatMap((walk) => walk.unresolved), ...stopped.map(passStoppedPath)]),
+    stopped,
     refs: new Map(refSides.map((side) => [side.ref, side])),
     working,
   };
+}
+
+// The path a walk that passed MAX_PASS_FOLDERS reports as changed: the entry's literal part, or the
+// entry itself when it has none.
+function passStoppedPath(entry: GuardedEntry): string {
+  const prefix = listingPrefix(entry);
+  return prefix === '' ? entry.path : prefix;
+}
+
+// The sentence that names an entry whose walk passed MAX_PASS_FOLDERS. The entry comes from a config
+// file, so it is scrubbed and capped before it is printed.
+function passStoppedNotice(entry: GuardedEntry): string {
+  return (
+    `usabl stopped walking the links inside the guardedPaths entry "${operatorText(entry.text)}" after listing ` +
+    `${MAX_PASS_FOLDERS.toLocaleString('en-US')} folders, the most it lists in one check. It reports ` +
+    `${operatorText(printableName(passStoppedPath(entry)))} as changed, so a code owner must approve. ` +
+    'Remove the links that lead into large folders, or narrow the entry.'
+  );
 }
 
 // The folders other than a glob entry's literal part whose names fold to it: from the listed paths
@@ -1941,9 +2136,9 @@ export async function guardScopeAtRefs(
       continue;
     }
     const working =
-      workingSide.entries.get(path) ?? (isUnder(path, workingSide.folders) ? null : await workingLookup.entryAt(path));
+      workingSide.entries.get(path) ?? (workingSide.isListed(path) ? null : await workingLookup.entryAt(path));
     const trusted =
-      trustedSide.entries.get(path) ?? (isUnder(path, trustedSide.folders) ? null : await trustedLookup.entryAt(path));
+      trustedSide.entries.get(path) ?? (trustedSide.isListed(path) ? null : await trustedLookup.entryAt(path));
     if (working === null && trusted === null) {
       continue;
     }
@@ -1958,7 +2153,7 @@ export async function guardScopeAtRefs(
   }
   // Each entry whose walk stopped at either ref is named, with why, after the notices above.
   const stopped = entries.filter((_, index) => trustedWalks[index]?.stopped === true || workingWalks[index]?.stopped === true);
-  const notices = [...readWide, ...new Set(stopped.map(walkStoppedNotice))];
+  const notices = [...readWide, ...new Set(stopped.map(walkStoppedNotice)), ...new Set(pass.stopped.map(passStoppedNotice))];
   // A name that is not valid UTF-8 is printed with each bad byte escaped, never as U+FFFD, so two
   // such names never read as one in the check's message.
   return { diverged: diverged.map(printableName).sort(), readWide: notices };

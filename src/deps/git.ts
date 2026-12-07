@@ -281,6 +281,13 @@ export function makeGitReader(options: { cwd?: string; maxBuffer?: number } = {}
   // One working tree reader for the life of this git reader, so its hash cache spans the reads of
   // one run and of one stop, and no longer.
   const worktree = makeWorktreeReader({ cwd, maxBuffer, tooLong: (command) => listingTooLongError(command, CHANGED_FILES_ADVICE) });
+  // The top folder of the repository, asked once for the life of this reader, as each question about
+  // ignored paths needs it.
+  let topFolder: Promise<string> | null = null;
+  const topLevel = (): Promise<string> => {
+    topFolder ??= runGit(cwd, ['rev-parse', '--show-toplevel']).then((out) => out.trim());
+    return topFolder;
+  };
 
   return {
     async statusZ() {
@@ -389,7 +396,7 @@ export function makeGitReader(options: { cwd?: string; maxBuffer?: number } = {}
         return false;
       }
       try {
-        const top = (await runGit(cwd, ['rev-parse', '--show-toplevel'])).trim();
+        const top = await topLevel();
         const tool = gitProcess(top);
         await execFileAsync(tool.file, ['check-ignore', '--quiet', '--', path], {
           cwd: top,
@@ -412,7 +419,7 @@ export function makeGitReader(options: { cwd?: string; maxBuffer?: number } = {}
         return ignored;
       }
       try {
-        const top = (await runGit(cwd, ['rev-parse', '--show-toplevel'])).trim();
+        const top = await topLevel();
         const tool = gitProcess(top);
         const run = execFileAsync(tool.file, ['check-ignore', '-z', '--stdin'], {
           cwd: top,
