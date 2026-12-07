@@ -4,12 +4,13 @@
  * It must never decide verdicts or hide policy divergence.
  */
 import type { FsGlob, GitReader, UsablConfig } from '../contracts/index.js';
-import { globUnderFolder, trimTrailingSlashes } from '../deps/fs-glob-reading.js';
+import { globUnderFolder } from '../deps/fs-glob-reading.js';
+import { trimTrailingSlashes } from '../primitives/trailing-text.js';
 import { matchGlob } from '../primitives/match-glob.js';
 import { textWithin } from './file-size.js';
 
 function stripTrailingSlashes(path: string): string {
-  const stripped = path.replace(/\/+$/g, '');
+  const stripped = trimTrailingSlashes(path);
   return stripped.length === 0 ? path : stripped;
 }
 
@@ -53,6 +54,8 @@ export function overlayRequirementsFs(
   };
 
   return {
+    // Working tree patterns run in the reader this one wraps, so it answers the bound question.
+    ...(fs.globBoundProblem === undefined ? {} : { globBoundProblem: fs.globBoundProblem.bind(fs) }),
     async glob(patterns) {
       const trustedPatterns = patterns.filter((pattern) => patternTargetsRoot(pattern, root));
       const workingPatterns = patterns.filter((pattern) => !patternTargetsRoot(pattern, root));

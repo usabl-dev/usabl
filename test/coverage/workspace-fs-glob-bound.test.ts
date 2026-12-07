@@ -39,14 +39,28 @@ describe('a workspaces pattern past the glob bound', { timeout: 30_000 }, () => 
     await rm(root, { recursive: true, force: true });
   });
 
-  async function coverageFor(workspaces: string[], changed: string): Promise<Awaited<ReturnType<typeof computeCoverage>>> {
+  async function coverageFor(
+    workspaces: string[],
+    changed: string,
+    platform?: NodeJS.Platform,
+  ): Promise<Awaited<ReturnType<typeof computeCoverage>>> {
     root = await mkdtemp(join(tmpdir(), 'usabl-ws-bound-'));
     for (const [file, text] of Object.entries(tree(workspaces))) {
       await mkdir(dirname(join(root, file)), { recursive: true });
       await writeFile(join(root, file), text);
     }
-    return computeCoverage(makeFsGlob({ cwd: root }), config, [changed]);
+    return computeCoverage(makeFsGlob({ cwd: root, ...(platform === undefined ? {} : { platform }) }), config, [changed]);
   }
+
+  // The reader asks the bound question for the platform it reads as, not the one Node runs on, so
+  // a reader set to win32 that skips a drive pattern makes it a gap on any host.
+  it('makes a drive pattern a gap when the reader reads as win32, on any host', async () => {
+    const coverage = await coverageFor(['packages/admin', 'C:/**'], 'packages/ui/src/Button.tsx', 'win32');
+    expect(coverage.unresolvedFiles).toEqual(['packages/ui/src/Button.tsx']);
+    const reason = coverage.gaps[0]?.reason ?? '';
+    expect(reason).toContain('could not read the workspace packages');
+    expect(reason).toContain('C:/**');
+  });
 
   it('makes every changed file outside uiFileGlobs a gap that names the pattern', async () => {
     const coverage = await coverageFor(['packages/admin', 'packages/+(ui|web)'], 'packages/ui/src/Button.tsx');

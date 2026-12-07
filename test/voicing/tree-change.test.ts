@@ -52,6 +52,62 @@ describe('compareAxTrees', () => {
     expect(compareAxTrees(after, renamed, 3)).toEqual({ ...NONE, changed: { option: 1 } });
   });
 
+  // A slider in a table cell. The browser builds the cell's and the row's names from their
+  // contents, which hold the slider's value, so moving the slider renames them. The tree read
+  // gives each ancestor of the acted slider its name with the slider's value taken out once, and
+  // the comparison reads that name, so the move alone is no change and any other text still is.
+  function sliderInRow(name: string, value: string, extra: AxTreeNode[] = []): AxTreeNode[] {
+    const stripped = name.replace(value, '');
+    return [
+      node(1, null, 'RootWebArea', 'Rows'),
+      node(2, 1, 'main', ''),
+      node(3, 2, 'table', ''),
+      node(4, 3, 'row', name, { nameMayShowValue: true, nameWithoutActedValue: stripped }),
+      node(5, 4, 'LayoutTableCell', name, { nameMayShowValue: true, nameWithoutActedValue: stripped }),
+      node(6, 5, 'slider', 'Age'),
+      ...extra,
+    ];
+  }
+
+  it('compares the name of an ancestor of the moved slider with the slider value taken out', () => {
+    expect(compareAxTrees(sliderInRow('10', '10'), sliderInRow('57', '57'), 6)).toEqual(NONE);
+  });
+
+  it('still counts other text in the cell that changed when the slider moved', () => {
+    const before = sliderInRow('10 Saved', '10', [node(7, 5, 'StaticText', 'Saved')]);
+    const after = sliderInRow('57 Lost', '57', [node(7, 5, 'StaticText', 'Lost')]);
+    expect(compareAxTrees(before, after, 6)).toEqual({ ...NONE, changed: { LayoutTableCell: 1, StaticText: 1, row: 1 } });
+  });
+
+  it('still counts text that only the name of the cell shows, such as text CSS adds', () => {
+    expect(compareAxTrees(sliderInRow('10Kept', '10'), sliderInRow('57Deleted', '57'), 6)).toEqual({
+      ...NONE,
+      changed: { LayoutTableCell: 1, row: 1 },
+    });
+  });
+
+  it('compares the full names when a read could not take the value out', () => {
+    const after = sliderInRow('57', '57').map((entry) => {
+      const { nameWithoutActedValue: _dropped, ...rest } = entry;
+      return rest;
+    });
+    expect(compareAxTrees(sliderInRow('10', '10'), after, 6)).toEqual({ ...NONE, changed: { LayoutTableCell: 1, row: 1 } });
+  });
+
+  it('reads the name with the value taken out only on an ancestor of the acted control', () => {
+    // With no acted control, as in the first look for any change, and with another acted control,
+    // the full names are compared.
+    expect(compareAxTrees(sliderInRow('10', '10'), sliderInRow('57', '57'), null)).toEqual({
+      ...NONE,
+      changed: { LayoutTableCell: 1, row: 1 },
+    });
+    const button = [node(7, 2, 'button', 'Reset')];
+    expect(compareAxTrees(sliderInRow('10', '10', button), sliderInRow('57', '57', button), 7)).toEqual({
+      ...NONE,
+      changed: { LayoutTableCell: 1, row: 1 },
+    });
+  });
+
   it('counts a node removed by role and never names it', () => {
     const before = [...base(), node(10, 2, 'row', 'alice@example.com'), node(11, 10, 'cell', 'alice@example.com')];
     const change = compareAxTrees(before, base(), 3);

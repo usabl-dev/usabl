@@ -24,6 +24,7 @@ import {
   isAliasLikeSpecifier,
   resolveAliasSpecifierEachWay,
 } from './alias-config.js';
+import { lastPathPart, trimTrailingSlashes } from '../primitives/trailing-text.js';
 
 const NO_ALIASES: AliasConfig = { mappings: [], hasAliasConfig: false };
 
@@ -1402,7 +1403,7 @@ function importNames(importer: string, specifier: string): string[] | null {
   const written = withoutQueryOrHash(specifier);
   const writtenLast = written.split('/').pop() ?? '';
   const joined = isRelativeSpecifier(written) ? path.join(path.dirname(importer), written) : path.normalize(written);
-  const segments = joined.replace(/\/+$/u, '').split('/');
+  const segments = trimTrailingSlashes(joined).split('/');
   const last = segments.pop() ?? '';
   const names = [writtenLast, withoutExtension(writtenLast), last, withoutExtension(last)];
   // A relative path that ends at the repository root reads as '.', and one that ends above it as '..'.
@@ -1433,8 +1434,12 @@ function isRelativeSpecifier(specifier: string): boolean {
   return specifier.startsWith('.');
 }
 
+// A dot in the last part of the path with a character after it. The last part is read on its own,
+// because a test over the whole path retries from every dot before a later `/`.
 function hasKnownExtension(specifier: string): boolean {
-  return /\.[^/]+$/.test(specifier);
+  const last = lastPathPart(specifier);
+  const dot = last.indexOf('.');
+  return dot !== -1 && dot < last.length - 1;
 }
 
 function resolveBaseFile(importer: string, specifier: string): string {

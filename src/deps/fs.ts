@@ -11,7 +11,8 @@ import type { FolderWalkOptions, FsGlob, PathKind } from '../contracts/index.js'
 import { operatorText } from '../intake/config-error.js';
 import { isWellFormedName, nameFromBytes, nameToBytes, printableName, REPLACEMENT_CHARACTER } from '../primitives/tree-names.js';
 import { NotRegularFileError, readRegularText, type ReadRefusals } from './regular-file.js';
-import { nodeGlobIgnoresCase, nodeGlobReading, trimTrailingSlashes } from './fs-glob-reading.js';
+import { fsGlobBoundProblem, nodeGlobIgnoresCase, nodeGlobReading } from './fs-glob-reading.js';
+import { trimTrailingSlashes } from '../primitives/trailing-text.js';
 
 function asBytes(buffer: Buffer): Uint8Array {
   return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
@@ -163,6 +164,8 @@ export function makeFsGlob(
   };
 
   return {
+    // The same answer glob gives, for the platform this reader reads as.
+    globBoundProblem: (pattern) => fsGlobBoundProblem(pattern, platform),
     async readFile(path) {
       try {
         // A pipe or a device at the path is refused without waiting, never read as an empty file.

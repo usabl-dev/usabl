@@ -17,7 +17,7 @@ import type {
   TreeEntry,
 } from '../contracts/index.js';
 import { matchGlob } from '../primitives/match-glob.js';
-import { trimTrailingSlashes } from './fs-glob-reading.js';
+import { trimTrailingSlashes } from '../primitives/trailing-text.js';
 
 export interface FakeDepsSpec {
   now: string;

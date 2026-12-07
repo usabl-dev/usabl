@@ -368,6 +368,69 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the silent change rule i
       expect(shown).not.toContain('example.com');
     });
 
+    // The browser builds the cell's name, and the row's, from contents that hold the slider's value,
+    // so a click that moves the slider renames them. The comparison takes the slider's own value
+    // out of each name, so the move alone is no change, and any other change of the name counts.
+    it('reports nothing for a click that only moves a slider in a table cell', async () => {
+      expect(await flow('slider-in-cell', click('#go'))).toEqual([]);
+    });
+
+    // Text the move changes can reach the cell's or the row's name without being a node of its
+    // own. The comparison takes the slider's own value out of each name, so that change still
+    // counts.
+    it.each([
+      ['slider-cell-after', { LayoutTableCell: 1 }],
+      ['slider-span-before', { LayoutTableCell: 1 }],
+      ['slider-row-labelledby', { LayoutTableRow: 1 }],
+    ])('still reports a slider move that also changes text only a name shows: %s', async (which, changed) => {
+      const drafts = await flow(which, click('#go'));
+      expect(outcome(drafts)).toEqual(['finding']);
+      expect(drafts[0]?.evidence.extra?.changed).toEqual(changed);
+    });
+
+    it('still reports a slider move that also rewrites other text in the cell', async () => {
+      const drafts = await flow('slider-in-cell-text', click('#go'));
+      expect(outcome(drafts)).toEqual(['finding']);
+      // The text node, and the cell whose name holds it.
+      expect(drafts[0]?.evidence.extra?.changed).toEqual({ LayoutTableCell: 1, StaticText: 1 });
+    });
+
+    // The label is on the page before the step, and the click puts a control inside it. The
+    // control's name comes from the label that wraps it, and the browser leaves the control's own
+    // value out of that name, so the evidence shows it. The value never reaches the evidence.
+    it.each([
+      ['select-into-label', ['Owner']],
+      ['slider-into-label', ['Age']],
+    ])('shows the name a label that wraps the control gives it: %s', async (which, names) => {
+      const drafts = await flow(which, click('#go'));
+      expect(outcome(drafts)).toEqual(['finding']);
+      expect(drafts[0]?.evidence.extra?.addedNames).toEqual(names);
+      const shown = JSON.stringify(drafts);
+      expect(shown).not.toContain('417');
+      expect(shown).not.toContain('example.com');
+    });
+
+    // A text field in the same label, or in the element the control names through aria-labelledby,
+    // puts its value into the control's name. That name is marked, so the value never reaches the
+    // evidence.
+    it.each(['select-field-into-label', 'slider-field-into-label', 'select-field-into-labelledby'])(
+      'never shows the value of a text field in the label that names the control: %s',
+      async (which) => {
+        const drafts = await flow(which, click('#go'));
+        expect(outcome(drafts)).toEqual(['finding']);
+        expect(JSON.stringify(drafts)).not.toContain('carol');
+      },
+    );
+
+    // A text field alone in a label takes its name from the label, and the browser leaves the
+    // field's own text out of it, so the evidence shows that name and no value.
+    it('shows the name a label gives the one text field it wraps', async () => {
+      const drafts = await flow('field-into-label', click('#go'));
+      expect(outcome(drafts)).toEqual(['finding']);
+      expect(drafts[0]?.evidence.extra?.addedNames).toEqual(['Email']);
+      expect(JSON.stringify(drafts)).not.toContain('carol');
+    });
+
     // The rule compares the names the browser gives, so a control that holds a progress bar, or an
     // option whose text changes, is judged on its full name. Only the evidence leaves a value out.
     it('still reports a click that removes the progress bar inside the button and adds a row', async () => {

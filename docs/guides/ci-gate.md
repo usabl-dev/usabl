@@ -200,8 +200,10 @@ workflow names in its trigger. They take the trigger only when the lines usabl w
 top-level `on:` and a YAML reading of the whole file name the same one branch. Text shaped like
 a trigger elsewhere in the file, such as in a `run-name: |` block or a quoted value, is not read.
 A file YAML cannot read, a file that holds U+0085, U+2028 or U+2029 anywhere (even in a comment),
-and a file with a top-level `true:`, `yes:`, `y:` or `On:` key (a YAML 1.1 reader reads each as
-`on:`) are each a trigger usabl cannot read.
+and a file with a top-level key named `true`, `yes`, `y` or `on` in any case, quoted or not, other
+than `on:` itself, are each a trigger usabl cannot read. A YAML 1.1 reader reads `true:`, `yes:`,
+`y:` and `On:` as `on:`, so a second trigger could hide there; usabl refuses every such key, even
+one such a reader keeps apart, such as `"true":` or `tRuE:`.
 A documentation repository with only the docs gate is checked on the branch the docs gate
 names, and the advice names `usabl install --docs-ci`.
 

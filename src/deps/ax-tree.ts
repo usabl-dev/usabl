@@ -55,8 +55,7 @@ function roleOf(raw: unknown): string | null {
 }
 
 function isValueControl(raw: unknown): boolean {
-  const role = roleOf(raw);
-  return role !== null && VALUE_ROLES.has(role);
+  return isValueRole(roleOf(raw));
 }
 
 // A busy value is true, or 1 as Chromium reports it for aria-busy="true".
@@ -109,6 +108,14 @@ export interface AxTreeOptions {
   // Keep every node and every name as the browser gives them, with no field rule and no value mark.
   // For the design checks, which only count names and never show them.
   browserNames?: boolean;
+  // The control a step acts on, by its DOM node, and the texts its value may show as, in the order
+  // to try. Each ancestor whose name holds one of them gets nameWithoutActedValue.
+  actedValue?: { nodeId: number; texts: readonly string[] };
+}
+
+/** Whether a role is one of a control that holds a value without being editable, such as a slider. */
+function isValueRole(role: string | null): boolean {
+  return role !== null && VALUE_ROLES.has(role);
 }
 
 /**
@@ -128,7 +135,10 @@ export interface AxTreeOptions {
  * its contents, the name of a node inside it built from contents, the name of an option inside
  * it, whatever its source, a name built through aria-labelledby or a label element from such a
  * control, from a node inside one, or from a node that holds one, and a name built from contents
- * that hold a node with such a name.
+ * that hold a node with such a name, and a name built that way from a node that holds an editable
+ * field. A label element that wraps the named control holds it, and counts only when it holds
+ * another such control or a field, because the browser leaves the control's own value out of the
+ * control's name.
  *
  * With `browserNames`, every node with a DOM node is kept, the content of a field included, and
  * every name is the browser's own, so a second element with a design's name is always counted.
@@ -187,16 +197,81 @@ export function axTreeFromCdp(result: unknown, options: AxTreeOptions = {}): { d
     }
     return false;
   };
+  // How many nodes that match each node holds, counted as holding() finds holders.
+  const countUnder = (matches: (raw: unknown) => boolean): Map<unknown, number> => {
+    const counts = new Map<unknown, number>();
+    if (browserNames) {
+      return counts;
+    }
+    for (const raw of rawNodes) {
+      if (!matches(raw)) {
+        continue;
+      }
+      const seen = new Set<unknown>();
+      for (let ancestor = parentOf(raw); ancestor !== undefined && !seen.has(ancestor); ancestor = parentOf(ancestor)) {
+        seen.add(ancestor);
+        if (!hasProperty(ancestor, 'editable')) {
+          counts.set(ancestor, (counts.get(ancestor) ?? 0) + 1);
+        }
+      }
+    }
+    return counts;
+  };
+  const valueControlsUnder = countUnder(isValueControl);
+  // A field holds an editable inner node of its own, so only a field that is not inside another
+  // field counts as one.
+  const isOuterField = (raw: unknown): boolean => {
+    if (!hasProperty(raw, 'editable')) {
+      return false;
+    }
+    const seen = new Set<unknown>();
+    for (let ancestor = parentOf(raw); ancestor !== undefined && !seen.has(ancestor); ancestor = parentOf(ancestor)) {
+      seen.add(ancestor);
+      if (hasProperty(ancestor, 'editable')) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const fieldsUnder = countUnder(isOuterField);
+  const isAncestorOf = (holder: unknown, raw: unknown): boolean => {
+    const seen = new Set<unknown>();
+    for (let ancestor = parentOf(raw); ancestor !== undefined && !seen.has(ancestor); ancestor = parentOf(ancestor)) {
+      seen.add(ancestor);
+      if (ancestor === holder) {
+        return true;
+      }
+    }
+    return false;
+  };
   // A name built from other elements takes their values too: a select gives its chosen option, a
-  // slider its value. So it may show a value when one of them is a value control, is inside one, or
-  // holds one.
-  const builtFromValue = (rawName: unknown): boolean =>
-    relatedNodeIds(rawName).some((id) => {
+  // slider its value, a text field its text. So it may show a value when one of them is a value
+  // control, is inside one, or holds a value control or a field. A label element that wraps the
+  // named control holds that control, but the browser leaves the control's own value out of the
+  // control's name, so such a label counts only when it holds another value control or field.
+  const builtFromValue = (raw: unknown): boolean =>
+    relatedNodeIds(getProp(raw, 'name')).some((id) => {
       const related = byDomId.get(id);
-      return related !== undefined && (isValueControl(related) || holdsValueControl.has(related) || hasValueControlAncestor(related));
+      if (related === undefined) {
+        return false;
+      }
+      if (isValueControl(related) || hasValueControlAncestor(related)) {
+        return true;
+      }
+      if (!holdsValueControl.has(related) && !holdsField.has(related)) {
+        return false;
+      }
+      if (!isAncestorOf(related, raw)) {
+        return true;
+      }
+      const otherValueControls = (valueControlsUnder.get(related) ?? 0) - (isValueControl(raw) ? 1 : 0);
+      // The fields at or inside the named control are its own, never another field.
+      const ownFields = (isOuterField(raw) ? 1 : 0) + (fieldsUnder.get(raw) ?? 0);
+      const otherFields = (fieldsUnder.get(related) ?? 0) - ownFields;
+      return otherValueControls > 0 || otherFields > 0;
     });
   // A name built from contents that hold such a name takes the value with it.
-  const holdsNameFromValue = browserNames ? new Set<unknown>() : holding((raw) => builtFromValue(getProp(raw, 'name')));
+  const holdsNameFromValue = browserNames ? new Set<unknown>() : holding(builtFromValue);
 
   let documentNodeId: number | null = null;
   const nodes: AxTreeNode[] = [];
@@ -237,7 +312,7 @@ export function axTreeFromCdp(result: unknown, options: AxTreeOptions = {}): { d
       name !== null &&
       (((holdsValueControl.has(raw) || holdsNameFromValue.has(raw) || isValueControl(raw) || insideValueControl) && fromContents) ||
         (insideValueControl && role === 'option') ||
-        builtFromValue(rawName));
+        builtFromValue(raw));
     if (role === 'RootWebArea' && documentNodeId === null) {
       documentNodeId = nodeId;
     }
@@ -283,7 +358,60 @@ export function axTreeFromCdp(result: unknown, options: AxTreeOptions = {}): { d
       ...(mayShowValue ? { nameMayShowValue: true as const } : {}),
     });
   }
+  if (options.actedValue !== undefined) {
+    takeOutActedValue(nodes, options.actedValue);
+  }
   return { documentNodeId, nodes };
+}
+
+// Gives each ancestor of the acted control whose name holds one of its value texts that name with
+// the first such text taken out once. Only the first occurrence goes, so text the step adds that
+// equals the value still changes the name.
+function takeOutActedValue(nodes: AxTreeNode[], acted: { nodeId: number; texts: readonly string[] }): void {
+  const texts = acted.texts.filter((text) => text.length > 0);
+  const byId = new Map(nodes.map((entry) => [entry.nodeId, entry]));
+  if (texts.length === 0 || !byId.has(acted.nodeId)) {
+    return;
+  }
+  const seen = new Set<number>([acted.nodeId]);
+  for (let parent = byId.get(acted.nodeId)?.parentId ?? null; parent !== null && !seen.has(parent); parent = byId.get(parent)?.parentId ?? null) {
+    seen.add(parent);
+    const ancestor = byId.get(parent);
+    const name = ancestor?.name ?? null;
+    if (ancestor === undefined || name === null) {
+      continue;
+    }
+    const text = texts.find((candidate) => name.includes(candidate));
+    if (text !== undefined) {
+      const at = name.indexOf(text);
+      ancestor.nameWithoutActedValue = name.slice(0, at) + name.slice(at + text.length);
+    }
+  }
+}
+
+// The texts a value control's value may show as in a name built from contents, in the order to
+// try: aria-valuetext, the browser's value text, then its value. They are used only to take the
+// value out of names in the same read, and are kept nowhere.
+function valueTexts(raw: unknown, attributes: unknown): string[] {
+  const texts: string[] = [];
+  if (Array.isArray(attributes)) {
+    for (let index = 0; index + 1 < attributes.length; index += 2) {
+      if (attributes[index] === 'aria-valuetext' && typeof attributes[index + 1] === 'string') {
+        texts.push((attributes[index + 1] as string).trim());
+      }
+    }
+  }
+  for (const property of properties(raw)) {
+    if (getProp(property, 'name') === 'valuetext') {
+      const text = getProp(getProp(property, 'value'), 'value');
+      if (typeof text === 'string') texts.push(text.trim());
+    }
+  }
+  const value = getProp(getProp(raw, 'value'), 'value');
+  if (typeof value === 'string' || typeof value === 'number') {
+    texts.push(String(value).trim());
+  }
+  return [...new Set(texts.filter((text) => text.length > 0))];
 }
 
 /**
@@ -313,7 +441,7 @@ const OUT_OF_TIME: unique symbol = Symbol('out of time');
  * start of the read plus the budget, so a call that is slow or never returns cannot hold the scan:
  * when the timer wins, the read is over budget at once.
  */
-export async function readFullAxTree(send: CdpSend, now: () => number = Date.now): Promise<AxTreeRead> {
+export async function readFullAxTree(send: CdpSend, now: () => number = Date.now, acted: number | null = null): Promise<AxTreeRead> {
   const start = now();
   const deadline = start + AX_TREE_TIME_BUDGET_MS;
   const overTime = (): boolean => now() - start > AX_TREE_TIME_BUDGET_MS;
@@ -344,7 +472,19 @@ export async function readFullAxTree(send: CdpSend, now: () => number = Date.now
   if (overTime()) {
     return overBudgetTime;
   }
-  const tree = axTreeFromCdp(result);
+  // The acted control, when it holds a value: its aria-valuetext is read from the DOM, as the sort
+  // state is, because the browser does not always give it in the tree.
+  const actedRaw =
+    acted === null || !Array.isArray(rawNodes) ? undefined : rawNodes.find((raw) => readNumber(getProp(raw, 'backendDOMNodeId')) === acted);
+  let actedValue: AxTreeOptions['actedValue'];
+  if (acted !== null && actedRaw !== undefined && isValueControl(actedRaw) && getProp(actedRaw, 'ignored') !== true) {
+    const described = await timed('DOM.describeNode', { backendNodeId: acted });
+    if (described === OUT_OF_TIME || overTime()) {
+      return overBudgetTime;
+    }
+    actedValue = { nodeId: acted, texts: valueTexts(actedRaw, getProp(getProp(described, 'node'), 'attributes')) };
+  }
+  const tree = axTreeFromCdp(result, actedValue === undefined ? {} : { actedValue });
   for (const node of tree.nodes) {
     if (node.ignored || node.role === null || !HEADER_ROLES.has(node.role)) {
       continue;

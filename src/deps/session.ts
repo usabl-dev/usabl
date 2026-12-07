@@ -10,12 +10,14 @@
  * in committed config invites someone to commit the file it points at. A path to a storage
  * state never enters committed config.
  *
- * This unit resolves and validates the path only. It reads session contents for two purposes
- * and no others: confirming the file parses, and reading cookie expiry times to tell a live
- * session from a dead one. It never puts the path, a cookie value, or any other content into a
+ * This unit resolves the path and reads the file once. It reads session contents for three
+ * purposes and no others: confirming the file parses, reading cookie expiry times to tell a live
+ * session from a dead one, and handing the parsed contents to the browser, which then never reads
+ * the file by its path. It never puts the path, a cookie value, or any other content into a
  * message, because all of them can be private.
  */
 import { execFile } from 'node:child_process';
+import type { BrowserContextOptions } from 'playwright';
 import { stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { gitProcess } from './git-environment.js';
@@ -295,7 +297,44 @@ function holdsAnyCredential(credentials: unknown): boolean {
  * `now` is milliseconds since the Unix epoch and defaults to the wall clock. It is a parameter
  * so the expiry rule can be tested against a fixed instant.
  */
-export async function resolveStorageStatePath(options: {
+export async function resolveStorageStatePath(options: StorageStateOptions): Promise<string | null> {
+  if (options.explicit !== undefined) {
+    return options.explicit;
+  }
+  return (await resolveStorageState(options))?.path ?? null;
+}
+
+/** A storage state's contents as Playwright takes them, never its path. */
+export type StorageStateContents = Exclude<NonNullable<BrowserContextOptions['storageState']>, string>;
+
+/**
+ * The storage state a run opens its browser contexts with, as usabl read it: the parsed contents,
+ * and the path only so an error that quotes it can be rewritten. The browser gets the contents, so
+ * it never reads the file again by its path: a file swapped after usabl checked it, such as a named
+ * pipe that would hold that read, never reaches a context.
+ *
+ * The rules are resolveStorageStatePath's. An explicit caller path is read here too, because the
+ * browser takes only contents: a file that cannot be read, or that is not JSON, stops the run, and
+ * the message names no path. Its expiry is not checked, as before.
+ */
+export async function resolveStorageState(options: StorageStateOptions): Promise<{ path: string; contents: StorageStateContents } | null> {
+  if (options.explicit !== undefined) {
+    let raw: string;
+    try {
+      raw = await readRegularText(options.explicit);
+    } catch {
+      throw new Error('usabl cannot read the session file it was given. Pass a readable Playwright storage state JSON file.');
+    }
+    try {
+      return { path: options.explicit, contents: JSON.parse(raw) as StorageStateContents };
+    } catch {
+      throw new Error('The session file usabl was given is not JSON, so it is not a Playwright storage state.');
+    }
+  }
+  return resolveFromEnvironment(options);
+}
+
+interface StorageStateOptions {
   explicit?: string | undefined;
   env: EnvReader;
   now?: number;
@@ -311,10 +350,9 @@ export async function resolveStorageStatePath(options: {
   trustedRef?: string | undefined;
   // Where the read of the saved session records its path when the path is not a regular file.
   refusals?: ReadRefusals;
-}): Promise<string | null> {
-  if (options.explicit !== undefined) {
-    return options.explicit;
-  }
+}
+
+async function resolveFromEnvironment(options: StorageStateOptions): Promise<{ path: string; contents: StorageStateContents } | null> {
   const path = readStorageStateEnv(options.env);
   if (path === null) {
     if (options.cwd === undefined) {
@@ -352,7 +390,7 @@ export async function resolveStorageStatePath(options: {
       `${STORAGE_STATE_ENV_VAR} names a Playwright storage state whose session has expired. Everything usabl can check in that file is spent: every cookie carries an expiry, every one of those is already past, no origin holds local storage or IndexedDB, and there are no stored credentials. Mint a new session, point ${STORAGE_STATE_ENV_VAR} at the new file, and run usabl again, or unset ${STORAGE_STATE_ENV_VAR} to scan signed out on purpose. The path is not printed here because it can name a private location.`,
     );
   }
-  return path;
+  return { path, contents: parsed as StorageStateContents };
 }
 
 /**
@@ -389,7 +427,7 @@ async function resolveSavedSession(options: {
   gitIgnoreState?: (cwd: string, path: string) => Promise<GitIgnoreState>;
   warn?: (line: string) => void;
   refusals?: ReadRefusals;
-}): Promise<string | null> {
+}): Promise<{ path: string; contents: StorageStateContents } | null> {
   const absolute = join(options.cwd, SESSION_STATE_PATH);
   let raw: string;
   try {
@@ -427,5 +465,5 @@ async function resolveSavedSession(options: {
   if (modeProblem !== null) {
     options.warn?.(`usabl: warning: ${modeProblem}`);
   }
-  return absolute;
+  return { path: absolute, contents: parsed as StorageStateContents };
 }

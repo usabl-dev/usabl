@@ -486,6 +486,52 @@
 
 ### Fixed
 
+- The Stop hook's gap for a tree a treeless clone does not have names the full ref of each branch
+  to load, such as `refs/remotes/origin/main`. It named `origin/main`, and git looks that short
+  name up under `refs/heads/` and `refs/tags/` first, so a local branch or a tag with that name took
+  the step `git ls-tree origin/main`, loaded its own tree, and the gap came back on the next stop.
+- `usabl check`, alone or with `--trusted-ref`, with a link to a folder, or to something else that
+  is not a file, outside the files usabl hashes prints the not-covered gap
+  `usabl check --branch-scope` prints, with the link inside the untrusted frame, checks nothing,
+  and exits 4. A plain check ended as "RUN FAILED (exit 4)", and a check with `--trusted-ref`
+  ended with the error, each with the link's name outside the untrusted frame. A plain check lists
+  the changes once, as before. `usabl check --self-check`, which is advisory, still reports it as
+  a failed run. Gate effect: none; it was never a verdict.
+- The silent change rule no longer reports a step that only moves a slider in a table cell. The
+  browser builds the cell's and the row's names from contents that hold the slider's value, so the
+  move renamed them, and an honest page got a finding. Each of the two tree reads around the step
+  now also gives every ancestor of the acted control that holds a value its name with that value's
+  text taken out once, and the comparison reads those names. The value text is used only inside
+  the read. Any other change of the name still counts, such as text CSS adds or text a hidden
+  element gives the row through `aria-labelledby`. Known limits: when an ancestor's name does not
+  hold the value text the read finds, or holds the same text ahead of the value, the move still
+  reads as a change, a false finding; and other text that changes right next to the value can,
+  in rare names, join with its digits so that the change is missed. Gate effect: none; the rule
+  is preview.
+- The silent change evidence shows the name a label element that wraps a select or a slider gives
+  the control. The tree read marked that name as one that may show the control's value, because
+  the label holds the control, so a control added inside a label already on the page showed no
+  name. The browser leaves the control's own value out of that name, so the label marks it only when
+  it holds another value control or an editable field, whose text the name would show. The same
+  holds for an element a control names through `aria-labelledby`. A text field alone in a label
+  keeps its name too: the field's own inner editor is not another field. No value reaches the
+  evidence. Gate effect: none; the rule is preview.
+- The file reader answers whether a `workspaces` pattern is past the glob bound, for the platform it
+  reads as. The check asked about the platform Node runs on, so a reader set to Windows on a Linux
+  host skipped a `C:/**` entry, and no gap named the packages it hid. On a real platform the two
+  always agreed.
+- Trailing slashes are trimmed in linear time everywhere usabl reads paths and patterns: alias
+  targets, import paths, the git folder, `usabl doctor`'s CODEOWNERS read, `usabl init --app`, and
+  the requirements folder. The CODEOWNERS pattern reader, the token it names around a `#`, and the
+  test and story file name checks also read in linear time now. Each used a regular expression
+  anchored only at the end, whose time grows with the square of a long run of the repeated
+  character: a CODEOWNERS pattern with 30,000 slashes took 1.5 seconds, and a word of 50,000
+  letters before a `#` took 5 seconds.
+- The browser opens each context with the session usabl read, never its path. Playwright read the
+  saved session file again by its path for each page, after usabl checked it, so a named pipe put
+  there during a stop could hold that read. `buildDeps` now reads the file once and hands Playwright
+  the parsed contents. A path a library caller passes is read up front too: one that cannot be read,
+  or that is not JSON, stops the run, and the message names no path.
 - A branch that is behind the trusted branch is judged against its tip, as CI judges a pull
   request. CI reads the debt and compares guarded policy at the tip of main
   (`github.event.pull_request.base.sha`), and the Stop hook and `usabl check --branch-scope` read
@@ -943,18 +989,19 @@
   trigger named the branch: in a `run-name: |` block above `on:`, in a quoted value that runs over
   several lines, behind a U+2028 line break, or under a second `on:` key. With that branch
   protected and GitHub's default, both said verified, exit 0 and wired, while the gate ran on
-  another branch. Now the lines are read for the form usabl writes only after the first `on:`
-  line and before the next line that starts at the left margin, and the whole file is also read
-  as YAML with the failsafe schema. The trigger counts only when `on.pull_request.branches` is
-  exactly the one name the lines gave. A file that holds U+0085, U+2028 or U+2029 anywhere, even
-  in a comment, is refused, because a YAML 1.1 reader counts each as a line break and js-yaml does
-  not, so a comment could hide a second trigger. So is a file with a top-level `true:`, `yes:`,
-  `y:`, or `on:` in another case such as `On:`, which a YAML 1.1 reader reads as the same key as
-  `on:`. Each of these, a parse error, any other shape, or a different name is a trigger usabl
+  another branch. Now the lines are read for the form usabl writes only after the first `on:` line
+  and before the next line that starts at the left margin, and the whole file is also read as YAML
+  with the failsafe schema. The trigger counts only when `on.pull_request.branches` is exactly the
+  one name the lines gave. A file that holds U+0085, U+2028 or U+2029 anywhere, even in a comment,
+  is refused, because a YAML 1.1 reader counts each as a line break and js-yaml does not, so a
+  comment could hide a second trigger. So is a file with a top-level key named `true`, `yes`, `y`,
+  or `on` in any case, quoted or not, other than `on:` itself, such as `True:`, `On:`, `"true":`,
+  or `tRuE:`. A YAML 1.1 reader reads some of these as the same key as `on:`, and usabl refuses
+  them all. Each of these, a parse error, any other shape, or a different name is a trigger usabl
   cannot read, so the check assumes `main`, exits 2 with "cannot verify", and doctor reads
-  unknown. The CI install and the doctor workflow lines read the lines the same way, without
-  the YAML check. A lone CR now counts as a line break for the line the steps name, and a branch
-  name over 255 characters reads as a trigger usabl cannot read, so no long name is printed. Gate
+  unknown. The CI install and the doctor workflow lines read the lines the same way, without the
+  YAML check. A lone CR now counts as a line break for the line the steps name, and a branch name
+  over 255 characters reads as a trigger usabl cannot read, so no long name is printed. Gate
   effect: none.
 - The merge-base diff, the committed part of the changed list for `usabl check --trusted-ref`,
   `usabl check --branch-scope`, and the Stop hook, is now built from commits and trees checked
@@ -1056,39 +1103,39 @@
   written pattern itself. Otherwise each such part is listed as `*` and usabl's own matcher keeps
   the paths the pattern matches, and every other part stays as written, so Node's walk keeps its
   shape. That pattern now takes about 50 milliseconds. On macOS and Windows fixed parts stay as
-  written too, a wildcard part Node was given as written keeps Node's answer, and a part listed
-  as `*` is folded for letter case as Node does, so one guard expansion costs about what it costs
-  on Linux. Where the filter cannot give Node's exact answer it lists more: a file reached through
-  a link to a folder Node's walk does not follow, a file named by the part before a trailing
-  `/**`, a listing that ends with `.`, and a file Node's walk cache skips. A comparison with Node on generated trees found no file Node lists that the adapter does
-  not. Other syntax, such as a character class or an extglob group, runs in Node only inside a
-  bound: at most 1024 characters, no extglob group, at most one run of `*` in any part, and at
-  most 256 brace expansions. A pattern that names a path outside the repository is past the bound
-  too, itself or in a brace expansion: one that is empty or starts with `/` (the `workspaces`
-  entry `{,zz}/**` becomes `/**/package.json`, which Node walked across the whole machine for
-  more than 30 seconds), one that climbs above the repository with `..` (including `..\outside\*`
-  written with backslashes), and, on Windows, one that starts with a drive such as `C:`. So is a
-  pattern with a `..` after a wildcard part, such as `src/{a,**/..}/*.tsx`: Node's walk of it
-  depends on which expansions it walks together, so usabl could list fewer files than Node. Past
-  the bound the pattern is not run. A workspace package folder and the requirements folder are now listed with
-  the folder as the walk's start, so a name such as `pkg[1]` or `reqs[1]` is read as plain text.
-  Before, Node read it as a pattern: `reqs[1]` loaded the requirement files of `reqs1`, and a
-  package folder named `pkg[1]` listed no sources, so an undeclared import in it was missed. Gate
-  effect: config load already refuses the other syntax in every policy glob list, and now also
-  refuses a `uiFileGlobs` or `discovery.wideBlastGlobs` entry that names a path outside the
-  repository or has a `..` after a wildcard part. A `workspaces` pattern past the bound makes the
-  workspace root unreadable, so every changed file the workspace check tests is a `not-covered` gap
-  that names the pattern. So does a `workspaces` entry longer than 1,024 characters, a list of
-  more than 1,000 entries, or a list whose brace groups expand to more than 4,096 patterns or
-  262,144 characters in all, each counted for `package.json` and `pnpm-workspace.yaml` on its own:
-  none of it is read. The largest lists inside these bounds, in both files, took about 4 seconds
-  to read, and about 14 seconds over a whole coverage run that reads them on the working tree and
-  at the trusted ref, with no single block over 2 seconds. A folder name now loses its trailing
-  slashes in linear time. Known
-  limit: when `usabl.routes.json` or `usabl.docs.json` diverged, coverage reads through a wrapper
-  that cannot list a folder that way, so a workspace package folder named with glob syntax has
-  unknown sources in that run, whose verdict is `approval_required`. The fix is in a guarded
-  path.
+  written too, a wildcard part Node was given as written keeps Node's answer, and a part listed as
+  `*` is folded for letter case as Node does, so one guard expansion costs about what it costs on
+  Linux. Where the filter cannot give Node's exact answer it lists more: a file reached through a
+  link to a folder Node's walk does not follow, a file named by the part before a trailing `/**`,
+  a listing that ends with `.`, and a file Node's walk cache skips. A comparison with Node on
+  generated trees found no file Node lists that the adapter does not. Other syntax, such as a
+  character class or an extglob group, runs in Node only inside a bound: at most 1024 characters,
+  no extglob group, at most one run of `*` in any part, and at most 256 brace expansions. A
+  pattern that names a path outside the repository is past the bound too, itself or in a brace
+  expansion: one that is empty or starts with `/` (the `workspaces` entry `{,zz}/**` becomes
+  `/**/package.json`, which Node walked across the whole machine for more than 30 seconds), one
+  that climbs above the repository with `..` (including `..\outside\*` written with backslashes),
+  and, on Windows, one that starts with a drive such as `C:`. So is a pattern with a `..` after a
+  wildcard part, such as `src/{a,**/..}/*.tsx`: Node's walk of it depends on which expansions it
+  walks together, so usabl could list fewer files than Node. Past the bound the pattern is not
+  run. A workspace package folder and the requirements folder are now listed with the folder as
+  the walk's start, so a name such as `pkg[1]` or `reqs[1]` is read as plain text. Before, Node
+  read it as a pattern: `reqs[1]` loaded the requirement files of `reqs1`, and a package folder
+  named `pkg[1]` listed no sources, so an undeclared import in it was missed. Gate effect: config
+  load already refuses the other syntax in every policy glob list, and now also refuses a
+  `uiFileGlobs` or `discovery.wideBlastGlobs` entry that names a path outside the repository or
+  has a `..` after a wildcard part. A `workspaces` pattern past the bound makes the workspace root
+  unreadable, so every changed file the workspace check tests is a `not-covered` gap that names
+  the pattern. So does a `workspaces` entry longer than 1,024 characters, a list of more than
+  1,000 entries, or a list whose brace groups expand to more than 4,096 patterns or 262,144
+  characters in all, each counted for `package.json` and `pnpm-workspace.yaml` on its own: none of
+  it is read. The largest lists inside these bounds, in both files, took about 4 seconds to read,
+  and about 14 seconds over a whole coverage run that reads them on the working tree and at the
+  trusted ref, with no single block over 2 seconds. A folder name now loses its trailing slashes
+  in linear time. Known limit: when `usabl.routes.json` or `usabl.docs.json` diverged, coverage
+  reads through a wrapper that cannot list a folder that way, so a workspace package folder named
+  with glob syntax has unknown sources in that run, whose verdict is `approval_required`. The fix
+  is in a guarded path.
 - `usabl doctor` reads a folder at `.github/workflows/usabl-gate.yml` the way
   `usabl install --branch-rule` does: the gate file cannot be read, so the branch is not
   confirmed. It used to read the folder as no gate, so its branch protection line checked the
@@ -1115,10 +1162,12 @@
   built through `aria-labelledby` or a label element from such a control, from a node inside one,
   or from a node that holds one (a select gives its chosen option, a slider its value), and a name
   built from contents that hold an element with such a name. The control's author-given name
-  stays, except a name from a label element that wraps the control, which is marked too. A description from `aria-describedby` is never read. A name built through
-  `aria-labelledby` from a text field can still hold that field's value, as before. The rule still
-  compares every name the browser gives, so its findings and gaps are the same as before. Gate
-  effect: none; the rule is preview.
+  stays, a name from a label element that wraps the control included: the label holds the control,
+  but the browser leaves the control's own value out of the control's name, so such a label marks
+  it only when it holds another of these controls or an editable field. A description from
+  `aria-describedby` is never read. A name built through `aria-labelledby` from a text field can
+  still hold that field's value, as before. The rule still compares every name the browser gives,
+  so its findings and gaps are the same as before. Gate effect: none; the rule is preview.
 - The design checks count a second element with the design's name even when its name comes from
   contents that hold an empty field. The design read left out such a name, as the silent change
   read does, so a second same-named button in a closed shadow root that held an empty
@@ -1195,7 +1244,8 @@
   that step does not fetch from origin inside a stop; before, a treeless clone fetched the tree of
   the starting commit or the trusted branch there. A tree the clone does not have is a gap whose
   next step is `git ls-tree` with the branch to load (a fetch does not load trees in a treeless
-  clone), and a branch of origin that names a blob or a tree says so. In a treeless clone that
+  clone), and a branch of origin that names a blob says so; one that names a tree is read as that
+  root tree, so a tree that holds `usabl.config.json` counts as held. In a treeless clone that
   gap can follow each fetch that moves the trusted branch, until its tree is loaded. A git
   failure in the lookup is a gap, never "no config", and so is an answer git was
   not expected to print, such as a second branch checked out here. git may print up to 64 MiB, so
@@ -1234,8 +1284,8 @@
   `working-tree-encoding` attribute in `.git/info/attributes`, `core.trustctime=false` with the
   modification time restored, a `core.fsmonitor` hook that answers "nothing changed", sparse
   patterns that leave a present file out, a replace ref, a graft, or `core.worktree` pointing at a
-  copy of the committed files. With a filter, an attribute, or sparse patterns, the tree stayed the
-  one a stored receipt bound, so the stop answered "VERIFIED (exit 0, stored receipt, not
+  copy of the committed files. With a filter, an attribute, or sparse patterns, the tree stayed
+  the one a stored receipt bound, so the stop answered "VERIFIED (exit 0, stored receipt, not
   re-scanned)" for bytes no check saw. With the others the stop could read "nothing to check". Now
   usabl hashes every file with `git hash-object --no-filters` and compares it with HEAD. A file
   still reads unchanged when only its line endings differ, when it is the content an LFS pointer
@@ -1244,43 +1294,47 @@
   read, the Stop hook's search for the starting commit and the guard's policy reads included.
   HEAD's commit and trees are read in Node and each id is checked, because git does not check an
   object's id when it reads it: an object file overwritten to list an edited blob now stops the
-  read with an error that names `git fsck`, and a HEAD blob overwritten as an LFS pointer to edited
-  bytes no longer passes. A HEAD that resolves but that git cannot read, such as a commit object
-  overwritten with other bytes, now names `git fsck` and blocks the stop, where it read as a
-  repository with no commits and let the stop through. The reader reads back the index it builds, so a new file under a folder
-  git will not store, such as `GIT~1` or `.GIT`, no longer keeps the tree of the last receipt. A
-  file below a link in its folder part is never hashed through the link. A link is bound by its
-  target: a link that points nowhere by its text, and a link to a file outside the hashed files
-  (outside the repository, in an ignored folder such as `dist/`, or in `.git`) by its text and the
-  file's bytes, hashed fresh, so an edit there moves the tree, and such a link is always listed. A
-  link to a folder outside the hashed files cannot be bound: the stop blocks with a gap that names
-  the link and says to commit what it points to or replace the link with the files, and
-  `usabl check` fails with the same text. Listings run with `core.ignorecase` false, so a new file
-  whose name differs from a tracked one only in case is listed. An edit inside a submodule is
-  listed by its path in the outer repository. The reader refuses a work tree other than the
-  repository it runs in: outside its folder, or a folder where git finds another repository, as
-  with `core.worktree` naming a parent repository that ignores the project. Every git call drops
-  `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, the object store variables, and every
-  `GIT_CONFIG_*` and `GIT_ATTR_*` variable. So git settings passed through the environment no
-  longer reach usabl's git, `GIT_CONFIG_GLOBAL` included (git reads `~/.gitconfig` instead), and a
-  CI container that sets `safe.directory` through `GIT_CONFIG_COUNT` fails with git's "dubious
-  ownership" error; settings in the repository's config, the global config file, and the system
-  config still apply. An empty sparse pattern file, or a folder in its place,
-  no longer hides a deleted skip-worktree file. Gate effect: each of those stops now scans the
-  screens the edit reaches, or never answers from a stored receipt, and a stop under a
-  `core.worktree` decoy, a sibling copy or a parent repository, blocks with a reason that names the
-  setting instead of reading VERIFIED or allowing the stop as not configured; `usabl check` there
-  fails with the same text. Listing changes: a rename that is not committed lists both names, and
-  a change of line endings alone or of the executable bit alone is not listed (the tree still
-  moves, so no stored receipt answers for it). The history of main scans keeps the tree from
-  `git add -A`. The tree a receipt binds is hashed fresh on every read; only the changed list uses
-  the in-memory hash cache, because a write through a memory map can keep both file times. Cost,
-  for the four reads of one stop that runs a check on 50,000 files: about two fresh tree reads more
-  than with a cache for every read, a few seconds under load, and about the same in a sparse
-  checkout with 45,000 files left out. Known limits: a file under a filter driver that is not LFS,
-  an LFS pointer with extension lines, or a `working-tree-encoding` file reads as changed on every
-  stop while its bytes differ from the blob. A link to a folder outside the hashed files blocks
-  every stop until it is fixed.
+  read with an error that names `git fsck`, and a HEAD blob overwritten as an LFS pointer to
+  edited bytes no longer passes. A HEAD that resolves but that git cannot read, such as a commit
+  object overwritten with other bytes, now names `git fsck` and blocks the stop, where it read as
+  a repository with no commits and let the stop through. The reader reads back the index it
+  builds, so a new file under a folder git will not store, such as `GIT~1` or `.GIT`, no longer
+  keeps the tree of the last receipt. A file below a link in its folder part is never hashed
+  through the link. A link is bound by its target: a link that points nowhere by its text, and a
+  link to a file outside the hashed files (outside the repository, in an ignored folder such as
+  `dist/`, or in `.git`) by its text and the file's bytes, hashed fresh, so an edit there moves
+  the tree, and such a link is always listed. A link to a folder outside the hashed files cannot
+  be bound: the stop blocks with a gap that names the link and says to commit what it points to or
+  replace the link with the files, and `usabl check`, alone or with `--trusted-ref` or
+  `--branch-scope`, prints the same gap and exits 4. Listings run with `core.ignorecase` false, so
+  a new file whose name differs from a tracked one only in case is listed. An edit inside a
+  submodule is listed by its path in the outer repository. The reader refuses a work tree other
+  than the repository it runs in: outside its folder, or a folder where git finds another
+  repository, as with `core.worktree` naming a parent repository that ignores the project. Every
+  git call drops `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, the object store variables, and
+  every `GIT_CONFIG_*` and `GIT_ATTR_*` variable. So git settings passed through the environment
+  no longer reach usabl's git, `GIT_CONFIG_GLOBAL` included (git reads `~/.gitconfig` instead),
+  and a CI container that sets `safe.directory` through `GIT_CONFIG_COUNT` fails with git's
+  "dubious ownership" error; settings in the repository's config, the global config file, and the
+  system config still apply. An empty sparse pattern file, or a folder in its place, no longer
+  hides a deleted skip-worktree file. Gate effect: each of those stops now scans the screens the
+  edit reaches, or never answers from a stored receipt, and a stop under a `core.worktree` decoy,
+  a sibling copy or a parent repository, blocks with a reason that names the setting instead of
+  reading VERIFIED or allowing the stop as not configured; `usabl check` there fails with the same
+  text. Listing changes: a rename that is not committed lists both names, and a change of line
+  endings alone or of the executable bit alone is not listed (the tree still moves, so no stored
+  receipt answers for it). The history of main scans keeps the tree from `git add -A`. The tree a
+  receipt binds is hashed fresh on every read; only the changed list uses the in-memory hash
+  cache, because a write through a memory map can keep both file times. Cost, for the four reads
+  of one stop that runs a check on 50,000 files: about two fresh tree reads more than with a cache
+  for every read, a few seconds under load, and about the same in a sparse checkout with 45,000
+  files left out. Known limits: a file under a filter driver that is not LFS, an LFS pointer with
+  extension lines, or a `working-tree-encoding` file reads as changed on every stop while its
+  bytes differ from the blob. A link to a folder outside the hashed files is a gap until it is
+  fixed: like every scope gap, it blocks a stop once, and the continuation after that block is let
+  through, marked NOT verified. A link to a file outside them is always listed, so when its path
+  matches `uiFileGlobs` and no screen or route reaches it, every stop and every CI run ends with
+  the "unresolved" gap for that file; map the file to a screen, or replace the link with the file.
 - usabl's glob matcher no longer backtracks. It matches `uiFileGlobs`,
   `discovery.wideBlastGlobs`, `guardedPaths` as the guard reads them from git listings,
   `sharedGlobs`, `import.meta.glob` patterns, and `CODEOWNERS` patterns in time that is at most the

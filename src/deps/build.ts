@@ -24,7 +24,7 @@ import { makeGitReader } from "./git.js";
 import { makeHistoryGit } from "../history/git.js";
 import { makeFsGlob } from "./fs.js";
 import { readRegularText, type ReadRefusals } from "./regular-file.js";
-import { resolveStorageStatePath, type EnvReader } from "./session.js";
+import { resolveStorageState, type EnvReader } from "./session.js";
 import { readScannerVersions } from "./scanner-versions.js";
 
 const RUNNER_PACKAGE_PATHS = [
@@ -203,7 +203,7 @@ export async function buildDeps(
   // screen. The environment defaults like cwd does, and stays injectable for tests. With no
   // variable set, the session `usabl session` saved under cwd is used when git ignores it, but
   // never when a trusted ref is set or in CI, where the code under review could have written it.
-  const storageStatePath = await resolveStorageStatePath({
+  const storageState = await resolveStorageState({
     explicit: options.storageStatePath,
     env: options.env ?? process.env,
     cwd,
@@ -221,7 +221,7 @@ export async function buildDeps(
   const runtimeConfig =
     options.isolation !== undefined && options.trustedRef !== undefined ? intakeConfig : config;
   const browserOptions: RealBrowserOptions = {
-    ...(storageStatePath === null ? {} : { storageStatePath }),
+    ...(storageState === null ? {} : { storageState }),
     // The operator's app is what decides how long a screen takes to render, so the budget rides
     // the config the run was started with. The judge runs a pull request's page script, so with a
     // trusted ref it takes the budget from the trusted config: a head cannot shorten its own.
@@ -299,7 +299,7 @@ export async function buildDeps(
       stepRunner: makeStepRunner(),
       // The one place that knows whether this run asserted a session. Every gating surface builds
       // its Deps here, so setting it once covers the CLI, the Vite overlay, and the Stop hook.
-      sessionConfigured: storageStatePath !== null,
+      sessionConfigured: storageState !== null,
       ...(options.collectPageImages === true ? { collectPageImages: true } : {}),
     }),
   };

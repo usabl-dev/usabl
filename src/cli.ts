@@ -62,7 +62,9 @@ import {
   resolveBranchScope,
   scopeGit,
   TRUSTED_BRANCH_PIECE,
+  unboundLinkCheckText,
 } from './surfaces/stop-hook-scope.js';
+import { UnboundLinkError } from './deps/worktree.js';
 import { frameUntrustedBlock, scrubString } from './surfaces/scrub.js';
 import { boundField } from './output/bounded-text.js';
 import { checkGuard } from './trust/guard.js';
@@ -1063,7 +1065,17 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     const trustedBranchPieces = (): string[] =>
       trustedBranch === null ? [] : [boundField(`${TRUSTED_BRANCH_PIECE}: ${trustedBranch}`, 'gapReason')];
     if (opts.trustedRef !== null) {
-      changedFiles = await listChangedFiles(deps.git, opts.trustedRef);
+      try {
+        changedFiles = await listChangedFiles(deps.git, opts.trustedRef);
+      } catch (err) {
+        // A link no receipt can bind is the named gap a plain check gives, with the link inside
+        // the untrusted frame. It checks nothing and exits 4.
+        if (err instanceof UnboundLinkError) {
+          process.stderr.write(unboundLinkCheckText(err.link) + '\n');
+          return 4;
+        }
+        throw err;
+      }
     } else if (opts.branchScope) {
       // The Stop hook's scope, found by the same function, so the receipt binds the same starting
       // commit and the next stop of this tree answers from it. A gap checks nothing and never
@@ -1085,6 +1097,26 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       mainTip = scope.mainTip;
       trustedBranch = scope.branch;
     }
+    // A plain check lets the run list the changes, once, after it reads the tree it binds. The run
+    // reads a link no receipt can bind as a failed run, with the link's name outside the untrusted
+    // frame, so the listing records such a link, and the check then prints the named gap
+    // --branch-scope gives instead. It checks nothing and exits 4. Any other listing failure is
+    // left to the run, which reports it. Self-check stays advisory.
+    let unboundLink: string | null = null;
+    const listsInRun = opts.trustedRef === null && !opts.branchScope && !opts.selfCheck;
+    const runDeps: typeof deps = !listsInRun
+      ? deps
+      : {
+          ...deps,
+          git: {
+            ...deps.git,
+            statusZ: () =>
+              deps.git.statusZ().catch((err: unknown) => {
+                if (err instanceof UnboundLinkError) unboundLink = err.link;
+                throw err;
+              }),
+          },
+        };
 
     // CI compares guarded policy with the tip of the trusted branch. A guarded file the trusted
     // branch changed after this branch left it is one CI reads as changed by the pull request, so
@@ -1121,7 +1153,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     // The receipt carries the accepted debt the run judged with, so a Stop hook whose session pinned
     // less does not answer from it.
     let acceptedDebt: string | null = null;
-    const ran = await run(deps, config, {
+    const ran = await run(runDeps, config, {
       ...(policyRef === null ? {} : { trustedRef: policyRef }),
       ...(changedFiles === undefined ? {} : { changedFiles }),
       ...(baseRevision === null ? {} : { baseRevision }),
@@ -1130,6 +1162,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         acceptedDebt = acceptedDebtPin(used.floor, used.effectiveFloor);
       },
     });
+    if (unboundLink !== null) {
+      process.stderr.write(unboundLinkCheckText(unboundLink) + '\n');
+      return 4;
+    }
     if (scopeNote !== null) {
       process.stderr.write(scopeNote + '\n');
     }
