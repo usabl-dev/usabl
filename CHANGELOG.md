@@ -498,12 +498,18 @@
   row. An unchanged link, and an edit behind it to a file the entry does not match, need no
   approval. On the working tree, a link that git ignores and does not track, such as one in a pnpm
   `node_modules` folder, is skipped; a link added to the index is reported. A link there that leads
-  to a submodule reads as changed on every local check, while the CI policy check compares the
-  commit. Session pins gain these paths, which reads as drift once in a repository that holds such
-  a link; the receipt policy hash does not change. Cost: with 1,000 committed links to folders that
-  each hold a matched file, a local guard call takes about 1.15 s against 0.45 s and the CI policy
-  check about 0.54 s against 0.42 s; with no link, 10,000 tracked files under `**/*.json` add 0.06
-  to 0.25 s locally.
+  to a submodule reads as changed on every local check, and so does each file in the submodule's
+  checkout that the entry matches, while the CI policy check compares the commit. A name after a
+  wildcard that matches the pattern only in another letter case or accent form is not followed.
+  Session pins gain these paths, which reads as drift once in a repository that holds such a link;
+  the receipt policy hash does not change. The walk lists a folder once for each state of the
+  pattern, whatever link or entry reaches it, asks git about ignored paths once per level, and lists
+  at most 200,000 folders in one check; past that, the entry reads as changed. A ref listing now
+  reads every level of folders through one git process. Cost: with 1,000 committed links to folders
+  that each hold a matched file, a local guard call takes about 0.85 s against 0.27 s and the CI
+  policy check about 0.42 s against 0.25 s; with no link, 10,000 tracked files under `**/*.json`
+  add about 0.1 s. The worst trees measured, 1,000 links shared by 21 entries and 60 links into a
+  chain 1,500 folders deep under 5 entries, take 3 to 4 s locally and 1 to 1.4 s in CI.
 
 - The Stop hook's gap for a tree a treeless clone does not have names the full ref of each branch
   to load, such as `refs/remotes/origin/main`. It named `origin/main`, and git looks that short
