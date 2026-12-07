@@ -504,7 +504,9 @@
   Session pins gain these paths, which reads as drift once in a repository that holds such a link;
   the receipt policy hash does not change. The walk lists a folder once for each state of the
   pattern, whatever link or entry reaches it, asks git about ignored paths once per level, and lists
-  at most 200,000 folders in one check; past that, the entry reads as changed. A ref listing now
+  at most 200,000 folders behind followed links in one check; past that, the entry reads as
+  changed. Folders no followed link leads to do not count, so a repository with no link inside a
+  glob part never reaches the bound, whatever its size. A ref listing now
   reads every level of folders through one git process. Cost: with 1,000 committed links to folders
   that each hold a matched file, a local guard call takes about 0.85 s against 0.27 s and the CI
   policy check about 0.42 s against 0.25 s; with no link, 10,000 tracked files under `**/*.json`
