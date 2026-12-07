@@ -434,6 +434,43 @@ const VALIDATE_RESULT_SCRIPT = `          node <<'NODE'
           }
           NODE`;
 
+// The Enforce accessibility step, from its env on. It reads only the verdict step's own outputs,
+// never pull request text, and fails for every verdict other than pass. The line it prints says
+// what holds the merge, keyed on the verdict and the exit code of enforce accessibility: 1 is a
+// regression, 3 is not_covered (a gap, a file usabl could not map to a screen, or a check it could
+// not decide), and any other code is a run that reached no verdict. An empty exit code means the
+// judge produced no valid Result, so gate-comment posts nothing. Only a regression has
+// accessibility barriers, so only its line names them.
+const ENFORCE_STEP = `          VERDICT: \${{ steps.verdict.outputs.verdict }}
+          ENFORCE_EXIT: \${{ steps.verdict.outputs.enforce_exit }}
+        run: |
+          # Never exit 2 here. Guarded-file approval lives on usabl-policy.
+          # Only a regression (enforce exit 1) has accessibility barriers, so only its line names them.
+          if [ "\${VERDICT}" != "pass" ]; then
+            case "\${VERDICT}:\${ENFORCE_EXIT}" in
+              fail:1) echo "accessibility verdict is fail; see the usabl comment for the accessibility barriers" ;;
+              fail:3) echo "accessibility verdict is fail; usabl could not check or decide all of this change; see the usabl comment for what is left" ;;
+              fail:) echo "accessibility verdict is fail; the judge produced no valid Result, so there is no usabl comment; see the log of the step that resolves the verdict" ;;
+              fail:*) echo "accessibility verdict is fail; the usabl run reached no accessibility verdict; see the usabl comment for why" ;;
+              :*) echo "accessibility verdict is missing; the judge did not publish one, so there is no usabl comment; see the usabl-scan log" ;;
+              *) echo "accessibility verdict is not one the judge writes; see the usabl-scan log" ;;
+            esac
+            exit 1
+          fi`;
+
+// What the build before this hint wrote in its place. It printed the same line, which named
+// accessibility barriers, for every verdict other than pass, and its verdict step published no
+// enforce exit code. Its gate decides the same verdict, so that file is usabl's own draft: doctor
+// reads it as wired and install rewrites it. This text is only compared with a file on disk; it is
+// never written or printed.
+const PREVIOUS_ENFORCE_STEP = `          VERDICT: \${{ steps.verdict.outputs.verdict }}
+        run: |
+          # Never exit 2 here. Guarded-file approval lives on usabl-policy.
+          if [ "\${VERDICT}" != "pass" ]; then
+            echo "accessibility verdict is \${VERDICT:-missing}; see the usabl comment for the accessibility barriers"
+            exit 1
+          fi`;
+
 // How the sticky comment step finds the comment to update. The job token can edit any comment on
 // the pull request, so the step takes only a comment that GitHub Actions wrote and that starts
 // with the usabl marker, which the renderer always writes as the first line. Every workflow in the
@@ -744,6 +781,7 @@ ${ENGINE_CHECK}
           # Result that fails validation gets no digest, so no other job will read it.
           verdict=fail
           digest=
+          enforce_exit=
           # The engine check runs in a subshell, so a mismatch leaves the verdict at fail and still
           # publishes it.
           if (
@@ -755,6 +793,7 @@ ${VALIDATE_RESULT_SCRIPT}
             code=0
             # Keep || code=$? on the same line, because a next-line $? becomes 0 under set -e.
             node "\${RUNNER_TEMP}/usabl-engine/dist/cli.js" enforce accessibility < usabl-judge/usabl-result.json || code=$?
+            enforce_exit="\${code}"
             if [ "\${code}" = "0" ]; then
               verdict=pass
             fi
@@ -762,6 +801,9 @@ ${VALIDATE_RESULT_SCRIPT}
             echo "the judge produced no valid Result; reporting the accessibility verdict as fail"
           fi
           echo "accessibility verdict: \${verdict}"
+          # The exit code of enforce accessibility, empty when there was no valid Result. It only
+          # picks the line the Enforce accessibility step prints; it decides nothing.
+          echo "enforce_exit=\${enforce_exit}" >> "$GITHUB_OUTPUT"
           echo "verdict=\${verdict}" >> "$GITHUB_OUTPUT"
           echo "result_digest=\${digest}" >> "$GITHUB_OUTPUT"
 
@@ -778,13 +820,7 @@ ${VALIDATE_RESULT_SCRIPT}
       - name: Enforce accessibility
         if: always()
         env:
-          VERDICT: \${{ steps.verdict.outputs.verdict }}
-        run: |
-          # Never exit 2 here. Guarded-file approval lives on usabl-policy.
-          if [ "\${VERDICT}" != "pass" ]; then
-            echo "accessibility verdict is \${VERDICT:-missing}; see the usabl comment for the accessibility barriers"
-            exit 1
-          fi
+${ENFORCE_STEP}
 
   gate-comment:
     # Presentation only: it posts the sticky comment and decides nothing. It runs no head code and
@@ -1060,7 +1096,28 @@ export type EarlierText = ReadonlyArray<readonly [string, string]>;
 
 export const EARLIER_ENGINE_TEXT: EarlierText = [[PLACE_ENGINE_BESIDE_APP, EARLIER_PLACE_ENGINE_BESIDE_APP]];
 
+/**
+ * What the gate and the docs gate held before the Enforce accessibility step named what holds the
+ * merge: no enforce exit code in the verdict step, and one line for every verdict other than pass.
+ * Each part appears once in every gate draft, for any branch and either submodule form.
+ */
+export const PREVIOUS_GATE_TEXT: EarlierText = [
+  ['          digest=\n          enforce_exit=\n', '          digest=\n'],
+  ['|| code=$?\n            enforce_exit="${code}"\n', '|| code=$?\n'],
+  [
+    '          echo "accessibility verdict: ${verdict}"\n' +
+      '          # The exit code of enforce accessibility, empty when there was no valid Result. It only\n' +
+      '          # picks the line the Enforce accessibility step prints; it decides nothing.\n' +
+      '          echo "enforce_exit=${enforce_exit}" >> "$GITHUB_OUTPUT"\n',
+    '          echo "accessibility verdict: ${verdict}"\n',
+  ],
+  [ENFORCE_STEP, PREVIOUS_ENFORCE_STEP],
+];
+
 const EARLIER_GATE_TEXT: EarlierText = [
+  // The earlier build also wrote the previous verdict hint, so it is put back first, and the
+  // entries below change that text further.
+  ...PREVIOUS_GATE_TEXT,
   ['  pull_request:\n    branches: ["main"]\n', '  pull_request:\n    branches: [main]\n'],
   [
     '    # Retargeting onto the default branch must re-run trusted-ref policy checks.\n',
@@ -1094,12 +1151,16 @@ export type CiPlan =
   // branch in its trigger than the earlier draft did.
   // replacesOtherForm is set when the file on disk is usabl's unedited draft in the other submodule
   // form, with keptPin the engine commit it held, if any.
+  // replacesPrevious is set when the file on disk is usabl's unedited draft as the build before the
+  // latest change to it wrote it, with keptPin the engine commit it held, if any, and otherForm set
+  // when it was in the other submodule form.
   | {
       action: 'write';
       path: string;
       contents: string;
       replacesEarlier?: { keptPin: string | null; moved: { from: string; to: string; line: number } | null };
       replacesOtherForm?: { keptPin: string | null };
+      replacesPrevious?: { keptPin: string | null; otherForm: boolean };
     }
   // pinnedTo is set when the file on disk is the usabl draft pinned to a commit other than the one
   // this run would write. usabl leaves that pin alone, because someone chose it.
@@ -1153,7 +1214,9 @@ function triggerBranchOf(raw: string): { name: string; line: number } | null {
 // placeholder), may usabl write, or must it refuse? The logic is identical, so it lives here once.
 // otherForm is the same draft in the other submodule form: with the submodule setting when this
 // draft has none, and without it when this draft has it. A file that is that form, unedited, is
-// usabl's own text, so it is rewritten to this draft and keeps its pin.
+// usabl's own text, so it is rewritten to this draft and keeps its pin. previous is the text the
+// build before the latest change to this draft wrote; either form put back to it is usabl's own text
+// too, and is rewritten the same way.
 export async function planWorkflow(
   fs: InstallFs,
   path: string,
@@ -1161,6 +1224,7 @@ export async function planWorkflow(
   engineRef: string | null,
   earlierDraft: string | null = null,
   otherForm: string | null = null,
+  previous: EarlierText = [],
 ): Promise<CiPlan> {
   const draft = engineRef === null ? placeholderDraft : pinEngineRef(placeholderDraft, engineRef);
   const raw = await fs.readFile(path);
@@ -1192,6 +1256,23 @@ export async function planWorkflow(
       };
     }
   }
+  if (previous.length > 0) {
+    const forms: Array<{ form: string; isOther: boolean }> = [{ form: placeholderDraft, isOther: false }];
+    if (otherForm !== null) forms.push({ form: otherForm, isOther: true });
+    for (const { form, isOther } of forms) {
+      const match = matchWorkflow(raw, earlierForm(form, previous));
+      if (match.state === 'wired' || match.state === 'unpinned') {
+        const keptPin = match.state === 'wired' ? match.ref : null;
+        const ref = keptPin ?? engineRef;
+        return {
+          action: 'write',
+          path,
+          contents: ref === null ? placeholderDraft : pinEngineRef(placeholderDraft, ref),
+          replacesPrevious: { keptPin, otherForm: isOther },
+        };
+      }
+    }
+  }
   if (otherForm !== null) {
     const other = matchWorkflow(raw, otherForm);
     if (other.state === 'wired' || other.state === 'unpinned') {
@@ -1220,11 +1301,11 @@ export async function planWorkflow(
 }
 
 export async function planCi(fs: InstallFs, engineRef: string | null = null, branch = 'main'): Promise<CiPlan> {
-  return planWorkflow(fs, USABL_GATE_WORKFLOW_PATH, gateWorkflowFor(branch), engineRef);
+  return planWorkflow(fs, USABL_GATE_WORKFLOW_PATH, gateWorkflowFor(branch), engineRef, null, null, PREVIOUS_GATE_TEXT);
 }
 
 export async function planDocsCi(fs: InstallFs, engineRef: string | null = null, branch = 'main'): Promise<CiPlan> {
-  return planWorkflow(fs, USABL_DOCS_GATE_WORKFLOW_PATH, docsGateWorkflowFor(branch), engineRef);
+  return planWorkflow(fs, USABL_DOCS_GATE_WORKFLOW_PATH, docsGateWorkflowFor(branch), engineRef, null, null, PREVIOUS_GATE_TEXT);
 }
 
 /** The commit to pin for this build, or null to keep the placeholder. */
@@ -1295,16 +1376,28 @@ export async function applyWorkflowPlan(
         ? ''
         : ` Its trigger moved from ${earlier.moved.from} to ${earlier.moved.to}, the default branch git records for origin. If ${earlier.moved.from} is still your default branch, put ${earlier.moved.from} back in place of ${earlier.moved.to} on line ${earlier.moved.line}.`;
     const other = plan.replacesOtherForm;
+    const previous = plan.replacesPrevious;
+    const kept = (pin: string | null): string => (pin === null ? '' : ` The engine pin ${pin} is kept.`);
+    const review = ' Review the file and commit it: the change is only on disk until you do.';
+    // The previous draft in the other submodule form also changes the checkout steps.
+    const previousForm =
+      previous === undefined || !previous.otherForm
+        ? ''
+        : setsUpSubmodules(plan.contents)
+          ? ` This repository has a ${GITMODULES_PATH} file, so the checkout steps usabl reads or builds from now set up submodules.`
+          : ` This repository has no ${GITMODULES_PATH} file, so it is now the draft that sets up no submodule.`;
     const message =
       earlier !== undefined
-        ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise.${moved}${earlier.keptPin === null ? '' : ` The engine pin ${earlier.keptPin} is kept.`} Review the file and commit it: the change is only on disk until you do.`
-        : other !== undefined
-          ? `Rewrote ${plan.path}. ${
-              setsUpSubmodules(plan.contents)
-                ? `It held the usabl draft that sets up no submodule, and this repository has a ${GITMODULES_PATH} file, so the checkout steps usabl reads or builds from now set up submodules.`
-                : `It held the usabl draft that sets up submodules, and this repository has no ${GITMODULES_PATH} file, so it is now the draft without them.`
-            }${other.keptPin === null ? '' : ` The engine pin ${other.keptPin} is kept.`} Review the file and commit it: the change is only on disk until you do.`
-          : `Wrote ${plan.path}.`;
+        ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise.${moved}${kept(earlier.keptPin)}${review}`
+        : previous !== undefined
+          ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote, whose Enforce accessibility step said to look for accessibility barriers on every result that is not a pass. This draft names what holds the merge.${previousForm}${kept(previous.keptPin)}${review}`
+          : other !== undefined
+            ? `Rewrote ${plan.path}. ${
+                setsUpSubmodules(plan.contents)
+                  ? `It held the usabl draft that sets up no submodule, and this repository has a ${GITMODULES_PATH} file, so the checkout steps usabl reads or builds from now set up submodules.`
+                  : `It held the usabl draft that sets up submodules, and this repository has no ${GITMODULES_PATH} file, so it is now the draft without them.`
+              }${kept(other.keptPin)}${review}`
+            : `Wrote ${plan.path}.`;
     return {
       result: { exitCode: 0, action: 'written', path: plan.path, message },
       draft,
@@ -1571,24 +1664,32 @@ function classifyWorkflowLines(raw: string | null, draft: string): { state: Gate
  * the one it is checked against, so usabl's own draft for any plain branch is recognised. A file
  * whose trigger is not in usabl's exact form names no branch usabl can read, so it is drifted. The
  * draft with the submodule setting and the one without it are both usabl's own text. They differ in
- * line count, so at most one of them can match.
+ * line count, so at most one of them can match. previous is the text the build before the latest
+ * change to this draft wrote, when that build's file decides the same way: each form put back to it
+ * is usabl's own text too.
  */
 export function classifyBranchedWorkflow(
   raw: string | null,
   event: 'pull_request' | 'push',
   draftFor: (branch: string, submodules?: boolean) => string,
+  previous: EarlierText = [],
 ): GateWorkflowState {
   if (raw === null) return 'missing';
   const branch = workflowTriggerBranch(raw, event);
   if (branch === null) return 'drifted';
-  const plain = classifyWorkflow(raw, draftFor(branch, false));
-  return plain === 'drifted' ? classifyWorkflow(raw, draftFor(branch, true)) : plain;
+  const drafts = [draftFor(branch, false), draftFor(branch, true)];
+  const forms = previous.length === 0 ? drafts : [...drafts, ...drafts.map((draft) => earlierForm(draft, previous))];
+  for (const form of forms) {
+    const state = classifyWorkflow(raw, form);
+    if (state !== 'drifted') return state;
+  }
+  return 'drifted';
 }
 
 export function classifyGateWorkflow(raw: string | null): GateWorkflowState {
-  return classifyBranchedWorkflow(raw, 'pull_request', gateWorkflowFor);
+  return classifyBranchedWorkflow(raw, 'pull_request', gateWorkflowFor, PREVIOUS_GATE_TEXT);
 }
 
 export function classifyDocsGateWorkflow(raw: string | null): GateWorkflowState {
-  return classifyBranchedWorkflow(raw, 'pull_request', docsGateWorkflowFor);
+  return classifyBranchedWorkflow(raw, 'pull_request', docsGateWorkflowFor, PREVIOUS_GATE_TEXT);
 }
