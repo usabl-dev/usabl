@@ -491,12 +491,12 @@
   name up under `refs/heads/` and `refs/tags/` first, so a local branch or a tag with that name took
   the step `git ls-tree origin/main`, loaded its own tree, and the gap came back on the next stop.
 - `usabl check`, alone or with `--trusted-ref`, with a link to a folder, or to something else that
-  is not a file, outside the files usabl hashes prints the not-covered gap `usabl check
---branch-scope` prints, with the link inside the untrusted frame, checks nothing, and exits 4. A
-  plain check ended as "RUN FAILED (exit 4)", and a check with `--trusted-ref` ended with the
-  error, each with the link's name outside the untrusted frame. A plain check lists the changes
-  once, as before. `usabl check --self-check`, which is advisory, still reports it as a failed
-  run. Gate effect: none; it was never a verdict.
+  is not a file, outside the files usabl hashes prints the not-covered gap
+  `usabl check --branch-scope` prints, with the link inside the untrusted frame, checks nothing,
+  and exits 4. A plain check ended as "RUN FAILED (exit 4)", and a check with `--trusted-ref`
+  ended with the error, each with the link's name outside the untrusted frame. A plain check lists
+  the changes once, as before. `usabl check --self-check`, which is advisory, still reports it as
+  a failed run. Gate effect: none; it was never a verdict.
 - The silent change rule no longer reports a step that only moves a slider in a table cell. The
   browser builds the cell's and the row's names from contents that hold the slider's value, so the
   move renamed them, and an honest page got a finding. Each of the two tree reads around the step
@@ -513,8 +513,9 @@
   the label holds the control, so a control added inside a label already on the page showed no
   name. The browser leaves the control's own value out of that name, so the label marks it only when
   it holds another value control or an editable field, whose text the name would show. The same
-  holds for an element a control names through `aria-labelledby`. No value reaches the evidence.
-  Gate effect: none; the rule is preview.
+  holds for an element a control names through `aria-labelledby`. A text field alone in a label
+  keeps its name too: the field's own inner editor is not another field. No value reaches the
+  evidence. Gate effect: none; the rule is preview.
 - The file reader answers whether a `workspaces` pattern is past the glob bound, for the platform it
   reads as. The check asked about the platform Node runs on, so a reader set to Windows on a Linux
   host skipped a `C:/**` entry, and no gap named the packages it hid. On a real platform the two
