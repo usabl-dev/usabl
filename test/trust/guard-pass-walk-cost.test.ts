@@ -115,13 +115,16 @@ async function timed<T>(run: () => Promise<T>): Promise<{ value: T; ms: number }
   return { value, ms: performance.now() - start };
 }
 
-describe('the cost of the walk of links inside the glob part', { timeout: 240_000 }, () => {
+// Each test, and the cleanup after it, which deletes a tree up to 1,500 folders deep.
+const TEST_BUDGET_MS = 240_000;
+
+describe('the cost of the walk of links inside the glob part', { timeout: TEST_BUDGET_MS }, () => {
   let root = '';
 
   afterEach(async () => {
     if (root !== '') await rm(root, { recursive: true, force: true });
     root = '';
-  });
+  }, TEST_BUDGET_MS);
 
   async function newRoot(): Promise<string> {
     root = await mkdtemp(join(tmpdir(), 'usabl-pass-walk-cost-'));
@@ -238,13 +241,13 @@ describe('the cost of the walk of links inside the glob part', { timeout: 240_00
 // A folder that holds more folders than the walk lists in one check. The working tree and the refs
 // are the real ones, with that folder's contents made up by the readers, so the test needs no tree
 // that large on disk.
-describe('a walk past MAX_PASS_FOLDERS folders', { timeout: 120_000 }, () => {
+describe('a walk past MAX_PASS_FOLDERS folders', { timeout: TEST_BUDGET_MS }, () => {
   let root = '';
 
   afterEach(async () => {
     if (root !== '') await rm(root, { recursive: true, force: true });
     root = '';
-  });
+  }, TEST_BUDGET_MS);
 
   const big = 'policies/big';
   const names = (): string[] => Array.from({ length: MAX_PASS_FOLDERS + 1 }, (_, index) => `d${String(index)}`);
