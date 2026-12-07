@@ -422,6 +422,15 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the silent change rule i
       },
     );
 
+    // A text field alone in a label takes its name from the label, and the browser leaves the
+    // field's own text out of it, so the evidence shows that name and no value.
+    it('shows the name a label gives the one text field it wraps', async () => {
+      const drafts = await flow('field-into-label', click('#go'));
+      expect(outcome(drafts)).toEqual(['finding']);
+      expect(drafts[0]?.evidence.extra?.addedNames).toEqual(['Email']);
+      expect(JSON.stringify(drafts)).not.toContain('carol');
+    });
+
     // The rule compares the names the browser gives, so a control that holds a progress bar, or an
     // option whose text changes, is judged on its full name. Only the evidence leaves a value out.
     it('still reports a click that removes the progress bar inside the button and adds a row', async () => {

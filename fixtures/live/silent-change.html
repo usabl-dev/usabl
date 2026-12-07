@@ -78,6 +78,9 @@
       //   select-field-into-label, slider-field-into-label, select-field-into-labelledby
       //                  The same, and the click also puts a text field holding an email address in
       //                  the label, or in a div the select names through aria-labelledby.
+      //   field-into-label
+      //                  A label "Email" is on the page. The click puts a text field holding an
+      //                  email address, and nothing else, inside it. Nothing announces it.
       const params = new URLSearchParams(location.search);
       const which = params.get('case') ?? 'silent-save';
       const app = document.getElementById('app');
@@ -264,6 +267,9 @@
         const label = which === 'slider-field-into-label' ? 'Age' : 'Owner';
         draw(`<${holder} id="lab">${label} </${holder}><button type="button" id="go">Add field</button>`);
         on('go', () => document.getElementById('lab').insertAdjacentHTML('beforeend', control + field));
+      } else if (which === 'field-into-label') {
+        draw('<label id="lab">Email </label><button type="button" id="go">Add field</button>');
+        on('go', () => document.getElementById('lab').insertAdjacentHTML('beforeend', '<input type="text" value="carol@example.com" />'));
       } else if (which === 'select-into-label' || which === 'slider-into-label') {
         const label = which === 'select-into-label' ? 'Owner' : 'Age';
         const control =

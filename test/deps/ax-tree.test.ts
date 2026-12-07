@@ -296,9 +296,11 @@ describe('axTreeFromCdp', () => {
           node(150, 1, 'LabelText', contents('Owner')),
           node(151, 150, 'combobox', wrappedBy('Owner carol@example.com', 150), [prop('expanded', false)]),
           node(152, 150, 'textbox', wrappedBy('Owner Pick', 150), [prop('editable', 'plaintext', 'token')]),
-          // <label>Email <input value="dave@example.com"></label>: the field's own name.
+          // <label>Email <input value="dave@example.com"></label>: the field's own name. The field
+          // holds an editable inner node of its own, which is no other field.
           node(160, 1, 'LabelText', contents('Email')),
           node(161, 160, 'textbox', wrappedBy('Email ', 160), [prop('editable', 'plaintext', 'token')]),
+          node(162, 161, 'generic', { value: '' }, [prop('editable', 'plaintext', 'token')]),
           // <div id="d">Note <input value="erin@example.com"></div><button aria-labelledby="d">.
           node(170, 1, 'generic', contents('Note')),
           node(171, 170, 'textbox', labelled('Note field'), [prop('editable', 'plaintext', 'token')]),

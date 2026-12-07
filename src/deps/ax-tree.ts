@@ -218,7 +218,22 @@ export function axTreeFromCdp(result: unknown, options: AxTreeOptions = {}): { d
     return counts;
   };
   const valueControlsUnder = countUnder(isValueControl);
-  const fieldsUnder = countUnder((raw) => hasProperty(raw, 'editable'));
+  // A field holds an editable inner node of its own, so only a field that is not inside another
+  // field counts as one.
+  const isOuterField = (raw: unknown): boolean => {
+    if (!hasProperty(raw, 'editable')) {
+      return false;
+    }
+    const seen = new Set<unknown>();
+    for (let ancestor = parentOf(raw); ancestor !== undefined && !seen.has(ancestor); ancestor = parentOf(ancestor)) {
+      seen.add(ancestor);
+      if (hasProperty(ancestor, 'editable')) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const fieldsUnder = countUnder(isOuterField);
   const isAncestorOf = (holder: unknown, raw: unknown): boolean => {
     const seen = new Set<unknown>();
     for (let ancestor = parentOf(raw); ancestor !== undefined && !seen.has(ancestor); ancestor = parentOf(ancestor)) {
@@ -250,7 +265,9 @@ export function axTreeFromCdp(result: unknown, options: AxTreeOptions = {}): { d
         return true;
       }
       const otherValueControls = (valueControlsUnder.get(related) ?? 0) - (isValueControl(raw) ? 1 : 0);
-      const otherFields = (fieldsUnder.get(related) ?? 0) - (hasProperty(raw, 'editable') ? 1 : 0);
+      // The fields at or inside the named control are its own, never another field.
+      const ownFields = (isOuterField(raw) ? 1 : 0) + (fieldsUnder.get(raw) ?? 0);
+      const otherFields = (fieldsUnder.get(related) ?? 0) - ownFields;
       return otherValueControls > 0 || otherFields > 0;
     });
   // A name built from contents that hold such a name takes the value with it.
