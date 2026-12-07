@@ -4485,32 +4485,48 @@ and for an edit to the target of such a link the base already held. The rule now
   path is selected and compared by its own path, as a guarded file is. A link inside that folder
   is read the same way, up to 8 such links in a row; past that, the link reads as changed. Each
   folder the walk reaches is listed at every ref and on the working tree, so a file one side
-  holds and the other lacks is compared, and its deletion is reported. A folder is listed once for
-  each way the pattern reaches it, so a loop ends.
+  holds and the other lacks is compared, and its deletion is reported. A folder is listed once at
+  each side for each state of the pattern it is reached in, whatever link or path reaches it, and
+  each working tree folder is read once per check, whatever entry reaches it. So links that lead
+  into the same folders, and entries that share a prefix, do not list those folders again, and a
+  loop ends.
+- The walk lists at most 200,000 folders in one check, over every entry, at the refs and on the
+  working tree together. Past that, it stops, and the entry's literal part, or the entry itself
+  when it has none, reads as changed, so a code owner must approve; the CI check also names the
+  entry.
 - So adding such a link, pointing it elsewhere, turning the file it leads to into a folder, and
   adding, editing, or deleting a matched file behind it each need approval, locally and in CI. An
   unchanged link needs none, and neither does an edit behind it to a file the entry does not
   match. A link that leads outside the repository or to its root reads as changed on every check
   and pull request, as a guarded link does.
 - On the working tree, the walk skips a folder or a link that no ref holds and that git ignores,
-  asked in one `git check-ignore` for each step down. So a pnpm `node_modules` folder full of
-  links under `**/*.json` is no change on any stop, and costs one git process. A link added to the
-  index is not ignored, so it is reported before it is committed.
+  asked in one `git check-ignore` for each level of folders, for every followed link together. So
+  a pnpm `node_modules` folder full of links under `**/*.json` is no change on any stop, and costs
+  one git process. A link added to the index is not ignored, so it is reported before it is
+  committed.
 - The CI policy check also starts the walk in each folder a link above the entry, or a name in
   another case, leads to. The local guard starts it in each folder whose name differs from the
   literal part only in case or accent form.
 
 The limits that remain: a link inside the glob part that leads to a submodule reads as changed on
-every local check, since the working tree holds a folder there and the ref a submodule; the CI
-policy check compares the commit. A link that git ignores and does not track is not reported
+every local check, and so does each file in the submodule's checkout that the entry matches, since
+the working tree holds a folder there and the ref a submodule; the CI policy check compares the
+commit. A folder or a link after a wildcard whose name matches a literal part of the pattern only
+in another letter case or accent form, such as `policies/x/Rules` for `policies/*/rules/*.json`,
+is not followed, and a file below it is not selected. git and the CI check read names exactly, and
+no usabl loader reads policy through such a path, but a checkout that ignores case or accent form
+opens it as the entry's spelling; the guard folds names in the literal part only. A link that git
+ignores and does not track is not reported
 locally; git does not carry it, and `git add -f` puts it in the index, where it is reported. The
 approval for a file behind such a link goes to the owner of the file's own path. Session pins gain
 these paths, so a repository that holds such a link reads as drift once after the upgrade; the
 receipt policy hash does not change. Each link and each file behind one is read on every check, so
 1,000 committed links to folders that each hold a matched file take a local guard call from about
-0.45 s to about 1.15 s, and the CI policy check from about 0.42 s to about 0.54 s; with no link,
-10,000 tracked files under `**/*.json` add 0.06 to 0.25 s locally and about 0.1 s in CI (see the
-threat model for each measurement).
+0.27 s to about 0.85 s, and the CI policy check from about 0.25 s to about 0.42 s; with no link,
+10,000 tracked files under `**/*.json` add about 0.1 s locally and in CI. The worst trees measured,
+1,000 links shared by 21 entries and 60 links into a chain 1,500 folders deep under 5 entries, take
+about 3 to 4 s locally and 1 to 1.4 s in CI. The 200,000-folder bound keeps the walk to about 3 s
+of CI time (see the threat model for each measurement).
 
 For each glob form config load accepts (`*`, `**`, `{a,b}`, a comma-less brace read as text, and
 mixes of them), a test shows that the matcher on a git listing selects the same files `fs.glob`

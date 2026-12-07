@@ -1655,30 +1655,52 @@ the tool errored, not because the page is accessible.
   leads to, and the local guard starts it in each folder whose name differs from the literal part
   only in case or accent form.
   On the working tree, the walk skips a folder or a link that no ref holds and that git ignores,
-  asked in one `git check-ignore` for each step down, so a pnpm `node_modules` folder full of links
+  asked in one `git check-ignore` for each level of folders, for every followed link together, with
+  the repository's top folder read once per check. So a pnpm `node_modules` folder full of links
   under `**/*.json` is no change on any stop. A link added to the index is not ignored, so it is
-  reported before it is committed. Bounds, each failing closed: at most 8 such links in a row, past
-  which the link reads as changed on every check and pull request; each folder listed once for each
-  way the pattern reaches it, so a loop ends; and each link resolved under the 128-lookup bound
-  above.
+  reported before it is committed. The walk lists a folder once at each ref and on the working tree
+  for each state of the pattern it is reached in, whatever link or path reaches it, and reads each
+  working tree folder once per check, whatever entry reaches it. So links that lead into the same
+  folders, and entries that share a prefix, do not list those folders again, and a loop ends.
+  Bounds, each failing closed: at most 8 such links in a row, past which the link reads as changed
+  on every check and pull request; each link resolved under the 128-lookup bound above; and at most
+  200,000 folders listed in one check, over every entry, at the refs and on the working tree
+  together. Past that bound, the walk stops, and the entry's literal part, or the entry itself when
+  it has none, reads as changed, so a code owner must approve; the CI check also names the entry.
   Known limits: a link inside the glob part that leads to a submodule reads as changed on every
-  local check, because the working tree holds a folder there and the ref a submodule; the CI policy
-  check compares the commit. A link there that leads outside the repository or to its root reads
+  local check, and so does each file in the submodule's checkout that the entry matches, because
+  the working tree holds a folder there and the ref a submodule; the CI policy check compares the
+  commit. A folder or a link after a wildcard whose name matches a literal part of the pattern only
+  in another letter case or accent form, such as `policies/x/Rules` for `policies/*/rules/*.json`
+  or an NFD name for an NFC entry, is not followed, and a file below it is not selected. git and the
+  CI check read names exactly, and no usabl loader reads policy through such a path, but a checkout
+  that ignores case or accent form opens it as the entry's spelling, so a tool that reads policy
+  there on macOS or Windows reads a file the guard does not compare. The guard folds names in the
+  literal part only. A link there that leads outside the repository or to its root reads
   as changed on every check and pull request, as above. A link that git ignores and does not track
   is not reported locally; git does not carry it, so the CI check never sees it either, and
   `git add -f` puts it in the index, where it is reported. The approval for a file behind such a
   link goes to the owner of the file's own path, as GitHub routes it. Session pins gain these
   paths, so a repository that holds such a link reads as drift once after the upgrade; the receipt
   policy hash does not change.
-  Cost, interleaved with main at a load average of 7 to 9, second and third calls: with 1,000
+  Cost, interleaved with main at a load average of 3 to 7, second and third calls: with 1,000
   committed links to folders under `policies/**/*.json`, each folder holding a matched file, a local
-  guard call takes 1.13 to 1.18 s against 0.42 to 0.49 s and the CI policy check 0.51 to 0.56 s
-  against 0.42 s; with 1,000 committed links to files, 0.66 to 0.80 s against 0.29 to 0.41 s
-  locally and about 0.51 s against 0.26 to 0.46 s in CI; with 10,000 tracked files and no link under
-  `**/*.json`, 0.76 to 0.98 s against 0.70 to 0.73 s locally and 0.44 to 0.45 s against 0.33 to
-  0.43 s in CI. With 1,000 links added during a session, a local guard call takes about 1.16 s and
-  reports all 1,000, where main took 0.13 to 0.16 s and reported none. A pnpm `node_modules`
-  folder with 1,000 links that git ignores costs one more git process.
+  guard call takes 0.83 to 0.88 s against 0.26 to 0.28 s and the CI policy check 0.40 to 0.44 s
+  against 0.23 to 0.28 s; with 10,000 tracked files and no link under `**/*.json`, 0.61 to 0.70 s
+  against 0.53 to 0.60 s locally and about 0.31 s against 0.27 to 0.29 s in CI. With 1,000 links
+  added during a session, a local guard call takes 0.65 to 0.80 s and reports all 1,000, where main
+  took about 0.11 s and reported none. Larger trees, local and then CI, against main: 1,000 links
+  shared by 21 entries under one prefix, about 3.0 s and 1.4 s against 0.9 s and 0.3 s; 300 links
+  added during a session, each to a folder 3 deep, 0.55 s (reporting all 600 paths) and 0.09 s
+  against 0.22 s and 0.09 s; 60 links into a chain 300 folders deep, 0.63 s and 0.26 s against
+  0.24 s and 0.12 s; 60 links into a chain 1,500 folders deep under 5 entries, 3.7 s and 0.95 s
+  against 0.25 s and 0.12 s. A chain that deep costs one working tree folder read and one exchange
+  with git for each level: a ref listing reads every level through one `git cat-file --batch`
+  process. With no link, 20,000 tracked folders under two `**` entries take 2.3 s in CI against
+  1.7 s, about 15 microseconds for each folder listed, so the 200,000-folder bound keeps the walk
+  to about 3 s of CI time; locally, main's own read of such a tree takes longer than the walk (20 s
+  there against 16 to 17 s now). A pnpm `node_modules` folder with 1,000 links that git ignores
+  costs one more git process.
 
 - In a monorepo, a change in a workspace package the configured app depends on is a coverage
   gap, never nothing to check. Before, a config drafted for one app folder matched none of the
