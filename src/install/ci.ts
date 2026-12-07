@@ -801,11 +801,13 @@ ${VALIDATE_RESULT_SCRIPT}
             echo "the judge produced no valid Result; reporting the accessibility verdict as fail"
           fi
           echo "accessibility verdict: \${verdict}"
-          # The exit code of enforce accessibility, empty when there was no valid Result. It only
-          # picks the line the Enforce accessibility step prints; it decides nothing.
-          echo "enforce_exit=\${enforce_exit}" >> "$GITHUB_OUTPUT"
-          echo "verdict=\${verdict}" >> "$GITHUB_OUTPUT"
-          echo "result_digest=\${digest}" >> "$GITHUB_OUTPUT"
+          {
+            # The exit code of enforce accessibility, empty when there was no valid Result. It only
+            # picks the line the Enforce accessibility step prints; it decides nothing.
+            echo "enforce_exit=\${enforce_exit}"
+            echo "verdict=\${verdict}"
+            echo "result_digest=\${digest}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload Result JSON
         # Uploaded before enforcement, so the comment can explain a failed scan.
@@ -1104,12 +1106,19 @@ export const EARLIER_ENGINE_TEXT: EarlierText = [[PLACE_ENGINE_BESIDE_APP, EARLI
 export const PREVIOUS_GATE_TEXT: EarlierText = [
   ['          digest=\n          enforce_exit=\n', '          digest=\n'],
   ['|| code=$?\n            enforce_exit="${code}"\n', '|| code=$?\n'],
+  // The previous build wrote each output with its own redirect, and no enforce exit code.
   [
     '          echo "accessibility verdict: ${verdict}"\n' +
-      '          # The exit code of enforce accessibility, empty when there was no valid Result. It only\n' +
-      '          # picks the line the Enforce accessibility step prints; it decides nothing.\n' +
-      '          echo "enforce_exit=${enforce_exit}" >> "$GITHUB_OUTPUT"\n',
-    '          echo "accessibility verdict: ${verdict}"\n',
+      '          {\n' +
+      '            # The exit code of enforce accessibility, empty when there was no valid Result. It only\n' +
+      '            # picks the line the Enforce accessibility step prints; it decides nothing.\n' +
+      '            echo "enforce_exit=${enforce_exit}"\n' +
+      '            echo "verdict=${verdict}"\n' +
+      '            echo "result_digest=${digest}"\n' +
+      '          } >> "$GITHUB_OUTPUT"\n',
+    '          echo "accessibility verdict: ${verdict}"\n' +
+      '          echo "verdict=${verdict}" >> "$GITHUB_OUTPUT"\n' +
+      '          echo "result_digest=${digest}" >> "$GITHUB_OUTPUT"\n',
   ],
   [ENFORCE_STEP, PREVIOUS_ENFORCE_STEP],
 ];
