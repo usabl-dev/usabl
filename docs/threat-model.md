@@ -2894,7 +2894,10 @@ What runs where, and what each job holds:
   blocked script can never turn into a clean screen. The judge publishes the verdict as the job
   output `verdict` (fail unless a valid Result and a clean `enforce accessibility`), and the
   Result's sha256 as `result_digest`. The Result records the build digest it scanned, so the
-  verdict is bound to those bytes. On `pull_request_review` the judge runs again on the same head
+  verdict is bound to those bytes. The verdict step also publishes `enforce_exit`, the exit code
+  of `enforce accessibility`, as a step output only. The Enforce accessibility step reads it to
+  pick the line it prints, and reads no pull request text. No job reads it, so it cannot move the
+  verdict. On `pull_request_review` the judge runs again on the same head
   and takes the build from a `pull_request` run of this exact pull request: the gate names every
   run with `run-name` after its event, pull request number, head repository, head SHA, and base
   SHA, and the lookup pages through every completed run and takes only one with that exact name,

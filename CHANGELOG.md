@@ -486,6 +486,21 @@
 
 ### Fixed
 
+- The gate `usabl install --ci` and `usabl install --docs-ci` write says what holds the merge
+  when the accessibility verdict is not a pass. Its "Enforce accessibility" step said
+  `see the usabl comment for the accessibility barriers` for every such result, also when only a
+  coverage gap or an undecided check held it, or when the judge produced no valid Result and so
+  posted no comment. The judge's verdict step now publishes the exit code of
+  `usabl enforce accessibility` as the step output `enforce_exit`, which no other job reads, and
+  the step prints one line for each case. Exit 1 (a regression) names the accessibility barriers.
+  Exit 3 says usabl could not check or decide all of the change. Any other code says the run
+  reached no accessibility verdict. An empty code says the judge produced no valid Result, and a
+  missing verdict says the judge did not publish one.
+  It still exits 1 for every verdict other than pass, never 2. Gate effect: none; the verdict and
+  the required check are unchanged. `usabl doctor` reads a gate or docs gate that is the earlier
+  draft, unedited, as usabl's own (wired when pinned), and running the install command again
+  rewrites it to the new draft and keeps its engine pin and branch. This repository's own gate
+  keeps the earlier text until its engine pin moves to a commit that holds this change.
 - The Stop hook's gap for a tree a treeless clone does not have names the full ref of each branch
   to load, such as `refs/remotes/origin/main`. It named `origin/main`, and git looks that short
   name up under `refs/heads/` and `refs/tags/` first, so a local branch or a tag with that name took
