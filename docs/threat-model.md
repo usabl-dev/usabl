@@ -1664,9 +1664,15 @@ the tool errored, not because the page is accessible.
   folders, and entries that share a prefix, do not list those folders again, and a loop ends.
   Bounds, each failing closed: at most 8 such links in a row, past which the link reads as changed
   on every check and pull request; each link resolved under the 128-lookup bound above; and at most
-  200,000 folders listed in one check, over every entry, at the refs and on the working tree
-  together. Past that bound, the walk stops, and the entry's literal part, or the entry itself when
-  it has none, reads as changed, so a code owner must approve; the CI check also names the entry.
+  200,000 folders listed behind followed links in one check, over every entry, at the refs and on
+  the working tree together. Past that bound, the walk stops, and the entry's literal part, or the
+  entry itself when it has none, reads as changed, so a code owner must approve; the CI check also
+  names the entry and the links. Folders under the literal part that no followed link leads to do
+  not count: at a ref, the walk reads the links and submodules there from the guard's own listing,
+  and on the working tree it reads each folder once per check. So a repository with no link inside
+  a glob part never reaches the bound, whatever its size or number of entries. A tree reaches it
+  only through links: a link into a folder that holds more than 200,000 folders, or links under
+  several entries into large trees that add up to more.
   Known limits: a link inside the glob part that leads to a submodule reads as changed on every
   local check, and so does each file in the submodule's checkout that the entry matches, because
   the working tree holds a folder there and the ref a submodule; the CI policy check compares the
@@ -1696,11 +1702,11 @@ the tool errored, not because the page is accessible.
   0.24 s and 0.12 s; 60 links into a chain 1,500 folders deep under 5 entries, 3.7 s and 0.95 s
   against 0.25 s and 0.12 s. A chain that deep costs one working tree folder read and one exchange
   with git for each level: a ref listing reads every level through one `git cat-file --batch`
-  process. With no link, 20,000 tracked folders under two `**` entries take 2.3 s in CI against
-  1.7 s, about 15 microseconds for each folder listed, so the 200,000-folder bound keeps the walk
-  to about 3 s of CI time; locally, main's own read of such a tree takes longer than the walk (20 s
-  there against 16 to 17 s now). A pnpm `node_modules` folder with 1,000 links that git ignores
-  costs one more git process.
+  process. With no link, 40,202 tracked folders under five `**` entries take 1.5 to 2.6 s in CI
+  against 1.5 to 2.4 s at main, and 55.8 to 59.5 s locally against 52.2 to 54.5 s, most of it the
+  guard's own read of the tree, as at main. The walk lists a folder at a ref in about 15
+  microseconds, so the bound keeps the walk behind links to about 3 s of CI time. A pnpm
+  `node_modules` folder with 1,000 links that git ignores costs one more git process.
 
 - In a monorepo, a change in a workspace package the configured app depends on is a coverage
   gap, never nothing to check. Before, a config drafted for one app folder matched none of the

@@ -4490,10 +4490,14 @@ and for an edit to the target of such a link the base already held. The rule now
   each working tree folder is read once per check, whatever entry reaches it. So links that lead
   into the same folders, and entries that share a prefix, do not list those folders again, and a
   loop ends.
-- The walk lists at most 200,000 folders in one check, over every entry, at the refs and on the
-  working tree together. Past that, it stops, and the entry's literal part, or the entry itself
-  when it has none, reads as changed, so a code owner must approve; the CI check also names the
-  entry.
+- The walk lists at most 200,000 folders behind followed links in one check, over every entry, at
+  the refs and on the working tree together. Past that, it stops, and the entry's literal part, or
+  the entry itself when it has none, reads as changed, so a code owner must approve; the CI check
+  also names the entry and the links. Folders under the literal part that no followed link leads to
+  do not count: at a ref, the walk reads the links and submodules there from the guard's own
+  listing. So a repository with no link inside a glob part never reaches the bound, whatever its
+  size or number of entries. Only links reach it: a link into a folder that holds more than
+  200,000 folders, or links under several entries into large trees that add up to more.
 - So adding such a link, pointing it elsewhere, turning the file it leads to into a folder, and
   adding, editing, or deleting a matched file behind it each need approval, locally and in CI. An
   unchanged link needs none, and neither does an edit behind it to a file the entry does not
@@ -4525,8 +4529,9 @@ receipt policy hash does not change. Each link and each file behind one is read 
 0.27 s to about 0.85 s, and the CI policy check from about 0.25 s to about 0.42 s; with no link,
 10,000 tracked files under `**/*.json` add about 0.1 s locally and in CI. The worst trees measured,
 1,000 links shared by 21 entries and 60 links into a chain 1,500 folders deep under 5 entries, take
-about 3 to 4 s locally and 1 to 1.4 s in CI. The 200,000-folder bound keeps the walk to about 3 s
-of CI time (see the threat model for each measurement).
+about 3 to 4 s locally and 1 to 1.4 s in CI. With no link, 40,202 tracked folders under five `**`
+entries take about as long as at main, locally and in CI. The 200,000-folder bound keeps the walk
+behind links to about 3 s of CI time (see the threat model for each measurement).
 
 For each glob form config load accepts (`*`, `**`, `{a,b}`, a comma-less brace read as text, and
 mixes of them), a test shows that the matcher on a git listing selects the same files `fs.glob`
