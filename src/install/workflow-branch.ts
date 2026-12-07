@@ -14,6 +14,8 @@ import {
   EARLIER_DOCS_GATE_WORKFLOW,
   EARLIER_GATE_WORKFLOW,
   gateWorkflowFor,
+  PREVIOUS_GATE_TEXT,
+  type EarlierText,
   USABL_DOCS_GATE_WORKFLOW_PATH,
   USABL_GATE_WORKFLOW_PATH,
 } from './ci.js';
@@ -34,6 +36,10 @@ export interface BranchedWorkflow {
   // The placeholder draft an earlier 0.3.0 build wrote that this file would be checked against, or
   // null when there is none.
   earlierFor(raw: string | null): string | null;
+  // The text the build before the latest change to this draft wrote, when that build's file decides
+  // the same way. A draft put back to it is usabl's own draft: doctor reads it as this draft, and
+  // install rewrites it. Empty when there is none.
+  previous: EarlierText;
 }
 
 export const GATE_BRANCHED: BranchedWorkflow = {
@@ -43,6 +49,7 @@ export const GATE_BRANCHED: BranchedWorkflow = {
   ifWrong: 'the gate never runs and "usabl-required" never reports',
   draftFor: gateWorkflowFor,
   earlierFor: () => EARLIER_GATE_WORKFLOW,
+  previous: PREVIOUS_GATE_TEXT,
 };
 
 export const DOCS_GATE_BRANCHED: BranchedWorkflow = {
@@ -52,6 +59,7 @@ export const DOCS_GATE_BRANCHED: BranchedWorkflow = {
   ifWrong: 'the docs gate never runs and "usabl-required" never reports',
   draftFor: docsGateWorkflowFor,
   earlierFor: () => EARLIER_DOCS_GATE_WORKFLOW,
+  previous: PREVIOUS_GATE_TEXT,
 };
 
 /** The branch a workflow file names in its trigger, or null when it names none usabl can read. */
@@ -87,7 +95,7 @@ export function earlierDraftPin(raw: string | null, workflow: BranchedWorkflow):
 export function branchFor(raw: string | null, workflow: BranchedWorkflow, defaultBranch: DefaultBranch): string {
   const fallback = defaultBranch.kind === 'found' ? defaultBranch.name : 'main';
   if (isEarlierDraft(raw, workflow)) return branchNamedBy(raw, workflow) ?? fallback;
-  if (classifyBranchedWorkflow(raw, workflow.event, workflow.draftFor) === 'drifted') return fallback;
+  if (classifyBranchedWorkflow(raw, workflow.event, workflow.draftFor, workflow.previous) === 'drifted') return fallback;
   return branchNamedBy(raw, workflow) ?? fallback;
 }
 

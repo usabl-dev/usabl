@@ -333,6 +333,7 @@ export const HISTORY_BRANCHED: BranchedWorkflow = {
     const branch = branchNamedBy(raw, HISTORY_BRANCHED);
     return branch === null ? null : earlierHistoryWorkflow(branch);
   },
+  previous: [],
 };
 
 /** Every workflow usabl writes, in the order the agreement step names them. */
@@ -400,6 +401,7 @@ export async function installCi(fs: InstallFs, pin: EnginePin = NO_BUILD_RECORD,
     engineRef,
     GATE_BRANCHED.earlierFor(gateRaw),
     GATE_BRANCHED.draftFor(gateBranch, !submodules),
+    GATE_BRANCHED.previous,
   );
   const gate = await applyWorkflowPlan(fs, gatePlan, pin, gateDraft, 'gate workflow');
   const branch = branchFor(await fs.readFile(USABL_HISTORY_WORKFLOW_PATH), HISTORY_BRANCHED, defaultBranch);

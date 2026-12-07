@@ -6194,7 +6194,16 @@ it packs the build output (repository variables `USABL_APP_BUILD_COMMAND`, defau
 `usabl-scan`, the trusted judge, runs on both events: it unpacks the build with
 `usabl extract-build`, serves it with `usabl serve-build` on the loopback origin of the trusted
 `appBaseUrl`, runs `check --ci --trusted-ref <base SHA> --isolated-browser`, and publishes
-`verdict` and `result_digest` outputs. `gate-comment` posts the comment from the digest-checked
+`verdict` and `result_digest` outputs. Its Enforce accessibility step fails for every verdict
+other than `pass`, never with exit 2, and prints one line that says what holds the merge. It reads
+only the verdict step's own outputs: `verdict` and `enforce_exit`, the exit code of
+`usabl enforce accessibility`, which is empty when the judge produced no valid Result. Exit 1 (a
+regression) says to see the usabl comment for the accessibility barriers. Exit 3 (`not_covered`)
+says usabl could not check or decide all of the change. Any other code says the run reached no
+accessibility verdict. An empty code says there is no valid Result and so no usabl comment, and a
+missing verdict says the judge did not publish one. Only the regression line names accessibility
+barriers. `enforce_exit` is a step output, not a job output, so no other job reads it and it
+decides nothing. `gate-comment` posts the comment from the digest-checked
 Result, or writes it to the run summary on a pull request from a fork. `usabl-policy` runs
 `usabl enforce policy --trusted-ref <base SHA>` with the head read only as git objects.
 `usabl-required` (`if: always()`, needs all five) sets the required status. Serving, scanning,
@@ -6217,7 +6226,12 @@ them. A gate, docs gate, or history workflow that is byte for byte the unedited 
 to this draft with the engine pin it held, if it held one. The rewrite line says when the trigger
 moved, from which branch to which, and the line to change to put it back (`origin/HEAD` can be
 stale after a rename), and says to commit the file. Doctor reads such a file as drifted and says
-to run the installer; it says the pin is kept only when the file has one. The step that places
+to run the installer; it says the pin is kept only when the file has one. A gate or docs gate that
+is byte for byte the draft a build from before the Enforce accessibility step named what holds the
+merge wrote, for any branch and either submodule form, decides the same verdict. Doctor reads it
+as this draft: wired when pinned, and drifted only for the placeholder or a missing submodule
+setting. The installer rewrites it to this draft, keeps its pin and branch, and says the earlier
+step named accessibility barriers on every result that is not a pass. The step that places
 the engine at `../usabl` skips the unpack when that path is the checkout itself (a repository
 named usabl). It prints one line that also says an app installing usabl from `file:../usabl`
 cannot build there, and that renaming the repository fixes it.

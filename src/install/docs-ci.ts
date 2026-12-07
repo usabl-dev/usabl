@@ -40,6 +40,7 @@ export async function installDocsCi(fs: InstallFs, pin: EnginePin = NO_BUILD_REC
       engineRefFor(pin),
       DOCS_GATE_BRANCHED.earlierFor(raw),
       DOCS_GATE_BRANCHED.draftFor(branch, !submodules),
+      DOCS_GATE_BRANCHED.previous,
     ),
     pin,
     draft,
