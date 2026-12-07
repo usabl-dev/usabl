@@ -4493,11 +4493,14 @@ and for an edit to the target of such a link the base already held. The rule now
 - The walk lists at most 200,000 folders behind followed links in one check, over every entry, at
   the refs and on the working tree together. Past that, it stops, and the entry's literal part, or
   the entry itself when it has none, reads as changed, so a code owner must approve; the CI check
-  also names the entry and the links. Folders under the literal part that no followed link leads to
+  also names the entry. Folders under the literal part that no followed link leads to
   do not count: at a ref, the walk reads the links and submodules there from the guard's own
   listing. So a repository with no link inside a glob part never reaches the bound, whatever its
   size or number of entries. Only links reach it: a link into a folder that holds more than
-  200,000 folders, or links under several entries into large trees that add up to more.
+  200,000 folders, or links under several entries into large trees that add up to more. When the
+  folders behind such a link are tracked, git's listing size limit can stop the check before the
+  bound. The check then fails as a guard error, which also fails closed, but its message names a
+  guardedPaths entry that starts with a wildcard even when the cause is the link.
 - So adding such a link, pointing it elsewhere, turning the file it leads to into a folder, and
   adding, editing, or deleting a matched file behind it each need approval, locally and in CI. An
   unchanged link needs none, and neither does an edit behind it to a file the entry does not

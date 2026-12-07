@@ -1667,12 +1667,15 @@ the tool errored, not because the page is accessible.
   200,000 folders listed behind followed links in one check, over every entry, at the refs and on
   the working tree together. Past that bound, the walk stops, and the entry's literal part, or the
   entry itself when it has none, reads as changed, so a code owner must approve; the CI check also
-  names the entry and the links. Folders under the literal part that no followed link leads to do
+  names the entry. Folders under the literal part that no followed link leads to do
   not count: at a ref, the walk reads the links and submodules there from the guard's own listing,
   and on the working tree it reads each folder once per check. So a repository with no link inside
   a glob part never reaches the bound, whatever its size or number of entries. A tree reaches it
   only through links: a link into a folder that holds more than 200,000 folders, or links under
   several entries into large trees that add up to more.
+  When the folders behind such a link are tracked, git's listing size limit can stop the check
+  before the bound. The check then fails as a guard error, which also fails closed, but its message
+  names a guardedPaths entry that starts with a wildcard even when the cause is the link.
   Known limits: a link inside the glob part that leads to a submodule reads as changed on every
   local check, and so does each file in the submodule's checkout that the entry matches, because
   the working tree holds a folder there and the ref a submodule; the CI policy check compares the
