@@ -23,4 +23,15 @@ describe('gitReaderAtCommit', () => {
     await expect(pinned.ignores?.('origin/main')).resolves.toBe(false);
     expect(asked).toEqual(['pgdata', 'origin/main']);
   });
+
+  it('asks the wrapped reader what git ignores among many paths, with the paths as given', async () => {
+    const asked: string[][] = [];
+    const git = {
+      ...makeGitReader({ cwd: process.cwd() }),
+      ignoredAmong: async (paths: readonly string[]) => (asked.push([...paths]), new Set(paths.filter((path) => path === 'pgdata'))),
+    };
+    const pinned = gitReaderAtCommit(git, 'origin/main', 'a'.repeat(40));
+    await expect(pinned.ignoredAmong?.(['origin/main', 'pgdata'])).resolves.toEqual(new Set(['pgdata']));
+    expect(asked).toEqual([['origin/main', 'pgdata']]);
+  });
 });
