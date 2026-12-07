@@ -1149,12 +1149,13 @@ async function eachInGroups<T, R>(items: readonly T[], read: (item: T) => Promis
 }
 
 /**
- * How many folders the walk lists in one check, over every entry, at the refs and on the working
- * tree together. A folder counts once for each state of an entry's pattern it is listed in. Past
- * this, the walk stops, and the entry reads as changed, so a code owner must approve. On this kind
- * of machine one folder listed costs a few microseconds once its names are read, so the bound keeps
- * the walk to a few seconds, and it is far above the folders of a large honest repository under one
- * entry.
+ * How many folders the walk lists in one check behind the links it follows, over every entry, at
+ * the refs and on the working tree together. A folder counts once for each state of an entry's
+ * pattern it is listed in. Folders under an entry's literal part that no followed link leads to do
+ * not count: the guard reads that tree for the entry anyway, so a repository with no link inside a
+ * glob part never reaches the bound, whatever its size. Past it, the walk stops, and the entry
+ * reads as changed, so a code owner must approve. One folder listed costs about 15 microseconds in
+ * CI, so the bound keeps the walk behind links to a few seconds.
  */
 export const MAX_PASS_FOLDERS = 200_000;
 
@@ -1195,6 +1196,8 @@ class RefPassSide implements PassSide {
   // folder. Built when the walk first asks, so a check with no glob entry does not build it.
   private tree: Map<string, Map<string, TreeEntry | null>> | null = null;
   private readonly sortedNames = new Map<string, Array<readonly [string, TreeEntry | null]>>();
+  // Every link and submodule this ref has listed, sorted by path.
+  private passItems: Array<readonly [string, PassItem]> | null = null;
   private readonly parts = new Map<string, TreeEntry | null>();
   private readonly resolved = new Map<string, { path: string; step: LinkStep<TreeEntry> } | null>();
 
@@ -1232,6 +1235,7 @@ class RefPassSide implements PassSide {
     for (const folder of missing) this.folders.add(folder);
     this.underListed.clear();
     this.sortedNames.clear();
+    this.passItems = null;
   }
 
   private names(): Map<string, Map<string, TreeEntry | null>> {
@@ -1252,6 +1256,16 @@ class RefPassSide implements PassSide {
       this.sortedNames.set(folder, sorted);
     }
     return sorted;
+  }
+
+  /** Each link and submodule this ref holds below a folder it has listed, sorted by path. */
+  passItemsBelow(folder: string): Array<readonly [string, PassItem]> {
+    if (!this.isListed(folder)) return [];
+    this.passItems ??= [...this.entries]
+      .filter(([, entry]) => entry.mode === SYMLINK_MODE || entry.mode === SUBMODULE_MODE)
+      .map(([path, entry]) => [path, passItemOf(entry)] as const)
+      .sort(([a], [b]) => byCodeUnit(a, b));
+    return this.passItems.filter(([path]) => folder === '' || path.startsWith(`${folder}/`));
   }
 
   /** Whether this ref holds the path, as a folder or as an entry, in what it has listed. */
@@ -1557,23 +1571,36 @@ async function walkGlobPart(
     const toFollow: PassFollow[][] = sides.map(() => []);
     // A path the entry can match at or below. Below the prefix itself, the guard's own listing
     // already selects every file the entry matches, so only links and submodules count there.
-    const found = (sideIndex: number, node: PassNode, name: string, state: GlobState, item: PassItem): void => {
-      if (item.kind === 'other' && node.mount.links === 0) return;
-      const path = joinPath(node.folder, name);
-      const virtual = joinPath(node.virtual, name);
+    const found = (sideIndex: number, mount: PassMount, path: string, virtual: string, state: GlobState, item: PassItem): void => {
+      if (item.kind === 'other' && mount.links === 0) return;
       const matched = matches(virtual);
-      if (node.mount.links > 0 && matched) files.add(path);
+      if (mount.links > 0 && matched) files.add(path);
       if (item.kind === 'other' || matched) return;
       links.add(path);
-      if (item.kind === 'link') toFollow[sideIndex]?.push({ mount: node.mount, path, text: item.text, virtual, state });
+      if (item.kind === 'link') toFollow[sideIndex]?.push({ mount, path, text: item.text, virtual, state });
     };
+    // Under the prefix itself, a ref's own listing names every link and submodule there, so the
+    // walk reads them from it instead of listing each folder at the ref. The working tree has no
+    // such listing, so it is walked folder by folder.
+    for (const mount of level) {
+      if (mount.links !== 0) continue;
+      for (const [sideIndex, side] of refSides.entries()) {
+        for (const [path, item] of side.passItemsBelow(mount.real)) {
+          let state = mount.state;
+          for (const name of (mount.real === '' ? path : path.slice(mount.real.length + 1)).split('/')) {
+            state = states.step(state, name);
+          }
+          if (states.canMatchBelow(state)) found(sideIndex, mount, path, path, state, item);
+        }
+      }
+    }
     let nodes: PassNode[] = level.map((mount, index) => ({
       key: keyOf(mount.real, mount.state),
       folder: mount.real,
       virtual: mount.virtual,
       state: mount.state,
       mount,
-      refs: true,
+      refs: mount.links !== 0,
       working: startsAt[index] === true,
     }));
     while (nodes.length > 0) {
@@ -1588,7 +1615,9 @@ async function walkGlobPart(
         fresh.push({ ...node, refs, working: atWorking });
       }
       if (fresh.length === 0) break;
-      if (!budget.take(fresh.length)) {
+      // Only folders a followed link leads to count against the bound.
+      const behindLinks = fresh.filter((node) => node.mount.resolved).length;
+      if (behindLinks > 0 && !budget.take(behindLinks)) {
         stopped = true;
         return done();
       }
@@ -1620,7 +1649,7 @@ async function walkGlobPart(
             const state = states.step(node.state, name);
             if (!states.canMatchBelow(state)) continue;
             if (item === null) reach(node, name, state, 'refs');
-            else found(sideIndex, node, name, state, passItemOf(item));
+            else found(sideIndex, node.mount, joinPath(node.folder, name), joinPath(node.virtual, name), state, passItemOf(item));
           }
         }
       }
@@ -1648,7 +1677,8 @@ async function walkGlobPart(
         const texts = await eachInGroups(kept, ({ path, kind }) => (kind === 'link' ? working.linkText(path) : Promise.resolve(null)));
         for (const [index, { node, name }] of kept.entries()) {
           const text = texts[index] ?? null;
-          found(workingIndex, node, name, states.step(node.state, name), text === null ? { kind: 'other' } : { kind: 'link', text });
+          const item: PassItem = text === null ? { kind: 'other' } : { kind: 'link', text };
+          found(workingIndex, node.mount, joinPath(node.folder, name), joinPath(node.virtual, name), states.step(node.state, name), item);
         }
         for (const { node, name, path } of folders) {
           if (!ignored.has(path)) reach(node, name, states.step(node.state, name), 'working');
@@ -1787,14 +1817,15 @@ function passStoppedPath(entry: GuardedEntry): string {
   return prefix === '' ? entry.path : prefix;
 }
 
-// The sentence that names an entry whose walk passed MAX_PASS_FOLDERS. The entry comes from a config
-// file, so it is scrubbed and capped before it is printed.
+// The sentence that names an entry whose walk passed MAX_PASS_FOLDERS. Only folders behind followed
+// links count, so the walk stops only after it followed one. The entry comes from a config file, so
+// it is scrubbed and capped before it is printed.
 function passStoppedNotice(entry: GuardedEntry): string {
   return (
-    `usabl stopped walking the links inside the guardedPaths entry "${operatorText(entry.text)}" after listing ` +
-    `${MAX_PASS_FOLDERS.toLocaleString('en-US')} folders, the most it lists in one check. It reports ` +
+    `usabl stopped following the links inside the guardedPaths entry "${operatorText(entry.text)}": they lead to more ` +
+    `than ${MAX_PASS_FOLDERS.toLocaleString('en-US')} folders, the most it lists behind such links in one check. It reports ` +
     `${operatorText(printableName(passStoppedPath(entry)))} as changed, so a code owner must approve. ` +
-    'Remove the links that lead into large folders, or narrow the entry.'
+    'Point those links at smaller folders, or remove them.'
   );
 }
 

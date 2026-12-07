@@ -303,7 +303,7 @@ describe('a walk past MAX_PASS_FOLDERS folders', { timeout: TEST_BUDGET_MS }, ()
     const ci = await guardScopeAtRefs(wideReader(at), 'trusted', 'HEAD');
     expect(ci.diverged).toEqual(['policies']);
     expect(ci.readWide.join('\n')).toContain(
-      `usabl stopped walking the links inside the guardedPaths entry "policies/**/*.json" after listing ${MAX_PASS_FOLDERS.toLocaleString('en-US')} folders`,
+      `usabl stopped following the links inside the guardedPaths entry "policies/**/*.json": they lead to more than ${MAX_PASS_FOLDERS.toLocaleString('en-US')} folders`,
     );
   });
 
