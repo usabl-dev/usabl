@@ -117,7 +117,8 @@ describe.each(GATES)('$name', ({ body }) => {
     const DIGEST = 'c'.repeat(64);
     const resolveRun = step(body, 'Validate the Result and resolve the verdict').run ?? '';
 
-    function resolve(result: string | null, usablExit: string, engineExit: number): { verdict: string; enforceExit: string | null } {
+    // Everything the verdict step writes to the step output file.
+    function publish(result: string | null, usablExit: string, engineExit: number): string {
       const temp = scratch();
       mkdirSync(join(temp, 'usabl-judge'), { recursive: true });
       mkdirSync(join(temp, 'usabl-engine', 'dist'), { recursive: true });
@@ -127,7 +128,11 @@ describe.each(GATES)('$name', ({ body }) => {
       const output = join(temp, 'github-output');
       writeFileSync(output, '');
       bash(resolveRun, { RUNNER_TEMP: temp, GITHUB_OUTPUT: output, USABL_EXIT: usablExit, USABL_BUILD_DIGEST: DIGEST, ENGINE_TREE_DIGEST: tree }, temp);
-      const written = readFileSync(output, 'utf8');
+      return readFileSync(output, 'utf8');
+    }
+
+    function resolve(result: string | null, usablExit: string, engineExit: number): { verdict: string; enforceExit: string | null } {
+      const written = publish(result, usablExit, engineExit);
       return {
         verdict: /^verdict=(.*)$/m.exec(written)?.[1] ?? '',
         enforceExit: /^enforce_exit=(.*)$/m.exec(written)?.[1] ?? null,
@@ -153,6 +158,12 @@ describe.each(GATES)('$name', ({ body }) => {
       const outcome = enforceLine(published.verdict, published.enforceExit ?? '');
       expect(outcome.stdout).toBe(line === null ? '' : `${line}\n`);
       expect(outcome.status).toBe(exit === 0 ? 0 : 1);
+    }, 30_000);
+
+    it('writes exactly the enforce exit code, the verdict, and the digest, in that order', () => {
+      const regression = publish(validResult(1), '1', 1);
+      expect(regression).toMatch(/^enforce_exit=1\nverdict=fail\nresult_digest=[0-9a-f]{64}\n$/);
+      expect(publish(null, '0', 0)).toBe('enforce_exit=\nverdict=fail\nresult_digest=\n');
     }, 30_000);
 
     it('publishes an empty enforce exit code when the judge produced no valid Result', () => {

@@ -145,17 +145,18 @@ function expectNote(result: InstallResult, checkouts = 'build-app, usabl-scan, h
 // sha256 of the drafts without submodules as main wrote them before submodules were set up, with
 // each later change made on purpose. A repository without a .gitmodules file must get exactly these
 // bytes. A later change that edits a draft on purpose updates these digests in that change. The two
-// gate digests changed when the Enforce accessibility step began to name what holds the merge;
-// previous-draft.test.ts holds the digests from before that change.
+// gate digests changed when the Enforce accessibility step began to name what holds the merge, and
+// again when the verdict step grouped its outputs into one redirect; previous-draft.test.ts holds
+// the digests from before the first of those changes.
 const MAIN_DRAFT_DIGESTS = {
   main: {
-    gate: 'd01ebd8d115d6b59c3a8064c58ee8f1f4936c41cb5525b828ea52ad48f91933b',
-    docs: 'b47506217fa0f7c44af6af2c6c0e5e81137fee99c4ceb4df5f74e04a3e36c3ac',
+    gate: 'd566447f49350f5052047b75a60f091ef6448a379a9d363dc5c0b9d221f7dfee',
+    docs: '25015397b798af82ad2a52b1366692dd5e72b481f484d8d3f390f8349e62ff37',
     history: '6dc6f103134e07cb3206421b425de29616ac82997af25fdd16adbc6f5e28d4ef',
   },
   trunk: {
-    gate: 'd25c49896d58628d457593d7411de8f101277a8c55588b6a0091e705e2be6f54',
-    docs: '7206e65c46cb2227d2bb718ba6965b00e9102ddf46bf6830013fa1ecc752b6bf',
+    gate: 'ee5d6b0f05f55268dfe6d96a75ec3f2fd9e618a39697a9eadb4faf34f8558cef',
+    docs: '8132d1cf69e1d936da50460e7f1974d6c145a625946552549539aef3d93d8905',
     history: '2647b611df519ae1d74525289a408187444a6ae8ba29d6945234ba6bc9eb0c92',
   },
 } as const;
