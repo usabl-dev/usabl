@@ -484,7 +484,7 @@
   requirements are unchanged. If you relied on an unapproved requirement to block, set
   `approved: true` on it.
 - This repository's own gate now runs the engine at `usabl-dev/usabl` commit
-  `eb096b7fa792918067c9e89165ce7ba9ba63c34d` on main.
+  `ce2db367547a1ee97c63676d9f433504eb82bfc2` on main.
 
 ### Fixed
 
