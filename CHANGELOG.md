@@ -494,7 +494,7 @@
   `usabl enforce accessibility` as the step output `enforce_exit`, which no other job reads, and
   the step prints one line for each case. Exit 1 (a regression) names the accessibility barriers.
   Exit 3 says usabl could not check or decide all of the change. Any other code says the run
-  reached no accessibility verdict. No code says the judge produced no valid Result, and a
+  reached no accessibility verdict. An empty code says the judge produced no valid Result, and a
   missing verdict says the judge did not publish one.
   It still exits 1 for every verdict other than pass, never 2. Gate effect: none; the verdict and
   the required check are unchanged. `usabl doctor` reads a gate or docs gate that is the earlier
