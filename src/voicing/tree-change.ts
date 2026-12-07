@@ -65,6 +65,16 @@ function stateChanged(before: Tree, after: Tree, nodeId: number): boolean {
   return old !== undefined && now !== undefined && !sameStates(old.states, now.states);
 }
 
+// Whether a node's name changed. On an ancestor of the acted control whose name both reads gave with
+// the control's value taken out, those names are compared, so a move of the value alone is not a
+// rename and any other change of the name still is.
+function renamed(old: AxTreeNode, now: AxTreeNode, actedAncestors: ReadonlySet<number>): boolean {
+  if (actedAncestors.has(now.nodeId) && old.nameWithoutActedValue !== undefined && now.nameWithoutActedValue !== undefined) {
+    return old.nameWithoutActedValue !== now.nameWithoutActedValue;
+  }
+  return old.name !== now.name;
+}
+
 function controlsOf(before: Tree, after: Tree, nodeId: number): number[] {
   return [...(before.get(nodeId)?.controls ?? []), ...(after.get(nodeId)?.controls ?? [])];
 }
@@ -89,8 +99,9 @@ function sortedCounts(counts: Map<string, number>): Record<string, number> {
  * step, every node its aria-controls names and everything under those. A tab that becomes
  * selected deselects the tab it replaces, which shares its parent and role and is still in the tree
  * after the step, so that tab's state, and the nodes its aria-controls names, are the control's own
- * change too. With no acted control,
- * nothing is left out.
+ * change too. When the control holds a value, such as a slider, an ancestor's name is compared
+ * with that value taken out, as the tree read gives it, so the value's move alone is not a rename.
+ * With no acted control, nothing is left out.
  */
 export function compareAxTrees(beforeNodes: readonly AxTreeNode[], afterNodes: readonly AxTreeNode[], acted: number | null): TreeChange {
   const before = index(beforeNodes);
@@ -98,12 +109,16 @@ export function compareAxTrees(beforeNodes: readonly AxTreeNode[], afterNodes: r
 
   // Nodes whose state changes are the control's own.
   const ownStates = new Set<number>();
+  // Ancestors of the acted control. When that control holds a value, the tree read gives each of
+  // them its name with the value taken out, and the comparison reads that name.
+  const actedAncestors = new Set<number>();
   // Subtrees whose every change is the control's own.
   const ownSubtrees = new Set<number>();
   if (acted !== null) {
     ownStates.add(acted);
     for (const ancestor of [...ancestorsIn(before, acted), ...ancestorsIn(after, acted)]) {
       ownStates.add(ancestor);
+      actedAncestors.add(ancestor);
     }
     if (stateChanged(before, after, acted)) {
       for (const controlled of controlsOf(before, after, acted)) ownSubtrees.add(controlled);
@@ -142,7 +157,7 @@ export function compareAxTrees(beforeNodes: readonly AxTreeNode[], afterNodes: r
       continue;
     }
     if (ownInAfter(now.nodeId) || ownInBefore(now.nodeId)) continue;
-    const nameChanged = old.name !== now.name;
+    const nameChanged = renamed(old, now, actedAncestors);
     const statesChanged = !ownStates.has(now.nodeId) && !sameStates(old.states, now.states);
     if (nameChanged || statesChanged) bump(changed, now.role);
   }

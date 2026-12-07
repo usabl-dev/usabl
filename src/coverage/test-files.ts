@@ -38,6 +38,7 @@ import {
   type UnresolvableImport,
 } from './import-graph.js';
 import { GlobBudgetExhausted, type GlobMatchBudget } from '../primitives/match-glob.js';
+import { lastPathPart } from '../primitives/trailing-text.js';
 
 // The test file set. These are the files test tools load: tests, stories, test setup files, mocks,
 // and test helpers. Each one follows the same rule as any other test file. The names: a file
@@ -49,23 +50,45 @@ import { GlobBudgetExhausted, type GlobMatchBudget } from '../primitives/match-g
 // names and folders: tests named .test. or .spec., and the test, tests, and __tests__ folders. A
 // story tool loads stories, setup files, mocks, and helpers through its own config, which usabl
 // does not read, so then none of the other names is read as a test file.
-const BASE_TEST_NAME = /\.(test|spec)\.[^/]+$/u;
+//
+// A name counts when it holds a marker with at least one character after it, or, for the prefixes,
+// starts with one with at least one character after it. The names are read as plain text, with no
+// pattern, so the time grows with the length of the name.
+const BASE_TEST_MARKERS = ['.test.', '.spec.'] as const;
 const BASE_TEST_NAMES = '.test. or .spec.';
 const BASE_TEST_FOLDER = /(^|\/)(test|tests|__tests__)(\/|$)/u;
 const BASE_TEST_FOLDERS = 'test, tests, or __tests__';
-const TEST_NAME = /(\.(test|spec|stories)\.|(^|\/)(setupTests|test-utils)\.)[^/]+$/u;
+const TEST_MARKERS = ['.test.', '.spec.', '.stories.'] as const;
+const TEST_PREFIXES = ['setupTests.', 'test-utils.'] as const;
 const TEST_NAMES = '.test., .spec., .stories., setupTests, or test-utils';
 const TEST_FOLDER = /(^|\/)(test|tests|__tests__|__mocks__|test-utils)(\/|$)/u;
 const TEST_FOLDERS = 'test, tests, __tests__, __mocks__, or test-utils';
 
-// A story, such as Button.stories.tsx.
-export function isStoryFile(file: string): boolean {
-  return /\.stories\.[^/]+$/u.test(file);
+// Whether a name holds a marker with at least one character after it. The first time the marker
+// occurs is enough: any later one ends later, so it leaves no more characters after it.
+function holdsMarker(name: string, marker: string): boolean {
+  const at = name.indexOf(marker);
+  return at >= 0 && at + marker.length < name.length;
 }
 
-// A file named like a test file, such as Button.test.tsx or Button.stories.tsx.
+// Whether a name starts with a prefix and has at least one character after it.
+function startsWithPrefix(name: string, prefix: string): boolean {
+  return name.startsWith(prefix) && prefix.length < name.length;
+}
+
+// A story, such as Button.stories.tsx. Only the last part of the path is read.
+export function isStoryFile(file: string): boolean {
+  return holdsMarker(lastPathPart(file), '.stories.');
+}
+
+// A file named like a test file, such as Button.test.tsx or Button.stories.tsx. Only the last part
+// of the path is read, so no folder name counts.
 export function isTestNamedFile(file: string, storyToolPage = false): boolean {
-  return (storyToolPage ? BASE_TEST_NAME : TEST_NAME).test(file);
+  const name = lastPathPart(file);
+  if (storyToolPage) {
+    return BASE_TEST_MARKERS.some((marker) => holdsMarker(name, marker));
+  }
+  return TEST_MARKERS.some((marker) => holdsMarker(name, marker)) || TEST_PREFIXES.some((prefix) => startsWithPrefix(name, prefix));
 }
 
 // A file in a test folder, such as src/__tests__/ or src/__mocks__/.

@@ -501,20 +501,20 @@ re-baseline to green.
   and a continuation is then let through. That is a delay, never a pass. The processes are found
   with `pgrep`, so where it is missing they are not killed, as before. That `pgrep` is found as git
   is, never in a `node_modules/.bin` folder or in the repository, so a `pgrep` written there cannot
-  choose what is killed (Threat 1). Playwright reads the saved session file by its path for each page,
-  after usabl checked it, so a pipe put there between the two reads, by a process that runs during
-  the stop, would hold that read. usabl's own installed files, which Node loads as code, are
-  trusted, as the npm boundary bullet below states. usabl starts no other program by name from
-  PATH than `git`, `pgrep`, and `gh`, and finds each of those itself. A
-  worker that ends or fails before it answers gets the answer a failed check gets, "NOT verified -
-  stop hook error", which does not block, as for any other hook error. The checks the worker runs
-  carry their own bounds too, for `usabl check` and CI, where no host limit applies: the import
-  reader and the vite alias reader read in time that grows with the length of the text, a source
-  file longer than 4,194,304 characters or with a line longer than 1,048,576 is read as one that
-  may load any file (a screen whose imports reach it is checked for every changed UI file, and a
-  changed file no read import reaches stays a gap), and
-  test-file placement looks up the loads that name each file and charges
-  the rest to its budget (ground truth, section 11.2).
+  choose what is killed (Threat 1). usabl reads the saved session file once, refusing a pipe, and
+  hands Playwright the parsed contents, so the browser never reads the file again by its path, and
+  a pipe put there later, by a process that runs during the stop, is never read. usabl's own
+  installed files, which Node loads as code, are trusted, as the npm boundary bullet below states.
+  usabl starts no other program by name from PATH than `git`, `pgrep`, and `gh`, and finds each of
+  those itself. A worker that ends or fails before it answers gets the answer a failed check gets,
+  "NOT verified - stop hook error", which does not block, as for any other hook error. The checks
+  the worker runs carry their own bounds too, for `usabl check` and CI, where no host limit
+  applies: the import reader and the vite alias reader read in time that grows with the length of
+  the text, a source file longer than 4,194,304 characters or with a line longer than 1,048,576 is
+  read as one that may load any file (a screen whose imports reach it is checked for every changed
+  UI file, and a changed file no read import reaches stays a gap), and test-file placement looks
+  up the loads that name each file and charges the rest to its budget (ground truth, section
+  11.2).
 - The npm boundary, stated plainly. The generated hooks run `npm exec --no -- usabl`, so npm and
   the project's own install decide what runs before any usabl code does. A process in the session
   can replace `node_modules/.bin/usabl` or the files under `node_modules/usabl`, write a
@@ -861,10 +861,13 @@ passing bundle from another run.
   - a link to a folder outside the hashed files, or to something else that is not a file, cannot
     be bound. The changed list stops with an error that names the link, so the stop, which reads
     that list first, blocks with a gap that names the link (inside the untrusted frame) and says
-    to commit what it points to or replace the link with the files. `usabl check` fails with the
-    same text. With no trusted branch, the stop reads the list for this before the run, because a
-    run that fails does not block a stop. The tree id for such a repository never repeats, so no
-    receipt answers.
+    to commit what it points to or replace the link with the files. Like every scope gap, it
+    blocks a stop once, and the continuation after that block is let through, marked NOT
+    verified. `usabl check`, alone or with `--trusted-ref` or `--branch-scope`, prints the same
+    gap, with the link inside the untrusted frame, and exits 4; `--self-check`, which is
+    advisory, reports it as a failed run. With no trusted branch, the stop reads the list for
+    this before the run, because a run that fails does not block a stop. The tree id for such a
+    repository never repeats, so no receipt answers.
 - Settings the two reads ignore, and why that is safe: the index's flags and saved file info,
   `core.trustctime`, `core.checkStat`, `core.ignoreStat`, `core.fsmonitor`,
   `core.untrackedCache`, `core.ignorecase` (with it true on a file system that tells case apart,

@@ -6,6 +6,7 @@
  * This unit is pure and reads no files.
  */
 import { wildcardNameMatcher } from './match-glob.js';
+import { lastWordStart, trimSlashes } from './trailing-text.js';
 
 /**
  * Whether a pattern owns a path. `unknown` means the readings of the pattern that GitHub's
@@ -27,7 +28,7 @@ export function stripCodeownersComment(line: string): { ok: true; text: string }
     if (index === 0 || /\s/.test(line.charAt(index - 1))) {
       return { ok: true, text: line.slice(0, index) };
     }
-    const start = line.slice(0, index).search(/\S+$/);
+    const start = lastWordStart(line.slice(0, index));
     const end = line.slice(index).search(/\s/);
     return { ok: false, token: line.slice(start, end === -1 ? line.length : index + end) };
   }
@@ -80,7 +81,7 @@ function unsupported(pattern: string): string | null {
   if (/[[\]\\]/.test(pattern)) {
     return 'a [ ] character range or a \\ escape is not supported';
   }
-  const core = pattern.replace(/^\/+/, '').replace(/\/+$/, '');
+  const core = trimSlashes(pattern);
   if (core.length === 0) {
     return 'the pattern names no path';
   }
@@ -192,7 +193,7 @@ export function compileCodeownersPattern(pattern: string): CompiledCodeownersPat
   }
 
   const directoryOnly = pattern.endsWith('/');
-  const core = pattern.replace(/^\/+/, '').replace(/\/+$/, '');
+  const core = trimSlashes(pattern);
   const matchers = readingsOf(pattern, core).map((reading) => readingMatcher(core, directoryOnly, reading));
 
   return {

@@ -1584,30 +1584,45 @@ never shown in evidence, a change of it never counts as a page change, and focus
 that node does not count as a move to a named control. An author-given name, such as
 `aria-label`, is kept. A control that holds a value without being editable (role `slider`,
 `spinbutton`, `progressbar`, `meter`, `scrollbar`, `combobox`, or `listbox`) is not a field
-here. The rule compares every name the browser gives around it, so a step that only moves a
-slider in a row, or rewrites the text of an option, is a page change, and a button that holds an
-empty progress bar keeps its name for the focus and re-render checks. The read marks each name
+here. The rule compares every name the browser gives around it, so a step that rewrites the text
+of an option is a page change, and a button that holds an empty progress bar keeps its name for
+the focus and re-render checks. When the step acts on such a control, such as a slider in a table
+cell, an ancestor whose name holds the control's value, built from its contents or through
+`aria-labelledby`, is renamed when the value moves. So each of the two reads around the step also
+gives every ancestor of the acted control its name with the control's value text taken out once,
+and the comparison reads those names. A move of the value alone is then no page change, and any
+other change of the ancestor's name still is, text CSS adds or text a hidden element gives through
+`aria-labelledby` included. The value texts tried, in order, are the control's `aria-valuetext`
+(read from the DOM), the browser's value text, and its value; they are used only inside the read
+and kept nowhere. Known limits: when none of those texts is in an ancestor's name, the full names
+are compared, so the move reads as a page change, as before; and when the name holds the same
+text as the value ahead of it, the wrong copy is taken out and the move can read as a page change.
+In rare names, other text that changes right next to the value can join with the value's digits so
+that the two names read the same once one copy is taken out, and that change is missed. The rule
+is preview. The read marks each name
 that may show the control's value, and evidence never shows a marked name: a name built from
 contents that hold such a control, the control's own name when it is built from its contents, a
 name built from contents inside it, and the name of an option inside it, whatever its source.
 So a slider or a select in an added row shows only the control's author-given name in
-`addedNames`, except when that name comes from a label element that wraps the control: the
-label holds the control, so its name is marked too and the control shows no name. The design checks read their own copy of the tree, with every node and every name
-as the browser gives them and no field rule: they only count elements by role and name, and none
-of those names reaches a draft, so a second element with the design's name is always counted,
-even when its name comes from contents that hold a field or a value control. A name built through
-`aria-labelledby`, or a label element, from such a control, from a node inside one, or from a node
-that holds one takes the control's value too (a select gives its chosen option, a slider its
-value), so the read marks it the same way and `addedNames` leaves it out, and so does a name
-built from contents that hold an element with such a name. A name built through
-`aria-labelledby` from a field can still hold that field's value, and the rule does not take a
-name apart. A description, from `aria-describedby`, is never read, so it never reaches evidence. Background announcements are found only from
-the drain taken before the first step: a ticker that first writes inside a step's window, or
-between two steps, reads as speech that step caused. A live region that is drawn again, as a new
-element, counts as a new region, so a ticker that draws its region again is not known as
-background. The settle element count still runs in the page's own world, so
-a page that patches `getElementsByTagName` can end the window early. Moving that count to an
-isolated world is planned, with this rule's patched-page test.
+`addedNames`, a name from a label element that wraps the control included: the label holds the
+control, but the browser leaves the control's own value out of the control's name, so that label
+marks the name only when it holds another such control or an editable field. The design checks
+read their own copy of the tree, with every node and every name as the browser gives them and no
+field rule: they only count elements by role and name, and none of those names reaches a draft,
+so a second element with the design's name is always counted, even when its name comes from
+contents that hold a field or a value control. A name built through `aria-labelledby`, or a label
+element, from such a control, from a node inside one, or from a node that holds one or an
+editable field takes that value too (a select gives its chosen option, a slider its value, a text
+field its text), so the read marks it the same way and `addedNames` leaves it out, and so does a
+name built from contents that hold an element with such a name. A name built through
+`aria-labelledby` from a field itself can still hold that field's value, and the rule does not
+take a name apart. A description, from `aria-describedby`, is never read, so it never reaches
+evidence. Background announcements are found only from the drain taken before the first step: a
+ticker that first writes inside a step's window, or between two steps, reads as speech that step
+caused. A live region that is drawn again, as a new element, counts as a new region, so a ticker
+that draws its region again is not known as background. The settle element count still runs in the
+page's own world, so a page that patches `getElementsByTagName` can end the window early. Moving
+that count to an isolated world is planned, with this rule's patched-page test.
 
 What it never does. It never minds the words: "Saved" after Delete passes this rule and fails a
 contract that requires "deleted". It never blocks: the class is preview, so the gate ignores it
@@ -2175,9 +2190,16 @@ Known limits:
   On a file system that does not tell case apart, a file left out only under the case-blind
   reading is listed as deleted: a false change, never a false green.
 - A link to a folder outside the hashed files, such as `public/assets` pointing into an ignored
-  `dist/`, blocks every stop and fails every check until what it points to is committed or the
-  link is replaced with the files. A link to a single file outside them is always in the changed
-  list, so a stop that cannot answer from a receipt checks the screens it reaches.
+  `dist/`, is the not-covered gap that names the link, until what it points to is committed or
+  the link is replaced with the files. Like every scope gap, it blocks a stop once, and the
+  continuation after that block is let through, marked NOT verified. `usabl check`, alone or with
+  `--trusted-ref` or `--branch-scope`, prints the same gap, with the link inside the untrusted
+  frame, checks nothing, and exits 4. `usabl check --self-check`, which is advisory, reports it as
+  a failed run. A link to a single file outside them is always in the changed list, so a
+  stop that cannot answer from a receipt checks the screens it reaches. So when such a link's path
+  matches `uiFileGlobs` and no screen or route reaches it, every stop and every CI run ends with
+  the "unresolved" gap for that file. Map the file to a screen, or replace the link with the
+  file.
 - A name git will not store makes every tree read differ, so every run ends with the not-covered
   gap for files that changed during the check, and that gap's text tells the person to wait
   rather than naming the file.
@@ -2917,7 +2939,11 @@ when git ignores it: a file git tracks or would commit stops the run with no ver
 the fix. The saved file is never loaded when a trusted ref is set or in CI (the `CI` variable),
 because there the code under review can write it and ignore it; only `USABL_STORAGE_STATE` signs
 in, and the run says once on stderr that it skipped the file. A saved file other users can read
-is used, with a warning on stderr that names `chmod 600`.
+is used, with a warning on stderr that names `chmod 600`. `buildDeps` reads the session file once,
+the one a library caller passes included, and every browser context gets the parsed contents,
+never the path. So Playwright does not read the file again for each page, and a file changed after
+usabl read it never reaches a context. A path a library caller passes that cannot be read, or that
+is not JSON, stops the run, and the message names no path.
 
 **Before the browser opens.** When the session file, named by the variable or saved by `usabl session`, is one in which every cookie carries
 an expiry, every one of those is already past, no origin holds local storage or IndexedDB, and
@@ -5488,13 +5514,17 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     to read ...". Its next step is "Next: run git ls-tree once with each name under "tree not in
     this clone" in the untrusted text below ...", not a fetch: `git fetch` does not load trees in
     a treeless clone, and `git ls-tree <name>` reads the tree, so git loads it. The names go
-    inside the untrusted frame as "tree not in this clone: ...": a branch with a plain name, else
-    the commit id, at most 10 and then the count of the rest. In a treeless clone this gap can
+    inside the untrusted frame as "tree not in this clone: ...": the full ref of a branch with a
+    plain name, such as `refs/remotes/origin/main`, else the commit id, at most 10 and then the
+    count of the rest. The full ref is named because git looks a short name such as `origin/main`
+    up under `refs/heads/` and `refs/tags/` first, so a local branch or a tag of that name would
+    take the step, load its own tree, and leave the gap. In a treeless clone this gap can
     follow every `git fetch` that moves the trusted branch, and on the setup path it follows
     while any other branch of origin has a tree that is not local, until those trees are loaded.
-    A branch of origin that names a blob or a tree is a git failure that says "<branch> names a
-    blob, not a commit, so it has no tree to read". A missing commit, or a missing tree outside a
-    partial clone, is a git failure that says so.
+    A branch of origin that names a blob is a git failure that says "<branch> names a blob, not a
+    commit, so it has no tree to read". git reads a branch of origin that names a tree as that root
+    tree, so a tree that holds `usabl.config.json` counts as held. A missing commit, or a missing
+    tree outside a partial clone, is a git failure that says so.
   - A branch that sets usabl up: neither the starting commit nor the tip of any branch of origin
     holds `usabl.config.json`. There is no trusted policy to read, so the stop checks the same
     changes (every change since the starting commit, and the receipt binds that commit), reads the
@@ -5730,8 +5760,9 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     `.git/config`, a ref, or `.gitignore` each gave the block "NOT verified - usabl ran out of
     time" at about 15.4 seconds against a 15 second deadline and a 30 second limit, with no git
     left running. The block does not name the pipe, and with the default limit the stop takes the
-    full 570 seconds. Limit: Playwright reads the saved session file again by its path, so a pipe
-    put there after usabl's check, by a process running during the stop, would hold that read.
+    full 570 seconds. usabl reads the saved session file once, refusing a pipe, and hands
+    Playwright the parsed contents, so the browser never reads the file again by its path, and a
+    pipe put there after usabl's check, by a process running during the stop, is never read.
   - The checks also carry their own bounds, for `usabl check` and CI, where no host limit applies
     but a stall is still a failure. The import reader reads in time that grows with the length of
     the text: the static import pattern took time that grew with the square of a line's length
@@ -5786,18 +5817,20 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     of it depends on which expansions it walks together. Past the bound
     the pattern is not run. Config load refuses that syntax and those patterns in every policy
     glob list, and a `workspaces` pattern past the bound makes the workspace root unreadable, so
-    every changed file the workspace check tests is a gap. A folder whose name usabl does not
-    control (a workspace package folder, the requirements folder the loader reads, and each
-    literal entry the local guard lists on the working tree) is listed with the folder as the
-    walk's start, so its name is read as plain text, never as a pattern. One limit remains, in a
-    guarded path: when `usabl.routes.json` or `usabl.docs.json` diverged, coverage reads the
+    every changed file the workspace check tests is a gap. The file reader that runs the pattern
+    answers whether it is past the bound, for the platform it reads as, so a reader a test sets to
+    Windows makes `C:/**` a gap on any host. A reader that cannot answer, such as a wrapper that
+    does not pass the question on, is answered for the platform Node runs on. A folder whose name
+    usabl does not control (a workspace package folder, the requirements folder the loader reads,
+    and each literal entry the local guard lists on the working tree) is listed with the folder as
+    the walk's start, so its name is read as plain text, never as a pattern. One limit remains, in
+    a guarded path: when `usabl.routes.json` or `usabl.docs.json` diverged, coverage reads the
     working tree through a wrapper in `src/run.ts` that cannot list a folder with the folder as
-    the walk's start, so a workspace
-    package folder named with glob syntax has unknown sources: its test files keep their gaps, but
-    another unreached test file that only that package loads can be excluded. That run's verdict
-    is `approval_required`, never a pass. Node's own walk can also hold the worker's thread for
-    seconds in one deep folder with many files; on a stop the deadline still fires (threat model,
-    Threat 8).
+    the walk's start, so a workspace package folder named with glob syntax has unknown sources:
+    its test files keep their gaps, but another unreached test file that only that package loads
+    can be excluded. That run's verdict is `approval_required`, never a pass. Node's own walk can
+    also hold the worker's thread for seconds in one deep folder with many files; on a stop the
+    deadline still fires (threat model, Threat 8).
   - The deadline is the host's limit less 30 seconds (570 seconds for Claude Code, 270 for
     Cursor). The 30 seconds cover npm starting the hook before the runner's clock starts, up to
     10 seconds to finish or write the answer, up to 10 seconds to close the browser, and the
@@ -6305,8 +6338,10 @@ it. The whole file is also read as YAML with the failsafe schema, which reads ev
 and builds no custom type, and its `on.pull_request.branches` must be exactly that one name. A file
 that holds U+0085, U+2028 or U+2029 anywhere, even in a comment, is a trigger it cannot read: a YAML
 1.1 reader counts each as a line break, js-yaml and the line reader do not, so a comment could hide
-a second trigger from both. So is a file with a top-level key that a YAML 1.1 reader reads as the
-same key as `on` (`true`, `yes`, `y`, or `on` in another case, such as `True:` or `ON:`). So is a
+a second trigger from both. So is a file with a top-level key named `true`, `yes`, `y`, or `on` in
+any case, quoted or not, other than `on` itself, such as `True:`, `ON:`, `"true":` or `tRuE:`. A
+YAML 1.1 reader reads some of these as the same key as `on`; usabl refuses them all, so it refuses
+more than that reader would mix up, never less. So is a
 file YAML cannot read (such as one with a duplicate key, a second `on:`), any other shape, or a
 different name. So text shaped like a trigger in a `run-name: |` block, in a quoted value that runs
 over several lines, in a comment behind one of those characters, or under one of those keys does not

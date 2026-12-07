@@ -11,11 +11,12 @@ import { REQUIREMENT_FILE_BYTE_LIMIT, REQUIREMENT_FILE_TOO_LARGE, textWithin } f
 import { normalize } from './normalize.js';
 import { findDuplicateRequirementId, type RequirementIdSite } from './requirement-ids.js';
 import type { ParseBundleResult } from './schema.js';
+import { trimTrailingSlashes } from '../primitives/trailing-text.js';
 
 export type LoadRequirementsResult = ParseBundleResult & { path?: string };
 
 function stripTrailingSlashes(path: string): string {
-  const stripped = path.replace(/\/+$/g, '');
+  const stripped = trimTrailingSlashes(path);
   return stripped.length === 0 ? path : stripped;
 }
 

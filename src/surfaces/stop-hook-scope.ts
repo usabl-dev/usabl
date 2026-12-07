@@ -244,7 +244,7 @@ export async function findStartingCommit(run: ScopeGit): Promise<StartingCommit>
   if ('notInClone' in atStart) {
     return notInClone(branch, atStart.notInClone);
   }
-  const atTip = await holdsConfig(git, tipCommit, isSafeBranchName(branch) ? branch : tipCommit);
+  const atTip = await holdsConfig(git, tipCommit, isSafeBranchName(branch) ? ref : tipCommit);
   if ('failed' in atTip) {
     return gitFailed(branch, atTip.failed);
   }
@@ -288,7 +288,8 @@ const CONFIG_FILE = 'usabl.config.json';
  * folder, or a submodule, counts as held, so a strange entry keeps the strict reading.
  *
  * A tree a partial clone does not have is `notInClone`, with `loadName`, the name a person passes
- * to git ls-tree to load it: a branch with a plain name, or the commit id.
+ * to git ls-tree to load it: the full ref of a branch with a plain name, or the commit id. A short
+ * name such as origin/main would find a local branch or a tag of that name first.
  */
 async function holdsConfig(git: ScopeGit, commit: string, loadName: string): Promise<{ held: boolean } | LookupFailure> {
   const tree = await git(['cat-file', '-e', `${commit}^{tree}`]);
@@ -344,9 +345,10 @@ const OBJECT_LINE = /^([0-9a-f]{40}|[0-9a-f]{64}) ([a-z]+) \d+$/;
  * Why git has no tree for these commits, asked only after a tree read failed. Each object is
  * asked for its type, with lazy fetch off. A commit whose tree is missing in a partial clone is
  * `notInClone`: the tree is on origin, and git ls-tree with the item's name loads it. A ref that
- * names a blob or a tree has no commit to read, and a missing commit, or a missing tree outside
- * a partial clone, is a broken repository; each of those is a failure that says so. Null when the
- * answer is not one usabl reads, so the caller keeps git's own error.
+ * names a blob has no commit to read, and a missing commit, or a missing tree outside a partial
+ * clone, is a broken repository; each of those is a failure that says so. A ref that names a tree
+ * never reaches this: git reads that tree as the root tree, so a tree that holds the config counts
+ * as held. Null when the answer is not one usabl reads, so the caller keeps git's own error.
  */
 async function whyTreesMissing(git: ScopeGit, items: readonly { commit: string; name: string }[]): Promise<LookupFailure | null> {
   const types = await git(['cat-file', '--batch-check'], { input: items.map((item) => `${item.commit}\n`).join('') });
@@ -371,8 +373,8 @@ async function whyTreesMissing(git: ScopeGit, items: readonly { commit: string; 
       return null;
     }
     const type = match[2] ?? '';
-    if (type === 'blob' || type === 'tree') {
-      return failure(`${item.name} names a ${type}, not a commit, so it has no tree to read`);
+    if (type === 'blob') {
+      return failure(`${item.name} names a blob, not a commit, so it has no tree to read`);
     }
     if (type !== 'commit') {
       return null;
@@ -469,9 +471,9 @@ const LISTING_LINE = /^((?:[0-9a-f]{40}|[0-9a-f]{64}))\t(refs\/[^\t]+)\t([* ])\t
  * root tree, so a clone with many branches costs two git calls. Whether the config is there comes
  * from the entry names in that tree, never from the config's own object, which a partial clone may
  * not have. A tree a partial clone does not have is `notInClone`, named for git ls-tree. A ref that
- * names something other than a commit, an answer git was not expected to print, and a call that
- * fails are a git failure, never "no config". A branch name reaches output only when it is a plain
- * name, and no branch name is ever passed to git.
+ * names a blob, an answer git was not expected to print, and a call that fails are a git failure,
+ * never "no config". A ref that names a tree is read as that root tree. A branch name reaches
+ * output only when it is a plain name, and no branch name is ever passed to git.
  *
  * This branch's own copy on origin is not evidence that usabl is set up elsewhere, so a branch
  * that sets usabl up and is pushed still reads as one. The branch of origin with the current
@@ -554,8 +556,9 @@ async function configOnOtherBranch(
     if (trees[index] === true) {
       heldRefs.push(...refs);
     } else if (trees[index] === 'missing') {
-      // The name a person passes to git ls-tree: the first plain branch name, or the commit id.
-      missing.push({ commit, name: refs.map(branchName).filter(isSafeBranchName).sort()[0] ?? commit });
+      // The name a person passes to git ls-tree: the full ref of the first branch with a plain name,
+      // or the commit id. git looks a short name up under refs/heads/ and refs/tags/ first.
+      missing.push({ commit, name: refs.filter((ref) => isSafeBranchName(branchName(ref))).sort()[0] ?? commit });
     }
   }
   // A config found is the answer, even when some other trees are missing.
@@ -751,7 +754,7 @@ export function scopeGapNextStep(problem: ScopeProblem, then: string): string {
   if (problem === 'tree-not-in-clone') {
     return (
       'Next: run git ls-tree once with each name under "tree not in this clone" in the untrusted text below, ' +
-      `for example git ls-tree origin/main, so git loads that tree from origin, then ${then}.`
+      `for example git ls-tree refs/remotes/origin/main, so git loads that tree from origin, then ${then}.`
     );
   }
   const fetch =
@@ -788,6 +791,21 @@ export function branchScopeGapText(scope: Extract<BranchScope, { kind: 'gap' }>)
   const detail = scopeGapDetailPiece(scope);
   const pieces = [`trusted branch: ${scope.branch}`, ...(detail === null ? [] : [detail])];
   return [...lines, frameUntrustedBlock(pieces.map((piece) => boundField(piece, 'gapReason')))].join('\n');
+}
+
+/**
+ * What a plain `usabl check` prints when a link in this repository points at a folder, or at
+ * something else that is not a file, outside the files usabl hashes. It is the gap
+ * `--branch-scope` gives for the same link. The link's name comes from the repository, so it goes
+ * inside the untrusted frame.
+ */
+export function unboundLinkCheckText(link: string): string {
+  const detail = scopeGapDetailPiece({ problem: 'link-not-bound', detail: firstLine(link) }) ?? '';
+  return [
+    `usabl: ${scopeGapHeadline('link-not-bound', '')}`,
+    scopeGapNextStep('link-not-bound', 'run usabl check again'),
+    frameUntrustedBlock([boundField(detail, 'gapReason')]),
+  ].join('\n');
 }
 
 function errorText(err: unknown): string {

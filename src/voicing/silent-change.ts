@@ -415,7 +415,7 @@ export function makeSilentChangeWatch(): SilentChangeWatch {
         state.acted = state.focusUnreadableBefore === null ? state.focusBefore : null;
         state.elementPath = await read(state, state.elementPath, () => page.activePath());
       }
-      state.before = await read(state, EMPTY_TREE, () => page.fullAxTree());
+      state.before = await read(state, EMPTY_TREE, () => page.fullAxTree(state.acted));
       state.role = perceivedIn(state.before, state.acted)?.role ?? null;
       pending.set(index, state);
     },
@@ -425,7 +425,7 @@ export function makeSilentChangeWatch(): SilentChangeWatch {
       if (state === undefined || !isActionStep(step)) return;
       pending.delete(index);
       const urlAfter = await read(state, '', () => page.currentUrl());
-      const after = await read(state, EMPTY_TREE, () => page.fullAxTree());
+      const after = await read(state, EMPTY_TREE, () => page.fullAxTree(state.acted));
       const focusAfter = await read(state, null, () => page.focusedNodeId());
       const focusUnreadableAfter = await read(state, null, () => page.activeFocusUnreadable());
       const judgment = judgeActionStep(
