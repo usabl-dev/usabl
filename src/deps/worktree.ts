@@ -407,6 +407,153 @@ async function readObjectsUpTo(repo: ObjectStore, names: readonly string[], what
 }
 
 /**
+ * One git cat-file --batch process for the reads of one listing, which asks for each level of
+ * folders only after it has read the level above. Each level is then one exchange with a running
+ * process, where a new process for each level made a tree 1,500 folders deep take 1,500 processes.
+ * The answers are read as readObjects reads them, and checked against their ids by the caller the
+ * same way. The process starts at the first read; close ends it.
+ */
+class ObjectSession {
+  private child: ReturnType<typeof spawn> | null = null;
+  private chunks: Buffer[] = [];
+  private size = 0;
+  private stderr = '';
+  private object: { id: string; type: string; length: number } | null = null;
+  private pending: {
+    count: number;
+    objects: StoredObject[];
+    resolve: (objects: StoredObject[]) => void;
+    reject: (err: Error) => void;
+  } | null = null;
+  private failure: Error | null = null;
+
+  constructor(
+    private readonly repo: ObjectStore,
+    private readonly what: string,
+  ) {}
+
+  async read(names: readonly string[]): Promise<StoredObject[]> {
+    if (names.length === 0) return [];
+    const objects = await new Promise<StoredObject[]>((resolve, reject) => {
+      if (this.failure !== null) {
+        reject(this.failure);
+        return;
+      }
+      const stdin = this.start()?.stdin ?? null;
+      if (stdin === null || this.failure !== null) {
+        reject(this.failure ?? this.failed());
+        return;
+      }
+      this.pending = { count: names.length, objects: [], resolve, reject };
+      stdin.write(names.map((name) => `${name}\n`).join(''));
+    });
+    if (objects.includes(null)) {
+      await notePartialClone(this.repo);
+    }
+    return objects;
+  }
+
+  /** Ends the process: git exits once it reads the end of its input. */
+  close(): void {
+    this.child?.stdin?.end();
+  }
+
+  private start(): ReturnType<typeof spawn> | null {
+    if (this.child !== null) return this.child;
+    let tool: TrustedProcess;
+    try {
+      tool = gitProcess(this.repo.top);
+    } catch (err) {
+      this.stderr = err instanceof Error ? err.message : String(err);
+      this.failure = this.failed();
+      return null;
+    }
+    const child = spawn(tool.file, [...storeArgs(this.repo), 'cat-file', '--batch'], {
+      cwd: this.repo.top,
+      env: { ...tool.env, ...GIT_ENVIRONMENT },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    this.child = child;
+    // A process that ends early closes the pipe; the close below says what happened.
+    child.stdin?.on('error', () => {});
+    child.stdout?.on('data', (chunk: Buffer) => {
+      this.chunks.push(chunk);
+      this.size += chunk.length;
+      this.take();
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      this.stderr += chunk.toString('utf8');
+    });
+    const end = (): void => {
+      this.failure ??= this.failed();
+      const pending = this.pending;
+      this.pending = null;
+      pending?.reject(this.failure);
+    };
+    child.on('error', (err) => {
+      this.stderr ||= err.message;
+      end();
+    });
+    child.on('close', end);
+    return child;
+  }
+
+  private failed(): Error {
+    return new Error(`git cat-file failed, so usabl could not read ${this.what}. ${firstLineOf(this.stderr)}`.trim());
+  }
+
+  // The bytes read and not used yet, as one buffer.
+  private joined(): Buffer {
+    const data = this.chunks.length === 1 ? (this.chunks[0] ?? Buffer.alloc(0)) : Buffer.concat(this.chunks);
+    this.chunks = [data];
+    return data;
+  }
+
+  private keep(data: Buffer, from: number): void {
+    const rest = data.subarray(from);
+    this.chunks = rest.length > 0 ? [rest] : [];
+    this.size = rest.length;
+  }
+
+  // Reads every whole answer the process has printed, as readObjectsUpTo reads them.
+  private take(): void {
+    while (this.pending !== null) {
+      if (this.object === null) {
+        const data = this.joined();
+        const newline = data.indexOf(0x0a);
+        if (newline < 0) return;
+        const header = data.subarray(0, newline).toString('latin1').split(' ');
+        this.keep(data, newline + 1);
+        const [id = '', type = '', size = ''] = header;
+        if (header.length !== 3 || !FULL_OBJECT_ID.test(id) || !/^(0|[1-9][0-9]*)$/u.test(size)) {
+          this.answer(null);
+          continue;
+        }
+        this.object = { id, type, length: Number(size) };
+      }
+      const object = this.object;
+      // The object's bytes, and the newline git prints after them.
+      if (this.size < object.length + 1) return;
+      const data = this.joined();
+      const bytes = Buffer.from(data.subarray(0, object.length));
+      this.keep(data, object.length + 1);
+      this.object = null;
+      this.answer({ id: object.id, type: object.type, bytes });
+    }
+  }
+
+  private answer(object: StoredObject): void {
+    const pending = this.pending;
+    if (pending === null) return;
+    pending.objects.push(object);
+    if (pending.objects.length === pending.count) {
+      this.pending = null;
+      pending.resolve(pending.objects);
+    }
+  }
+}
+
+/**
  * Thrown when an object in .git/objects does not hold the bytes its id names. git returns such an
  * object as stored, so usabl checks every object it reads by id and stops on this one.
  */
@@ -563,15 +710,16 @@ function treeItems(repo: ObjectStore, id: string, tree: Buffer): TreeItem[] {
   return items;
 }
 
-// Tree objects by id, read with one git process and each checked against its id. A tree two
-// folders share is read once. A tree in `checked` was read and checked before: an id names one
-// tree, so it is not read again.
+// Tree objects by id, read with one git process, or with the session's process when one is given,
+// and each checked against its id. A tree two folders share is read once. A tree in `checked` was
+// read and checked before: an id names one tree, so it is not read again.
 async function readTrees(
   repo: ObjectStore,
   ids: readonly string[],
   checked?: Map<string, Buffer>,
   holds?: string,
   reading?: string,
+  session?: ObjectSession,
 ): Promise<Map<string, Buffer>> {
   const byId = new Map<string, Buffer>();
   const unique = [...new Set(ids)].filter((id) => {
@@ -579,7 +727,7 @@ async function readTrees(
     if (known !== undefined) byId.set(id, known);
     return known === undefined;
   });
-  const objects = await readObjects(repo, unique, reading);
+  const objects = session === undefined ? await readObjects(repo, unique, reading) : await session.read(unique);
   unique.forEach((id, index) => {
     const object = verified(repo, objects[index] ?? null, 'tree', id, holds);
     if (object.id !== id) throw new ObjectMismatchError(id, holds);
@@ -1249,37 +1397,44 @@ async function refEntries(
   };
   type Step = { id: string; prefix: Buffer; wanted: WantedNames | typeof WHOLE_TREE };
   let level: Step[] = [{ id: treeOfCommit(commit), prefix: Buffer.alloc(0), wanted: whole ? WHOLE_TREE : root }];
-  // One git process per level of folders, and none for a tree read before.
-  while (level.length > 0) {
-    const trees = await readTrees(
-      repo,
-      level.map((step) => step.id),
-      cache.trees,
-      holds,
-      REF_READING,
-    );
-    const next: Step[] = [];
-    for (const step of level) {
-      for (const item of treeItems(repo, step.id, trees.get(step.id) ?? Buffer.alloc(0))) {
-        const name = Buffer.concat([step.prefix, item.name]);
-        const entry: RefEntry = { mode: item.mode, type: typeOfMode(item.mode), id: item.id };
-        const folder = (): Buffer => Buffer.concat([name, Buffer.from('/')]);
-        if (step.wanted === WHOLE_TREE) {
-          if (entry.type === 'tree') next.push({ id: item.id, prefix: folder(), wanted: WHOLE_TREE });
-          else add(name, entry);
-          continue;
+  // One git process for the whole listing, asked once per level of folders, and never asked for a
+  // tree read before.
+  const session = new ObjectSession(repo, REF_READING);
+  try {
+    while (level.length > 0) {
+      const trees = await readTrees(
+        repo,
+        level.map((step) => step.id),
+        cache.trees,
+        holds,
+        REF_READING,
+        session,
+      );
+      const next: Step[] = [];
+      for (const step of level) {
+        for (const item of treeItems(repo, step.id, trees.get(step.id) ?? Buffer.alloc(0))) {
+          const name = Buffer.concat([step.prefix, item.name]);
+          const entry: RefEntry = { mode: item.mode, type: typeOfMode(item.mode), id: item.id };
+          const folder = (): Buffer => Buffer.concat([name, Buffer.from('/')]);
+          if (step.wanted === WHOLE_TREE) {
+            if (entry.type === 'tree') next.push({ id: item.id, prefix: folder(), wanted: WHOLE_TREE });
+            else add(name, entry);
+            continue;
+          }
+          const wanted = step.wanted.below.get(keyOfItem(item.name));
+          if (wanted === undefined) continue;
+          if (wanted.exact && recursive && entry.type === 'tree') {
+            next.push({ id: item.id, prefix: folder(), wanted: WHOLE_TREE });
+            continue;
+          }
+          if (wanted.exact) add(name, entry);
+          if (entry.type === 'tree' && wanted.below.size > 0) next.push({ id: item.id, prefix: folder(), wanted });
         }
-        const wanted = step.wanted.below.get(keyOfItem(item.name));
-        if (wanted === undefined) continue;
-        if (wanted.exact && recursive && entry.type === 'tree') {
-          next.push({ id: item.id, prefix: folder(), wanted: WHOLE_TREE });
-          continue;
-        }
-        if (wanted.exact) add(name, entry);
-        if (entry.type === 'tree' && wanted.below.size > 0) next.push({ id: item.id, prefix: folder(), wanted });
       }
+      level = next;
     }
-    level = next;
+  } finally {
+    session.close();
   }
   return found;
 }

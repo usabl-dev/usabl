@@ -281,6 +281,13 @@ export function makeGitReader(options: { cwd?: string; maxBuffer?: number } = {}
   // One working tree reader for the life of this git reader, so its hash cache spans the reads of
   // one run and of one stop, and no longer.
   const worktree = makeWorktreeReader({ cwd, maxBuffer, tooLong: (command) => listingTooLongError(command, CHANGED_FILES_ADVICE) });
+  // The top folder of the repository, asked once for the life of this reader, as each question about
+  // ignored paths needs it.
+  let topFolder: Promise<string> | null = null;
+  const topLevel = (): Promise<string> => {
+    topFolder ??= runGit(cwd, ['rev-parse', '--show-toplevel']).then((out) => out.trim());
+    return topFolder;
+  };
 
   return {
     async statusZ() {
@@ -389,7 +396,7 @@ export function makeGitReader(options: { cwd?: string; maxBuffer?: number } = {}
         return false;
       }
       try {
-        const top = (await runGit(cwd, ['rev-parse', '--show-toplevel'])).trim();
+        const top = await topLevel();
         const tool = gitProcess(top);
         await execFileAsync(tool.file, ['check-ignore', '--quiet', '--', path], {
           cwd: top,
@@ -400,6 +407,37 @@ export function makeGitReader(options: { cwd?: string; maxBuffer?: number } = {}
       } catch {
         return false;
       }
+    },
+    async ignoredAmong(paths) {
+      // The same rule as ignores, for many paths in one process: check-ignore reads the paths from
+      // its input, each ended with a NUL byte under -z, prints each ignored one the same way, and
+      // exits 1 when none is ignored. A path ignores would not ask about is left out, and a failure
+      // of any kind reads as none ignored.
+      const asked = new Set([...paths].filter((path) => path !== '' && !path.startsWith(':') && isWellFormedName(path)));
+      const ignored = new Set<string>();
+      if (asked.size === 0) {
+        return ignored;
+      }
+      try {
+        const top = await topLevel();
+        const tool = gitProcess(top);
+        const run = execFileAsync(tool.file, ['check-ignore', '-z', '--stdin'], {
+          cwd: top,
+          encoding: 'utf8',
+          maxBuffer,
+          env: { ...tool.env, ...GIT_ENVIRONMENT, GIT_LITERAL_PATHSPECS: '0' },
+        });
+        // git may stop before it reads every path; the run's own outcome says what happened.
+        run.child.stdin?.on('error', () => {});
+        run.child.stdin?.end([...asked].sort().map((path) => `${path}\0`).join(''));
+        const { stdout } = await run;
+        for (const path of stdout.split('\0')) {
+          if (asked.has(path)) ignored.add(path);
+        }
+      } catch {
+        // Exit 1: none ignored. Anything else: none read as ignored.
+      }
+      return ignored;
     },
     async tracksFileMode() {
       // git exits 1 when the setting is not there, and then reads the executable bit. Any other

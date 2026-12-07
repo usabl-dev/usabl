@@ -4460,17 +4460,81 @@ The two places select from different lists:
   through the patterns, and throws for a name with glob syntax, so the guard fails closed. An
   entry read wide as the whole tree, and every glob entry, keep their patterns.
 
-The limit that remains for links: a link inside the glob part of an entry is not followed,
-locally or in CI. The lookup covers only the literal part, and the matcher selects a link only
-when the link's own path matches the entry. For the entry `policies/**/*.json`, a pull request
-that adds `evil/p.json` and the link `policies/sub -> ../evil` passes the CI policy check, `usabl
-check --trusted-ref` exits 0, and a stop says VERIFIED, though after the merge
-`policies/sub/p.json` reads the new file: `policies/sub` does not end in `.json`, so it is not
-selected, and git stores nothing below it. The same holds for `*/policy.json` with `x1 ->
-deep/er`, and for an edit to the target of such a link the base already holds. An entry that ends
-in `**`, such as `design/reqs/**`, is not affected, since the link's own path matches it. Until
-the guard follows these links, guard the folders such links point at too, or keep links out of
-guarded folders.
+A link inside the glob part of an entry, the part from its first wildcard on, is followed, locally
+and in CI. The matcher selects a link only when the link's own path matches the entry, and git
+stores nothing below a link, so before, for the entry `policies/**/*.json`, a pull request that
+added `evil/p.json` and the link `policies/sub -> ../evil` passed the CI policy check, `usabl
+check --trusted-ref` exited 0, and a stop said VERIFIED, though after the merge
+`policies/sub/p.json` read the new file. The same held for `*/policy.json` with `x1 -> deep/er`,
+and for an edit to the target of such a link the base already held. The rule now:
+
+- At each ref and on the working tree, the guard walks the entry's literal part and selects each
+  link and each submodule below it that the pattern could pass through: some path below it, of
+  one part or more, could match the entry. The pattern is read one path part at a time with
+  Node's dot rule, as the matcher reads it, so `policies/sub` counts for `policies/**/*.json` and
+  `x1` for `*/policy.json`, while `policies/sub/x` does not count for `policies/*.json` and
+  `policies/.hidden` does not count for `policies/**/*.json`. A link whose own path matches the
+  entry, such as one inside `design/reqs/**`, is not one of these: it keeps the handling of a
+  guarded link (see "Guarded file comparison").
+- Such a link compares by its text and by where it leads inside the repository: the path, and
+  whether a folder, a file, or a submodule at a commit is there. Nothing is below a file, so a
+  file's bytes do not count. A submodule compares by its commit; the local guard, whose file reader
+  has no git, compares the commit HEAD records with the trusted one and needs a folder or nothing
+  on the working tree there.
+- A link to a folder is followed. Each path in that folder that the entry matches under the link's
+  path is selected and compared by its own path, as a guarded file is. A link inside that folder
+  is read the same way, up to 8 such links in a row; past that, the link reads as changed. Each
+  folder the walk reaches is listed at every ref and on the working tree, so a file one side
+  holds and the other lacks is compared, and its deletion is reported. A folder is listed once at
+  each side for each state of the pattern it is reached in, whatever link or path reaches it, and
+  each working tree folder is read once per check, whatever entry reaches it. So links that lead
+  into the same folders, and entries that share a prefix, do not list those folders again, and a
+  loop ends.
+- The walk lists at most 200,000 folders behind followed links in one check, over every entry, at
+  the refs and on the working tree together. Past that, it stops, and the entry's literal part, or
+  the entry itself when it has none, reads as changed, so a code owner must approve; the CI check
+  also names the entry. Folders under the literal part that no followed link leads to
+  do not count: at a ref, the walk reads the links and submodules there from the guard's own
+  listing. So a repository with no link inside a glob part never reaches the bound, whatever its
+  size or number of entries. Only links reach it: a link into a folder that holds more than
+  200,000 folders, or links under several entries into large trees that add up to more. When the
+  folders behind such a link are tracked, git's listing size limit can stop the check before the
+  bound. The check then fails as a guard error, which also fails closed, but its message names a
+  guardedPaths entry that starts with a wildcard even when the cause is the link.
+- So adding such a link, pointing it elsewhere, turning the file it leads to into a folder, and
+  adding, editing, or deleting a matched file behind it each need approval, locally and in CI. An
+  unchanged link needs none, and neither does an edit behind it to a file the entry does not
+  match. A link that leads outside the repository or to its root reads as changed on every check
+  and pull request, as a guarded link does.
+- On the working tree, the walk skips a folder or a link that no ref holds and that git ignores,
+  asked in one `git check-ignore` for each level of folders, for every followed link together. So
+  a pnpm `node_modules` folder full of links under `**/*.json` is no change on any stop, and costs
+  one git process. A link added to the index is not ignored, so it is reported before it is
+  committed.
+- The CI policy check also starts the walk in each folder a link above the entry, or a name in
+  another case, leads to. The local guard starts it in each folder whose name differs from the
+  literal part only in case or accent form.
+
+The limits that remain: a link inside the glob part that leads to a submodule reads as changed on
+every local check, and so does each file in the submodule's checkout that the entry matches, since
+the working tree holds a folder there and the ref a submodule; the CI policy check compares the
+commit. A folder or a link after a wildcard whose name matches a literal part of the pattern only
+in another letter case or accent form, such as `policies/x/Rules` for `policies/*/rules/*.json`,
+is not followed, and a file below it is not selected. git and the CI check read names exactly, and
+no usabl loader reads policy through such a path, but a checkout that ignores case or accent form
+opens it as the entry's spelling; the guard folds names in the literal part only. A link that git
+ignores and does not track is not reported
+locally; git does not carry it, and `git add -f` puts it in the index, where it is reported. The
+approval for a file behind such a link goes to the owner of the file's own path. Session pins gain
+these paths, so a repository that holds such a link reads as drift once after the upgrade; the
+receipt policy hash does not change. Each link and each file behind one is read on every check, so
+1,000 committed links to folders that each hold a matched file take a local guard call from about
+0.27 s to about 0.85 s, and the CI policy check from about 0.25 s to about 0.42 s; with no link,
+10,000 tracked files under `**/*.json` add about 0.1 s locally and in CI. The worst trees measured,
+1,000 links shared by 21 entries and 60 links into a chain 1,500 folders deep under 5 entries, take
+about 3 to 4 s locally and 1 to 1.4 s in CI. With no link, 40,202 tracked folders under five `**`
+entries take about as long as at main, locally and in CI. The 200,000-folder bound keeps the walk
+behind links to about 3 s of CI time (see the threat model for each measurement).
 
 For each glob form config load accepts (`*`, `**`, `{a,b}`, a comma-less brace read as text, and
 mixes of them), a test shows that the matcher on a git listing selects the same files `fs.glob`
