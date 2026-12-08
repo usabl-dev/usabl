@@ -483,6 +483,8 @@
   surface that matches no known screen, and a capability the run did not grant. Approved
   requirements are unchanged. If you relied on an unapproved requirement to block, set
   `approved: true` on it.
+- This repository's own gate now runs the engine at `usabl-dev/usabl` commit
+  `ce2db367547a1ee97c63676d9f433504eb82bfc2` on main.
 
 ### Fixed
 

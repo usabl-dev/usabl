@@ -41,7 +41,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: usabl-dev/usabl
-          ref: b18fdb25e47dbb09aa12e315ea02a2401bcac08c
+          ref: ce2db367547a1ee97c63676d9f433504eb82bfc2
           path: usabl-engine
           persist-credentials: false
 
@@ -832,6 +832,7 @@ jobs:
           # Result that fails validation gets no digest, so no other job will read it.
           verdict=fail
           digest=
+          enforce_exit=
           # The engine check runs in a subshell, so a mismatch leaves the verdict at fail and still
           # publishes it.
           if (
@@ -868,6 +869,7 @@ jobs:
             code=0
             # Keep || code=$? on the same line, because a next-line $? becomes 0 under set -e.
             node "${RUNNER_TEMP}/usabl-engine/dist/cli.js" enforce accessibility < usabl-judge/usabl-result.json || code=$?
+            enforce_exit="${code}"
             if [ "${code}" = "0" ]; then
               verdict=pass
             fi
@@ -875,8 +877,13 @@ jobs:
             echo "the judge produced no valid Result; reporting the accessibility verdict as fail"
           fi
           echo "accessibility verdict: ${verdict}"
-          echo "verdict=${verdict}" >> "$GITHUB_OUTPUT"
-          echo "result_digest=${digest}" >> "$GITHUB_OUTPUT"
+          {
+            # The exit code of enforce accessibility, empty when there was no valid Result. It only
+            # picks the line the Enforce accessibility step prints; it decides nothing.
+            echo "enforce_exit=${enforce_exit}"
+            echo "verdict=${verdict}"
+            echo "result_digest=${digest}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload Result JSON
         # Uploaded before enforcement, so the comment can explain a failed scan.
@@ -892,10 +899,19 @@ jobs:
         if: always()
         env:
           VERDICT: ${{ steps.verdict.outputs.verdict }}
+          ENFORCE_EXIT: ${{ steps.verdict.outputs.enforce_exit }}
         run: |
           # Never exit 2 here. Guarded-file approval lives on usabl-policy.
+          # Only a regression (enforce exit 1) has accessibility barriers, so only its line names them.
           if [ "${VERDICT}" != "pass" ]; then
-            echo "accessibility verdict is ${VERDICT:-missing}; see the usabl comment for the accessibility barriers"
+            case "${VERDICT}:${ENFORCE_EXIT}" in
+              fail:1) echo "accessibility verdict is fail; see the usabl comment for the accessibility barriers" ;;
+              fail:3) echo "accessibility verdict is fail; usabl could not check or decide all of this change; see the usabl comment for what is left" ;;
+              fail:) echo "accessibility verdict is fail; the judge produced no valid Result, so there is no usabl comment; see the log of the step that resolves the verdict" ;;
+              fail:*) echo "accessibility verdict is fail; the usabl run reached no accessibility verdict; see the usabl comment for why" ;;
+              :*) echo "accessibility verdict is missing; the judge did not publish one, so there is no usabl comment; see the usabl-scan log" ;;
+              *) echo "accessibility verdict is not one the judge writes; see the usabl-scan log" ;;
+            esac
             exit 1
           fi
 
