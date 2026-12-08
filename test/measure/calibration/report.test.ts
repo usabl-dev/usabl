@@ -65,6 +65,12 @@ function syntheticRun(words: Record<string, string[]>): Capture {
   };
 }
 
+// Test only, in memory: a capture shaped like a real reader's, so the path that makes a reference
+// line can be tested. It is never written to a file and names a reader that does not exist.
+function testReaderRun(words: Record<string, string[]>): Capture {
+  return { ...syntheticRun(words), reader: { name: 'test-reader', version: '0-test' }, basis: 'reader' };
+}
+
 function reader(runs: Capture[]): ReaderInput {
   return { origin: 'recorded', files: runs.map((_, index) => ({ label: `run-${index + 1}.json`, sha256: `${index}`.repeat(64) })), runs };
 }
@@ -115,6 +121,8 @@ describe('buildCalibrationReport', () => {
     const report = build([usabl, usabl], [reader([syntheticRun(words), syntheticRun(words)])]);
     const name = report.readers[0]?.classes.find((entry) => entry.class === 'focus-name');
     expect(name?.labels.agreedAgainstLabel).toEqual(['a case 0']);
+    expect(name?.status).toBe('agreement-against-label');
+    expect(name?.caseAgreement).toBeNull();
   });
 
   it('gives no number for a class with no reader data', () => {
@@ -145,7 +153,7 @@ describe('buildCalibrationReport', () => {
     const report = build([usablRun(), usablRun()], [reader([syntheticRun(AGREEING), syntheticRun(drift)])]);
     const name = report.readers[0]?.classes.find((entry) => entry.class === 'focus-name');
     expect(name?.status).toBe('not-repeatable');
-    expect(name?.repeatability).toEqual({ perRun: [{ agree: 3, total: 3 }, { agree: 1, total: 3 }], maxDifference: 2, bound: 1 });
+    expect(name?.repeatability).toEqual({ runs: 2, changedCases: 2, bound: 1 });
     expect(name?.verdictAgreement).toBeNull();
   });
 
@@ -154,7 +162,31 @@ describe('buildCalibrationReport', () => {
     const report = build([usablRun(), usablRun()], [reader([syntheticRun(AGREEING), syntheticRun(drift)])]);
     const name = report.readers[0]?.classes.find((entry) => entry.class === 'focus-name');
     expect(name?.status).toBe('synthetic');
-    expect(name?.repeatability?.maxDifference).toBe(1);
+    expect(name?.repeatability?.changedCases).toBe(1);
+  });
+
+  it('counts cases that changed, so two cases flipping in opposite directions break the bound', () => {
+    // Run 1: a agrees, b does not. Run 2: a does not, b agrees. The agree count is 2 in both runs.
+    const first = { ...AGREEING, b: ['push button'] };
+    const second = { ...AGREEING, a: ['push button'] };
+    const report = build([usablRun(), usablRun()], [reader([syntheticRun(first), syntheticRun(second)])]);
+    const name = report.readers[0]?.classes.find((entry) => entry.class === 'focus-name');
+    expect(name?.repeatability?.changedCases).toBe(2);
+    expect(name?.status).toBe('not-repeatable');
+  });
+
+  it('counts a case missing in one run as changed', () => {
+    const second = { a: AGREEING.a, b: AGREEING.b, d: AGREEING.d };
+    const report = build([usablRun(), usablRun()], [reader([syntheticRun(AGREEING), syntheticRun(second)])]);
+    const name = report.readers[0]?.classes.find((entry) => entry.class === 'focus-name');
+    expect(name?.repeatability?.changedCases).toBe(1);
+    expect(name?.status).toBe('incomplete');
+  });
+
+  it('refuses more runs than the fixed number per source', () => {
+    const runs = [syntheticRun(AGREEING), syntheticRun(AGREEING), syntheticRun(AGREEING)];
+    expect(() => build([usablRun(), usablRun()], [reader(runs)])).toThrow('at most 2 runs');
+    expect(() => build([usablRun(), usablRun(), usablRun()], [reader(runs.slice(0, 2))])).toThrow('at most 2 runs');
   });
 
   it('marks every class not repeatable when usabl differs between runs', () => {
@@ -165,12 +197,14 @@ describe('buildCalibrationReport', () => {
     expect(name?.status).toBe('not-repeatable');
   });
 
-  it('never gives a synthetic capture a reference line', () => {
-    const report = build([usablRun(), usablRun()], [reader([syntheticRun(AGREEING), syntheticRun(AGREEING)])]);
-    for (const entry of report.readers[0]?.classes ?? []) {
+  it('never gives a synthetic capture a reference line, where the same words from a reader get one', () => {
+    const synthetic = build([usablRun(), usablRun()], [reader([syntheticRun(AGREEING), syntheticRun(AGREEING)])]);
+    for (const entry of synthetic.readers[0]?.classes ?? []) {
       expect(entry.reference).toBeNull();
     }
-    expect(report.readers[0]?.basis).toBe('synthetic');
+    expect(synthetic.readers[0]?.basis).toBe('synthetic');
+    const real = build([usablRun(), usablRun()], [reader([testReaderRun(AGREEING), testReaderRun(AGREEING)])]);
+    expect(real.readers[0]?.classes.find((entry) => entry.class === 'focus-name')?.reference).not.toBeNull();
   });
 
   it('serializes the same input to the same bytes', () => {
@@ -206,8 +240,104 @@ describe('formatCalibrationSummary', () => {
 
 describe('referenceLine', () => {
   it('names the reader, its version, the case count, and the bound', () => {
-    expect(referenceLine({ name: 'orca', version: '49.7' }, { agree: 9, total: 9, lowerBound95: 0.7169 })).toBe(
-      'Orca 49.7: 9 of 9 cases agree in every run, one-sided 95% lower bound 71%',
+    expect(referenceLine({ name: 'orca', version: '49.7' }, { agree: 9, total: 9, lowerBound95: 0.7169 }, { origin: 'live', files: [] })).toBe(
+      'Orca 49.7, live capture: 9 of 9 cases agree in every run, one-sided 95% lower bound 71%',
     );
+  });
+
+  it('marks a recorded file with the start of its hash', () => {
+    const files = [
+      { label: 'a.json', sha256: 'abcdef1234567890'.repeat(4) },
+      { label: 'b.json', sha256: '0123456789abcdef'.repeat(4) },
+    ];
+    expect(referenceLine({ name: 'orca', version: '49.7' }, { agree: 9, total: 9, lowerBound95: 0.7169 }, { origin: 'recorded', files })).toBe(
+      'Orca 49.7, recorded files sha256 abcdef123456 0123456789ab: 9 of 9 cases agree in every run, one-sided 95% lower bound 71%',
+    );
+  });
+});
+
+// The path that makes a reference line, with in-memory test-only reader captures (testReaderRun).
+// Each refusal below must leave the class with no number and no reference line.
+describe('the measured path', () => {
+  function focusName(report: ReturnType<typeof build>) {
+    return report.readers[0]?.classes.find((entry) => entry.class === 'focus-name');
+  }
+
+  it('gives a measured class with complete, decided evidence a reference line', () => {
+    const report = build([usablRun(), usablRun()], [reader([testReaderRun(AGREEING), testReaderRun(AGREEING)])]);
+    const name = focusName(report);
+    expect(name?.status).toBe('measured');
+    expect(name?.caseAgreement).toMatchObject({ agree: 3, total: 3 });
+    expect(name?.decidedShouldFail).toBe(1);
+    expect(name?.reference).toBe(
+      'test-reader 0-test, recorded files sha256 000000000000 111111111111: 3 of 3 cases agree in every run, one-sided 95% lower bound 36%',
+    );
+    const text = formatCalibrationSummary(report, '.usabl/calibration.json');
+    expect(text).toContain('recorded files sha256 000000000000 111111111111');
+    expect(text).toContain('should-fail cases decided 1');
+    expect(text).toContain('cases treated as independent');
+  });
+
+  it('refuses a class whose reader left a case out', () => {
+    const words = { a: AGREEING.a, b: AGREEING.b, d: AGREEING.d };
+    const report = build([usablRun(), usablRun()], [reader([testReaderRun(words), testReaderRun(words)])]);
+    const name = focusName(report);
+    expect(name?.status).toBe('incomplete');
+    expect(name?.reference).toBeNull();
+    expect(name?.caseAgreement).toBeNull();
+    expect(name?.undecidedCases).toBe(1);
+    const line = formatCalibrationSummary(report, '.usabl/calibration.json').split('\n').find((entry) => entry.includes('focus-name')) ?? '';
+    expect(line).toContain('no number');
+    expect(line).toContain('1 case not decided in every run (reader missing 2, usabl undecided 0)');
+  });
+
+  it('refuses a class where usabl decided nothing, and never reads 0 of 0 as measured', () => {
+    const undecided: Capture = {
+      ...usablRun(),
+      fixtures: usablRun().fixtures.map((entry) => ({ ...entry, steps: entry.steps.map((step) => ({ ...step, undecided: 'the page had not settled' })) })),
+    };
+    const report = build([undecided, undecided], [reader([testReaderRun(AGREEING), testReaderRun(AGREEING)])]);
+    const name = focusName(report);
+    expect(name?.status).toBe('incomplete');
+    expect(name?.reference).toBeNull();
+    expect(formatCalibrationSummary(report, '.usabl/calibration.json')).not.toContain('0 of 0');
+  });
+
+  it('refuses a class with no should-fail case', () => {
+    const corpus = CORPUS.filter((entry) => entry.id !== 'c');
+    const report = buildCalibrationReport({
+      date: 'test',
+      engineVersion: 'test',
+      corpus,
+      usablRuns: [usablRun(), usablRun()],
+      readers: [reader([testReaderRun(AGREEING), testReaderRun(AGREEING)])],
+      unavailable: [],
+    });
+    const name = focusName(report);
+    expect(name?.status).toBe('no-should-fail-case');
+    expect(name?.reference).toBeNull();
+  });
+
+  it('refuses a class where both sides agree against the label', () => {
+    const words = { ...AGREEING, a: ['push button'] };
+    const report = build([usablRun({ a: ['button'] }), usablRun({ a: ['button'] })], [reader([testReaderRun(words), testReaderRun(words)])]);
+    const name = focusName(report);
+    expect(name?.status).toBe('agreement-against-label');
+    expect(name?.reference).toBeNull();
+    const line = formatCalibrationSummary(report, '.usabl/calibration.json').split('\n').find((entry) => entry.includes('focus-name')) ?? '';
+    expect(line).toContain('a case 0');
+  });
+
+  it('refuses a class past the two-run bound', () => {
+    const first = { ...AGREEING, b: ['push button'] };
+    const second = { ...AGREEING, a: ['push button'] };
+    const report = build([usablRun(), usablRun()], [reader([testReaderRun(first), testReaderRun(second)])]);
+    expect(focusName(report)?.status).toBe('not-repeatable');
+    expect(focusName(report)?.reference).toBeNull();
+  });
+
+  it('refuses more runs than the fixed number', () => {
+    const runs = [testReaderRun(AGREEING), testReaderRun(AGREEING), testReaderRun(AGREEING)];
+    expect(() => build([usablRun(), usablRun()], [reader(runs)])).toThrow('at most 2 runs');
   });
 });

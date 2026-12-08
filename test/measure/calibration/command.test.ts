@@ -174,6 +174,14 @@ describe('usabl verify calibration with recorded files', () => {
     expect(h.written.size).toBe(0);
   });
 
+  it('refuses more runs of one reader than the fixed number, and never drops one', async () => {
+    const h = harness({ 'a.json': syntheticFile(1), 'b.json': syntheticFile(2), 'c.json': syntheticFile(3) });
+    expect(await runVerifyCalibration({ transcripts: ['a.json', 'b.json', 'c.json'], json: false }, h.ports)).toBe(2);
+    expect(h.err.join('')).toContain('at most 2 runs');
+    expect(h.written.size).toBe(0);
+    expect(h.usablCalls).toEqual([]);
+  });
+
   it('refuses two files that claim the same run of the same reader', async () => {
     const h = harness({ 'a.json': syntheticFile(1), 'b.json': syntheticFile(1) });
     expect(await runVerifyCalibration({ transcripts: ['a.json', 'b.json'], json: false }, h.ports)).toBe(2);

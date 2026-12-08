@@ -9,12 +9,14 @@
  * receipt.
  */
 import { createHash } from 'node:crypto';
+import { openRegularFile } from '../../deps/regular-file.js';
 import { scrubString } from '../../surfaces/scrub.js';
 import { CALIBRATION_CORPUS } from './corpus.js';
 import { parseRecordedCapture } from './recorded.js';
 import {
   buildCalibrationReport,
   CALIBRATION_REPORT_PATH,
+  CALIBRATION_RUNS,
   formatCalibrationSummary,
   serializeCalibrationReport,
   type CalibrationInput,
@@ -22,9 +24,25 @@ import {
 } from './report.js';
 import type { Capture, CaptureSource } from './source.js';
 
-/** Each source runs the corpus this many times, so the two-run bound is measured. */
-export const CALIBRATION_RUNS = 2;
-const MAX_FILE_BYTES = 5 * 1024 * 1024;
+export { CALIBRATION_RUNS };
+export const MAX_CAPTURE_FILE_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Reads one capture file. A named pipe or a device is refused at once, so it cannot block the
+ * command or fill memory, and a file over the size limit is refused before it is read.
+ */
+export async function readCaptureFile(path: string): Promise<string> {
+  const handle = await openRegularFile(path);
+  try {
+    const { size } = await handle.stat();
+    if (size > MAX_CAPTURE_FILE_BYTES) {
+      throw new Error(`the file is larger than ${MAX_CAPTURE_FILE_BYTES} bytes`);
+    }
+    return (await handle.readFile()).toString('utf8');
+  } finally {
+    await handle.close();
+  }
+}
 
 export interface VerifyCalibrationOptions {
   transcripts: readonly string[] | null;
@@ -63,8 +81,8 @@ async function loadRecorded(paths: readonly string[], ports: VerifyCalibrationPo
     } catch (error) {
       return { ok: false, message: `${path}: could not read the file: ${errorMessage(error)}` };
     }
-    if (Buffer.byteLength(text, 'utf8') > MAX_FILE_BYTES) {
-      return { ok: false, message: `${path}: the file is larger than ${MAX_FILE_BYTES} bytes` };
+    if (Buffer.byteLength(text, 'utf8') > MAX_CAPTURE_FILE_BYTES) {
+      return { ok: false, message: `${path}: the file is larger than ${MAX_CAPTURE_FILE_BYTES} bytes` };
     }
     const parsed = parseRecordedCapture(text, CALIBRATION_CORPUS);
     if (!parsed.ok) {
@@ -74,6 +92,10 @@ async function loadRecorded(paths: readonly string[], ports: VerifyCalibrationPo
     const group = groups.get(key) ?? [];
     if (group.some((entry) => entry.run === parsed.run)) {
       return { ok: false, message: `${path}: another file already holds run ${parsed.run} of this reader` };
+    }
+    if (group.length >= CALIBRATION_RUNS) {
+      // A run left out could be the one that disagrees, so a third run is refused, never dropped.
+      return { ok: false, message: `${path}: a reader takes at most ${CALIBRATION_RUNS} runs, and this is one more` };
     }
     group.push({ run: parsed.run, capture: parsed.capture, label: path, sha256: createHash('sha256').update(text).digest('hex') });
     groups.set(key, group);
