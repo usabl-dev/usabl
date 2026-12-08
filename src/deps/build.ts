@@ -42,7 +42,7 @@ function readVersion(value: unknown): string | null {
   return trimmed.length === 0 ? null : trimmed;
 }
 
-async function readPackageVersion(): Promise<string> {
+export async function readPackageVersion(): Promise<string> {
   for (const path of RUNNER_PACKAGE_PATHS) {
     try {
       const raw = await readRegularText(path);

@@ -18,7 +18,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { run } from './run.js';
 import type { GitReader, Result, UsablConfig } from './contracts/index.js';
-import { buildDeps, readCoreVersions } from './deps/build.js';
+import { buildDeps, readCoreVersions, readPackageVersion } from './deps/build.js';
 import { makeFsGlob, makeWorkflowReader } from './deps/fs.js';
 import { gitProcess, trustedProcess } from './deps/git-environment.js';
 import { gitIgnoreState, readStorageStateEnv } from './deps/session.js';
@@ -500,7 +500,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   // Help and unknown flags are answered before anything runs, so asking how to use a command
   // never loads config, opens a browser, reads stdin, or writes a file.
   const preflight = preflightCli(argv);
-  if (preflight !== null && preflight.kind === 'help') {
+  if (preflight?.kind === 'version') {
+    process.stdout.write((await readPackageVersion()) + '\n');
+    return 0;
+  }
+  if (preflight?.kind === 'help') {
     process.stdout.write(preflight.text);
     return 0;
   }

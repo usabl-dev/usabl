@@ -320,6 +320,7 @@ export function formatHelp(): string {
     '',
     'Usage: usabl <command> [options]',
     '       usabl <command> --help',
+    '       usabl --version',
     '',
     'Commands:',
     ...CLI_COMMANDS.map((command) => `  ${pad(command.name, width)}${command.summary}`),
@@ -351,7 +352,7 @@ export function formatCommandHelp(command: CliCommand): string {
   ].join('\n');
 }
 
-export type CliPreflight = { kind: 'help'; text: string } | { kind: 'refuse'; message: string } | null;
+export type CliPreflight = { kind: 'version' } | { kind: 'help'; text: string } | { kind: 'refuse'; message: string } | null;
 
 const VALUE_FLAGS = new Set(
   CLI_COMMANDS.flatMap((command) => command.flags.filter((flag) => flag.value !== undefined).map((flag) => flag.name)),
@@ -372,6 +373,7 @@ function unknownCommand(name: string): string {
  * only asked how to use the tool.
  */
 export function preflightCli(argv: readonly string[]): CliPreflight {
+  if (argv.length === 1 && argv[0] === '--version') return { kind: 'version' };
   const flags: string[] = [];
   const positionals: string[] = [];
   for (let index = 0; index < argv.length; index += 1) {
