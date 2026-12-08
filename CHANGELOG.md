@@ -870,6 +870,8 @@
   for each folder level. A full clone with a missing object keeps the `git fsck` advice. The Stop
   hook's lookup of the starting commit tells a partial clone apart with the same config read. Gate
   effect: none; the read still fails closed.
+- Debt tracking looks up each finding by its identifier when reading a screen’s history.
+  Large baselines avoid searching the same list once per finding.
 - The tree a history record holds no longer depends on the changed list's hash cache. That cache
   keeps a file's hash by its size and times, and a write through a memory map can change the bytes
   and keep both times, so a stale entry could read a changed file as unchanged and record HEAD's

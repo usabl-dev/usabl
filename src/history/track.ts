@@ -29,7 +29,7 @@
 import type { EvidenceFloor, FloorEntry } from '../contracts/index.js';
 import { FLOOR_VERSION, identityKey } from '../primitives/identity.js';
 import { compareCodeUnits } from '../primitives/sortKey.js';
-import { floorHashOf, identityId, type HistoryRecord } from './record.js';
+import { floorHashOf, identityId, type HistoryIdentity, type HistoryRecord, type HistoryScreen } from './record.js';
 
 export type TrackedState = 'open' | 'confirmed-fixed' | 'intermittent';
 
@@ -74,13 +74,16 @@ export function trackDebt(floor: EvidenceFloor, records: readonly HistoryRecord[
     idUses.set(key, (idUses.get(key) ?? 0) + 1);
   }
 
+  // Records may arrive in any identity order. Reuse the lookup for each full screen this run reads.
+  const identitiesByScreen = new WeakMap<HistoryScreen, Map<string, HistoryIdentity> | null>();
+
   const identities: TrackedIdentity[] = floor.entries.map((entry) => {
     const id = identityId(entry);
     const trackable = floor.version >= FLOOR_VERSION && idUses.get(`${entry.screenId}\u0000${id}`) === 1;
     const sameFloor: Observation[] = [];
     let firstSeen: string | null = null;
     for (const record of records) {
-      const observed = observationIn(record, entry, id);
+      const observed = observationIn(record, entry, id, identitiesByScreen);
       if (observed === null) continue;
       if (firstSeen === null && observed.count > 0) firstSeen = record.time;
       if (record.floorHash === hash) sameFloor.push(observed);
@@ -112,12 +115,39 @@ export function trackDebt(floor: EvidenceFloor, records: readonly HistoryRecord[
  * show its part of the page rendered. The rule and basis must match the floor entry too, so a
  * record that reuses a hash for another rule observes nothing.
  */
-function observationIn(record: HistoryRecord, entry: FloorEntry, id: string): Observation | null {
+function observationIn(
+  record: HistoryRecord,
+  entry: FloorEntry,
+  id: string,
+  identitiesByScreen: WeakMap<HistoryScreen, Map<string, HistoryIdentity> | null>,
+): Observation | null {
   const screen = record.screens.find((candidate) => candidate.screenId === entry.screenId);
   if (screen === undefined || screen.coverage !== 'full') return null;
-  const identity = screen.identities.find((candidate) => candidate.id === id);
+  const identity = lookupIdentity(screen, id, identitiesByScreen);
   if (identity === undefined || identity.rule !== entry.rule || identity.basis !== entry.identityBasis) return null;
   return { sourceTree: record.sourceTree, count: identity.count };
+}
+
+// A screen read for just one baseline entry needs one search. Build the index on the second lookup.
+function lookupIdentity(
+  screen: HistoryScreen,
+  id: string,
+  cache: WeakMap<HistoryScreen, Map<string, HistoryIdentity> | null>,
+): HistoryIdentity | undefined {
+  let index = cache.get(screen);
+  if (index === undefined) {
+    cache.set(screen, null);
+    return screen.identities.find(candidate => candidate.id === id);
+  }
+  if (index === null) {
+    index = new Map();
+    for (const identity of screen.identities) {
+      const key = identity.id;
+      if (!index.has(key)) index.set(key, identity);
+    }
+    cache.set(screen, index);
+  }
+  return index.get(id);
 }
 
 /**
