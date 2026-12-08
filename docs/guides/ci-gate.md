@@ -312,8 +312,11 @@ are generous, because a limit that is too low cancels an honest long scan and bl
 | `usabl-policy`                              | gate and docs gate  | 10              |
 | `gate-comment`                              | gate and docs gate  | 5               |
 | `usabl-required`                            | gate and docs gate  | 5               |
-| `history-scan`                              | history             | 60              |
+| `history-scan`                              | history             | 90              |
 | `history-append`                            | history             | 10              |
+
+`history-scan` gets more than the judge because it installs the app, starts it, and scans in
+one job, where the gate splits that work between `build-app` and `usabl-scan`.
 
 A job that hits its limit never reads as a pass. GitHub ends it as failed or cancelled.
 `usabl-required` runs whatever happened before it, and it passes only when every job has the
