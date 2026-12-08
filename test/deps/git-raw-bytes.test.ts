@@ -276,6 +276,16 @@ describe('honest filters read an unchanged file as unchanged', { timeout: REAL_P
     expect(await tree()).not.toBe(first);
   });
 
+  it('reads line endings and edits with an empty git template', async () => {
+    const template = join(home, 'empty-template');
+    await mkdir(template);
+    await git('config', '--global', 'init.templateDir', template);
+    await write('src/App.tsx', APP.replaceAll('\n', '\r\n'));
+    expect(await paths()).toEqual([]);
+    await write('src/App.tsx', APP_EDITED.replaceAll('\n', '\r\n'));
+    expect(await paths()).toEqual(['src/App.tsx']);
+  });
+
   it('reads a committed eol=crlf file as unchanged, with a stable tree, and reads an edit to it', async () => {
     await write('.gitattributes', '*.tsx text eol=crlf\n');
     await commitAll('crlf');
