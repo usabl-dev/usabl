@@ -488,6 +488,9 @@
 
 ### Fixed
 
+- CI downloads write every byte of each artifact. Running the installer again updates earlier
+  generated workflows and keeps their engine pins.
+
 - The history workflow explains that the default-branch application is trusted with the scan counts.
   Conflicting counts can restore a previous allowance up to the committed floor.
 
