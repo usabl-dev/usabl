@@ -7823,6 +7823,20 @@ not blocking).
 - Per-screen cold: 1-4 seconds (dominated by the walk).
 - CI wall-clock: under 3 minutes with browser binary cached.
 
+### Accessibility tree lookups
+
+`Page.axAt` finds the element for a selector with the browser's own document query, which
+reaches what `document.querySelector` reaches: the light DOM of the top document, never inside a
+shadow root or a frame. The query needs only the document node, so the lookup fetches that node
+alone, again on every lookup, and keeps no node id between lookups. The browser discards node ids
+when a page replaces its document, so a kept id could name the wrong element.
+
+Until v0.3.0 each lookup fetched the whole document tree. On a large app that was about 45
+lookups and 16 percent of a 55 second screen. On a test page of 7,206 elements, 20 lookups
+each, a lookup took 543 ms and 1,683,595 bytes before and 49 ms and 137,654 bytes after, on a
+loaded machine. The bytes left are the browser's events for the path to the match, which list the
+siblings of each node on that path.
+
 ---
 
 ## 19. Fixture app and oracle
