@@ -99,7 +99,7 @@ export const PROVIDER_PROVES: Readonly<Record<string, string>> = {
     'Checks Red Hat Design System elements are put together as their documentation requires, such as buttons with a label and tabs paired with panels.',
   'docs-rulepack': 'Checks heading order on the rendered documentation page.',
   'keyboard-walk':
-    'Tabs through the screen as it loaded and checks that each focus stop has a name and that focus is not trapped.',
+    'Tabs through the screen as it loaded and checks that each focus stop has a name and that focus is not trapped. It also checks that each stop has a role a screen reader can say; a stop with none is a preview finding.',
   deque: 'Runs the rules of Deque axe DevTools that axe-core does not have. Its findings are preview.',
   evinced: 'Runs the Evinced issue checks on the rendered page. Its findings are preview.',
 };
