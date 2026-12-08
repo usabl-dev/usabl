@@ -25,12 +25,12 @@ function attrOf(html: string, name: string): string | null {
   return match[2] ?? match[3] ?? null;
 }
 
-function readInteger(value: string | null): number | null {
-  if (value === null || value === "") {
+export function sourceLineFromText(value: string | null): number | null {
+  if (value === null || !/^\d+$/.test(value)) {
     return null;
   }
   const parsed = Number.parseInt(value, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 export function readRenderedSourceFromExtra(
@@ -42,11 +42,11 @@ export function readRenderedSourceFromExtra(
     const lineValue = extra?.["sourceLine"];
     const line =
       typeof lineValue === "number" &&
-      Number.isFinite(lineValue) &&
+      Number.isSafeInteger(lineValue) &&
       lineValue > 0
         ? lineValue
         : typeof lineValue === "string"
-        ? readInteger(lineValue)
+        ? sourceLineFromText(lineValue)
         : null;
     return { file: extraFile, line };
   }
@@ -59,5 +59,5 @@ export function readRenderedSourceFromExtra(
   if (file === null || file === "") {
     return null;
   }
-  return { file, line: readInteger(attrOf(html, "data-source-line")) };
+  return { file, line: sourceLineFromText(attrOf(html, "data-source-line")) };
 }

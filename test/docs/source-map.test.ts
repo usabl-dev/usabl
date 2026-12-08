@@ -233,6 +233,32 @@ describe("mapFindingToSource", () => {
   });
 
   describe("robustness", () => {
+    it("uses the source location collected from the rendered element", async () => {
+      const closure = { assemblyFile: "book.adoc", sources: ["book.adoc", "topic.adoc"] };
+      const finding = draft({ evidence: { extra: { sourceFile: "topic.adoc", sourceLine: 7 } } });
+      const result = await mapFindingToSource(finding, closure, fakeFs({}));
+      expect(result).toMatchObject({ tier: "renderer", file: "topic.adoc", line: 7 });
+    });
+
+    it.each([2.5, "2.5", "9007199254740992", 0])("keeps the file when line %s is invalid", async line => {
+      const closure = { assemblyFile: "book.adoc", sources: ["book.adoc"] };
+      const finding = draft({ evidence: { extra: { sourceFile: "book.adoc", sourceLine: line } } });
+      const result = await mapFindingToSource(finding, closure, fakeFs({}));
+      expect(result).toMatchObject({ tier: "renderer", file: "book.adoc", line: null });
+    });
+
+    it("keeps every candidate when a read fails after another source matches", async () => {
+      const closure = { assemblyFile: "book.adoc", sources: ["a.adoc", "b.adoc"] };
+      const finding = draft({ evidence: { extra: { html: '<img src="map.png">' } } });
+      const result = await mapFindingToSource(finding, closure, {
+        async readFile(path) {
+          if (path === "a.adoc") return "image::map.png[]";
+          throw new Error("permission denied");
+        },
+      });
+      expect(result).toMatchObject({ tier: "fallback", file: "book.adoc", candidates: ["a.adoc", "b.adoc"] });
+    });
+
     it("fails open to a fallback when the finding carries no usable element content", async () => {
       const closure = {
         assemblyFile: "assemblies/assembly.adoc",

@@ -19,7 +19,7 @@
  * Honesty invariants:
  * - Never guess a single owner when the content matches more than one source. `file` is a stable
  *   primary, `candidates` discloses every match, so ambiguity is visible, not hidden.
- * - Fail open. A missing or unreadable source file is skipped, never thrown. The worst case is a
+ * - Fail open. Missing sources are skipped. A failed read returns a
  *   fallback mapping, which still points the author at the assembly.
  * - Line numbers only from the renderer tier. The content heuristic guarantees file and construct,
  *   not line, exactly as the design promises.
@@ -27,6 +27,7 @@
 // POSIX basename keeps filename comparison stable across operating systems and matches the
 // forward-slash paths the include graph and git report.
 import { posix as path } from "node:path";
+import { readRenderedSourceFromExtra } from "../primitives/rendered-source.js";
 import type {
   Draft,
   DocsSourceMapping,
@@ -184,11 +185,6 @@ function matchInContent(
   }
 }
 
-function readInteger(value: unknown): number | null {
-  const parsed = typeof value === "string" ? Number.parseInt(value, 10) : NaN;
-  return Number.isInteger(parsed) ? parsed : null;
-}
-
 // The intended heading level: one deeper than the section above it (fromLevel + 1) when the finding
 // carries it, else one shallower than the offending heading. AsciiDoc uses that many `=` markers.
 function targetHeadingLevel(
@@ -257,18 +253,16 @@ export async function mapFindingToSource(
   const html = extraHtml(finding);
 
   // Tier 1: an exact location the renderer already recorded. Trust it without reading source.
-  if (html !== null) {
-    const sourceFile = attrOf(html, "data-source-file");
-    if (sourceFile !== null && sourceFile !== "") {
-      return {
-        tier: "renderer",
-        file: sourceFile,
-        candidates: [sourceFile],
-        construct: null,
-        line: readInteger(attrOf(html, "data-source-line")),
-        fix: finding.fix,
-      };
-    }
+  const rendered = readRenderedSourceFromExtra(finding);
+  if (rendered !== null) {
+    return {
+      tier: "renderer",
+      file: rendered.file,
+      candidates: [rendered.file],
+      construct: null,
+      line: rendered.line,
+      fix: finding.fix,
+    };
   }
 
   const kind = classify(finding, html);
@@ -285,7 +279,13 @@ export async function mapFindingToSource(
 
   const matches: ContentMatch[] = [];
   for (const file of [...closure.sources].sort()) {
-    const content = await fs.readFile(file);
+    let content: string | null;
+    try {
+      content = await fs.readFile(file);
+    } catch {
+      // The unread file could contain the same construct as a file we could read.
+      return fallbackMapping(finding, closure);
+    }
     if (content === null) {
       continue;
     }
