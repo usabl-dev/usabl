@@ -2787,6 +2787,40 @@ whatever scope the person gave it; usabl only reads files with it.
 
 ---
 
+## Threat 19: A calibration number that claims more than was measured
+
+**Attack:** `usabl verify calibration` decides which voice classes a person may later promote to
+blocking. A number that looks like a screen reader measurement but is not one (words written by
+hand, an edited capture file, one lucky run, or both sides missing the same word) would let a class
+block pull requests on evidence that does not exist.
+
+**Controls:**
+
+- The harness is measurement only. It mints no verdict and no receipt. No module that run(), the
+  gate, a provider, the voicing lane, the stop hook, the CI judge, checkPage, or the library entry
+  imports reaches it, and the CLI loads it by a dynamic import inside the verify command. Its file,
+  `.usabl/calibration.json`, is named by the report module only. Promotion stays a line a person
+  commits to `promotedObligations`.
+- A capture file is untrusted input: checked against the corpus, size bounded, and its reader name
+  limited to a plain id. A file that claims a real reader must name the reader version, the
+  speech-dispatcher version, when it ran, the operating system, and the browser. usabl's own side is
+  never read from a file. Each file's SHA-256 is in the report.
+- Synthetic captures are labeled on every summary line and never get a reference line. A class gets
+  no number with no reader data, no usabl data, one run, or two runs past the stated bound. A usabl
+  gap or a missing reader step never counts as agreement. The bound uses the case count, not the
+  run count.
+- Report text and printed lines go through `scrubOutboundData` and `scrubString`. The report holds
+  verdicts and phrase labels from the corpus, not the reader's words.
+
+**Tests:** `test/measure/calibration/isolation.test.ts`, `report.test.ts`, `recorded.test.ts`,
+`command.test.ts`, `cli.test.ts`.
+
+**What stays open:** a capture file that lies about its basis cannot be detected; the hash lets a
+reviewer trace it to the run that wrote it. Live Orca capture, the only source that would produce
+real reader data inside the product, is not built yet.
+
+---
+
 ## Decision: Stop hook fail-open on exit 4
 
 After the guard runs before any coverage, floor, or waiver parse, a diverged

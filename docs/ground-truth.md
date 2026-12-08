@@ -303,6 +303,7 @@ src/
   session/            usabl session: sign in once and save the storage state
   measure/            measurement only, never in the run or gate path: fleet insights and identity stability (section 25)
     sensitivity/      usabl verify sensitivity (section 25)
+    calibration/      usabl verify calibration: voice transcript against screen reader captures (section 26)
 fixtures/
 test/
 usabl.config.json
@@ -5354,6 +5355,11 @@ lines.
   and the real gate catch it, in `.usabl/sensitivity.json` (see section 25). It is measurement: it
   mints no verdict and no receipt. It exits 0 whenever it ran and wrote the file, 2 when a flag or
   the config is wrong, and 4 when it could not run.
+- Voice calibration: `usabl verify calibration [--transcripts <file> ...] [--json]` compares
+  usabl's voice transcript of a fixed corpus with screen reader captures and writes
+  `.usabl/calibration.json` (see section 26). It is measurement: it mints no verdict and no
+  receipt. It exits 0 when it wrote the report, 2 when a flag or a capture file is wrong, 3 when no
+  screen reader capture is available (nothing is measured or written), and 4 when it could not run.
 - CI: the workflow invokes `usabl check --ci --trusted-ref <base>`. On `check`, `--ci` is
   the CI-mode boolean and forces `--trusted-ref` (without it, `check --ci` refuses with
   exit 2). The same `--ci` token is the CI *install target* under `usabl install`; the two
@@ -8466,11 +8472,63 @@ the file. Preview rules are not listed.
 
 ## 26. Screen-reader validation
 
-**Validation reader (Orca on Fedora).** Orca is the validation-harness target.
-Because guidepup automates VoiceOver and NVDA only (not Orca), the harness cannot
-drive Orca programmatically. Instead, Orca's spoken output is captured via a
-speech-dispatcher log module or a manual transcription pass, then compared offline
-to the Virtual Screen Reader transcript.
+**Validation reader (Orca on Linux).** Orca is the first reference reader. guidepup
+automates VoiceOver and NVDA only, not Orca, so Orca is captured another way: Orca runs
+with no speech server and writes each utterance it sends to speech as a `SPEECH OUTPUT`
+line in its debug log, and the harness reads those lines as text. No audio is produced
+or recorded. This replaces the two options this section named before, a
+speech-dispatcher log module and a manual transcription pass: the debug log is what Orca
+sent to speech, needs no sound device, and was stable across runs in the Phase 0 spike.
+
+**The calibration harness (`usabl verify calibration`).** It lives in
+`src/measure/calibration/` and is measurement only: nothing on the run or gate path
+imports it, and a test proves that. What exists:
+
+- A fixed corpus of 22 small pages with their steps, in the code so the package ships
+  it. Each case names an obligation class and carries a label, written before any run,
+  saying whether the page should satisfy it. Every class has at least one page that
+  should fail: `focus-name`, `focus-role`, `heading-level`, `state`, `description`,
+  `live-polite`, `live-assertive`, `dialog-context`, and the rule classes
+  `silent-change` and `stop-role`. The corpus hash is in every report.
+- One capture source shape for every reader: the reader name and version, the
+  speech-dispatcher version or null, whether the words are usabl's, a real reader's, or
+  synthetic, the machine, and per step the utterances with their timing. Two sources
+  work today: usabl's own transcript, driven in Chromium by the voice requirement step
+  runner with the silent change rule watching; and recorded capture files given with
+  `--transcripts`. A recorded file that claims a real reader must name the reader
+  version, the speech-dispatcher version, when it ran, the operating system, and the
+  browser. A synthetic file is labeled so in the file and on every line of output.
+- The token comparison: both sides normalized with `normalizeToken`, phrases matched on
+  word boundaries, `checked`, `pressed`, and `expanded` not counted right after "not",
+  and role words read through a fixed word list per reader (Orca's today; a reader with
+  no list is read literally and the report says so). Per class and per reader it counts
+  both directions: the reader said it and usabl did not, and usabl said it and the
+  reader did not (the false green). A usabl gap or a missing reader step never counts
+  as agreement. For the rule classes, usabl's side is the rule's outcome.
+- The report, `.usabl/calibration.json` and a plain summary: per class, the share of
+  cases that agree in every run, with a one-sided 95% lower bound computed from the
+  case count, not the run count. Each source runs the corpus twice. usabl's side must be
+  identical across runs, and a reader's agreeing case count may differ by at most one
+  case per class between runs; past that, the class gets no number. A class with no
+  reader data, no usabl data, or one run gets no number either. Only a real reader
+  capture with should-pass and should-fail cases gets a reference line, the text a
+  promoted finding will name. The command mints no verdict and no receipt.
+
+What does not exist yet:
+
+- Live Orca capture. On a machine with Orca, the harness still reports Orca as "not
+  implemented". It needs a private display, a session bus, and the accessibility bus;
+  on the development machine the session bus could not be started without the
+  `dbus-daemon` package. It is planned for a Linux CI runner.
+- NVDA and VoiceOver capture through guidepup on Windows and macOS runners, planned
+  after the v0.3.0 release. They plug into the same source shape with no change to the
+  report.
+- The `stop-role` rule. Its corpus cases are in place; until the rule lands, the report
+  says the class has no usabl data.
+- A measurement. The harness has not measured any screen reader. With no reader capture,
+  `usabl verify calibration` says so, writes nothing, claims no agreement, and exits 3.
+  The only Orca numbers are the Phase 0 spike's, taken outside the product, and no
+  obligation class is promoted.
 
 The in-run announcement preview is derived from the accessibility tree captured during
 the transcript, not from a real screen reader; its honesty class is "preview, not real
@@ -8480,7 +8538,8 @@ writes and emits preview evidence unless an obligation class is promoted (sectio
 usabl's own code, not the npm
 `@guidepup/virtual-screen-reader` package, which is not a dependency in v0.2.0. The
 engine is screen-reader-agnostic; the validation harness measures the virtual-SR
-transcript's fidelity to a real reader, not to one product.
+transcript's fidelity to a real reader, not to one product. That harness is described
+above; it has not measured a reader yet.
 
 If text-to-speech is used in a recording, label it "synthesized from the announcement
 transcript" and never imply it is live screen-reader output.
@@ -8520,7 +8579,7 @@ Credibility checks before publishing a recording:
 | Other assistants (Cursor, Copilot) | Seam: same CLI + hook/MCP adapter. Claude Code and Cursor ship today (section 11.7). |
 | Storybook addon | Later seam (section 11.8). |
 | How many PF rules | Eight, with a cut line (structural rules first). |
-| Validation reader | Orca on Fedora; spoken output is captured and compared offline to the Virtual Screen Reader transcript. |
+| Validation reader | Orca on Linux; its spoken output is read as text from its debug log and compared offline with usabl's transcript by `usabl verify calibration` (section 26). Live Orca capture is not built yet. |
 | Evidence labels | On every Draft from day 1. v0.2 = all deterministic. |
 | Design intake in scope | Schema + YAML normalize in v0.2. Figma/CSV ingest is a seam. |
 | Reports in scope | Generate the three artifacts, bound to receipt. |
