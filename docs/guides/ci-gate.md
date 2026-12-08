@@ -5,7 +5,13 @@
 - `.github/workflows/usabl-gate.yml`, the pull request gate. Its `usabl-required` job is
   the check to require on your protected branch.
 - `.github/workflows/usabl-history.yml`, which scans your default branch after each merge
-  and once a day and records what it saw on a `usabl/history` branch.
+  and once a day and records what it saw on a `usabl/history` branch. Its `overdue-debt` job
+  then runs `usabl debt overdue` as its own check: it fails when the overdue debt policy in
+  `usabl.config.json` is on and some accessibility debt on the default branch is past its
+  deadline, and passes when the policy is off. It reads only and runs no application code. It
+  decides no pull request; the gate blocks a pull request that touches a screen with overdue
+  debt. Turn the policy on with `usabl debt policy on`, and set a deadline with
+  `debtPolicy.maxAgeDays` or `usabl baseline --due <date>`.
 
 Run it from your app's root, after `usabl init` has written `usabl.config.json`:
 
@@ -296,7 +302,10 @@ Only a regression has accessibility barriers. `usabl-required` blocks the merge 
 - `USABL_APP_BUILD_COMMAND` and `USABL_APP_BUILD_DIR`, repository variables, when your app
   does not build with `npm run build` into `dist`.
 - The history workflow's `history-append` job needs `contents: write`. If you cannot grant
-  it, leave `usabl-history.yml` out; every run then says tracking is off.
+  it, leave `usabl-history.yml` out; every run then says tracking is off. The `overdue-debt`
+  job needs only `contents: read` and `actions: read`. A workflow from an earlier usabl that has
+  no `overdue-debt` job is still recognised: `usabl install --ci` adds the job and keeps the
+  engine pin.
 
 ## When the keyboard walk is cut short
 

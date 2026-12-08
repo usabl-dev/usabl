@@ -2507,7 +2507,10 @@ trusted branch this clone records for origin, so a fetch older than the pull req
 an older tip than CI does. A tip moved before the first stop of a session cannot be caught
 locally, as for the history ref, and `usabl check` without `--branch-scope` judges only the ref it
 is given. CI, which reads the tip itself, catches both. The accepted debt drift message says to
-merge main in, not to delete the pin, when the user switched to a branch that is behind main. The shallow file is still read so an honestly shallow clone keeps working. Deleting the pin
+merge main in, not to delete the pin, when the user switched to a branch that is behind main. A
+clone git reports as shallow turns tracking off for the run and says so, so a forged shallow file
+no longer leaves tracking on over a cut walk; it still drops every release, which before the first
+stop can pass a regression at a released slot locally, as above. Deleting the pin
 file resets the baseline with no message, as for every pin. In a blobless partial clone the record blobs are not
 local and usabl never fetches, so a local run there fails until they are fetched. CI fetches the
 ref and checks every object it fetches, so it is not affected by any of these.
@@ -2516,6 +2519,24 @@ A forged history can also still lower counts and block pull requests (denial of 
 false green). A ruleset on `usabl/history` that blocks force pushes and deletion and
 allows updates only from the default-branch job closes most of that, and signing records with the
 workflow identity would close the rest. Both are optional hardening, not built.
+
+**The overdue debt policy as a gate input.** With `debtPolicy.enforce` on, the run gives the gate
+a deadline for each accepted identity and the gate blocks a change that touches a screen with
+overdue debt. The attacks are: a change that turns the policy off, moves a `due` date, or edits
+the clock so its own overdue debt does not block; a deadline list that names page text; and an
+old receipt that skips the check. Controls: the policy and the floor are read from the trusted
+ref in CI and under the guard, so a change that edits `usabl.config.json` or
+`.usabl-evidence.json` is judged by the trusted copies and needs approval. The clock is the run's
+injected `now`, never read inside the gate. The gate checks every deadline field on input (screen
+id grammar, ISO-8601 UTC times, a known source) and refuses a list it cannot read. Each deadline
+carries the element key the floor already holds, and that key never leaves the gate input: the
+Result, comment, and summary show only screen, rule, counts, and dates, and the comment frames
+them as untrusted data. The policy can only add a reason to block: it never
+lowers a floor or clears a gap. With the policy on, a receipt without a `debtDueAt` does not
+verify, and one whose time has come fails, so the Stop hook runs a full check. Residual risk: a
+forged history that resets first-seen dates can delay a `maxAgeDays` deadline (this threat,
+above); a `due` date cannot be moved that way. Tests: `test/gate/overdue.test.ts`,
+`test/history/run-policy.test.ts`, and `test/intake/config-debt-policy.test.ts`.
 
 ---
 

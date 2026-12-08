@@ -487,6 +487,7 @@ export interface Receipt {
   findingsSummary: { new: number; carried: number; fixed: number; unverified: number };
   activeWaivers: number;
   waiverExpiresAt?: string | null; // earliest end of the waivers applied; absent on older receipts
+  debtDueAt?: string | null;      // next overdue debt deadline on a checked screen; only with the policy on
   signature?: string;             // reserved for later signed attestation; unused today
   mintedAt: string;
 }
@@ -4040,8 +4041,13 @@ fixed identity intermittent, still gives the slot back. The history pin sees non
 the history head does not move or moves forward. During a session the accepted debt pin catches
 all three (see the accepted debt under the session pins): the count the floor accepts at an
 identity rises, and a later stop blocks as drift. Before the first stop, and in `usabl check`, they
-still turn a regression into a pass locally. The shallow file is read so an honestly shallow clone
-keeps working. A forged history can still lower
+still turn a regression into a pass locally. A clone that git reports as shallow
+(`git rev-parse --is-shallow-repository`) turns tracking off for the run, with a message that
+says to fetch the full history, because git cannot list every commit of main there and usabl
+cannot tell which records apply. Off means the committed floor applies as written. A forged
+shallow file therefore no longer leaves tracking on over a cut walk, but it still drops every
+release the history made, so before the first stop it can still turn a regression at a released
+slot into a pass locally, and the run now says tracking is off. A forged history can still lower
 counts and block pull requests. Protecting the branch with a ruleset (no force push, no deletion,
 updates only from the default-branch job) is the hardening for that, and it is optional.
 
@@ -4061,7 +4067,55 @@ releases the row, and a pull request that shows the row before the next scan of 
 that scan then marks it intermittent. First-seen dates start with the history, so debt older than
 the first record shows the first record's date. An identity hash of a short name can be guessed by
 someone who can read the branch, but such a reader can already read the floor, which holds the key
-itself.
+itself. A release in the middle of the history is never flagged when the two absences came from
+different trees: the fold sees two clean scans of main and releases the slot, even if one tree
+rendered the screen differently. A record appended twice with the same content counts once.
+
+### The overdue debt policy
+
+Accepted debt can have a deadline. The policy is off unless `usabl.config.json` holds
+`"debtPolicy": { "enforce": true }`; `usabl debt policy on` and `usabl debt policy off` set it.
+With it absent or off, nothing about a run changes: the gate gets no deadlines, and the Result,
+the receipt, the pull request comment, and the summary are the bytes they were. A test runs the
+golden scenarios with the policy absent, off, and off with `maxAgeDays`, and compares them byte
+for byte.
+
+**Deadlines.** Two sources give an accepted identity a deadline, and the earlier one applies:
+- `debtPolicy.maxAgeDays` (a whole number from 1 to 36500): the first-seen date from the debt
+  history plus that many days. It needs the history workflow; without a history, no identity has
+  a first-seen date, so this source gives no deadline, and `usabl debt` says so.
+- `due` on an evidence floor entry, written by `usabl baseline --due <date>`. The date is
+  `YYYY-MM-DD` (midnight UTC) or a full ISO-8601 UTC time. A plain `usabl baseline` keeps the due
+  date an identity already had. `due` is not part of the floor hash.
+
+With the policy on and neither set, nothing is overdue, and `usabl debt` and `usabl doctor` say
+so and how to set a deadline.
+
+**What the gate does.** The run computes the deadlines (`src/history/policy.ts`) from the policy,
+the floor, and the debt history, and passes them to the gate as an input, with the run's injected
+clock. The gate checks them once on input like every other field. Debt is overdue when its
+deadline is at or before the clock. Overdue debt on a screen the change touches, with a count
+above zero, sets the blocking failure and gives a regression; the meaning line says the change
+touches a screen with overdue accessibility debt. Debt the change fixes, or that a live waiver
+covers (the gate's own `waiverMatchesFinding` rule), does not block. Overdue debt on any other
+screen gives one warning line and never blocks. The policy only adds a reason to block. It never
+removes one, never lowers a floor, and never turns a gap into a pass. The policy is read from the
+same config the run uses, so in CI and under the guard it is the trusted config when a change
+edits it, and a change cannot turn the policy off for itself.
+
+**What it shows.** `Result.overdueDebt` lists the blocking and the warning entries by screen and
+rule, with counts, due dates, ages, and the source of each deadline. It carries no element key
+and no page text. The pull request comment adds an "Overdue accessibility debt" section that
+frames each line as untrusted data, and the summary lists the same lines with the next step.
+
+**On main.** `usabl debt overdue` lists overdue debt on the trusted branch. It exits 0 when the
+policy is off or nothing is overdue, 1 when something is overdue, and 4 when the history cannot
+be read. The history workflow runs it in its `overdue-debt` job after each append, as its own
+check. It decides no pull request.
+
+**What this still cannot catch.** Tracking issues for overdue debt are not built: they need the
+`issues: write` permission in the history workflow. A deadline from `maxAgeDays` moves when the
+history moves, so a forged history that resets first-seen dates can delay a block (Threat 13).
 
 ### The ledger: how long accessibility barriers stay open
 
@@ -5140,6 +5194,14 @@ Six bindings are compared on re-verification, plus the waiver end below:
   binds no time, or binds a value that is not an ISO-8601 UTC time, does not verify. A receipt
   minted before this field existed has none; it verifies only when it counted no waived finding.
   The schema version stays 2, because that absent value is read safely.
+- `debtDueAt`: present only when the overdue debt policy was on for the run (section 9, The
+  overdue debt policy). It is the earliest deadline of accepted debt on a screen the run checked
+  that was not yet overdue, or null when there is none. Once the injected clock reaches it, the
+  gate would block that run, so `verifyReceipt` fails the receipt from that moment. With the
+  policy on, a receipt that has no `debtDueAt`, or one that is not an ISO-8601 UTC time, does not
+  verify: it was minted with the policy off, so a stop runs a full check once. With the policy off
+  the field is not read, so turning the policy on or off never makes an old receipt verify where
+  it did not. The schema version stays 2.
 - `localFilesHash`: a hash over the files the app reads that git does not see. `sourceTree` comes
   from git, which skips ignored files, so before this an edit to `.env.local` (Vite loads it, and
   the Vite templates ignore it) changed neither the tree nor the status, and a stored receipt kept
@@ -5289,7 +5351,15 @@ lines.
   entry either scan did not see and cannot confirm was fixed is carried into the new floor at its
   recorded count, with or without `--partial`. It refuses when such an entry is a version 1
   placeholder count (exit 3), and when the floor it would replace exists and does not parse
-  (exit 4).
+  (exit 4). `--due <date>` gives every entry it writes that due date for the overdue debt policy
+  (section 9); a date it cannot read exits 2. Without `--due`, an entry keeps the due date it had.
+- Debt policy: `usabl debt policy [on|off]` prints the overdue debt policy, or sets
+  `debtPolicy.enforce` in `usabl.config.json` and keeps `maxAgeDays`. It rewrites the file as
+  two-space JSON and says to review the whole diff when that changed its layout. The config is a
+  guarded path, so the change goes through review like any policy edit.
+- Debt overdue: `usabl debt overdue` lists accessibility debt past its deadline on the trusted
+  branch. Exit 0 when the policy is off or nothing is overdue, 1 when something is overdue, 4 when
+  the history or the floor cannot be read. The history workflow's `overdue-debt` job runs it.
 - Floor prune: `usabl floor prune` re-arms the gate on cleanly scanned screens. It removes
   entries whose identity is gone, and lowers the recorded count on entries whose identity is
   still present but now holds fewer barriers. An absent entry the run cannot confirm was fixed,
@@ -5309,7 +5379,9 @@ lines.
   each was first seen on main, its age in days, its trend (falling, rising, steady, or no data),
   and how many barriers are intermittent. It reads the floor (at `--trusted-ref` when given) and
   the history branch, scans nothing, and decides nothing. With tracking off it lists the floor
-  and says why the dates are missing and how to turn tracking on. `--json` prints the same data.
+  and says why the dates are missing and how to turn tracking on. With the overdue debt policy on
+  it also says what overdue means and lists overdue debt by screen and rule. `--json` prints the
+  same data.
   `--out` is refused there, because plain `usabl debt` writes no file.
 - Debt ledger: `usabl debt ledger [--json] [--out <file>] [--trusted-ref <ref>]` is the ledger of
   how long accessibility barriers stay open (section 9, The ledger). It reads the floor history of
@@ -6825,7 +6897,9 @@ failure; its filesystem port throws on any write so an accidental write fails lo
 reports these surfaces: config, authenticated session, playwright chromium, chromium sandbox, git,
 route manifest, evidence floor, readiness signals, waivers, overlay, stop-hook, the usabl-check
 and usabl-fix skills, cursor, ci, branch-rule, workflow owners, and policy scope, each with a state such as wired,
-missing, drifted, or unknown. The chromium sandbox surface starts Chromium with its sandbox the way
+missing, drifted, or unknown. With the overdue debt policy on, it also reports that policy: wired
+when it sets a deadline, missing when it sets none, with the sentence that says nothing is overdue
+and how to set one. With the policy off the report is the one it was before. The chromium sandbox surface starts Chromium with its sandbox the way
 a scan does, opens one blank page, and closes it. It is wired when that works, missing with the fix
 when Chromium reports that it cannot start its sandbox, and unknown when the launch failed for
 another reason, such as a missing Chromium. It writes nothing to the repository. The git surface
