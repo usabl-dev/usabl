@@ -1096,14 +1096,17 @@ const EARLIER_PLACE_ENGINE_BESIDE_APP = `          # This places the engine in .
 /** The earlier text for each part of a draft that changed, as [this draft, earlier build]. */
 export type EarlierText = ReadonlyArray<readonly [string, string]>;
 
+export const PREVIOUS_DOWNLOAD_TEXT: EarlierText = [['await out.writeFile(chunk);', 'await out.write(chunk);']];
+
 export const EARLIER_ENGINE_TEXT: EarlierText = [[PLACE_ENGINE_BESIDE_APP, EARLIER_PLACE_ENGINE_BESIDE_APP]];
 
 /**
  * What the gate and the docs gate held before the Enforce accessibility step named what holds the
  * merge: no enforce exit code in the verdict step, and one line for every verdict other than pass.
- * Each part appears once in every gate draft, for any branch and either submodule form.
+ * Each gate draft also carries the earlier download code in all three jobs that fetch artifacts.
  */
 export const PREVIOUS_GATE_TEXT: EarlierText = [
+  ...PREVIOUS_DOWNLOAD_TEXT,
   ['          digest=\n          enforce_exit=\n', '          digest=\n'],
   ['|| code=$?\n            enforce_exit="${code}"\n', '|| code=$?\n'],
   // The previous build wrote each output with its own redirect, and no enforce exit code.
@@ -1148,6 +1151,14 @@ export function earlierForm(draft: string, text: EarlierText): string {
   return text.reduce((form, [now, before]) => form.split(now).join(before), draft);
 }
 
+// Compare whole drafts so a file with only some of its download steps edited stays untouched.
+function earlierDownloads(draft: string, previous: EarlierText): Array<{ draft: string; downloadOnly: boolean }> {
+  const oldDownload = earlierForm(draft, PREVIOUS_DOWNLOAD_TEXT);
+  const revisions = oldDownload === draft ? [] : [{ draft: oldDownload, downloadOnly: true }];
+  if (previous.length > 0) revisions.push({ draft: earlierForm(draft, previous), downloadOnly: false });
+  return revisions;
+}
+
 /** The gate an earlier 0.3.0 build wrote. It could only name main. */
 export const EARLIER_GATE_WORKFLOW = earlierForm(USABL_GATE_WORKFLOW, EARLIER_GATE_TEXT);
 
@@ -1169,7 +1180,7 @@ export type CiPlan =
       contents: string;
       replacesEarlier?: { keptPin: string | null; moved: { from: string; to: string; line: number } | null };
       replacesOtherForm?: { keptPin: string | null };
-      replacesPrevious?: { keptPin: string | null; otherForm: boolean };
+      replacesPrevious?: { keptPin: string | null; otherForm: boolean; downloadOnly: boolean };
     }
   // pinnedTo is set when the file on disk is the usabl draft pinned to a commit other than the one
   // this run would write. usabl leaves that pin alone, because someone chose it.
@@ -1265,11 +1276,10 @@ export async function planWorkflow(
       };
     }
   }
-  if (previous.length > 0) {
-    const forms: Array<{ form: string; isOther: boolean }> = [{ form: placeholderDraft, isOther: false }];
-    if (otherForm !== null) forms.push({ form: otherForm, isOther: true });
-    for (const { form, isOther } of forms) {
-      const match = matchWorkflow(raw, earlierForm(form, previous));
+  const forms = otherForm === null ? [placeholderDraft] : [placeholderDraft, otherForm];
+  for (const form of forms) {
+    for (const revision of earlierDownloads(form, previous)) {
+      const match = matchWorkflow(raw, revision.draft);
       if (match.state === 'wired' || match.state === 'unpinned') {
         const keptPin = match.state === 'wired' ? match.ref : null;
         const ref = keptPin ?? engineRef;
@@ -1277,7 +1287,7 @@ export async function planWorkflow(
           action: 'write',
           path,
           contents: ref === null ? placeholderDraft : pinEngineRef(placeholderDraft, ref),
-          replacesPrevious: { keptPin, otherForm: isOther },
+          replacesPrevious: { keptPin, otherForm: form !== placeholderDraft, downloadOnly: revision.downloadOnly },
         };
       }
     }
@@ -1387,6 +1397,9 @@ export async function applyWorkflowPlan(
         : ` Its trigger moved from ${earlier.moved.from} to ${earlier.moved.to}, the default branch git records for origin. If ${earlier.moved.from} is still your default branch, put ${earlier.moved.from} back in place of ${earlier.moved.to} on line ${earlier.moved.line}.`;
     const other = plan.replacesOtherForm;
     const previous = plan.replacesPrevious;
+    const change = previous?.downloadOnly
+      ? '. This draft writes each complete download chunk to disk.'
+      : previousChange;
     const kept = (pin: string | null): string => (pin === null ? '' : ` The engine pin ${pin} is kept.`);
     const review = ' Review the file and commit it: the change is only on disk until you do.';
     // The previous draft in the other submodule form also changes the checkout steps.
@@ -1400,7 +1413,7 @@ export async function applyWorkflowPlan(
       earlier !== undefined
         ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise.${moved}${kept(earlier.keptPin)}${review}`
         : previous !== undefined
-          ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote${previousChange}${previousForm}${kept(previous.keptPin)}${review}`
+          ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote${change}${previousForm}${kept(previous.keptPin)}${review}`
           : other !== undefined
             ? `Rewrote ${plan.path}. ${
                 setsUpSubmodules(plan.contents)
@@ -1688,7 +1701,7 @@ export function classifyBranchedWorkflow(
   const branch = workflowTriggerBranch(raw, event);
   if (branch === null) return 'drifted';
   const drafts = [draftFor(branch, false), draftFor(branch, true)];
-  const forms = previous.length === 0 ? drafts : [...drafts, ...drafts.map((draft) => earlierForm(draft, previous))];
+  const forms = [...drafts, ...drafts.flatMap((draft) => earlierDownloads(draft, previous).map((revision) => revision.draft))];
   for (const form of forms) {
     const state = classifyWorkflow(raw, form);
     if (state !== 'drifted') return state;

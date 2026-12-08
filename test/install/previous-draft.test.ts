@@ -23,7 +23,7 @@ import {
   USABL_DOCS_GATE_WORKFLOW_PATH,
   USABL_GATE_WORKFLOW_PATH,
 } from '../../src/install/ci.js';
-import { installCi } from '../../src/install/history-ci.js';
+import { classifyHistoryWorkflow, historyWorkflow, installCi, USABL_HISTORY_WORKFLOW_PATH } from '../../src/install/history-ci.js';
 import { installDocsCi } from '../../src/install/docs-ci.js';
 import { NO_GIT } from '../../src/install/repo-git.js';
 import { collectDoctorReport, type SurfaceReport } from '../../src/doctor/index.js';
@@ -104,11 +104,11 @@ describe('the previous form usabl recognises', () => {
     }
   });
 
-  it('differs from this draft only in the verdict step and the Enforce accessibility step', () => {
+  it('restores each earlier verdict step and every copy of the download script', () => {
     for (const [now, before] of PREVIOUS_GATE_TEXT) {
-      // Each changed part appears once in every gate draft, so the previous form changes only it.
+      // Three jobs include the download script. The other steps each appear once.
       for (const draft of [gateWorkflowFor('main'), gateWorkflowFor('trunk', true), docsGateWorkflowFor('main'), docsGateWorkflowFor('trunk', true)]) {
-        expect(draft.split(now)).toHaveLength(2);
+        expect(draft.split(now)).toHaveLength(now === 'await out.writeFile(chunk);' ? 4 : 2);
         expect(earlierForm(draft, PREVIOUS_GATE_TEXT)).not.toContain(now);
         expect(earlierForm(draft, PREVIOUS_GATE_TEXT)).toContain(before);
       }
@@ -119,6 +119,35 @@ describe('the previous form usabl recognises', () => {
 });
 
 describe('doctor and the previous form', () => {
+  const workflows = [
+    { path: USABL_GATE_WORKFLOW_PATH, draft: gateWorkflowFor, classify: classifyGateWorkflow, install: installCi,
+      digests: ['ee5d6b0f05f55268dfe6d96a75ec3f2fd9e618a39697a9eadb4faf34f8558cef', 'd380e64052f1c6851a8ae8de0f65936104aab94021111308fcf306e9f34992ad'] },
+    { path: USABL_DOCS_GATE_WORKFLOW_PATH, draft: docsGateWorkflowFor, classify: classifyDocsGateWorkflow, install: installDocsCi,
+      digests: ['8132d1cf69e1d936da50460e7f1974d6c145a625946552549539aef3d93d8905', 'e2ef167c143b74b08ee027383a2a3f009afac08a3c06ebad620c60216c5a8c8a'] },
+    { path: USABL_HISTORY_WORKFLOW_PATH, draft: historyWorkflow, classify: classifyHistoryWorkflow, install: installCi,
+      digests: ['3d2ddc38df25911ecff221bd929a066825ec6e6b95ab52e679b706b684b075a9', '2bcf3110e3f0ac9ad9345d71f493ef26816ffaae790bf8f44e99b32a262c379c'] },
+  ];
+
+  it.each(workflows)('upgrades the exact earlier download script in $path and preserves the pin', async workflow => {
+    for (const submodules of [false, true]) {
+      const current = workflow.draft('trunk', submodules);
+      const earlier = current.replaceAll('await out.writeFile(chunk);', 'await out.write(chunk);');
+      expect(sha256(earlier)).toBe(workflow.digests[Number(submodules)]);
+      expect(workflow.classify(earlier)).toBe('unpinned');
+      const pinned = pinEngineRef(earlier, OTHER_SHA);
+      expect(workflow.classify(pinned)).toBe('wired');
+      const fs = memoryFs({ ...APP, ...(submodules ? { '.gitmodules': GITMODULES } : {}), [workflow.path]: pinned });
+      const result = await workflow.install(fs, FILLED, NO_GIT);
+      expect(result.message).toContain('This draft writes each complete download chunk to disk.');
+      expect(fs.store[workflow.path]).toBe(pinEngineRef(current, OTHER_SHA));
+      const partial = pinned.replace('await out.write(chunk);', 'await out.writeFile(chunk);');
+      expect(workflow.classify(partial)).toBe('drifted');
+      const edited = memoryFs({ ...APP, [workflow.path]: partial });
+      await workflow.install(edited, FILLED, NO_GIT);
+      expect(edited.store[workflow.path]).toBe(partial);
+    }
+  });
+
   it('reads it pinned as wired, for the app gate and the docs gate, on any branch', async () => {
     expect(classifyGateWorkflow(pinEngineRef(previousGate('trunk'), SHA))).toBe('wired');
     expect(classifyGateWorkflow(pinEngineRef(previousGate('main', true), SHA))).toBe('wired');

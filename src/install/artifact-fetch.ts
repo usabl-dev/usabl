@@ -157,7 +157,7 @@ async function download(s, id, zipPath) {
     for await (const chunk of Readable.fromWeb(response.body)) {
       total += chunk.length;
       if (total > s.maxBytes) refuse('the artifact zip is over the limit of ' + s.maxBytes + ' bytes');
-      await out.write(chunk);
+      await out.writeFile(chunk);
     }
   } finally {
     await out.close();
