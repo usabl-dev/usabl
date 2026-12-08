@@ -1151,11 +1151,27 @@ export function earlierForm(draft: string, text: EarlierText): string {
   return text.reduce((form, [now, before]) => form.split(now).join(before), draft);
 }
 
-// Compare whole drafts so a file with only some of its download steps edited stays untouched.
-function earlierDownloads(draft: string, previous: EarlierText): Array<{ draft: string; downloadOnly: boolean }> {
-  const oldDownload = earlierForm(draft, PREVIOUS_DOWNLOAD_TEXT);
-  const revisions = oldDownload === draft ? [] : [{ draft: oldDownload, downloadOnly: true }];
-  if (previous.length > 0) revisions.push({ draft: earlierForm(draft, previous), downloadOnly: false });
+/**
+ * Which change an earlier draft predates: `latest`, the newest change to this draft alone (see
+ * EarlierText `latest` below); `download`, the download fix too; `previous`, everything in
+ * `previous` too.
+ */
+export type EarlierChange = 'latest' | 'download' | 'previous';
+
+// Each whole draft an earlier build wrote, newest first. `latest` holds the parts the newest change
+// added, as [this draft, the draft before it]; the download fix and `previous` go further back from
+// that draft. Whole drafts are compared, so a file with only some of a change taken back is someone's
+// edit and stays untouched.
+function earlierDownloads(
+  draft: string,
+  previous: EarlierText,
+  latest: EarlierText = [],
+): Array<{ draft: string; change: EarlierChange }> {
+  const base = earlierForm(draft, latest);
+  const revisions: Array<{ draft: string; change: EarlierChange }> = base === draft ? [] : [{ draft: base, change: 'latest' }];
+  const oldDownload = earlierForm(base, PREVIOUS_DOWNLOAD_TEXT);
+  if (oldDownload !== base) revisions.push({ draft: oldDownload, change: 'download' });
+  if (previous.length > 0) revisions.push({ draft: earlierForm(base, previous), change: 'previous' });
   return revisions;
 }
 
@@ -1180,7 +1196,7 @@ export type CiPlan =
       contents: string;
       replacesEarlier?: { keptPin: string | null; moved: { from: string; to: string; line: number } | null };
       replacesOtherForm?: { keptPin: string | null };
-      replacesPrevious?: { keptPin: string | null; otherForm: boolean; downloadOnly: boolean };
+      replacesPrevious?: { keptPin: string | null; otherForm: boolean; change: EarlierChange };
     }
   // pinnedTo is set when the file on disk is the usabl draft pinned to a commit other than the one
   // this run would write. usabl leaves that pin alone, because someone chose it.
@@ -1245,6 +1261,7 @@ export async function planWorkflow(
   earlierDraft: string | null = null,
   otherForm: string | null = null,
   previous: EarlierText = [],
+  latest: EarlierText = [],
 ): Promise<CiPlan> {
   const draft = engineRef === null ? placeholderDraft : pinEngineRef(placeholderDraft, engineRef);
   const raw = await fs.readFile(path);
@@ -1278,7 +1295,7 @@ export async function planWorkflow(
   }
   const forms = otherForm === null ? [placeholderDraft] : [placeholderDraft, otherForm];
   for (const form of forms) {
-    for (const revision of earlierDownloads(form, previous)) {
+    for (const revision of earlierDownloads(form, previous, latest)) {
       const match = matchWorkflow(raw, revision.draft);
       if (match.state === 'wired' || match.state === 'unpinned') {
         const keptPin = match.state === 'wired' ? match.ref : null;
@@ -1287,7 +1304,7 @@ export async function planWorkflow(
           action: 'write',
           path,
           contents: ref === null ? placeholderDraft : pinEngineRef(placeholderDraft, ref),
-          replacesPrevious: { keptPin, otherForm: form !== placeholderDraft, downloadOnly: revision.downloadOnly },
+          replacesPrevious: { keptPin, otherForm: form !== placeholderDraft, change: revision.change },
         };
       }
     }
@@ -1385,6 +1402,9 @@ export async function applyWorkflowPlan(
   draft: string,
   label: string,
   previousChange = ', whose Enforce accessibility step said to look for accessibility barriers on every result that is not a pass. This draft names what holds the merge.',
+  // What the newest change to this draft added, as a sentence that starts with a space, or empty.
+  // It is said for every earlier draft, because each one predates that change too.
+  latestChange = '',
 ): Promise<AppliedWorkflow> {
   if (plan.action === 'write') {
     await fs.writeFile(plan.path, plan.contents);
@@ -1397,9 +1417,13 @@ export async function applyWorkflowPlan(
         : ` Its trigger moved from ${earlier.moved.from} to ${earlier.moved.to}, the default branch git records for origin. If ${earlier.moved.from} is still your default branch, put ${earlier.moved.from} back in place of ${earlier.moved.to} on line ${earlier.moved.line}.`;
     const other = plan.replacesOtherForm;
     const previous = plan.replacesPrevious;
-    const change = previous?.downloadOnly
-      ? '. This draft writes each complete download chunk to disk.'
-      : previousChange;
+    // latestChange starts with a space, so it follows a sentence that ends with a period.
+    const change =
+      previous?.change === 'latest'
+        ? `.${latestChange}`
+        : previous?.change === 'download'
+          ? `. This draft writes each complete download chunk to disk.${latestChange}`
+          : `${previousChange}${latestChange}`;
     const kept = (pin: string | null): string => (pin === null ? '' : ` The engine pin ${pin} is kept.`);
     const review = ' Review the file and commit it: the change is only on disk until you do.';
     // The previous draft in the other submodule form also changes the checkout steps.
@@ -1696,12 +1720,13 @@ export function classifyBranchedWorkflow(
   event: 'pull_request' | 'push',
   draftFor: (branch: string, submodules?: boolean) => string,
   previous: EarlierText = [],
+  latest: EarlierText = [],
 ): GateWorkflowState {
   if (raw === null) return 'missing';
   const branch = workflowTriggerBranch(raw, event);
   if (branch === null) return 'drifted';
   const drafts = [draftFor(branch, false), draftFor(branch, true)];
-  const forms = [...drafts, ...drafts.flatMap((draft) => earlierDownloads(draft, previous).map((revision) => revision.draft))];
+  const forms = [...drafts, ...drafts.flatMap((draft) => earlierDownloads(draft, previous, latest).map((revision) => revision.draft))];
   for (const form of forms) {
     const state = classifyWorkflow(raw, form);
     if (state !== 'drifted') return state;

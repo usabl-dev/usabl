@@ -23,7 +23,7 @@ import {
   USABL_DOCS_GATE_WORKFLOW_PATH,
   USABL_GATE_WORKFLOW_PATH,
 } from '../../src/install/ci.js';
-import { classifyHistoryWorkflow, historyWorkflow, installCi, USABL_HISTORY_WORKFLOW_PATH } from '../../src/install/history-ci.js';
+import { classifyHistoryWorkflow, historyWorkflow, installCi, LATEST_HISTORY_TEXT, USABL_HISTORY_WORKFLOW_PATH } from '../../src/install/history-ci.js';
 import { installDocsCi } from '../../src/install/docs-ci.js';
 import { NO_GIT } from '../../src/install/repo-git.js';
 import { collectDoctorReport, type SurfaceReport } from '../../src/doctor/index.js';
@@ -125,13 +125,17 @@ describe('doctor and the previous form', () => {
     { path: USABL_DOCS_GATE_WORKFLOW_PATH, draft: docsGateWorkflowFor, classify: classifyDocsGateWorkflow, install: installDocsCi,
       digests: ['8132d1cf69e1d936da50460e7f1974d6c145a625946552549539aef3d93d8905', 'e2ef167c143b74b08ee027383a2a3f009afac08a3c06ebad620c60216c5a8c8a'] },
     { path: USABL_HISTORY_WORKFLOW_PATH, draft: historyWorkflow, classify: classifyHistoryWorkflow, install: installCi,
-      digests: ['3d2ddc38df25911ecff221bd929a066825ec6e6b95ab52e679b706b684b075a9', '2bcf3110e3f0ac9ad9345d71f493ef26816ffaae790bf8f44e99b32a262c379c'] },
+      digests: ['3d2ddc38df25911ecff221bd929a066825ec6e6b95ab52e679b706b684b075a9', '2bcf3110e3f0ac9ad9345d71f493ef26816ffaae790bf8f44e99b32a262c379c'],
+      // The history draft gained the overdue-debt job after the download fix, so the draft with the
+      // earlier download script also had no such job.
+      latest: LATEST_HISTORY_TEXT },
   ];
 
   it.each(workflows)('upgrades the exact earlier download script in $path and preserves the pin', async workflow => {
     for (const submodules of [false, true]) {
       const current = workflow.draft('trunk', submodules);
-      const earlier = current.replaceAll('await out.writeFile(chunk);', 'await out.write(chunk);');
+      const before = 'latest' in workflow ? earlierForm(current, workflow.latest) : current;
+      const earlier = before.replaceAll('await out.writeFile(chunk);', 'await out.write(chunk);');
       expect(sha256(earlier)).toBe(workflow.digests[Number(submodules)]);
       expect(workflow.classify(earlier)).toBe('unpinned');
       const pinned = pinEngineRef(earlier, OTHER_SHA);

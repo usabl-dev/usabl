@@ -40,6 +40,10 @@ export interface BranchedWorkflow {
   // the same way. A draft put back to it is usabl's own draft: doctor reads it as this draft, and
   // install rewrites it. Empty when there is none.
   previous: EarlierText;
+  // The parts the newest change added, as [this draft, the draft before it]. `previous` and the
+  // download fix go further back from the draft before it. Absent when the newest change is the one
+  // `previous` already puts back.
+  latest?: EarlierText;
 }
 
 export const GATE_BRANCHED: BranchedWorkflow = {
@@ -95,7 +99,7 @@ export function earlierDraftPin(raw: string | null, workflow: BranchedWorkflow):
 export function branchFor(raw: string | null, workflow: BranchedWorkflow, defaultBranch: DefaultBranch): string {
   const fallback = defaultBranch.kind === 'found' ? defaultBranch.name : 'main';
   if (isEarlierDraft(raw, workflow)) return branchNamedBy(raw, workflow) ?? fallback;
-  if (classifyBranchedWorkflow(raw, workflow.event, workflow.draftFor, workflow.previous) === 'drifted') return fallback;
+  if (classifyBranchedWorkflow(raw, workflow.event, workflow.draftFor, workflow.previous, workflow.latest ?? []) === 'drifted') return fallback;
   return branchNamedBy(raw, workflow) ?? fallback;
 }
 

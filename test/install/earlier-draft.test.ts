@@ -15,13 +15,14 @@ import {
   docsGateWorkflowFor,
   EARLIER_DOCS_GATE_WORKFLOW,
   EARLIER_GATE_WORKFLOW,
+  earlierForm,
   ENGINE_REF_PLACEHOLDER,
   gateWorkflowFor,
   pinEngineRef,
   USABL_DOCS_GATE_WORKFLOW_PATH,
   USABL_GATE_WORKFLOW_PATH,
 } from '../../src/install/ci.js';
-import { earlierHistoryWorkflow, historyWorkflow, installCi, USABL_HISTORY_WORKFLOW_PATH } from '../../src/install/history-ci.js';
+import { earlierHistoryWorkflow, historyWorkflow, installCi, LATEST_HISTORY_TEXT, USABL_HISTORY_WORKFLOW_PATH } from '../../src/install/history-ci.js';
 import { installDocsCi } from '../../src/install/docs-ci.js';
 import { NO_GIT } from '../../src/install/repo-git.js';
 import { collectDoctorReport } from '../../src/doctor/index.js';
@@ -87,7 +88,8 @@ describe('install rewrites an unedited earlier draft and keeps its pin', () => {
 
   it('updates the history trust note and preserves the installed engine pin', async () => {
     const draft = historyWorkflow('trunk', true);
-    const old = draft.replaceAll('await out.writeFile(chunk);', 'await out.write(chunk);').replace(
+    // That draft had no overdue-debt job either.
+    const old = earlierForm(draft, LATEST_HISTORY_TEXT).replaceAll('await out.writeFile(chunk);', 'await out.write(chunk);').replace(
       /The default-branch application shares the runner[^$]+?up to the committed floor\./,
       'The record itself came from a job that ran application code; a forged record can only\n' +
       '    # make later runs stricter, never greener, because the history can only lower the debt a run\n' +

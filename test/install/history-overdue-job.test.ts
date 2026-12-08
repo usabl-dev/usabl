@@ -1,0 +1,111 @@
+/**
+ * The history workflow reports overdue accessibility debt on the default branch as its own check:
+ * the overdue-debt job runs `usabl debt overdue` with the checked engine, reads only, and runs no
+ * application code. The draft before this job, and every earlier draft usabl wrote, is still usabl's
+ * own text: doctor reads it as wired, and install rewrites it and keeps its engine pin.
+ */
+import { createHash } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { matchGlob } from '../../src/primitives/match-glob.js';
+import type { InstallFs } from '../../src/install/index.js';
+import { earlierForm, pinEngineRef, PREVIOUS_DOWNLOAD_TEXT } from '../../src/install/ci.js';
+import {
+  classifyHistoryWorkflow,
+  historyWorkflow,
+  installCi,
+  LATEST_HISTORY_TEXT,
+  OVERDUE_DEBT_JOB,
+  USABL_HISTORY_WORKFLOW_PATH,
+} from '../../src/install/history-ci.js';
+import { NO_GIT } from '../../src/install/repo-git.js';
+import type { EnginePin } from '../../src/install/build-info.js';
+
+const SHA = '0123456789abcdef0123456789abcdef01234567';
+const FILLED: EnginePin = { kind: 'filled', sha: SHA, version: '0.3.0' };
+
+function sha256(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function memoryFs(files: Record<string, string>): InstallFs & { store: Record<string, string> } {
+  const store = { ...files };
+  return {
+    store,
+    readFile: async (path) => store[path] ?? null,
+    glob: async (patterns) => Object.keys(store).filter((f) => patterns.some((p) => matchGlob(p, f))),
+    writeFile: async (path, contents) => {
+      store[path] = contents;
+    },
+  };
+}
+
+const APP = {
+  'usabl.config.json': JSON.stringify({ appBaseUrl: 'http://127.0.0.1:5173' }),
+  'package.json': JSON.stringify({ scripts: { dev: 'vite' } }),
+};
+
+function job(draft: string): string {
+  const start = draft.indexOf('\n  overdue-debt:\n');
+  return start === -1 ? '' : draft.slice(start);
+}
+
+describe('the overdue-debt job', () => {
+  it('runs usabl debt overdue with the checked engine, after the append, on the default branch only', () => {
+    const text = job(historyWorkflow('trunk'));
+
+    expect(text).not.toBe('');
+    expect(text).toContain('needs: [usabl-engine, history-scan, history-append]');
+    expect(text).toContain("needs.history-scan.result != 'skipped'");
+    expect(text).toContain('dist/cli.js" debt overdue');
+    expect(text).toContain('persist-credentials: false');
+    expect(text).not.toContain('contents: write');
+    // No application code: no install and no script of the application.
+    expect(text).not.toContain('npm ci');
+    expect(text).not.toContain('npm run');
+    expect(text).not.toContain('uses: actions/download-artifact');
+  });
+
+  it('adds no permission: the workflow still has one job that may write', () => {
+    expect(historyWorkflow('main').split('contents: write')).toHaveLength(2);
+    expect(OVERDUE_DEBT_JOB.split('\n').filter((line) => line.trim().startsWith('contents:'))).toEqual(['      contents: read']);
+  });
+
+  it('is the only change from the draft before it, for any branch and either submodule form', () => {
+    for (const [branch, submodules] of [['main', false], ['trunk', true]] as const) {
+      const draft = historyWorkflow(branch, submodules);
+      expect(draft.split(OVERDUE_DEBT_JOB)).toHaveLength(2);
+      expect(earlierForm(draft, LATEST_HISTORY_TEXT)).toBe(draft.replace(OVERDUE_DEBT_JOB, ''));
+      expect(job(draft)).toBe(OVERDUE_DEBT_JOB);
+    }
+  });
+
+  it('pins the bytes of the draft before this job, which earlier installs wrote', () => {
+    // The digests the previous build recorded for its history drafts with the earlier download
+    // script, so this change cannot move the text usabl recognises.
+    const before = (branch: string, submodules: boolean): string =>
+      earlierForm(earlierForm(historyWorkflow(branch, submodules), LATEST_HISTORY_TEXT), PREVIOUS_DOWNLOAD_TEXT);
+    expect(sha256(before('trunk', false))).toBe('3d2ddc38df25911ecff221bd929a066825ec6e6b95ab52e679b706b684b075a9');
+    expect(sha256(before('trunk', true))).toBe('2bcf3110e3f0ac9ad9345d71f493ef26816ffaae790bf8f44e99b32a262c379c');
+  });
+
+  it('reads the draft before this job as wired, and install rewrites it and keeps the pin', async () => {
+    for (const submodules of [false, true]) {
+      const current = historyWorkflow('trunk', submodules);
+      const before = pinEngineRef(earlierForm(current, LATEST_HISTORY_TEXT), SHA);
+      expect(classifyHistoryWorkflow(before)).toBe('wired');
+      const fs = memoryFs({ ...APP, ...(submodules ? { '.gitmodules': '[submodule "x"]\n\tpath = x\n\turl = ../x.git\n' } : {}), [USABL_HISTORY_WORKFLOW_PATH]: before });
+      const result = await installCi(fs, FILLED, NO_GIT);
+      expect(fs.store[USABL_HISTORY_WORKFLOW_PATH]).toBe(pinEngineRef(current, SHA));
+      expect(result.message).toContain('This draft adds the overdue-debt job');
+      expect(result.message).toContain(`The engine pin ${SHA} is kept.`);
+    }
+  });
+
+  it('still recognises each older draft, with or without the earlier download script', () => {
+    const current = historyWorkflow('trunk');
+    const before = earlierForm(current, LATEST_HISTORY_TEXT);
+    expect(classifyHistoryWorkflow(pinEngineRef(earlierForm(before, PREVIOUS_DOWNLOAD_TEXT), SHA))).toBe('wired');
+    // A file that kept the job but took back only part of it is someone's edit, not usabl's draft.
+    expect(classifyHistoryWorkflow(pinEngineRef(current.replace('debt overdue', 'debt'), SHA))).toBe('drifted');
+  });
+});
