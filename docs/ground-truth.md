@@ -6233,7 +6233,18 @@ is byte for byte the draft a build from before the Enforce accessibility step na
 merge wrote, for any branch and either submodule form, decides the same verdict. Doctor reads it
 as this draft: wired when pinned, and drifted only for the placeholder or a missing submodule
 setting. The installer rewrites it to this draft, keeps its pin and branch, and says the earlier
-step named accessibility barriers on every result that is not a pass. The step that places
+step named accessibility barriers on every result that is not a pass. Every job in every
+workflow the installer writes has a time limit (`timeout-minutes`, written on the line after
+`runs-on`): 15 minutes for `usabl-engine`, 30 for `build-app`, 60 for `usabl-scan` and
+`history-scan`, 10 for `usabl-policy` and `history-append`, and 5 for `gate-comment` and
+`usabl-required`. GitHub ends a job that hits its limit as failed or cancelled, never as a
+success, and `usabl-required` runs on `always()` and takes nothing but the exact shape, so a job
+that ran out of time blocks. A history scan that runs out of time leaves `history-append`
+skipped, so no record is written. The limits are the same for every repository; a team that
+changes one edits its file, which the installer then refuses and doctor reads as drifted. A
+workflow that is byte for byte usabl's draft from before the limits, for any branch and either
+submodule form, is read by doctor as this draft and rewritten by the installer with its pin and
+branch kept; so is each earlier draft above, which also had no limits. The step that places
 the engine at `../usabl` skips the unpack when that path is the checkout itself (a repository
 named usabl). It prints one line that also says an app installing usabl from `file:../usabl`
 cannot build there, and that renaming the repository fixes it.
@@ -7344,8 +7355,9 @@ design check. Its only bound is the node count: a tree with more than 20000 node
 each check that needs it is needs review with a reason that names the limit. An answer with no
 list of nodes is not read as a tree with no nodes: it is unreadable, and each check that needs it
 is needs review with a reason that says so. A read that never returns is bounded by nothing in
-usabl. In CI, the job's own time limit ends it (a workflow that `usabl install --ci` writes sets
-none, so GitHub's default applies), and the job is cancelled, so the required check is not green.
+usabl. In CI, the job's own time limit ends it (a workflow that `usabl install --ci` writes gives
+the judge 60 minutes and the history scan 60 minutes), and the job ends failed or cancelled, so
+the required check is not green.
 In the Stop hook, usabl's own deadline ends it before the agent's hook timeout, and the stop
 blocks once as out of time (section 11.2, Stop time). It never reads as a pass.
 Measured in Chromium,

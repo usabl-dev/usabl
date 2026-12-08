@@ -271,6 +271,12 @@ still reads it as usabl's draft. Run `usabl install --ci` (or `--docs-ci`) to ge
 lines: the command rewrites that file, unedited, to this draft, and keeps its engine pin and
 branch.
 
+Every build of 0.3.0 before this one wrote workflows with no time limit on any job. `usabl
+doctor` reads that draft, unedited, as usabl's own. Run `usabl install --ci` (or `--docs-ci`)
+to get the limits: the command rewrites the file to this draft, keeps its engine pin and
+branch, and says it now sets a time limit on every job. Each earlier draft described above is
+rewritten with the limits too. A file you edited is refused, as before.
+
 ## When the gate fails
 
 The "Enforce accessibility" step in the judge (`usabl-scan`) fails for every result that is not
@@ -290,6 +296,56 @@ a pass, and prints one line that says what holds the merge. Each line starts
   `missing; the judge did not publish one, so there is no usabl comment; see the usabl-scan log`.
 
 Only a regression has accessibility barriers. `usabl-required` blocks the merge in every case.
+
+## Time limits
+
+Every job in the workflows usabl writes has a time limit, set with `timeout-minutes` on the
+line after `runs-on`. Nothing in usabl stops a browser call that never returns, so without a
+limit a hung run would hold its runner until GitHub ends the job, which takes hours. The limits
+are generous, because a limit that is too low cancels an honest long scan and blocks the merge.
+
+| Job                                         | Workflow            | Limit (minutes) |
+| ------------------------------------------- | ------------------- | --------------- |
+| `usabl-engine` (builds the pinned engine)   | all three           | 15              |
+| `build-app` (builds the pull request)       | gate and docs gate  | 30              |
+| `usabl-scan` (the judge)                    | gate and docs gate  | 60              |
+| `usabl-policy`                              | gate and docs gate  | 10              |
+| `gate-comment`                              | gate and docs gate  | 5               |
+| `usabl-required`                            | gate and docs gate  | 5               |
+| `history-scan`                              | history             | 60              |
+| `history-append`                            | history             | 10              |
+
+A job that hits its limit never reads as a pass. GitHub ends it as failed or cancelled.
+`usabl-required` runs whatever happened before it, and it passes only when every job has the
+exact result it expects, so it blocks and names the job, for example
+`the usabl-scan job was cancelled on this pull_request event, and it must be success`. If
+`usabl-required` itself runs out of time, its check is not a success, which blocks too. When
+the judge runs out of time there may be no usabl comment; read the `usabl-scan` log. When
+`history-scan` runs out of time, `history-append` is skipped and no record is written.
+
+### Change a limit
+
+usabl has no setting for the limits. To change one, edit the workflow file:
+
+1. In `.github/workflows/usabl-gate.yml` (or `usabl-docs-gate.yml`, or `usabl-history.yml`),
+   change the number on the `timeout-minutes:` line of that job. On a GitHub-hosted runner a
+   job cannot run longer than six hours, whatever the limit says.
+2. Commit it in a pull request. It changes `.github/workflows/`, so a code owner must approve
+   it (see the branch rule above). That pull request runs the gate as it changed it.
+
+The file is then yours to keep up, as with any edit:
+
+- `usabl doctor` reports the workflow as drifted, for the gate: "A gate workflow is present
+  but differs from the usabl draft. Run "usabl install --ci" to see where, and reconcile by
+  hand."
+- `usabl install --ci` (or `--docs-ci`) refuses to change the file and exits 2. It names the
+  first line that differs, which is your limit: "Refusing to overwrite
+  .github/workflows/usabl-gate.yml: it differs from the usabl draft, and the first difference
+  is at line N". `install --ci` still writes its other workflow when that one is usabl's own.
+- On each usabl upgrade, move the file aside and run the command so it writes the new draft.
+  Put your limit back on the same job, check that the engine pin is the commit you chose (the
+  new draft takes the commit this usabl was built from), and review the difference before you
+  commit it.
 
 ## Settings you may need
 
@@ -365,5 +421,9 @@ tests. The package smoke test installs the packed usabl and runs `install --ci` 
 checks that the written pin matches the build record. The gate an earlier 0.3.0 build wrote
 ran with no hand edits on a GitHub runner for a fixture app, and its engine and build jobs
 passed. The changes since then (the branch in each trigger, the guard for a repository
-named usabl, and the line the Enforce accessibility step prints) are covered by unit tests and
-have not yet run on a GitHub runner.
+named usabl, the line the Enforce accessibility step prints, and the time limit on each job) are
+covered by unit tests and have not yet run on a GitHub runner. The tests run the
+`usabl-required` step from the generated text with each job failed or cancelled, and it blocks
+on every one. A job result in GitHub is success, failure, cancelled, or skipped, and a job that
+hits its limit has not yet been watched on a runner to see which of failure and cancelled it
+reports. `usabl-required` blocks on both.
