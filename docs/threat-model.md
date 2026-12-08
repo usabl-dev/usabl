@@ -2787,6 +2787,42 @@ whatever scope the person gave it; usabl only reads files with it.
 
 ---
 
+## Threat 19: A release that npm publishes but the repository did not make
+
+**Attack:** someone uses the publish workflow, `.github/workflows/publish.yml`, to put a version
+on npm that was not built from a commit on main: by a manual run, by a tag on another commit, by
+code that runs during the build, or by swapping the package between the build and the publish.
+
+**Controls:**
+
+- npm trusts the workflow through OIDC (trusted publishing). No npm token exists in the
+  repository or its secrets. The publishing identity is bound to this repository, this workflow
+  file, and the `npm` environment, as the trusted publisher on npmjs.com names them.
+- Only a pushed `v*` tag can reach the `publish` job. A manual run has no inputs and always stops
+  after the dry run.
+- The `build` job runs the repository's code and dev dependencies with a read-only token and no
+  `id-token`. It fails unless the tag equals `v` plus the `package.json` version, the tagged commit
+  is on main, `npm run check` and the release build check pass, and `dist/build-info.json` names a
+  clean build of that commit. It packs the tarball and records its sha256 as a job output.
+- The `publish` job holds `id-token: write` and runs no repository code: no checkout, no `npm ci`,
+  no `npm run`. It downloads the tarball, fails unless its sha256 equals the build job's output,
+  and publishes the file with provenance. Publishing a tarball file runs none of the package's
+  lifecycle scripts. It then reads the version back from npm and fails unless the registry's
+  integrity matches the built tarball and a provenance attestation exists.
+- The `npm` environment needs the owner's approval before `publish` starts.
+
+**What stays open:** anyone who can push a `v*` tag can start the `build` job; the environment
+approval is the control on the publish. The approver must check that the tag names the intended
+commit. The `build` job runs dev dependency code, so a compromised dev dependency could change the
+package it packs; the publish job checks only that it got the bytes `build` made, not that they are
+right. Unlike the trusted jobs of the generated gate, the publish job unpacks the artifact with
+`actions/download-artifact`, then fails unless the folder holds only the expected tarball. That is
+accepted because the artifact comes from the same run, built from a commit on main. A pull request can edit this workflow, so every change to it is a guarded change the owner
+reviews. The trusted publisher on npmjs.com names the repository by owner and name, so renaming
+or transferring the repository needs the trusted publisher set again.
+
+---
+
 ## Decision: Stop hook fail-open on exit 4
 
 After the guard runs before any coverage, floor, or waiver parse, a diverged
