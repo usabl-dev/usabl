@@ -2802,18 +2802,21 @@ block pull requests on evidence that does not exist.
   `.usabl/calibration.json`, is named by the report module only. Promotion stays a line a person
   commits to `promotedObligations`.
 - A capture file is untrusted input: checked against the corpus, size bounded, and its reader name
-  limited to a plain id. A file that claims a real reader must name the reader version, the
-  speech-dispatcher version, when it ran, the operating system, and the browser. usabl's own side is
-  never read from a file. Each file's SHA-256 is in the report.
+  limited to a plain id, and it is read only when it is a regular file, so a pipe or a device cannot
+  block the command or fill memory. A file that claims a real reader must name the reader version,
+  when it ran, the operating system, and the browser, and carry a speech-dispatcher field (null
+  when there was none). usabl's own side is never read from a file. Each file's SHA-256 is in the
+  report, and a reference line built on recorded files names them by the start of their hash.
 - Synthetic captures are labeled on every summary line and never get a reference line. A class gets
-  no number with no reader data, no usabl data, one run, or two runs past the stated bound. A usabl
-  gap or a missing reader step never counts as agreement. The bound uses the case count, not the
-  run count.
+  a number only when every case was decided on both sides in every run, a should-fail case was
+  decided, no case has both sides agreeing against the label, and at most one case changed between
+  the two runs. A third run is refused, never dropped. The bound uses the case count, not the run
+  count, and the summary says it treats cases as independent although some share a page.
 - Report text and printed lines go through `scrubOutboundData` and `scrubString`. The report holds
   verdicts and phrase labels from the corpus, not the reader's words.
 
 **Tests:** `test/measure/calibration/isolation.test.ts`, `report.test.ts`, `recorded.test.ts`,
-`command.test.ts`, `cli.test.ts`.
+`command.test.ts`, `read-capture.test.ts`, `cli.test.ts`.
 
 **What stays open:** a capture file that lies about its basis cannot be detected; the hash lets a
 reviewer trace it to the run that wrote it. Live Orca capture, the only source that would produce

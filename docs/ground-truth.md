@@ -8489,30 +8489,47 @@ imports it, and a test proves that. What exists:
   saying whether the page should satisfy it. Every class has at least one page that
   should fail: `focus-name`, `focus-role`, `heading-level`, `state`, `description`,
   `live-polite`, `live-assertive`, `dialog-context`, and the rule classes
-  `silent-change` and `stop-role`. The corpus hash is in every report.
+  `silent-change` and `stop-role`. The corpus hash is in every report. The first 14
+  pages are the Phase 0 spike pages under the same ids. All but one are unchanged: page
+  f14 now shows "Open menu" beside its unnamed icon button, not tied to it, so its
+  focus-name case, which should fail, can fail (corpus version 2).
 - One capture source shape for every reader: the reader name and version, the
   speech-dispatcher version or null, whether the words are usabl's, a real reader's, or
   synthetic, the machine, and per step the utterances with their timing. Two sources
   work today: usabl's own transcript, driven in Chromium by the voice requirement step
   runner with the silent change rule watching; and recorded capture files given with
   `--transcripts`. A recorded file that claims a real reader must name the reader
-  version, the speech-dispatcher version, when it ran, the operating system, and the
-  browser. A synthetic file is labeled so in the file and on every line of output.
+  version, when it ran, the operating system, and the browser, and must carry a
+  speech-dispatcher field, which may be null when there was none. A synthetic file is
+  labeled so in the file and on every line of output. A capture file is read only when
+  it is a regular file of at most 5 MB, so a pipe or a device is refused at once.
 - The token comparison: both sides normalized with `normalizeToken`, phrases matched on
-  word boundaries, `checked`, `pressed`, and `expanded` not counted right after "not",
-  and role words read through a fixed word list per reader (Orca's today; a reader with
-  no list is read literally and the report says so). Per class and per reader it counts
+  word boundaries, `checked`, `pressed`, and `expanded` not counted right after "not" or
+  "partially", and role words read through a fixed word list per reader (Orca's today; a
+  reader with no list is read literally and the report says so). Only the one word
+  before a state word is read, so "not yet checked" still counts as checked, and only
+  English is handled. Per class and per reader it counts
   both directions: the reader said it and usabl did not, and usabl said it and the
   reader did not (the false green). A usabl gap or a missing reader step never counts
   as agreement. For the rule classes, usabl's side is the rule's outcome.
 - The report, `.usabl/calibration.json` and a plain summary: per class, the share of
   cases that agree in every run, with a one-sided 95% lower bound computed from the
-  case count, not the run count. Each source runs the corpus twice. usabl's side must be
-  identical across runs, and a reader's agreeing case count may differ by at most one
-  case per class between runs; past that, the class gets no number. A class with no
-  reader data, no usabl data, or one run gets no number either. Only a real reader
-  capture with should-pass and should-fail cases gets a reference line, the text a
-  promoted finding will name. The command mints no verdict and no receipt.
+  case count, not the run count. The bound treats cases as independent, although
+  several share a page (f05, f06, f07, f10) and the pages were chosen by hand; the
+  summary says so beside it. usabl runs the corpus twice. A live reader source runs it
+  twice too; recorded files give one run each, at most two per reader, and a third is
+  refused, never dropped. usabl's side must be identical across runs, and at most one
+  case per class may change category between a reader's two runs (a case missing in
+  one run counts as changed); past that, the class gets no number.
+- A class gets a number only on complete, decided evidence: every case decided on both
+  sides in every run, at least one should-fail case among them, and no case where both
+  sides agree against the label. Otherwise its status says why (`incomplete`,
+  `no-should-fail-case`, `agreement-against-label`, `not-repeatable`, `one-run`,
+  `no-reader-data`, or `no-usabl-data`), and the summary prints how many cases were not
+  decided and which side missed them. Only a real reader capture that passes all of
+  this gets a reference line, the text a promoted finding will name. A reference line
+  from recorded files says so and carries the first 12 characters of each file's
+  SHA-256. The command mints no verdict and no receipt.
 
 What does not exist yet:
 
