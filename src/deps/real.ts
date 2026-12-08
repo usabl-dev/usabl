@@ -1199,8 +1199,18 @@ function readNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-async function backendNodeIdForSelector(cdp: CDPSession, selector: string): Promise<number | null> {
-  const documentTree: unknown = await cdp.send('DOM.getDocument', { depth: -1 });
+/**
+ * The backend node of the first element selector matches in the top document, or null when none
+ * does. An invalid selector throws. Exported for its tests.
+ *
+ * The query runs from the document node, so it reaches what document.querySelector reaches: the
+ * light DOM of the top document, never inside a shadow root or a frame. The query needs only the
+ * root's node id, so the root is fetched alone (depth 0) and not with the whole tree below it. On a
+ * large page the whole tree is megabytes per lookup. The root is fetched again on every lookup and
+ * no node id is kept, because the browser discards node ids when the document is replaced.
+ */
+export async function backendNodeIdForSelector(cdp: CDPSession, selector: string): Promise<number | null> {
+  const documentTree: unknown = await cdp.send('DOM.getDocument', { depth: 0 });
   const rootNodeId = readNumber(getProp(getProp(documentTree, 'root'), 'nodeId'));
   if (rootNodeId === null) {
     return null;
