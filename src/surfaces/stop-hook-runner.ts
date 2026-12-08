@@ -11,6 +11,7 @@
  *                          {"status":"...","loop_count":N} on stdin; loop_count > 0
  *                          maps to stopHookActive to prevent recursive loops.
  */
+import { readStdin } from './read-stdin.js';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { realpathSync, statSync } from 'node:fs';
@@ -2901,14 +2902,6 @@ export async function runStopHookWorker(
     port.postMessage({ type: 'failed', message: errorMessage(err) } satisfies FromWorker);
   }
   await close();
-}
-
-async function readStdin(): Promise<string> {
-  const chunks: string[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
-  }
-  return chunks.join('');
 }
 
 export async function main(): Promise<number> {
