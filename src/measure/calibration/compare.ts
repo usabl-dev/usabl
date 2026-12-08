@@ -3,8 +3,8 @@
  * on agreement.
  *
  * Both sides are normalized with the voicing lane's own `normalizeToken`. A phrase is present only
- * on word boundaries, and a state word right after "not" does not count, so "checked" is not met
- * by "not checked". usabl names roles the way Chromium does; a reader names them in its own words,
+ * on word boundaries, and a state word right after "not" or "partially" does not count, so
+ * "checked" is not met by "not checked". usabl names roles the way Chromium does; a reader names them in its own words,
  * read through a fixed list per reader.
  *
  * Measurement only. Nothing on the run or gate path imports this module.
@@ -25,7 +25,8 @@ export const READER_ROLE_WORDS: Readonly<Record<string, Readonly<Record<string, 
     button: ['button', 'push button', 'toggle button'],
     link: ['link'],
     heading: ['heading'],
-    textbox: ['entry', 'edit', 'text'],
+    // Not 'text': that word is in many names, such as "Copy text", and would read as a role.
+    textbox: ['entry', 'edit'],
     checkbox: ['check box'],
     dialog: ['dialog'],
   },
@@ -48,7 +49,8 @@ export function phrasePresent(normalizedText: string, phrase: string): boolean {
   }
   // Word boundaries by spaces, since normalized text holds only words and single spaces. This works
   // for every script, where \b would not.
-  const negation = NEGATABLE.has(wanted) ? '(?<!(?:^| )not )' : '';
+  // "not checked" and "partially checked" are not "checked". Only the one word right before is read.
+  const negation = NEGATABLE.has(wanted) ? '(?<!(?:^| )(?:not|partially) )' : '';
   return new RegExp(`(?:^| )${negation}${escapeRegExp(wanted)}(?= |$)`, 'u').test(normalizedText);
 }
 

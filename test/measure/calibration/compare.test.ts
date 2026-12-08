@@ -33,6 +33,26 @@ describe('phrasePresent', () => {
     expect(phrasePresent('mute toggle button not pressed', 'pressed')).toBe(false);
   });
 
+  it('does not count a state word right after partially', () => {
+    expect(phrasePresent('subscribe check box partially checked', 'checked')).toBe(false);
+    expect(phrasePresent('options toggle button partially pressed', 'pressed')).toBe(false);
+    expect(phrasePresent('menu partially expanded', 'expanded')).toBe(false);
+  });
+
+  // Known limits, kept as tests so a change to them is seen. The matcher looks only at the one word
+  // right before a state word, after punctuation is removed, and it reads English only.
+  it('still counts "checked" after "not yet", because only the word right before is read', () => {
+    expect(phrasePresent('box not yet checked', 'checked')).toBe(true);
+  });
+
+  it('still counts "checked" after "nicht", because other languages are not handled here', () => {
+    expect(phrasePresent('box nicht checked', 'checked')).toBe(true);
+  });
+
+  it('does not count "checked" after a sentence that ends in "not", because punctuation is removed first', () => {
+    expect(phrasePresent('is not checked', 'checked')).toBe(false);
+  });
+
   it('normalizes the phrase the same way as the text', () => {
     expect(phrasePresent('3 new messages', '3 New Messages!')).toBe(true);
   });
@@ -53,6 +73,17 @@ describe('rolePresent', () => {
     expect(rolePresent('orca', 'subscribe check box', 'checkbox')).toBe(true);
     expect(rolePresent('orca', 'save changes push button', 'button')).toBe(true);
     expect(rolePresent('orca', 'save draft', 'button')).toBe(false);
+  });
+
+  it('does not read the word "text" in a name as a textbox role', () => {
+    expect(rolePresent('orca', 'copy text push button', 'textbox')).toBe(false);
+  });
+
+  // Known limit, kept as a test: Orca says "edit" for some text fields, so a name that holds the
+  // word "edit" still reads as a textbox role. The word list stays until a real capture shows
+  // which words Orca uses.
+  it('still reads "edit" in a name as a textbox role', () => {
+    expect(rolePresent('orca', 'edit draft push button', 'textbox')).toBe(true);
   });
 
   it('reads a reader with no word list literally', () => {
