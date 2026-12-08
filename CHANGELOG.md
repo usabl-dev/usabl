@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The v0.3.0 candidate changes how pull requests are checked, how fixes to existing barriers are recorded, and how teams set up usabl in an app. [Release highlights and upgrade steps](docs/releases/v0.3.0.md)
+
 ### Added
 
 - `usabl doctor` reports the git version, as `git (<version>; usabl needs 2.30 or later)`. usabl

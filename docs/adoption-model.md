@@ -4,7 +4,7 @@ How developers and teams discover, try, integrate, and expand usabl, and how
 contributors join the project. This is an open-source adoption funnel, not a sales
 pipeline.
 
-Every command named here is a real command in the current engine (v0.2.2). The
+Every command named here is a command in v0.3.0. The
 adoption arc a person actually types is:
 
 ```
@@ -38,12 +38,10 @@ each stage matters; this section is what a team actually types, in order.
 
 ### Phase 1: scaffold the policy (human)
 
-1. (human) Confirm the basics: the app runs on a local dev server, the repo is git,
-   and Node 22 is available. Install the headless browser the scanner drives with
-   `npx playwright install chromium`, then install usabl. usabl is not on npm yet, so
-   this means building the engine from `usabl-dev/usabl` in a folder next to the app
-   and running `npm install --save-dev file:../usabl`. The generated CI clones
-   `usabl-dev/usabl` and pins the engine to a commit you choose.
+1. (human) Start the app in a Git repository with Node.js 22 or later. In the app
+   directory, run `npm install --save-dev --save-exact usabl@0.3.0`, then
+   `npx playwright install chromium`. The generated CI workflow pins the engine to a
+   commit of `usabl-dev/usabl`.
 2. (automatic, `usabl init`) Drafts `usabl.config.json` and `usabl.routes.json` from
    the working tree. It infers `appBaseUrl` from the Vite port and https setting, reads
    the app router for screens, and seeds the interface globs, the wide-impact globs, and
@@ -460,7 +458,7 @@ PatternFly team accepts the upstream rulepack proposal.
 
 | Channel | Purpose |
 |---|---|
-| **npm** (`usabl`) | Not on npm yet. Today, build the engine from source and install it with `npm install --save-dev file:../usabl`, then run `usabl init` and `usabl check` |
+| **npm** (`usabl`) | Install usabl as a development dependency with `npm install --save-dev --save-exact usabl@0.3.0`. Run `npx playwright install chromium` before the first scan. |
 | **GitHub** (`usabl-dev/usabl`) | Source, issues, contributions, releases (Apache-2.0) |
 | **GitHub Action draft** | `usabl install --ci` writes the workflow; you pin the engine SHA and require the `usabl-required` check |
 

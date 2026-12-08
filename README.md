@@ -1,20 +1,34 @@
 # usabl
 
-![Version](https://img.shields.io/badge/version-0.2.2-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.3.0-blue?style=flat-square)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)](LICENSE)
 [![CI](https://github.com/usabl-dev/usabl/actions/workflows/usabl.yml/badge.svg?branch=main)](https://github.com/usabl-dev/usabl/actions/workflows/usabl.yml)
 
-usabl is an accessibility proof engine for web apps. It checks the screens a code
-change touches, while the code is being written, and tells you whether that change
-added an accessibility barrier.
+usabl checks the screens a code change affects for new accessibility barriers.
 
-It proves one narrow thing: on the screens it checked, the change added no new
-barrier that a machine can detect, compared with the barriers your team has already
-recorded. When usabl cannot check something, it says so instead of reporting a
-pass.
+In a local test of the PatternFly React seed, removing the refresh button’s accessible
+name blocked the change. usabl named the rule and source line. Restoring the name
+returned a verified result. [See the example](https://usabl-dev.github.io/usabl/#example).
 
-[Read the walkthrough](https://usabl-dev.github.io/usabl/) for the whole product in one
-page.
+[Product page](https://usabl-dev.github.io/usabl/) · [Version 0.2.2 walkthrough](https://usabl-dev.github.io/usabl/usabl-walkthrough.html)
+
+## Install
+
+Use Node.js 22 or later and Git 2.30 or later. From your app directory, install usabl
+as a development dependency and install its browser.
+
+```bash
+npm install --save-dev --save-exact usabl@0.3.0
+npx playwright install chromium
+```
+
+## Quick start
+
+Start your app’s dev server. Run each command after you review and commit the files from the previous step.
+
+1. Run `npx --no usabl init` to draft the configuration and routes. If the server address differs, update the protocol, host and port in both `appBaseUrl` and each `surfaces[].url` in `usabl.config.json`. Keep the route paths.
+2. Run `npx --no usabl baseline` to scan each mapped screen twice. If it names an unmapped shared file, add that file to the affected screens and run the baseline again. Review and commit the evidence file.
+3. Change a file that renders a mapped screen. Run `npx --no usabl check` to check that change. An unchanged app returns `IDLE`.
 
 ## How it works
 
@@ -36,46 +50,6 @@ page.
   It can also check your product documentation.
 - **A pull request cannot grade itself.** In CI, policy is read from the trusted base
   branch, so a change cannot weaken the rules it is checked against.
-
-## Install
-
-usabl needs Node.js 22 or later and Git 2.30 or later. It is not on npm yet, so build the latest release
-from source in a folder next to your app:
-
-```bash
-git clone --branch v0.2.2 https://github.com/usabl-dev/usabl.git
-cd usabl
-npm ci
-npm run build
-npx playwright install chromium
-```
-
-On Linux, if Playwright reports missing system libraries, run
-`npx playwright install --with-deps chromium` instead.
-
-The `main` branch is where the next version is developed. It can be unstable, so use
-a release tag.
-
-Then add it to your app:
-
-```bash
-cd ../your-app
-npm install --save-dev file:../usabl
-```
-
-## Quick start
-
-Start your app's dev server, then draft your configuration, record the barriers that
-are already there, and check a change:
-
-```bash
-npx usabl init       # drafts usabl.config.json, and usabl.routes.json when it finds routes
-npx usabl baseline   # scans every mapped screen twice and drafts .usabl-evidence.json
-npx usabl check
-```
-
-Review and commit each drafted file before you run the next step, because usabl does
-not trust policy files with uncommitted changes.
 
 A team that sets usabl up on a branch can use the Stop hook there: once the config is
 committed, each stop checks the branch with the branch's own policy, its verdict line
@@ -132,7 +106,7 @@ To try usabl on an app with known barriers first, use the
 
 ## Status
 
-Version 0.2.2. This is an early release, and it is not on npm yet.
+[Version 0.3.0 release notes and upgrade steps](docs/releases/v0.3.0.md).
 
 What has been proven, and on what:
 

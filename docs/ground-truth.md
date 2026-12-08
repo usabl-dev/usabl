@@ -6,8 +6,8 @@ This is the project ground truth for the usabl product. It is one document that 
 the check-agnostic core, evidence labels, design intake, Reports, and the on/off
 adoption model.
 
-This document describes usabl v0.2.2: an Apache-2.0 accessibility proof engine, published
-as ESM, requiring Node >=22, with a single bin `usabl` mapped to `./dist/cli.js`. Its
+This document describes usabl v0.3.0, an Apache-2.0 accessibility proof engine packaged
+as ESM for Node.js 22 or later, with a single bin `usabl` mapped to `./dist/cli.js`. Its
 library exports are `usabl`, `usabl/vite`, `usabl/webpack`, `usabl/playwright`, `usabl/docs`,
 and `usabl/measure`, each listed in the `exports` field of `package.json`. Where this
 document and the source disagree, the source is authoritative.
