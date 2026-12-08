@@ -235,7 +235,7 @@ async function copyData(handle: FileHandle, member: Member, target: string): Pro
     const chunk = 1024 * 1024;
     for (let done = 0; done < member.size; done += chunk) {
       const length = Math.min(chunk, member.size - done);
-      await out.write(await readAt(handle, member.dataOffset + done, length));
+      await out.writeFile(await readAt(handle, member.dataOffset + done, length));
     }
   } finally {
     await out.close();
