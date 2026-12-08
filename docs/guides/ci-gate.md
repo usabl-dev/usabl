@@ -164,7 +164,9 @@ it reads the port from your app instead: a `--port` in the `dev` script, then
 `server.port` in the Vite config, then `devServer.port` in the webpack dev config. On
 patternfly-react-seed it reads 9000 from `webpack.dev.js`. It does not run any of these
 files, so a port set by code is not read; the step it prints then lists every place it
-looked.
+looked. After running `usabl init`, set `appBaseUrl` in `usabl.config.json` to your dev
+server's origin (protocol, host, and port). If the draft lists surfaces, use the same
+origin in each `surfaces[].url` and keep its route path.
 
 ## The steps it prints
 
@@ -186,7 +188,7 @@ the same bytes of those files as your working tree. When it cannot find the defa
 or git cannot answer, it prints the step.
 
 Each other thing the run could not settle adds one step in front: pin the engine, run
-`usabl init` and set `appBaseUrl`, add a `dev` script for the history scan, check the
+`usabl init` and check the generated app URLs, add a `dev` script for the history scan, check the
 branch name the workflows run on, or make the workflows name the same branch. The `dev` script must start the server directly
 and accept `--host` and `--port`, for example `webpack serve --config webpack.dev.js`. A
 script that calls another npm script, such as `npm run start:dev`, does not pass them on.

@@ -104,6 +104,14 @@ describe('inferInit', () => {
     expect(draft.notes.some((note) => note.toLowerCase().includes('review'))).toBe(true);
   });
 
+  it('makes the surface URL step conditional when the draft has no screens', async () => {
+    const draft = await inferInit(memoryFs({ 'src/main.tsx': 'export const App = () => null;' }));
+    expect(draft.config.surfaces).toEqual([]);
+    const note = draft.notes.find((line) => line.includes('no Vite config found'));
+    expect(note).toContain('Set appBaseUrl in usabl.config.json');
+    expect(note).toContain('If the draft lists surfaces,');
+  });
+
   it('sets entryFile null when a route component is not a local import', async () => {
     const fs = memoryFs(
       fixtureFiles({

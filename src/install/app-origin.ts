@@ -11,6 +11,7 @@
  */
 import type { InstallFs } from './index.js';
 import { readViteServer } from '../init/vite-server.js';
+import { DRAFT_SURFACE_URL_STEP } from '../output/draft-origin.js';
 import { collectEvidence, OVERLAY_CONFIG_CANDIDATES, webpackDevConfig } from './overlay.js';
 import { child, children, parseSource, syntaxForFile, walk, type AstNode } from '../primitives/source-ast.js';
 
@@ -230,10 +231,10 @@ export function appOriginReport(app: AppOrigin): { note: string } | { step: stri
   }
   if (app.kind === 'app') {
     return {
-      step: `Run "usabl init" and commit ${CONFIG_PATH}. Its appBaseUrl must be http://127.0.0.1:${app.port}: the port read from ${app.source}. The judge and the history scan both read it.`,
+      step: `Run "usabl init". Set appBaseUrl in ${CONFIG_PATH} to http://127.0.0.1:${app.port} using the port read from ${app.source}. ${DRAFT_SURFACE_URL_STEP} Commit the updated config. The judge and the history scan both read appBaseUrl.`,
     };
   }
   return {
-    step: `Run "usabl init" and commit ${CONFIG_PATH}, then set its appBaseUrl to http://127.0.0.1:<port> with the port your dev server serves on. usabl could not read that port. It looked in: ${app.lookedIn.join('; ')}.`,
+    step: `Run "usabl init". Set appBaseUrl in ${CONFIG_PATH} to http://127.0.0.1:<port> using your dev server's port. ${DRAFT_SURFACE_URL_STEP} Commit the updated config. usabl could not read the port from ${app.lookedIn.join(', ')}.`,
   };
 }

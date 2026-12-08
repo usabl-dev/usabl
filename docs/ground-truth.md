@@ -7007,8 +7007,10 @@ port counts when it is a number literal. https counts when `server.https` is `tr
 object, or when the plugins list calls `basicSsl()`. A setting that is absent takes Vite's
 default, port 5173 over http. A setting written as code, such as `Number(process.env.PORT)`, or a
 `server` block it cannot see into, such as a spread or a variable, is never guessed: `init` uses
-the default and a `Review:` note names the setting it could not read and says to set
-`appBaseUrl` by hand. A port in another block, such as `preview.port`, or in a comment or a
+the default and a `Review:` note names the setting it could not read. In `usabl.config.json`,
+set `appBaseUrl` to the dev server's origin (protocol, host, and port). If the draft lists
+surfaces, use that origin in each `surfaces[].url` and keep its route path.
+A port in another block, such as `preview.port`, or in a comment or a
 string, is never read as the dev server port.
 
 **Drafts that would read as idle.** A config with empty `uiFileGlobs` treats no change as a UI

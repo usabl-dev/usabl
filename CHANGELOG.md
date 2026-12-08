@@ -488,6 +488,10 @@
 
 ### Fixed
 
+- When `usabl init` cannot read the dev server's port, it tells you to update both `appBaseUrl`
+  and each generated `surfaces[].url` in `usabl.config.json`. The CI setup instructions also
+  tell you to keep each route path when changing the server address.
+
 - When `usabl baseline` cannot measure any screen, it prints the affected URLs and the reasons
   it recorded. It reports up to 20 coverage gaps and counts any others.
 
