@@ -107,6 +107,8 @@ import { makeHistoryGit } from './history/git.js';
 import { serializeRecord } from './history/record.js';
 import { recordMainScan } from './history/record-run.js';
 import { runDebt } from './history/report.js';
+import { dueDateFrom, policySentence, setDebtPolicy } from './history/policy.js';
+import { parseEvidenceFloor } from './evidence/floor.js';
 import { runServeBuild } from './judge/serve-build.js';
 import { runExtractBuild } from './judge/extract-build.js';
 import { prepareJudge, withoutRuntimeSettings } from './judge/prepare.js';
@@ -119,6 +121,64 @@ export { loadConfig, parseConfigText };
 
 function isErrnoException(error: unknown): error is NodeJS.ErrnoException {
   return typeof error === 'object' && error !== null && 'code' in error;
+}
+
+// A working-tree file as text, or null when it does not exist.
+async function readTextOrNull(path: string): Promise<string | null> {
+  try {
+    return await readRegularText(path);
+  } catch (error) {
+    if (isErrnoException(error) && error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+// How many entries of the working-tree floor carry a due date. Zero when there is no floor or it
+// cannot be read; usabl doctor reports a floor that cannot be read.
+async function dueDateCount(): Promise<number> {
+  try {
+    const text = await readTextOrNull('.usabl-evidence.json');
+    return text === null ? 0 : parseEvidenceFloor(JSON.parse(text)).entries.filter((entry) => entry.due !== undefined).length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * `usabl debt policy` prints the overdue debt policy. `usabl debt policy on|off` writes its one line,
+ * debtPolicy.enforce, in usabl.config.json, so nobody edits JSON by hand. It scans nothing.
+ */
+async function runDebtPolicyCommand(configPath: string, action: 'on' | 'off' | undefined): Promise<number> {
+  let raw: string | null;
+  try {
+    raw = await readTextOrNull(configPath);
+  } catch (error) {
+    process.stderr.write(`usabl: ${scrubString(configPath)} could not be read: ${scrubString(error instanceof Error ? error.message : String(error))}\n`);
+    return 4;
+  }
+  if (raw === null) {
+    process.stderr.write(`usabl: there is no ${scrubString(configPath)}. Run usabl init first.\n`);
+    return 2;
+  }
+  if (action === undefined) {
+    let config: UsablConfig;
+    try {
+      config = parseConfigText(raw);
+    } catch (error) {
+      process.stderr.write(`usabl: ${scrubString(error instanceof Error ? error.message : String(error))}\n`);
+      return 2;
+    }
+    process.stdout.write(`${policySentence(config.debtPolicy, await dueDateCount())}\n`);
+    return 0;
+  }
+  const edit = setDebtPolicy(raw, action === 'on');
+  if (edit.kind === 'refused') {
+    process.stderr.write(`usabl: ${scrubString(edit.message)}\n`);
+    return 2;
+  }
+  if (edit.kind === 'changed') await writeFile(configPath, edit.text, 'utf8');
+  process.stdout.write(`${edit.message}\n`);
+  return 0;
 }
 
 // A full commit id, as GitHub writes the pull request head into the event file: exactly 40 or 64
@@ -721,6 +781,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
 
   if (opts.command === 'baseline') {
     // Baseline is an explicit local generator. It writes only the floor draft and returns.
+    const due = opts.due === undefined ? undefined : dueDateFrom(opts.due);
+    if (due === null) {
+      process.stderr.write('usabl: --due must be a date such as 2027-03-01, or an ISO-8601 UTC timestamp such as 2027-03-01T00:00:00.000Z. Nothing was scanned or written.\n');
+      return 2;
+    }
     const config = await loadConfig(opts.configPath);
     const deps = await buildDeps(config, {
       ...(opts.trustedRef === null ? {} : { trustedRef: opts.trustedRef }),
@@ -734,6 +799,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const outcome = await runBaseline(deps, config, baselineFs, {
         ...(opts.trustedRef === null ? {} : { trustedRef: opts.trustedRef }),
         partial: opts.partial,
+        ...(due === undefined ? {} : { due }),
       });
       if (outcome.exitCode === 0) {
         process.stdout.write(`${outcome.message}\n`);
@@ -806,6 +872,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     }
     process.stdout.write(`${opts.json ? outcome.json : outcome.text}\n`);
     return 0;
+  }
+
+  if (opts.command === 'debt' && opts.debtSubcommand === 'policy') {
+    // Shows the overdue debt policy, or writes its one line in usabl.config.json. Nothing else.
+    return runDebtPolicyCommand(opts.configPath, opts.debtPolicyAction);
   }
 
   if (opts.command === 'debt') {

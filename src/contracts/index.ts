@@ -399,6 +399,11 @@ export interface Receipt {
   // verifying then. Every receipt minted now carries it. A receipt minted before it existed has no
   // such field and verifies only when its activeWaivers is 0.
   waiverExpiresAt?: string | null;
+  // Present only when the overdue debt policy was on: the earliest deadline still ahead for debt on
+  // a checked screen, or null when none is. Once the clock reaches it, that debt is overdue and a
+  // run would block, so the receipt stops verifying then. With the policy on, a receipt without
+  // this field does not verify, so a receipt minted before the policy costs one full run.
+  debtDueAt?: string | null;
   signature?: string; // reserved for later signed attestation; unused today
   // The accepted debt the run judged with, as the session pin holds it (see src/trust/debt-pin.ts).
   // The CLI and the Stop hook add it when they save the receipt. verifyReceipt does not read it.
@@ -450,6 +455,9 @@ export interface Result {
   // Result from an older engine, or one a library caller composed, has none, and a surface then
   // says nothing about tracking.
   debt?: DebtStatus;
+  // What the overdue debt policy found, as the gate decided it. Present only when the policy is on,
+  // so a Result without the policy is the Result usabl wrote before the policy existed.
+  overdueDebt?: OverdueDebt;
   // Present only when the CI judge produced this Result with --isolated-browser. Disclosure only:
   // the gate never reads it. A blocked request is already a coverage gap on its screen.
   judge?: JudgeDisclosure;
@@ -500,6 +508,10 @@ export interface FloorEntry {
   elementKey: string | null;
   identityBasis: IdentityBasis;
   count: number; // observed barriers at this identity; version 1 floors only recorded it for count basis
+  // When this accepted debt must be fixed, as ISO-8601 UTC, from `usabl baseline --due`. Read only
+  // when the overdue debt policy is on (UsablConfig.debtPolicy). Absent means no due date, and a
+  // floor without one keeps the bytes it always had.
+  due?: string;
 }
 export interface EvidenceFloor {
   // Version 1 recorded a literal 1 for name and structural entries, so those counts prove nothing.
@@ -1498,6 +1510,66 @@ export interface UsablConfig {
   // a stored receipt stop matching. The `.env*` files of the app folders are bound without being
   // listed. Absent means none beyond those.
   localFiles?: string[];
+  // The overdue debt policy. Absent, or enforce false, means overdue debt never blocks: every
+  // verdict, output, and receipt is what it is without this block. Part of the guarded config, so
+  // turning it on or off is a reviewed change.
+  debtPolicy?: DebtPolicyConfig;
+}
+
+/**
+ * The overdue debt policy. With enforce true, a pull request that touches a screen with overdue
+ * accessibility debt is blocked, and every other run gets a warning. Debt is overdue when it is
+ * older than maxAgeDays, counted from when main first saw it, or when the due date `usabl baseline
+ * --due` wrote on its floor entry has passed. With neither set, nothing is overdue.
+ */
+export interface DebtPolicyConfig {
+  enforce: boolean;
+  // Whole days, from 1. Needs the debt history, which knows when main first saw each barrier.
+  maxAgeDays?: number;
+}
+
+// Where a deadline came from: maxAgeDays in the policy, or a due date on the floor entry.
+export type DebtDeadlineSource = 'max-age' | 'due-date';
+
+/**
+ * When one accepted identity must be fixed. Built outside the gate from the policy, the floor, and
+ * the debt history, and handed to the gate as input, the way waivers carry their expiry. The gate
+ * compares `due` with its own `now`, so the same tree, floor, history, and date give the same
+ * verdict. The element key names the identity only; it is never printed.
+ */
+export interface DebtDeadline {
+  screenId: string;
+  rule: string;
+  elementKey: string | null;
+  due: string; // ISO-8601 UTC
+  source: DebtDeadlineSource;
+  firstSeen: string | null; // ISO-8601 UTC, when main first saw a barrier here, or null
+}
+
+/**
+ * Overdue accessibility debt, by screen and rule. Screen ids and rule names only, never an element
+ * key, because a key carries page text.
+ */
+export interface OverdueDebtEntry {
+  screenId: string;
+  rule: string;
+  barriers: number;
+  due: string; // the earliest deadline that passed
+  source: DebtDeadlineSource;
+  ageDays: number | null; // whole days since main first saw it, or null when unknown
+}
+
+/**
+ * What the overdue debt policy found on a run. Present only when the policy is on.
+ * - `blocking`: overdue debt on a screen this run checked. Each entry blocks the run.
+ * - `elsewhere`: overdue debt on a screen this run did not check. A warning, never a block.
+ * - `nextDue`: the earliest deadline still ahead for debt on a checked screen, or null. A receipt
+ *   binds it, so it stops standing for the tree once that debt becomes overdue.
+ */
+export interface OverdueDebt {
+  blocking: OverdueDebtEntry[];
+  elsewhere: OverdueDebtEntry[];
+  nextDue: string | null;
 }
 
 // The keyboard walk settings of one screen. Each one left out means the engine default. A walk
@@ -1683,6 +1755,10 @@ export interface GateInput {
   // does, but the file did not change, so it is kept out of guardDivergedPaths and the approval line
   // names it on its own. Absent means false.
   requirementsUnloaded?: boolean;
+  // The deadlines of the overdue debt policy, present only when the policy is on. Absent means the
+  // policy is off: the gate decides exactly as it does without this field. A deadline counts only
+  // for an identity the floor holds, so it can add a block and never accept a barrier.
+  debtDeadlines?: DebtDeadline[];
 }
 // What one scanned screen showed of itself. See GateInput.renderEvidence.
 export interface RenderEvidence {
@@ -1710,4 +1786,6 @@ export interface GateOutput {
   // Floored barriers absent on a cleanly scanned screen with no render evidence, per screen.
   // Disclosure only: this never moves the verdict. See FloorUnconfirmed.
   floorUnconfirmed: FloorUnconfirmed[];
+  // What the overdue debt policy found. Present only when GateInput.debtDeadlines was given.
+  overdueDebt?: OverdueDebt;
 }

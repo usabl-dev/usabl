@@ -11,6 +11,7 @@
 import type { EvidenceFloor, FloorEntry } from '../contracts/index.js';
 import { FLOOR_VERSION, identityKey } from '../primitives/identity.js';
 import { assertIdField, InputRefusedError } from '../intake/input-refusal.js';
+import { assertIso8601Utc } from '../primitives/iso8601.js';
 
 /** The evidence floor file, relative to the repository root. Every reader of the floor uses this. */
 export const EVIDENCE_FLOOR_PATH = '.usabl-evidence.json';
@@ -85,7 +86,26 @@ export function parseFloorEntry(value: unknown, origin: FloorOrigin = FLOOR_FILE
     refuse(origin, fieldOf(at, 'count'), 'must be a non-negative safe integer');
   }
 
-  return { screenId, layer, rule, elementKey, identityBasis, count };
+  // When this debt must be fixed, from `usabl baseline --due`. Compared with the run's clock as
+  // text, as a waiver's expiry is, which is a time comparison only in this exact format.
+  const due = value['due'];
+  if (due !== undefined && (typeof due !== 'string' || !isIso8601Utc(due))) {
+    refuse(origin, fieldOf(at, 'due'), 'must be an ISO-8601 UTC timestamp (YYYY-MM-DDTHH:mm:ss.sssZ)');
+  }
+
+  // An entry without a due date keeps the shape it always had.
+  return due === undefined
+    ? { screenId, layer, rule, elementKey, identityBasis, count }
+    : { screenId, layer, rule, elementKey, identityBasis, count, due };
+}
+
+function isIso8601Utc(value: string): boolean {
+  try {
+    assertIso8601Utc(value, 'due');
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function parseEvidenceFloor(value: unknown, origin: FloorOrigin = FLOOR_FILE): EvidenceFloor {

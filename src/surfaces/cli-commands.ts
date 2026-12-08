@@ -102,6 +102,11 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
         name: '--partial',
         help: 'Record only the screens that scanned cleanly instead of refusing on gaps.',
       },
+      {
+        name: '--due',
+        value: '<date>',
+        help: 'Record when the accepted debt must be fixed, such as 2027-03-01.',
+      },
       TRUSTED_REF_FLAG,
       CONFIG_FLAG,
     ],
@@ -152,7 +157,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
   },
   {
     name: 'debt',
-    usage: 'usabl debt [ledger] [options]',
+    usage: 'usabl debt [ledger|overdue|policy [on|off]] [options]',
     summary: 'List the accessibility debt that remains, by screen and rule.',
     flags: [
       { name: '--json', help: 'Print the debt, or the ledger, as JSON instead of text.' },

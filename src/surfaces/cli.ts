@@ -61,8 +61,15 @@ export interface CliOptions {
   historySubcommand: 'record' | 'append' | null;
   historyFile: string | null;
   outPath: string | null;
-  // `usabl debt ledger`: how long accessibility barriers stay open. Null for plain `usabl debt`.
-  debtSubcommand: 'ledger' | null;
+  // `usabl debt ledger`: how long accessibility barriers stay open. `usabl debt overdue`: the
+  // overdue debt report the scheduled main-branch check prints. `usabl debt policy [on|off]`: show or
+  // set the overdue debt policy. Null for plain `usabl debt`.
+  debtSubcommand: 'ledger' | 'overdue' | 'policy' | null;
+  // `usabl debt policy on|off`. Absent when no word followed policy, which shows the policy.
+  debtPolicyAction?: 'on' | 'off';
+  // Baseline-only: `--due <date>`, as typed. When the accepted debt must be fixed. Absent unless
+  // the flag was given.
+  due?: string;
   // The single install target for `usabl install`, or null when this is not an install
   // run or when zero or several target flags were given (installRefusal handles those).
   installTarget: InstallTarget | null;
@@ -161,7 +168,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
   let historySubcommand: 'record' | 'append' | null = null;
   let historyFile: string | null = null;
   let outPath: string | null = null;
-  let debtSubcommand: 'ledger' | null = null;
+  let debtSubcommand: 'ledger' | 'overdue' | 'policy' | null = null;
+  let debtPolicyAction: 'on' | 'off' | undefined;
+  let due: string | undefined;
   // Install target flags are tracked separately from the command so the exactly-one rule
   // can be enforced after parsing. --ci reuses the existing `ci` boolean below.
   let overlay = false;
@@ -210,8 +219,12 @@ export function parseCliArgs(argv: string[]): CliOptions {
         historyFile = token;
         continue;
       }
-      if (command === 'debt' && debtSubcommand === null && token === 'ledger') {
-        debtSubcommand = 'ledger';
+      if (command === 'debt' && debtSubcommand === null && (token === 'ledger' || token === 'overdue' || token === 'policy')) {
+        debtSubcommand = token;
+        continue;
+      }
+      if (command === 'debt' && debtSubcommand === 'policy' && debtPolicyAction === undefined && (token === 'on' || token === 'off')) {
+        debtPolicyAction = token;
         continue;
       }
       if (command === 'verify' && verifySubcommand === null) {
@@ -236,6 +249,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
       }
       if (command !== 'debt') {
         debtSubcommand = null;
+        debtPolicyAction = undefined;
       }
       if (command !== 'verify') {
         verifySubcommand = null;
@@ -382,6 +396,16 @@ export function parseCliArgs(argv: string[]): CliOptions {
       files = [...(files ?? []), ...values];
       continue;
     }
+    if (token === '--due') {
+      // baseline-only: when the debt this baseline accepts must be fixed. Checked by the command.
+      const value = argv[index + 1];
+      if (value === undefined || isFlag(value)) {
+        throw new Error('--due requires a value: a date such as 2027-03-01');
+      }
+      due = value;
+      index += 1;
+      continue;
+    }
     if (token === '--out') {
       const value = argv[index + 1];
       if (value === undefined || isFlag(value)) {
@@ -438,6 +462,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
     historyFile,
     outPath,
     debtSubcommand,
+    ...(debtPolicyAction === undefined ? {} : { debtPolicyAction }),
+    ...(due === undefined ? {} : { due }),
     installTarget,
     cursorStopHook,
     isolatedBrowser,
