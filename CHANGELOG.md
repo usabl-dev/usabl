@@ -574,6 +574,7 @@
   anchored only at the end, whose time grows with the square of a long run of the repeated
   character: a CODEOWNERS pattern with 30,000 slashes took 1.5 seconds, and a word of 50,000
   letters before a `#` took 5 seconds.
+- Build archive extraction writes each complete file before the judge scans it.
 - The browser opens each context with the session usabl read, never its path. Playwright read the
   saved session file again by its path for each page, after usabl checked it, so a named pipe put
   there during a stop could hold that read. `buildDeps` now reads the file once and hands Playwright
