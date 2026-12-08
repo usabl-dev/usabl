@@ -2264,8 +2264,8 @@ at HEAD. A stop that answers from a stored receipt took 1.23 to 1.56 s at a load
 to 5.2, against 1.09 to 1.55 s at 3.2 to 4.1. Pins and receipts are the same.
 
 Other git reads at a ref read no gate policy through the git reader. The debt history reads the
-history branch with `git ls-tree` and `git cat-file blob`. A record added there can only lower the
-debt a run accepts. On a local run, though, a record removed, or a history ref rewound or deleted,
+history branch with `git ls-tree` and `git cat-file blob`. The effective allowance can fall as fixes are confirmed and rise again when
+the same source tree gives inconsistent counts. The committed floor sets the maximum. On a local run, though, a record removed, or a history ref rewound or deleted,
 gives a closed slot back, so it can make a run greener; the threat model states this as open
 (Threat 13). `usabl ledger` reads the floor's history with
 `git log` and `git cat-file blob` for a report that decides no verdict. The Stop hook's search
@@ -3912,9 +3912,9 @@ would otherwise put an unchecked value in the verdict. What it checks:
 
 The floor's count is a high-water mark, so a fixed barrier used to leave headroom that a new
 barrier could take, and read as carried, until someone ran `usabl floor prune`. The debt history
-closes that slot on its own. It only ever lowers the debt a run accepts, which makes the gate
-stricter, so a missing or wrong history falls back to the floor alone and cannot produce a green
-the floor would not. A history that exists and cannot be read fails the run instead, and a local
+closes that slot after two confirming observations. If later scans of the same tree give
+different counts, the allowance returns to its committed value. The committed floor sets the
+maximum even when earlier records had reduced the allowance. A missing history uses that floor. A history that exists and cannot be read fails the run instead, and a local
 history ref that moves during a session is drift; a record that goes away would give its slot
 back. The code is in `src/history/`.
 
@@ -4018,16 +4018,15 @@ consecutive. The reason names the file, the line, and the field, never the value
 partial clone the record blobs stay on the remote, and usabl never fetches, so a local run there
 fails with the command that fetches them.
 
-**Why it cannot make a run greener.** The history only lowers counts on floor identities. A lower
+**How history compares with the committed floor.** History can reduce the allowed counts on floor identities. A lower
 count can turn a carried finding into a new one, and can take away a `fixed` finding, a headroom
 line, or an unconfirmed notice. It cannot add a carried finding. It cannot remove a gap a screen
 needs: a version 3 floor raises neither of the floor version gaps, and the one other floor gap,
 for an old `keyboard-walk-truncated` entry (section 7.3), only asks for the floor to be
 rewritten. If the history drops such an entry, that gap goes with it, but a walk that is still
-cut short gives its screen its own gap on every run. A forged history that claims higher
-counts stops a release and nothing more; one that names identities the floor does not hold is
-ignored. That holds for a record that is added. A record that is taken away gives a closed slot
-back, which is greener than the honest history. In CI the history is the ref the job fetches, and git checks every object
+cut short gives its screen its own gap on every run. A conflicting count for the same source tree can restore an allowance that
+earlier records had lowered. Removing a record can also restore that allowance. Neither can
+raise it above the committed floor. Records naming identities outside that floor are ignored. In CI the history is the ref the job fetches, and git checks every object
 it fetches. Locally an agent can move `origin/usabl/history` or overwrite its objects: a damaged
 object fails the run, and the session pins catch a move during a session (see the debt history
 head under the session pins). A move before the first stop of a session, or a run with no pins

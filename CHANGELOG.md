@@ -488,6 +488,9 @@
 
 ### Fixed
 
+- The history workflow explains that the default-branch application is trusted with the scan counts.
+  Conflicting counts can restore a previous allowance up to the committed floor.
+
 - A link inside the glob part of a guarded entry is followed, locally and in CI. For the entry
   `policies/**/*.json`, the link `policies/sub` does not end in `.json`, so the matcher never
   selected it, and git stores nothing below a link. A pull request that added
