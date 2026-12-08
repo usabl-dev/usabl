@@ -118,7 +118,8 @@ export interface StopHookInput {
 }
 
 export interface StopHookRunnerFs extends ReceiptFs {
-  unlink(path: string): Promise<void>;
+  // True only when this call removed the file.
+  unlink(path: string): Promise<boolean>;
 }
 
 /**
@@ -316,8 +317,7 @@ async function consumeBypassOnce(fs: StopHookRunnerFs): Promise<boolean> {
   if (bypass === null) {
     return false;
   }
-  await fs.unlink(BYPASS_ONCE_PATH);
-  return true;
+  return fs.unlink(BYPASS_ONCE_PATH);
 }
 
 function parseSessionPins(raw: string): SessionPins | null {
@@ -1379,10 +1379,10 @@ function defaultFs(root: string, refusals: ReadRefusals): StopHookRunnerFs {
     unlink: async (path: string) => {
       try {
         await unlink(resolve(root, path));
+        return true;
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-          throw err;
-        }
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw err;
       }
     },
   };
@@ -1869,7 +1869,8 @@ function checksHoldAnswer(claim: AnswerClaim): boolean {
 
 /**
  * Ports for checks that race the deadline. The checks write only their answer: the receipt (and
- * the bypass file they remove) and the output. The first such write claims the answer for them.
+ * the bypass file they remove) and the output. A bypass claims the answer only after removal.
+ * A receipt or output claims it before the write starts.
  * Once the deadline holds it, nothing the checks still produce reaches the output, the receipt,
  * or the pins, because the answer then says the check was not finished. Reads pass through.
  */
@@ -1891,9 +1892,11 @@ function claimedPorts(ports: StopHookRunnerPorts, claim: AnswerClaim): StopHookR
         }
       },
       unlink: async (path) => {
-        if (checksHoldAnswer(claim)) {
-          await ports.fs.unlink(path);
-        }
+        if (claim.owner === 'deadline') return false;
+        // Another stop may have removed the same override. Keep the deadline active until our
+        // removal succeeds. If it expires during removal, its answer still stands.
+        const removed = await ports.fs.unlink(path);
+        return removed && checksHoldAnswer(claim);
       },
     },
     // Pins are written before the scan, not as part of the answer, so they claim nothing.
@@ -2877,7 +2880,7 @@ export async function runStopHookWorker(
         await ask({ op: 'mkdir', path });
       },
       unlink: async (path) => {
-        await ask({ op: 'unlink', path });
+        return (await ask({ op: 'unlink', path })) === true;
       },
     },
     pins: {

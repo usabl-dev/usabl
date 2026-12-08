@@ -61,9 +61,9 @@ class MemoryRunnerFs {
 
   async mkdir(_path: string): Promise<void> {}
 
-  async unlink(path: string): Promise<void> {
+  async unlink(path: string): Promise<boolean> {
     this.deleted.push(path);
-    this.files.delete(path);
+    return this.files.delete(path);
   }
 }
 

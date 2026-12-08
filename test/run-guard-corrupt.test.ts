@@ -165,7 +165,7 @@ describe('Stop hook blocks corrupt guarded policy', () => {
         readFile: async () => null,
         writeFile: async () => {},
         mkdir: async () => {},
-        unlink: async () => {},
+        unlink: async () => false,
       },
       pins: memoryPinStore(),
       cwd: () => '/repo/one',

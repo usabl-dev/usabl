@@ -488,6 +488,8 @@
 
 ### Fixed
 
+- If two Stop hooks read the same one-time override, only the hook that removes it skips the checks.
+
 - A link inside the glob part of a guarded entry is followed, locally and in CI. For the entry
   `policies/**/*.json`, the link `policies/sub` does not end in `.json`, so the matcher never
   selected it, and git stores nothing below a link. A pull request that added
