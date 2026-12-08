@@ -158,6 +158,30 @@ describe('the generated fetch steps', { timeout: REAL_PROCESS_BUDGET_MS }, () =>
     expect(readFileSync(join(outcome.into, BUILD), 'utf8')).toBe('the build archive');
   });
 
+  it('keeps all downloaded bytes when a file write can be short', async () => {
+    const r = await runner();
+    const preload = join(r.temp, 'short-write.cjs');
+    writeFileSync(preload, `const fs = require('node:fs/promises');
+const open = fs.open;
+fs.open = async (...args) => {
+  const file = await open(...args);
+  if (args[0].endsWith('.zip') && args[1] === 'wx') {
+    file.write = async bytes => {
+      const count = Math.ceil(bytes.length / 2);
+      await file.writeFile(bytes.subarray(0, count));
+      return { buffer: bytes, bytesWritten: count };
+    };
+  }
+  return file;
+};
+`);
+    const data = 'an ordinary build file\n'.repeat(4000);
+    storeArtifact(api, RUN_ID, 'usabl-app-build', makeZip([{ ...good(data), method: 0 }]));
+    const outcome = await fetchBuild(r, { NODE_OPTIONS: `--require="${preload}"` });
+    expect(outcome.status, outcome.output).toBe(0);
+    expect(readFileSync(join(outcome.into, BUILD), 'utf8')).toBe(data);
+  });
+
   it('send the job token to the API and never to the storage the download redirects to', async () => {
     const r = await runner();
     storeArtifact(api, RUN_ID, 'usabl-app-build', makeZip([good()]));

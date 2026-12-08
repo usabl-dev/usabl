@@ -150,14 +150,14 @@ function expectNote(result: InstallResult, checkouts = 'build-app, usabl-scan, h
 // the digests from before the first of those changes.
 const MAIN_DRAFT_DIGESTS = {
   main: {
-    gate: 'd566447f49350f5052047b75a60f091ef6448a379a9d363dc5c0b9d221f7dfee',
-    docs: '25015397b798af82ad2a52b1366692dd5e72b481f484d8d3f390f8349e62ff37',
-    history: '2bb5815862bdd9a147168d084feebea33df530f1a1bc864eff0ec23ea837d10d',
+    gate: '33a561e89605a852e79bfad4cd5a01f28c6feb1801333221e55f4fe7531d2b1e',
+    docs: 'd29f77a303cd2aa3383414bc8646c1242e3d325f0de5e2bfdbb3a969d096e2de',
+    history: '3dc922e7acad920b500fa56ae2f9e3d495046789664d5cd4f0cb7bb82a9ea502',
   },
   trunk: {
-    gate: 'ee5d6b0f05f55268dfe6d96a75ec3f2fd9e618a39697a9eadb4faf34f8558cef',
-    docs: '8132d1cf69e1d936da50460e7f1974d6c145a625946552549539aef3d93d8905',
-    history: '3d2ddc38df25911ecff221bd929a066825ec6e6b95ab52e679b706b684b075a9',
+    gate: '6aa5d4a4b697596d00735d0190484fa61cdf5c6b820c299f9ab7e7ec9249f668',
+    docs: '808c664580d9456afbf4e2d5bfab195f6e2909a1fcd586221bfb1844f7d1ccc5',
+    history: 'a2ea4f1ab26d2ef8bebf2b8450fccfcb9d558166d2445a485eda201cf8a2e4b2',
   },
 } as const;
 

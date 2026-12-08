@@ -42,6 +42,7 @@ import {
   classifyBranchedWorkflow,
   composeCiReport,
   EARLIER_ENGINE_TEXT,
+  PREVIOUS_DOWNLOAD_TEXT,
   earlierForm,
   ENGINE_JOB,
   engineRefFor,
@@ -299,7 +300,7 @@ ${ENGINE_CHECK}
 /** The history workflow for an app whose default branch is main. */
 export const USABL_HISTORY_WORKFLOW = historyWorkflow('main');
 
-const PREVIOUS_HISTORY_TEXT: EarlierText = [[HISTORY_RECORD_TRUST, `The record itself came from a job that ran application code; a forged record can only
+const PREVIOUS_HISTORY_TEXT: EarlierText = [...PREVIOUS_DOWNLOAD_TEXT, [HISTORY_RECORD_TRUST, `The record itself came from a job that ran application code; a forged record can only
     # make later runs stricter, never greener, because the history can only lower the debt a run
     # accepts.`]];
 
