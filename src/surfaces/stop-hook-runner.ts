@@ -1217,7 +1217,7 @@ async function verifyStoredReceipt(
   return {
     verified: false,
     details: `receipt mismatch in ${verification.failedFields.join(', ') || 'unknown field'}`,
-    notice: receiptNotUsedNotice(receiptFailureReasons(receipt, verification.failedFields, deps.clock()), verification.failedFields),
+    notice: receiptNotUsedNotice(receiptFailureReasons(receipt, verification.failedFields, deps.clock(), config), verification.failedFields),
     acceptedDebt,
   };
 }

@@ -11,13 +11,14 @@
  * `not_covered` means there was something to prove and we could not.
  * Dirty guarded paths are `approval_required` and still carry accessibility findings.
  */
-import type { AccessibilityExitCode, AccessibilityVerdict, Coverage, CoverageGap, Draft, EvidenceFacts, EvidenceFloor, Finding, FloorEntry, FloorHeadroom, FloorUnconfirmed, GateInput, GateOutput, RenderEvidence, ScreenScan, Waiver } from '../contracts/index.js';
+import type { AccessibilityExitCode, AccessibilityVerdict, Coverage, CoverageGap, Draft, EvidenceFacts, EvidenceFloor, Finding, FloorEntry, FloorHeadroom, FloorUnconfirmed, GateInput, GateOutput, OverdueDebt, RenderEvidence, ScreenScan, Waiver } from '../contracts/index.js';
 import { coverageIncomplete, decideAccessibilityVerdict, notEvaluatedCounts } from '../coverage/completeness.js';
 import { compareCodeUnits, sortBy } from '../primitives/sortKey.js';
 import { computeIdentity, elementSlots, identityKey, identitySchemeFor, identitySlot, readRowScope, type IdentityScheme } from '../primitives/identity.js';
 import { canonicalize } from '../primitives/canonical.js';
 import { EVIDENCE_FLOOR_PATH } from '../evidence/floor.js';
 import { checkGateInput } from './input.js';
+import { overdueBlockingClause, overdueDebtOf, overdueWarningClause } from './overdue.js';
 import { InputRefusedError } from '../intake/input-refusal.js';
 
 const GATES = (c: Draft['evidenceClass']): boolean => c === 'deterministic';
@@ -44,6 +45,7 @@ export function gate(raw: GateInput): GateOutput {
       floorGaps: accessibility.floorGaps,
       floorHeadroom: accessibility.floorHeadroom,
       floorUnconfirmed: accessibility.floorUnconfirmed,
+      ...(accessibility.overdueDebt === undefined ? {} : { overdueDebt: accessibility.overdueDebt }),
     };
   }
   return {
@@ -75,14 +77,27 @@ function accessibilityOutcome(input: GateInput): {
   floorGaps: CoverageGap[];
   floorHeadroom: FloorHeadroom[];
   floorUnconfirmed: FloorUnconfirmed[];
+  overdueDebt?: OverdueDebt;
 } {
   // Idle is not a fifth verdict and not not_covered. A run with no UI-touching file measured
-  // nothing, so it makes no claim the floor could be stale against and discloses none.
+  // nothing, so it makes no claim the floor could be stale against and discloses none. With the
+  // overdue debt policy on it checked no screen, so every overdue barrier is a warning.
   if (input.coverage.nothingToCheck) {
-    return { verdict: null, findings: [], exitCode: 0, summary: 'nothing to check (no UI-touching files)', floorGaps: [], floorHeadroom: [], floorUnconfirmed: [] };
+    const idle = { verdict: null, findings: [], exitCode: 0 as const, floorGaps: [], floorHeadroom: [], floorUnconfirmed: [] };
+    const overdueDebt = overdueOf(input, [], new Set());
+    if (overdueDebt === undefined) return { ...idle, summary: 'nothing to check (no UI-touching files)' };
+    const warning = overdueWarningClause(overdueDebt);
+    return {
+      ...idle,
+      summary: `nothing to check (no UI-touching files)${warning === null ? '' : `; ${warning}`}`,
+      overdueDebt,
+    };
   }
 
   const { findings, staleIdentities, unconfirmed } = differential(input);
+  // The overdue debt policy, only when the run was handed deadlines. Without them nothing below
+  // changes: no field, no clause, and the verdict is decided from the findings and coverage alone.
+  const overdueDebt = overdueOf(input, findings, new Set(input.coverage.affected.map((screen) => screen.screenId)));
 
   // A floor that predates barrier counting cannot be compared at all, so it is a coverage gap and
   // the run is not covered. Headroom is different and is deliberately not a gap: see floorHeadroom.
@@ -108,8 +123,11 @@ function accessibilityOutcome(input: GateInput): {
   const hasUnverified =
     blocking.some((f) => f.confidence === 'unverified') || coverageIncomplete(coverage);
 
+  // Overdue debt on a checked screen blocks as a failure does. It can only add a block: it never
+  // clears a finding or a gap, so a run that was blocked stays blocked.
+  const overdueBlocks = (overdueDebt?.blocking.length ?? 0) > 0;
   const { verdict, exitCode } = decideAccessibilityVerdict({
-    hasBlockingFailure: hasNewFail,
+    hasBlockingFailure: hasNewFail || overdueBlocks,
     hasUnverified,
   });
   return {
@@ -127,8 +145,30 @@ function accessibilityOutcome(input: GateInput): {
       staleIdentities.length,
       floorUnconfirmed.reduce((total, screen) => total + screen.barriers, 0),
       coverage,
+      overdueDebt,
     ),
+    ...(overdueDebt === undefined ? {} : { overdueDebt }),
   };
+}
+
+/**
+ * What the overdue debt policy finds on this run, or undefined when the run was handed no
+ * deadlines, which is how a run without the policy stays exactly as it was. Only entries that accept
+ * debt count: a count above zero, and not a cut short walk, which the gate reads as a gap.
+ */
+function overdueOf(input: GateInput, findings: readonly Finding[], checkedScreens: ReadonlySet<string>): OverdueDebt | undefined {
+  if (input.debtDeadlines === undefined) return undefined;
+  const active = input.waivers.filter((w) => w.expires > input.now);
+  return overdueDebtOf({
+    entries: input.floor.entries.filter((entry) => entry.count > 0 && entry.rule !== TRUNCATED_WALK_RULE),
+    deadlines: input.debtDeadlines,
+    now: input.now,
+    checkedScreens,
+    fixed: new Set(findings.filter((f) => f.status === 'fixed').map((f) => identityKey(f))),
+    // The gate's own waiver rule, read on the floor entry, so an overdue barrier the run did not see
+    // is matched the same way a finding would be.
+    waived: (entry) => active.some((w) => waiverMatchesFinding(w, entry)),
+  });
 }
 
 /**
@@ -440,7 +480,7 @@ function collapse(group: Finding[]): Finding {
 }
 
 /** Whether a waiver covers a finding: same rule, same screen, and a scope of '*' or its element key. */
-export function waiverMatchesFinding(w: Waiver, f: Finding): boolean {
+export function waiverMatchesFinding(w: Waiver, f: Pick<Finding, 'rule' | 'screenId' | 'elementKey'>): boolean {
   return w.rule === f.rule && w.surface === f.screenId && (w.scope === '*' || w.scope === f.elementKey);
 }
 
@@ -794,6 +834,7 @@ function verdictSummary(
   headroom: number,
   unconfirmed: number,
   coverage: Coverage,
+  overdueDebt: OverdueDebt | undefined,
 ): string {
   const notEvaluated = notEvaluatedCounts(coverage);
   const clauses: string[] = [];
@@ -802,6 +843,11 @@ function verdictSummary(
   }
   if (undecided > 0) {
     clauses.push(undecided === 1 ? '1 check undecided, needs a person to review' : `${undecided} checks undecided, need a person to review`);
+  }
+  // Overdue debt on a checked screen is a cause of the block, so it is named with the others.
+  const overdueBlocking = overdueBlockingClause(overdueDebt);
+  if (overdueBlocking !== null) {
+    clauses.push(overdueBlocking);
   }
   if (clauses.length === 0) {
     clauses.push('nothing blocking');
@@ -822,6 +868,11 @@ function verdictSummary(
   // headroom, it does not move the verdict and appears on a verified run, which is where it matters.
   if (unconfirmed > 0) {
     clauses.push(`${unconfirmed} recorded accessibility barrier${unconfirmed === 1 ? '' : 's'} not seen, not claimed fixed`);
+  }
+  // Overdue debt on a screen this run did not check. A warning: it never moves the verdict.
+  const overdueWarning = overdueWarningClause(overdueDebt);
+  if (overdueWarning !== null) {
+    clauses.push(overdueWarning);
   }
   if (notEvaluated.gaps > 0) {
     clauses.push(`${notEvaluated.gaps} gap(s)`);

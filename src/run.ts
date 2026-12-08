@@ -48,6 +48,7 @@ import { overlayRequirementsFs } from './intake/overlay-fs.js';
 import { unknownSurfaceGapsForRun } from './intake/requirement-surfaces.js';
 import { checkGuard } from './trust/guard.js';
 import { debtStatusOf, loadDebtTracking } from './history/tracking.js';
+import { debtDeadlines } from './history/policy.js';
 
 // Declared here rather than imported from baseline/, which imports run() and would cycle.
 const CONFIG_PATH = 'usabl.config.json';
@@ -183,6 +184,10 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
     // there is no usable history. See src/history/.
     const debt = await loadDebtTracking(deps.history, floor, opts.trustedRef ?? 'HEAD', { mainTip: opts.mainTip });
     opts.onEffectiveFloor?.({ floor, effectiveFloor: debt.effectiveFloor });
+    // The overdue debt policy's deadlines, from the configuration this run planned with, the floor as
+    // committed, and when main first saw each barrier. Undefined when the policy is off, and then the
+    // gate is handed nothing new. See src/history/policy.ts and src/gate/overdue.ts.
+    const debtDeadlinesForGate = debtDeadlines(scanConfig.debtPolicy, floor, debt.identities);
 
     // Malformed intake cannot self-grade. The harness stays closed until policy is valid.
     // Guarded-file edits still scan affected UI so mixed PRs keep accessibility findings.
@@ -298,6 +303,7 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
       // What each screen showed of itself, so the gate can tell a fixed floored barrier from one in
       // content that never mounted. See GateInput.renderEvidence.
       renderEvidence: renderEvidenceOf(screens),
+      ...(debtDeadlinesForGate === undefined ? {} : { debtDeadlines: debtDeadlinesForGate }),
     });
 
     // The gate is the only unit that counts the evidence floor, so it is the only one that can see
@@ -339,6 +345,9 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
             localFilesHash: localFilesBeforePlanning,
             baseRevision: opts.changedFiles === undefined ? null : (opts.baseRevision ?? null),
             historyHead: debt.read.head,
+            // With the overdue debt policy on, the first deadline still ahead on a checked screen.
+            // Once the clock reaches it, a run would block, so the receipt stops standing then.
+            ...(gated.overdueDebt === undefined ? {} : { debtDueAt: gated.overdueDebt.nextDue }),
           })
         : null;
 
@@ -366,6 +375,7 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
       floorHeadroom: gated.floorHeadroom,
       floorUnconfirmed: gated.floorUnconfirmed,
       debt: debtStatusOf(debt, gated.floorHeadroom, now),
+      ...(gated.overdueDebt === undefined ? {} : { overdueDebt: gated.overdueDebt }),
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
