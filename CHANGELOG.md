@@ -97,8 +97,8 @@
   cover or clip anywhere else, at a corner or between the points, is not seen. The check measures
   the control alone, not a label that makes it larger, and a limit name it has no words for still
   asks for review. The tree read has no time limit, only the node limit, so no clock decides a
-  check; nothing in usabl bounds a read that never returns, and in CI the job's time limit cancels
-  it, which is never a pass. The design checks on one screen share one read, read again after a
+  check; nothing in usabl bounds a read that never returns, and in CI the judge job's 60-minute
+  limit ends it, which is never a pass. The design checks on one screen share one read, read again after a
   focus order or target size check. Known limit: an element in a closed shadow root inside a
   child frame is seen by neither count, so on a page with child frames a second match there can go
   unseen. `checkPage` runs them too.
@@ -530,6 +530,11 @@
   chain 1,500 folders deep under 5 entries, take 3 to 4 s locally and 1 to 1.4 s in CI.
 - CI downloads write every byte of each artifact. Running the installer again updates earlier
   generated workflows and keeps their engine pins.
+- Every job in the workflows `usabl install --ci` and `usabl install --docs-ci` write now has a
+  time limit, so a hung scan ends within an hour instead of holding a runner for hours. A job
+  that hits its limit fails or is cancelled, and `usabl-required` blocks on it. Run the
+  installer again to get the limits; it keeps your engine pin, and "Time limits" in
+  `docs/guides/ci-gate.md` lists each limit and how to change one.
 - The gate `usabl install --ci` and `usabl install --docs-ci` write says what holds the merge
   when the accessibility verdict is not a pass. Its "Enforce accessibility" step said
   `see the usabl comment for the accessibility barriers` for every such result, also when only a
