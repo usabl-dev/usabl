@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { chromium, type Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { CoverageGap, Draft, Page } from '../../src/contracts/index.js';
-import { makeRealBrowserDriver } from '../../src/deps/real.js';
+import { adoptPage, makeRealBrowserDriver } from '../../src/deps/real.js';
 import { KEYBOARD_WALL_CLOCK_MS } from '../../src/providers/core-stack.js';
 import { makeKeyboardWalkProvider } from '../../src/providers/keyboard-walk/index.js';
 import { STOP_ROLE_REREAD_CAP_MS, STOP_ROLE_REREAD_WAIT_MS, STOP_ROLE_RULE } from '../../src/providers/keyboard-walk/stop-role.js';
@@ -34,14 +34,10 @@ const LINES = Array.from({ length: 30 }, (_, i) => `line ${i + 1} of the listing
 const WIDE = 'a table cell with a great deal of text that does not wrap '.repeat(8);
 const TALL = Array.from({ length: 30 }, (_, i) => `<p>Paragraph ${i + 1}</p>`).join('');
 
-// A script that sets a role and a name on the element with the given id, the given time after it
-// first takes focus.
-function lateRole(id: string, ms: number): string {
-  return (
-    `<script>document.getElementById(${JSON.stringify(id)}).addEventListener('focus', (event) => { const target = event.target;` +
-    ` setTimeout(() => { target.setAttribute('role', 'button'); target.setAttribute('aria-label', 'Open card'); }, ${ms}); }, { once: true });</script>`
-  );
-}
+// A page function the test calls to give the element with id late a role and a name.
+const ARRIVE_SCRIPT =
+  `<script>window.usablTestArrive = () => { const late = document.getElementById('late');` +
+  ` late.setAttribute('role', 'button'); late.setAttribute('aria-label', 'Open card'); };</script>`;
 
 // Every fixture the spec names, by path. Each is walked in real Chromium.
 const PAGES: Record<string, string> = {
@@ -63,14 +59,14 @@ const PAGES: Record<string, string> = {
   '/empty-scroller': page('<div tabindex="0" id="empty" style="overflow: auto; height: 200px"><p>Short</p></div>'),
   '/contenteditable': page('<div contenteditable="true" id="notes">Notes</div>'),
   '/frame': page('<iframe tabindex="0" title="Partner" srcdoc="<p>Partner content</p>"></iframe>'),
-  '/late-100': page('<div tabindex="0" id="late">Card</div><button type="button">After</button>' + lateRole('late', 100)),
-  '/late-600': page('<div tabindex="0" id="late">Card</div><button type="button">After</button>' + lateRole('late', 600)),
-  // Focus moves to the next button 100 ms after the div takes focus, and only while focus is still
-  // on the div, so a walk that has moved on is not pulled back.
+  // A role that arrives after focus, and focus that moves after the stop. The test makes each change
+  // from the walk's own wait, so it lands after the first read of the stop and before the second on
+  // any machine. Page timers counted from focus did not: on this shared machine, at a load average of
+  // 16 to 23, the first read came more than 200 ms after focus, and the second more than 600 ms.
+  '/late-role': page('<div tabindex="0" id="late">Card</div><button type="button">After</button>' + ARRIVE_SCRIPT),
   '/focus-moves': page(
     '<div tabindex="0" id="mover">Card</div><button type="button" id="next">Next</button>' +
-      `<script>const mover = document.getElementById('mover'); mover.addEventListener('focus', () => setTimeout(() => {` +
-      ` if (document.activeElement === mover) document.getElementById('next').focus(); }, 100), { once: true });</script>`,
+      `<script>window.usablTestMove = () => document.getElementById('next').focus();</script>`,
   ),
   '/sixty-cards': page(Array.from({ length: 60 }, (_, i) => `<div tabindex="0" class="card">Card ${i + 1}</div>`).join('')),
   // A host with a role, then focus inside its closed shadow root, which the walk cannot read.
@@ -123,8 +119,8 @@ interface Walked {
 }
 
 // The walk as every live scan runs it: the shipped time budget, a stop cap above every fixture.
-async function walk(opened: Page, stopRole = true): Promise<Walked> {
-  const provider = makeKeyboardWalkProvider({ tabCap: 100, wallClockMs: KEYBOARD_WALL_CLOCK_MS, now: Date.now, stopRole });
+async function walk(opened: Page, stopRole = true, wallClockMs = KEYBOARD_WALL_CLOCK_MS): Promise<Walked> {
+  const provider = makeKeyboardWalkProvider({ tabCap: 100, wallClockMs, now: Date.now, stopRole });
   const output = await provider.run({ page: opened, screen: SCREEN, config: testConfig() });
   return { drafts: draftsOf(output), gaps: gapsOf(output), complete: !Array.isArray(output) && output.walk?.complete === true };
 }
@@ -139,16 +135,20 @@ const outcome = (draft: Draft): [string, unknown] => [draft.confidence, draft.ev
 const TEST_BUDGET_MS = 90_000;
 // The tests that walk many pages, or one page many times, get more.
 const LONG_TEST_BUDGET_MS = 600_000;
+const COMPARE_WALL_CLOCK_MS = 120_000;
 
 describe.skipIf(process.env.USABL_INTEGRATION !== '1')('voicing/stop-no-role on real keyboard stops, in Chromium', { timeout: TEST_BUDGET_MS }, () => {
   const driver = makeRealBrowserDriver();
   let fixture: Fixture;
+  let browser: Browser;
 
   beforeAll(async () => {
     fixture = await serve();
+    browser = await chromium.launch({ headless: true });
   });
 
   afterAll(async () => {
+    await browser.close();
     await driver.close();
     await fixture.close();
   });
@@ -159,10 +159,10 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('voicing/stop-no-role on 
     return opened;
   }
 
-  async function walkPath(path: string, stopRole = true): Promise<Walked> {
+  async function walkPath(path: string, stopRole = true, wallClockMs = KEYBOARD_WALL_CLOCK_MS): Promise<Walked> {
     const opened = await open(path);
     try {
-      return await walk(opened, stopRole);
+      return await walk(opened, stopRole, wallClockMs);
     } finally {
       await opened.close();
     }
@@ -273,15 +273,36 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('voicing/stop-no-role on 
     }
   });
 
-  it('reports a role set 100 ms after focus as a gap, and one set 600 ms after focus as a finding', async () => {
-    const early = await walkPath('/late-100');
+  // Walks a page through adoptPage, the real Page a checkPage caller gets, with a wait that first
+  // runs a script in the page. The script runs after the first read of the stop and before the
+  // second, then the real 300 ms wait follows.
+  async function walkWithChange(path: string, script: string): Promise<Walked> {
+    const context = await browser.newContext();
+    try {
+      const pwPage = await context.newPage();
+      await pwPage.goto(fixture.url(path), { waitUntil: 'load' });
+      const adopted = await adoptPage(pwPage);
+      const sleep = async (ms: number): Promise<void> => {
+        await pwPage.evaluate(script);
+        await new Promise((resolve) => setTimeout(resolve, ms));
+      };
+      const provider = makeKeyboardWalkProvider({ tabCap: 100, wallClockMs: KEYBOARD_WALL_CLOCK_MS, now: Date.now, stopRole: true, sleep });
+      const output = await provider.run({ page: adopted, screen: SCREEN, config: testConfig() });
+      return { drafts: draftsOf(output), gaps: gapsOf(output), complete: !Array.isArray(output) && output.walk?.complete === true };
+    } finally {
+      await context.close();
+    }
+  }
+
+  it('reports a role that arrives during the wait as a gap, and one that arrives after the second read as a finding', async () => {
+    const early = await walkWithChange('/late-role', 'window.usablTestArrive()');
     expect(ruleDrafts(early).map((draft) => [draft.elementPath, ...outcome(draft)])).toEqual([['#late', 'unverified', 'role arrived after focus']]);
-    const late = await walkPath('/late-600');
+    const late = await walkWithChange('/late-role', 'setTimeout(window.usablTestArrive, 5000)');
     expect(ruleDrafts(late).map((draft) => [draft.elementPath, ...outcome(draft)])).toEqual([['#late', 'fail', null]]);
   });
 
-  it('reports focus that moved 100 ms after the stop as a gap', async () => {
-    const walked = await walkPath('/focus-moves');
+  it('reports focus that moved before the second read as a gap', async () => {
+    const walked = await walkWithChange('/focus-moves', 'window.usablTestMove()');
     expect(ruleDrafts(walked).map((draft) => [draft.elementPath, ...outcome(draft)])).toEqual([['#mover', 'unverified', 'focus moved before re-read']]);
   });
 
@@ -314,8 +335,10 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('voicing/stop-no-role on 
   it('leaves the walk own drafts and gaps unchanged on every fixture', async () => {
     const counts: Record<string, [number, number]> = {};
     for (const path of Object.keys(PAGES)) {
-      const withRule = await walkPath(path, true);
-      const without = await walkPath(path, false);
+      // A budget far above any walk here, so a busy machine cannot cut one of the two walks short
+      // and make their gaps differ for a reason that has nothing to do with the rule.
+      const withRule = await walkPath(path, true, COMPARE_WALL_CLOCK_MS);
+      const without = await walkPath(path, false, COMPARE_WALL_CLOCK_MS);
       expect(ruleDrafts(without)).toEqual([]);
       expect(walkOwn(withRule), path).toEqual(walkOwn(without));
       expect(withRule.gaps.map((gap) => gap.reason), path).toEqual(without.gaps.map((gap) => gap.reason));
@@ -325,11 +348,9 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('voicing/stop-no-role on 
   }, LONG_TEST_BUDGET_MS);
 
   describe('checkPage', () => {
-    let browser: Browser;
     let projectRoot: string;
 
     beforeAll(async () => {
-      browser = await chromium.launch({ headless: true });
       projectRoot = await mkdtemp(join(tmpdir(), 'usabl-stop-role-'));
       await writeFile(
         join(projectRoot, 'usabl.config.json'),
@@ -338,7 +359,6 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('voicing/stop-no-role on 
     });
 
     afterAll(async () => {
-      await browser.close();
       await rm(projectRoot, { recursive: true, force: true });
     });
 
