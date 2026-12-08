@@ -1374,6 +1374,7 @@ export async function applyWorkflowPlan(
   pin: EnginePin,
   draft: string,
   label: string,
+  previousChange = ', whose Enforce accessibility step said to look for accessibility barriers on every result that is not a pass. This draft names what holds the merge.',
 ): Promise<AppliedWorkflow> {
   if (plan.action === 'write') {
     await fs.writeFile(plan.path, plan.contents);
@@ -1399,7 +1400,7 @@ export async function applyWorkflowPlan(
       earlier !== undefined
         ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise.${moved}${kept(earlier.keptPin)}${review}`
         : previous !== undefined
-          ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote, whose Enforce accessibility step said to look for accessibility barriers on every result that is not a pass. This draft names what holds the merge.${previousForm}${kept(previous.keptPin)}${review}`
+          ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote${previousChange}${previousForm}${kept(previous.keptPin)}${review}`
           : other !== undefined
             ? `Rewrote ${plan.path}. ${
                 setsUpSubmodules(plan.contents)
