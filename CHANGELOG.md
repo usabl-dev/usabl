@@ -495,6 +495,10 @@
 - When `usabl baseline` cannot measure any screen, it prints the affected URLs and the reasons
   it recorded. It reports up to 20 coverage gaps and counts any others.
 
+- When a baseline refuses because coverage is incomplete, it lists the affected screens and
+  reasons. If Playwright Chromium is missing, the message gives the install command. A browser
+  startup failure points to `usabl doctor`.
+
 - Documentation findings keep the source file and valid line number supplied by the renderer.
   When a source file cannot be read, Usabl keeps the finding and lists the possible source files.
 
