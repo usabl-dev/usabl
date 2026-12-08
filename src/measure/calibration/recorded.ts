@@ -1,0 +1,128 @@
+/**
+ * A capture recorded to a file: one run of one reader over the corpus. The file is untrusted
+ * input. It is checked against the corpus, and every string in it is data, never instructions.
+ *
+ * A file says what its words are. `synthetic` is written by hand or by a test and measures no
+ * screen reader. `reader` claims a real screen reader run, so it must name the reader version,
+ * the speech-dispatcher version (null when there was none), when it ran, and the machine. usabl's
+ * own side is never read from a file: it is always captured live.
+ *
+ * Measurement only. Nothing on the run or gate path imports this module.
+ */
+import type { CorpusFixture } from './corpus.js';
+import type { Capture, CapturedFixture, CapturedStep, CaptureEnvironment } from './source.js';
+
+export const CAPTURE_FILE_SCHEMA = 'usabl.calibration-capture.v1';
+
+const READER_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+const MAX_TEXT = 2000;
+const MAX_UTTERANCES = 500;
+
+export type ParsedCapture = { ok: true; capture: Capture; run: number; capturedAt: string | null } | { ok: false; message: string };
+
+class Refusal extends Error {}
+
+function refuse(message: string): never {
+  throw new Refusal(message);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function nullableString(value: unknown, field: string, max = 200): string | null {
+  if (value === null) return null;
+  if (typeof value !== 'string' || value.length === 0 || value.length > max) refuse(`${field} must be a short string or null`);
+  return value;
+}
+
+function nullableNumber(value: unknown, field: string): number | null {
+  if (value === null) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) refuse(`${field} must be a number of zero or more, or null`);
+  return value;
+}
+
+function environmentOf(value: unknown): CaptureEnvironment {
+  if (!isRecord(value)) refuse('environment must be an object');
+  return {
+    os: nullableString(value.os, 'environment.os'),
+    browser: nullableString(value.browser, 'environment.browser'),
+    readerSettings: nullableString(value.readerSettings, 'environment.readerSettings'),
+    loadAverage: nullableNumber(value.loadAverage, 'environment.loadAverage'),
+  };
+}
+
+function stepOf(value: unknown, fixture: CorpusFixture): CapturedStep {
+  if (!isRecord(value)) refuse(`a step of ${fixture.id} must be an object`);
+  if ('rules' in value || 'undecided' in value) refuse('a recorded reader step carries no rule outcomes or undecided marks; those come from usabl only');
+  const step = value.step;
+  if (typeof step !== 'number' || !Number.isInteger(step) || step < 0 || step >= fixture.steps.length) {
+    refuse(`fixture ${fixture.id} has steps 0 to ${fixture.steps.length - 1}`);
+  }
+  if (!Array.isArray(value.utterances) || value.utterances.length > MAX_UTTERANCES) {
+    refuse(`utterances of ${fixture.id} step ${step} must be a list of at most ${MAX_UTTERANCES}`);
+  }
+  const utterances = value.utterances.map((utterance) => {
+    if (!isRecord(utterance) || typeof utterance.text !== 'string' || utterance.text.length > MAX_TEXT) {
+      refuse(`each utterance of ${fixture.id} step ${step} needs text of at most ${MAX_TEXT} characters`);
+    }
+    return { text: utterance.text, atMs: nullableNumber(utterance.atMs, 'atMs') };
+  });
+  return { step, utterances, windowEndMs: nullableNumber(value.windowEndMs, 'windowEndMs') };
+}
+
+function fixturesOf(value: unknown, corpus: readonly CorpusFixture[]): CapturedFixture[] {
+  if (!Array.isArray(value)) refuse('fixtures must be a list');
+  const byId = new Map(corpus.map((fixture) => [fixture.id, fixture]));
+  const seen = new Set<string>();
+  return value.map((entry) => {
+    if (!isRecord(entry) || typeof entry.fixtureId !== 'string') refuse('each fixture needs a fixtureId');
+    const fixture = byId.get(entry.fixtureId);
+    if (fixture === undefined) refuse('a fixtureId is not in the calibration corpus');
+    if (seen.has(fixture.id)) refuse(`fixture ${fixture.id} appears twice`);
+    seen.add(fixture.id);
+    if (!Array.isArray(entry.steps)) refuse(`steps of ${fixture.id} must be a list`);
+    const steps = entry.steps.map((step) => stepOf(step, fixture));
+    if (new Set(steps.map((step) => step.step)).size !== steps.length) refuse(`fixture ${fixture.id} repeats a step`);
+    const failed = entry.failed === undefined ? undefined : nullableString(entry.failed, 'failed', MAX_TEXT);
+    return { fixtureId: fixture.id, steps, ...(failed === undefined || failed === null ? {} : { failed }) };
+  });
+}
+
+/** Reads one recorded capture file. Never throws; a bad file is a refusal with a reason. */
+export function parseRecordedCapture(text: string, corpus: readonly CorpusFixture[]): ParsedCapture {
+  try {
+    let body: unknown;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      refuse('the file is not JSON');
+    }
+    if (!isRecord(body)) refuse('the file must hold one JSON object');
+    if (body.schemaVersion !== CAPTURE_FILE_SCHEMA) refuse(`schemaVersion must be ${CAPTURE_FILE_SCHEMA}`);
+    if (body.basis !== 'reader' && body.basis !== 'synthetic') {
+      refuse('basis must be "reader" or "synthetic"; usabl\'s own side is always captured live, never read from a file');
+    }
+    const basis = body.basis;
+    if (!isRecord(body.reader) || typeof body.reader.name !== 'string' || !READER_NAME.test(body.reader.name) || body.reader.name === 'usabl') {
+      refuse('reader.name must be a lowercase id such as orca, and not usabl');
+    }
+    const reader = { name: body.reader.name, version: nullableString(body.reader.version, 'reader.version') };
+    if (!('speechDispatcher' in body)) refuse('speechDispatcher must be present: the version, or null when there was none');
+    const speechDispatcher = nullableString(body.speechDispatcher, 'speechDispatcher');
+    const capturedAt = nullableString(body.capturedAt, 'capturedAt');
+    const run = body.run;
+    if (typeof run !== 'number' || !Number.isInteger(run) || run < 1) refuse('run must be a whole number from 1');
+    const environment = environmentOf(body.environment);
+    if (basis === 'reader') {
+      // A real capture must say what was measured, or it cannot back anything.
+      if (reader.version === null) refuse('a reader capture must name the reader version');
+      if (capturedAt === null) refuse('a reader capture must say when it ran');
+      if (environment.os === null || environment.browser === null) refuse('a reader capture must name the operating system and the browser');
+    }
+    return { ok: true, run, capturedAt, capture: { reader, speechDispatcher, basis, environment, fixtures: fixturesOf(body.fixtures, corpus) } };
+  } catch (error) {
+    if (error instanceof Refusal) return { ok: false, message: error.message };
+    throw error;
+  }
+}
