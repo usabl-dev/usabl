@@ -9,7 +9,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { AxeBuilder } from '@axe-core/playwright';
-import { chromium, type Browser, type Page as PwPage } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type Page as PwPage } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adoptPage } from '../../../src/deps/real.js';
 import { makeDequeProvider } from '../../../src/providers/engines/deque.js';
@@ -24,76 +24,78 @@ const EXTRA_VIOLATION = {
 
 describe.skipIf(process.env.USABL_INTEGRATION !== '1')('Deque provider on a real page', () => {
   let browser: Browser;
+  let context: BrowserContext;
+  let pw: PwPage;
+  let page: Awaited<ReturnType<typeof adoptPage>>;
 
   beforeAll(async () => {
-    browser = await chromium.launch({ headless: true });
-  });
-
-  afterAll(async () => {
-    await browser.close();
-  });
-
-  it('drops the open-source axe findings and maps the Deque-only rule', async () => {
     const html = await readFile(
       fileURLToPath(new URL('../../../fixtures/engines/deque-page.html', import.meta.url)),
       'utf8',
     );
-    const context = await browser.newContext();
+    browser = await chromium.launch({ headless: true });
+    context = await browser.newContext();
+    pw = await context.newPage();
+    await pw.setContent(html, { waitUntil: 'domcontentloaded' });
+    page = await adoptPage(pw);
+  });
+
+  afterAll(async () => {
     try {
-      const pw = await context.newPage();
-      await pw.setContent(html, { waitUntil: 'domcontentloaded' });
-      const page = await adoptPage(pw);
-
-      const seen: { page: unknown; axeViolations: string[]; tracking: boolean[] } = {
-        page: null,
-        axeViolations: [],
-        tracking: [],
-      };
-      const provider = makeDequeProvider(
-        { enabled: true },
-        {
-          env: { AXE_TRACK_USAGE: 'false' },
-          fileExists: async () => false,
-          load: async () => ({
-            AxeDevToolsBuilder: class {
-              private readonly page: PwPage;
-              constructor(options: { page: PwPage }) {
-                this.page = options.page;
-                seen.page = options.page;
-              }
-              enableTracking(state: boolean) {
-                seen.tracking.push(state);
-                return this;
-              }
-              async analyze() {
-                const results = await new AxeBuilder({ page: this.page }).analyze();
-                seen.axeViolations = results.violations.map((issue) => issue.id);
-                return { ...results, violations: [...results.violations, EXTRA_VIOLATION] };
-              }
-            },
-          }),
-        },
-      );
-
-      const output = await provider.run({
-        page,
-        screen: { id: 'clusters', url: pw.url() },
-        config: testConfig(),
-      });
-
-      // The provider handed the SDK the real Playwright page, and open-source axe really did fail
-      // the page, so the removal below was exercised on real results.
-      expect(seen.page).toBe(pw);
-      expect(seen.tracking).toEqual([false]);
-      expect(seen.axeViolations).toEqual(expect.arrayContaining(['button-name', 'image-alt']));
-      expect(draftsOf(output).map((draft) => [draft.layer, draft.rule, draft.elementPath, draft.evidenceClass])).toEqual([
-        ['deque', 'deque:deque-extra-rule', 'main > a', 'preview'],
-      ]);
-      expect(applicabilityOf(output)).toEqual([
-        { screenId: 'clusters', layer: 'deque', rule: 'deque:deque-extra-rule', outcome: 'failed', elementCount: 1 },
-      ]);
+      await context?.close();
     } finally {
-      await context.close();
+      await browser?.close();
     }
+  });
+
+  it('drops the open-source axe findings and maps the Deque-only rule', async () => {
+    const seen: { page: unknown; axeViolations: string[]; tracking: boolean[] } = {
+      page: null,
+      axeViolations: [],
+      tracking: [],
+    };
+    const provider = makeDequeProvider(
+      { enabled: true },
+      {
+        env: { AXE_TRACK_USAGE: 'false' },
+        fileExists: async () => false,
+        load: async () => ({
+          AxeDevToolsBuilder: class {
+            private readonly page: PwPage;
+            constructor(options: { page: PwPage }) {
+              this.page = options.page;
+              seen.page = options.page;
+            }
+            enableTracking(state: boolean) {
+              seen.tracking.push(state);
+              return this;
+            }
+            async analyze() {
+              const results = await new AxeBuilder({ page: this.page }).analyze();
+              seen.axeViolations = results.violations.map((issue) => issue.id);
+              return { ...results, violations: [...results.violations, EXTRA_VIOLATION] };
+            }
+          },
+        }),
+      },
+    );
+
+    const output = await provider.run({
+      page,
+      screen: { id: 'clusters', url: pw.url() },
+      config: testConfig(),
+    });
+
+    // The provider handed the SDK the real Playwright page, and open-source axe really did fail
+    // the page, so the removal below was exercised on real results.
+    expect(seen.page).toBe(pw);
+    expect(seen.tracking).toEqual([false]);
+    expect(seen.axeViolations).toEqual(expect.arrayContaining(['button-name', 'image-alt']));
+    expect(draftsOf(output).map((draft) => [draft.layer, draft.rule, draft.elementPath, draft.evidenceClass])).toEqual([
+      ['deque', 'deque:deque-extra-rule', 'main > a', 'preview'],
+    ]);
+    expect(applicabilityOf(output)).toEqual([
+      { screenId: 'clusters', layer: 'deque', rule: 'deque:deque-extra-rule', outcome: 'failed', elementCount: 1 },
+    ]);
   });
 });
