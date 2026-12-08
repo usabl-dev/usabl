@@ -153,12 +153,12 @@ const MAIN_DRAFT_DIGESTS = {
   main: {
     gate: '4e04f7b212113f98d606a912a1e7c8a4a8e68607b0407d1c39beb8dfbf4de72d',
     docs: '5099a40f34b40583e8f34d77f1c73dcaab4369eccef61b459c8ba31a3a70bd5b',
-    history: '56b2210c254f5a68f23351425a9dcd51b3adb3f239cbb190cfe2cee1624bcef3',
+    history: 'f42b245e957811bcd410aa52e895fa3b13a30e3057dbaa296a39856c88a72a1e',
   },
   trunk: {
     gate: '411ca8ac802c7843d9193a1a973654eaf8b0710ee985fd01d854f7277d905ac8',
     docs: '73138b0a68116670cfb66918eded61807195bacde09d11f1ed47e8674d06c81c',
-    history: 'dbd4b9e6a32e397de9b724ce57584d9f25be308454203214993e8a3b0fc4c4cf',
+    history: '6a5f01f345453c9f7d9c066d9b663511f579eb232f8fb33af3b2a45bca560657',
   },
 } as const;
 

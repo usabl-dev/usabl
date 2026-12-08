@@ -241,6 +241,10 @@ export const JOB_TIMEOUT_MINUTES = {
   policy: 10,
   comment: 5,
   required: 5,
+  // More than the judge: this one job installs the app and the browser, starts the server, and
+  // scans, where the gate splits that work across build-app and usabl-scan. At the judge's limit,
+  // an app near it in the gate would never get a history record.
+  historyScan: 90,
   historyAppend: 10,
 } as const;
 
@@ -1185,7 +1189,7 @@ export function earlierForm(draft: string, text: EarlierText): string {
 }
 
 /**
- * Which change separates this draft from an earlier one usabl still recognises, newest first:
+ * Which change separates this draft from an earlier one usabl still recognizes, newest first:
  * timeouts is the draft before every job had a time limit, download the one before each download
  * chunk was written whole, and previous the one before the latest change to the draft's own text.
  */
@@ -1442,12 +1446,15 @@ export async function applyWorkflowPlan(
         : ` Its trigger moved from ${earlier.moved.from} to ${earlier.moved.to}, the default branch git records for origin. If ${earlier.moved.from} is still your default branch, put ${earlier.moved.from} back in place of ${earlier.moved.to} on line ${earlier.moved.line}.`;
     const other = plan.replacesOtherForm;
     const previous = plan.replacesPrevious;
+    // Every draft older than the one just before the limits set no limit either, so its message
+    // says this draft adds them, after the sentence that names its own change.
+    const limits = ' This draft also sets a time limit on every job, so a run that hangs no longer holds its runner for hours.';
     const change =
       previous?.change === 'timeouts'
         ? '. This draft sets a time limit on every job, so a run that hangs no longer holds its runner for hours.'
         : previous?.change === 'download'
-          ? '. This draft writes each complete download chunk to disk.'
-          : previousChange;
+          ? `. This draft writes each complete download chunk to disk.${limits}`
+          : `${previousChange}${limits}`;
     const kept = (pin: string | null): string => (pin === null ? '' : ` The engine pin ${pin} is kept.`);
     const review = ' Review the file and commit it: the change is only on disk until you do.';
     // The previous draft in the other submodule form also changes the checkout steps.
@@ -1459,7 +1466,7 @@ export async function applyWorkflowPlan(
           : ` This repository has no ${GITMODULES_PATH} file, so it is now the draft that sets up no submodule.`;
     const message =
       earlier !== undefined
-        ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise.${moved}${kept(earlier.keptPin)}${review}`
+        ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise.${limits}${moved}${kept(earlier.keptPin)}${review}`
         : previous !== undefined
           ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote${change}${previousForm}${kept(previous.keptPin)}${review}`
           : other !== undefined

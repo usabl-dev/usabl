@@ -131,7 +131,7 @@ ${ENGINE_JOB}
     # code, so it never gets write access. It writes the record to a file and nothing to git.
     if: github.ref == 'refs/heads/${branch}'
     needs: usabl-engine
-${runsOnWithLimit(JOB_TIMEOUT_MINUTES.scan)}
+${runsOnWithLimit(JOB_TIMEOUT_MINUTES.historyScan)}
     permissions:
       contents: read
       # Only the artifact fetch uses this: it lists this run's artifacts and downloads the engine.

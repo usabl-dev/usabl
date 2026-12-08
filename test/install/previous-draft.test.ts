@@ -94,7 +94,7 @@ async function doctor(files: Record<string, string>, id: 'ci' | 'docs-ci'): Prom
 }
 
 const REWROTE = (path: string): string =>
-  `Rewrote ${path}. It held the unedited draft an earlier 0.3.0 build wrote, whose Enforce accessibility step said to look for accessibility barriers on every result that is not a pass. This draft names what holds the merge.`;
+  `Rewrote ${path}. It held the unedited draft an earlier 0.3.0 build wrote, whose Enforce accessibility step said to look for accessibility barriers on every result that is not a pass. This draft names what holds the merge. This draft also sets a time limit on every job, so a run that hangs no longer holds its runner for hours.`;
 const REVIEW = 'Review the file and commit it: the change is only on disk until you do.';
 
 describe('the previous form usabl recognises', () => {

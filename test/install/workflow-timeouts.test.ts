@@ -14,6 +14,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { load } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
 import { matchGlob } from '../../src/primitives/match-glob.js';
@@ -32,8 +33,15 @@ import {
   USABL_GATE_WORKFLOW_PATH,
   type GateWorkflowState,
 } from '../../src/install/ci.js';
-import { classifyHistoryWorkflow, historyWorkflow, installCi, USABL_HISTORY_WORKFLOW_PATH } from '../../src/install/history-ci.js';
+import {
+  classifyHistoryWorkflow,
+  HISTORY_BRANCHED,
+  historyWorkflow,
+  installCi,
+  USABL_HISTORY_WORKFLOW_PATH,
+} from '../../src/install/history-ci.js';
 import { installDocsCi } from '../../src/install/docs-ci.js';
+import { DOCS_GATE_BRANCHED, GATE_BRANCHED } from '../../src/install/workflow-branch.js';
 import { NO_GIT } from '../../src/install/repo-git.js';
 import { collectDoctorReport, type SurfaceReport } from '../../src/doctor/index.js';
 
@@ -59,7 +67,9 @@ const GATE_LIMITS = {
 };
 const HISTORY_LIMITS = {
   'usabl-engine': 15,
-  'history-scan': 60,
+  // More than the judge: this one job installs the app and the browser, starts the server, and
+  // scans, where the gate splits that work across build-app and usabl-scan.
+  'history-scan': 90,
   'history-append': 10,
 };
 
@@ -107,7 +117,7 @@ const FORMS = WORKFLOWS.flatMap((workflow) =>
 );
 
 // sha256 of each draft as main wrote it before every job got a time limit, with the placeholder
-// pin. The form usabl recognises as the draft before the limits must be exactly these bytes.
+// pin. The form usabl recognizes as the draft before the limits must be exactly these bytes.
 const BEFORE_LIMITS_DIGESTS: Record<string, string> = {
   'gate main': '33a561e89605a852e79bfad4cd5a01f28c6feb1801333221e55f4fe7531d2b1e',
   'docs main': 'd29f77a303cd2aa3383414bc8646c1242e3d325f0de5e2bfdbb3a969d096e2de',
@@ -303,7 +313,7 @@ describe('the draft from before the time limits', () => {
     );
   });
 
-  it('is not recognised with only some of its limits taken out', async () => {
+  it('is not recognized with only some of its limits taken out', async () => {
     const draft = pinEngineRef(gateWorkflowFor('main'), OTHER_SHA);
     const partial = draft.replace('    timeout-minutes: 60\n', '');
     expect(partial).not.toBe(draft);
@@ -318,7 +328,8 @@ describe('the draft from before the time limits', () => {
 describe('a limit a team changed by hand', () => {
   it.each(WORKFLOWS)('$kind: install refuses the file and names the line, and doctor reads it as drifted', async (workflow) => {
     const draft = pinEngineRef(workflow.draftFor('main'), OTHER_SHA);
-    const edited = draft.replace('    timeout-minutes: 60\n', '    timeout-minutes: 120\n');
+    // 10 minutes is the limit on one job in each workflow: usabl-policy, or history-append.
+    const edited = draft.replace('    timeout-minutes: 10\n', '    timeout-minutes: 120\n');
     expect(edited).not.toBe(draft);
     const line = edited.split('\n').indexOf('    timeout-minutes: 120') + 1;
     expect(workflow.classify(edited)).toBe('drifted');
@@ -335,5 +346,44 @@ describe('a limit a team changed by hand', () => {
     const found = await doctor({ [workflow.path]: edited }, id);
     expect(found.state).toBe('drifted');
     expect(found.nextStep).toContain('differs from the usabl draft');
+  });
+});
+
+// Every draft older than the one just before the limits gets the limits too when install rewrites
+// it, so its message says so after the sentence it always had.
+describe('every rewrite of an older draft says it now sets a time limit', () => {
+  const LIMITS = 'This draft also sets a time limit on every job, so a run that hangs no longer holds its runner for hours.';
+  const fixture = (name: string): string => readFileSync(new URL(`../../fixtures/install/earlier-0.3.0/${name}`, import.meta.url), 'utf8');
+  const beforeLimits = (draft: string): string => earlierForm(draft, TIMEOUT_TEXT);
+  const oldDownload = (draft: string): string => beforeLimits(draft).replaceAll('await out.writeFile(chunk);', 'await out.write(chunk);');
+  const cases = [
+    { name: 'the earlier gate', path: USABL_GATE_WORKFLOW_PATH, install: installCi, raw: fixture('usabl-gate.yml'), now: gateWorkflowFor('main'),
+      said: 'which this version does not recognise.' },
+    { name: 'the earlier docs gate', path: USABL_DOCS_GATE_WORKFLOW_PATH, install: installDocsCi, raw: fixture('usabl-docs-gate.yml'), now: docsGateWorkflowFor('main'),
+      said: 'which this version does not recognise.' },
+    { name: 'the earlier history workflow', path: USABL_HISTORY_WORKFLOW_PATH, install: installCi, raw: fixture('usabl-history-trunk.yml'), now: historyWorkflow('trunk'),
+      said: 'which this version does not recognise.' },
+    { name: 'the previous gate', path: USABL_GATE_WORKFLOW_PATH, install: installCi, raw: earlierForm(beforeLimits(gateWorkflowFor('main')), GATE_BRANCHED.previous),
+      now: gateWorkflowFor('main'), said: 'This draft names what holds the merge.' },
+    { name: 'the previous docs gate', path: USABL_DOCS_GATE_WORKFLOW_PATH, install: installDocsCi,
+      raw: earlierForm(beforeLimits(docsGateWorkflowFor('main')), DOCS_GATE_BRANCHED.previous), now: docsGateWorkflowFor('main'), said: 'This draft names what holds the merge.' },
+    { name: 'the previous history workflow', path: USABL_HISTORY_WORKFLOW_PATH, install: installCi,
+      raw: earlierForm(beforeLimits(historyWorkflow('main')), HISTORY_BRANCHED.previous), now: historyWorkflow('main'),
+      said: 'This draft explains which application supplies the history measurements.' },
+    { name: 'the gate before complete downloads', path: USABL_GATE_WORKFLOW_PATH, install: installCi, raw: oldDownload(gateWorkflowFor('main')),
+      now: gateWorkflowFor('main'), said: 'This draft writes each complete download chunk to disk.' },
+    { name: 'the docs gate before complete downloads', path: USABL_DOCS_GATE_WORKFLOW_PATH, install: installDocsCi, raw: oldDownload(docsGateWorkflowFor('main')),
+      now: docsGateWorkflowFor('main'), said: 'This draft writes each complete download chunk to disk.' },
+    { name: 'the history workflow before complete downloads', path: USABL_HISTORY_WORKFLOW_PATH, install: installCi, raw: oldDownload(historyWorkflow('main')),
+      now: historyWorkflow('main'), said: 'This draft writes each complete download chunk to disk.' },
+  ];
+
+  it.each(cases)('$name', async ({ path, install, raw, now, said }) => {
+    const fs = memoryFs({ ...APP, [path]: pinEngineRef(raw, OTHER_SHA) });
+    const result = await install(fs, FILLED, NO_GIT);
+    expect(result.exitCode).toBe(0);
+    expect(fs.store[path]).toBe(pinEngineRef(now, OTHER_SHA));
+    expect(result.message).toContain(`${said} ${LIMITS}`);
+    expect(result.message).toContain(`The engine pin ${OTHER_SHA} is kept.`);
   });
 });
