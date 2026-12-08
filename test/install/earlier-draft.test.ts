@@ -85,6 +85,21 @@ describe('install rewrites an unedited earlier draft and keeps its pin', () => {
     expect(result.message).toContain(`Review and commit ${USABL_GATE_WORKFLOW_PATH} and ${USABL_HISTORY_WORKFLOW_PATH}.`);
   });
 
+  it('updates the history trust note and preserves the installed engine pin', async () => {
+    const draft = historyWorkflow('trunk', true);
+    const old = draft.replace(
+      /The default-branch application shares the runner[^$]+?up to the committed floor\./,
+      'The record itself came from a job that ran application code; a forged record can only\n' +
+      '    # make later runs stricter, never greener, because the history can only lower the debt a run\n' +
+      '    # accepts.',
+    );
+    expect(old).not.toBe(draft);
+    const fs = memoryFs({ ...APP, '.gitmodules': '[submodule "ui"]', [USABL_HISTORY_WORKFLOW_PATH]: pinEngineRef(old, OTHER_SHA) });
+    const result = await installCi(fs, FILLED, NO_GIT);
+    expect(fs.store[USABL_HISTORY_WORKFLOW_PATH]).toBe(pinEngineRef(draft, OTHER_SHA));
+    expect(result.message).toContain('which application supplies the history measurements');
+  });
+
   it('keeps the branch an earlier history workflow names, even when git names none', async () => {
     const fs = memoryFs({ ...APP, [USABL_HISTORY_WORKFLOW_PATH]: EARLIER_HISTORY_TRUNK_BYTES });
     await installCi(fs, FILLED, NO_GIT);

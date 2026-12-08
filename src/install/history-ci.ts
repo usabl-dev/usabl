@@ -71,6 +71,10 @@ import {
 
 export const USABL_HISTORY_WORKFLOW_PATH = '.github/workflows/usabl-history.yml';
 
+const HISTORY_RECORD_TRUST = `The default-branch application shares the runner that produces the record.
+    # Usabl trusts that application to report accurate counts. Inconsistent counts for the same
+    # tree can restore a previous allowance up to the committed floor.`;
+
 // The scan job also places the engine at ../usabl, for an app whose lockfile installs it from there.
 const HISTORY_SCAN_ENGINE_UNPACK = `${UNPACK_ENGINE_IN_TEMP}
 ${PLACE_ENGINE_BESIDE_APP}`;
@@ -239,9 +243,7 @@ ${ENGINE_CHECK}
   history-append:
     # Adds the record to the usabl/history branch. It runs no application code and no npm, only the
     # checked engine, so it is the one job that may write. Pushes never force, so a record is never
-    # lost. The record itself came from a job that ran application code; a forged record can only
-    # make later runs stricter, never greener, because the history can only lower the debt a run
-    # accepts.
+    # lost. ${HISTORY_RECORD_TRUST}
     needs: [usabl-engine, history-scan]
     runs-on: ubuntu-latest
     permissions:
@@ -297,6 +299,10 @@ ${ENGINE_CHECK}
 /** The history workflow for an app whose default branch is main. */
 export const USABL_HISTORY_WORKFLOW = historyWorkflow('main');
 
+const PREVIOUS_HISTORY_TEXT: EarlierText = [[HISTORY_RECORD_TRUST, `The record itself came from a job that ran application code; a forged record can only
+    # make later runs stricter, never greener, because the history can only lower the debt a run
+    # accepts.`]];
+
 // What an earlier 0.3.0 build wrote in place of these parts: comments and step names that said main
 // for the default branch, and the engine step with no guard for a repository named usabl.
 const EARLIER_HISTORY_TEXT: EarlierText = [
@@ -315,6 +321,7 @@ const EARLIER_HISTORY_TEXT: EarlierText = [
   ],
   ['      - name: Scan the default branch and write the history record\n', '      - name: Scan main and write the history record\n'],
   ['      - name: Checkout the default branch without running it\n', '      - name: Checkout main without running it\n'],
+  ...PREVIOUS_HISTORY_TEXT,
   ...EARLIER_ENGINE_TEXT,
 ];
 
@@ -333,7 +340,7 @@ export const HISTORY_BRANCHED: BranchedWorkflow = {
     const branch = branchNamedBy(raw, HISTORY_BRANCHED);
     return branch === null ? null : earlierHistoryWorkflow(branch);
   },
-  previous: [],
+  previous: PREVIOUS_HISTORY_TEXT,
 };
 
 /** Every workflow usabl writes, in the order the agreement step names them. */
@@ -350,7 +357,7 @@ export function historyBranchOf(raw: string): string | null {
  * commit SHA. The placeholder reads as unpinned, and any other change as drifted.
  */
 export function classifyHistoryWorkflow(raw: string | null): GateWorkflowState {
-  return classifyBranchedWorkflow(raw, 'push', historyWorkflow);
+  return classifyBranchedWorkflow(raw, 'push', historyWorkflow, PREVIOUS_HISTORY_TEXT);
 }
 
 export async function planHistoryCi(fs: InstallFs, engineRef: string | null = null, branch = 'main', submodules = false): Promise<CiPlan> {
@@ -361,6 +368,7 @@ export async function planHistoryCi(fs: InstallFs, engineRef: string | null = nu
     engineRef,
     earlierHistoryWorkflow(branch),
     historyWorkflow(branch, !submodules),
+    PREVIOUS_HISTORY_TEXT,
   );
 }
 
@@ -406,7 +414,10 @@ export async function installCi(fs: InstallFs, pin: EnginePin = NO_BUILD_RECORD,
   const gate = await applyWorkflowPlan(fs, gatePlan, pin, gateDraft, 'gate workflow');
   const branch = branchFor(await fs.readFile(USABL_HISTORY_WORKFLOW_PATH), HISTORY_BRANCHED, defaultBranch);
   const historyDraft = historyWorkflow(branch, submodules);
-  const history = await applyWorkflowPlan(fs, await planHistoryCi(fs, engineRef, branch, submodules), pin, historyDraft, 'history workflow');
+  const history = await applyWorkflowPlan(
+    fs, await planHistoryCi(fs, engineRef, branch, submodules), pin, historyDraft, 'history workflow',
+    '. This draft explains which application supplies the history measurements.',
+  );
   const branchFacts = branchReport(
     [
       { workflow: GATE_BRANCHED, branch: gateBranch, action: gate.result.action },

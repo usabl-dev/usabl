@@ -700,6 +700,8 @@
   generated CI checkouts), and a removal stays not covered there too. Known
   limit: a commit that moves only a gitlink, with the folder left at the old commit, is answered
   from the stored receipt at a stop; `usabl check` and CI plan it.
+- The history workflow explains that the default-branch application is trusted with the scan counts.
+  Conflicting counts can restore a previous allowance up to the committed floor.
 - Rewinding, deleting, or damaging the local debt history during a session no longer turns a
   regression into a pass. Records on `usabl/history` close slots in the accepted debt. Rewinding or
   deleting the local `origin/usabl/history` ref, or overwriting a record's object in `.git/objects`,

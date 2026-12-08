@@ -26,8 +26,11 @@ page.
   not finish, returns no verdict. No verdict is not a pass.
 - **Existing debt does not block.** usabl records the barriers already in your app as an
   evidence floor. Only new barriers block, so you can adopt it without fixing everything
-  first. When two scans of main confirm a fix, its slot in the floor closes on its own, so
-  a new barrier cannot take it. `usabl debt` lists what remains and how old it is.
+  first. When two consecutive observations of a finding on the default branch fall below its
+  allowance, usabl lowers that allowance. The history workflow trusts the app on that branch.
+  If two scans of the same source tree record different counts for the finding, usabl restores
+  its allowance to the count in the committed baseline.
+  `usabl debt` lists the findings that remain and their age.
 - **One engine, many places.** The same engine runs in the command line, a browser
   overlay, an AI assistant's Stop hook, a pull request check, and your Playwright tests.
   It can also check your product documentation.

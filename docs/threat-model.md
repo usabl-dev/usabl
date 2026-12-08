@@ -2400,12 +2400,12 @@ record's object in `.git/objects`, so a record that closed a slot goes away.
 
 **Controls:**
 
-- The history can only lower the debt a run accepts. The effective floor keeps the floor's
-  identities and never a count above the floor's. A record that claims more stops a release and
-  nothing more, and one that names other identities, or reuses a hash under another rule, is
-  ignored. Lowering a count can only turn carried findings into new ones, so a forged record that
-  is added can make a run stricter and never greener than the floor alone. A record that is taken
-  away gives its slot back, which is greener than the honest history; the controls below cover that.
+- Each identity and its maximum allowance come from the committed floor. Two scans that
+  confirm a fix can lower that allowance. Conflicting counts for the same tree restore the
+  committed allowance. An added record can therefore undo a reduction. The default-branch
+  application shares the runner that produces these records and is trusted with their accuracy.
+  The reader ignores identities outside the floor and identifiers recorded under the wrong rule.
+  Removing a record can also restore a previous allowance.
 - A run reads the history as git objects at the fetched `origin/usabl/history` ref, never from a
   working tree, so a pull request cannot supply its own. Only records on the base commit or its
   ancestors apply. That walk of the base's commits turns off grafts, replace refs, and the
@@ -3166,8 +3166,8 @@ the same `usabl-engine` job, and both later jobs fetch the archive with usabl's 
 check it against `engine_digest`, and check the unpacked tree before each engine run. Its scan
 job runs the default branch's own application, which was merged through the gate, so it does not
 get the judge split. The record it uploads goes through the same fetcher, so its zip cannot write outside its
-directory, and its content is believed, which is safe for the reason Threat 13 gives: a record it
-adds can only make a run stricter, never greener.
+directory, and the append job trusts the default-branch app with the accuracy of the counts. An inconsistent
+record can restore a previously lowered allowance. The committed floor sets the maximum.
 
 **Status:** [x] The generated gates run the judge split, with no engine token, and forks run
 them. [ ] A live run on GitHub of the hostile cases and a fork pull request. [ ] An
