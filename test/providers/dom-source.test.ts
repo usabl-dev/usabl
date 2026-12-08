@@ -34,6 +34,14 @@ describe('attachDomSourceToDrafts', () => {
     expect(draft?.evidence.extra?.['sourceLine']).toBe(142);
   });
 
+  it('keeps the filename when the renderer supplies a fractional line', async () => {
+    const page = makeFakePage({
+      getAttribute: async (_selector, name) => name === 'data-source-file' ? 'src/App.tsx' : '2.5',
+    });
+    const [draft] = await attachDomSourceToDrafts(page, [makeDraft('#save')]);
+    expect(draft?.evidence.extra).toMatchObject({ sourceFile: 'src/App.tsx', sourceLine: null });
+  });
+
   it('keeps the finding and does not throw when the selector makes the driver throw', async () => {
     // A malformed or non-unique elementPath makes the real driver's getAttribute throw. The hint is
     // presentation only, so a throw must drop the hint and keep the finding, never fail the scan.
