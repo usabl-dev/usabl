@@ -16,6 +16,7 @@ import { loadAliasConfig, resolveAliasSpecifier, type AliasMapping } from '../co
 import { workspacePackageDirs } from '../coverage/workspace-packages.js';
 import { withoutQueryOrHash } from '../coverage/import-graph.js';
 import { readViteServer, viteConfigReadable } from './vite-server.js';
+import { DRAFT_SURFACE_URL_STEP } from '../output/draft-origin.js';
 import { trimTrailingSlashes } from '../primitives/trailing-text.js';
 
 // Init writes only these two drafts. Waivers stay human-authored judgment.
@@ -445,7 +446,7 @@ function readinessRecommendation(reason: string, surfaces: readonly SurfaceConfi
  */
 function draftBaseUrl(viteFile: string | null, raw: string | null): { appBaseUrl: string; notes: string[] } {
   const fallback = 'http://127.0.0.1:5173';
-  const setIt = `Set appBaseUrl in usabl.config.json to the URL your dev server serves.`;
+  const setIt = `Set appBaseUrl in usabl.config.json to your dev server's origin (protocol, host, and port). ${DRAFT_SURFACE_URL_STEP}`;
   if (viteFile === null || raw === null) {
     return { appBaseUrl: fallback, notes: [`Review: no Vite config found; using ${fallback}. ${setIt}`] };
   }

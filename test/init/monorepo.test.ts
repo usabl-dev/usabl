@@ -176,10 +176,12 @@ describe('usabl init --app on a monorepo', () => {
     expect(draft.config.uiFileGlobs).toEqual(['packages/web/src/**/*.tsx']);
     expect(draft.config.discovery.routerFile).toBe('packages/web/src/router.tsx');
     expect(draft.routes.routes.map((route) => route.url)).toEqual(['/']);
+    expect(draft.config.surfaces.map((surface) => surface.url)).toEqual(['http://127.0.0.1:5173/']);
     const note = draft.notes.find((line) => line.includes('packages/web/vite.config.ts'));
     expect(note).toMatch(/^Review: /);
     expect(note).toContain('server.port');
-    expect(note).toContain('appBaseUrl');
+    expect(note).toContain('Set appBaseUrl in usabl.config.json');
+    expect(note).toContain('the same origin in each surfaces[].url and keep its route path');
   });
 
   it('accepts the app directory written with ./ or a trailing slash', async () => {
@@ -277,6 +279,12 @@ describe('usabl init --app on a PatternFly seed-shaped app in a monorepo', () =>
       },
     ]);
     expect(draft.notes).toContain('Attributed 4 of 4 routes to local entry files.');
+    const note = draft.notes.find((line) => line.includes('no Vite config found'));
+    expect(note).toContain('Set appBaseUrl in usabl.config.json');
+    expect(note).toContain('the same origin in each surfaces[].url and keep its route path');
+    expect(draft.config.surfaces.map((surface) => surface.url)).toEqual(
+      ['/', '/support', '/settings/general', '/settings/profile'].map((path) => `http://127.0.0.1:5173${path}`),
+    );
     expect(draft.config.discovery.wideBlastGlobs).toEqual([
       'packages/admin/src/index.tsx',
       'packages/admin/src/app/routes.tsx',

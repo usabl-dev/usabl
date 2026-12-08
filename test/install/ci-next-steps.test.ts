@@ -99,13 +99,21 @@ describe('the steps after install --ci', () => {
     const result = await installCi(fs, FILLED, CONFIG_ON_MAIN);
 
     expect(steps(result.message)).toEqual([
-      '1. Run "usabl init" and commit usabl.config.json. Its appBaseUrl must be http://127.0.0.1:3000: the port read from package.json script "dev". The judge and the history scan both read it.',
+      '1. Run "usabl init". Set appBaseUrl in usabl.config.json to http://127.0.0.1:3000 using the port read from package.json script "dev". If the draft lists surfaces, use the same origin in each surfaces[].url and keep its route path. Commit the updated config. The judge and the history scan both read appBaseUrl.',
       // With no config in the working tree, git cannot show it is on main, so this step stays.
       `2. ${configFirst('main', false)}`,
       COMMIT.replace('1.', '3.'),
       branchRule(4),
       openPr(5),
     ]);
+  });
+
+  it('names both config fields to check when the app port is unknown', async () => {
+    const result = await installCi(memoryFs({ 'package.json': JSON.stringify({ scripts: { dev: 'vite' } }) }), FILLED, CONFIG_ON_MAIN);
+    const step = steps(result.message)[0];
+    expect(step).toContain('Set appBaseUrl in usabl.config.json to http://127.0.0.1:<port>');
+    expect(step).toContain('If the draft lists surfaces, use the same origin in each surfaces[].url and keep its route path.');
+    expect(step).toContain('Commit the updated config.');
   });
 
   it('adds the dev script step when the history workflow has nothing to start', async () => {
