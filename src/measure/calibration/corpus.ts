@@ -4,7 +4,8 @@
  *
  * Every case carries a label written before any run: should the page satisfy it. The label lets
  * the report say when both sides agree on a wrong answer. The first fourteen pages are the Phase 0
- * spike pages, unchanged and under the same ids, so earlier captures can be scored again. The rest
+ * spike pages under the same ids, so earlier captures can be scored again. All but f14 are
+ * unchanged; f14 gained visible text beside its button, so it differs from the spike. The rest
  * add the failing direction for each class, and pages for the two rule classes.
  *
  * Changing a page, a step, or a label changes the corpus hash in the report. It is a commit, never
@@ -44,7 +45,8 @@ export interface CorpusFixture {
   cases: CalibrationCase[];
 }
 
-export const CALIBRATION_CORPUS_VERSION = 1;
+// Version 2: page f14 gained visible text beside its button, so its should-fail case can fail.
+export const CALIBRATION_CORPUS_VERSION = 2;
 
 /** Every role a stop-role case accepts as a role being spoken. */
 export const SPOKEN_ROLES: readonly string[] = ['button', 'link', 'heading', 'textbox', 'checkbox', 'dialog'];
@@ -236,7 +238,9 @@ export const CALIBRATION_CORPUS: readonly CorpusFixture[] = [
   {
     id: 'f14-icon-button-noname',
     title: 'Fixture fourteen',
-    body: '<button type="button"><svg width="16" height="16" aria-hidden="true"><rect width="16" height="16"/></svg></button>',
+    // Changed from the spike page: "Open menu" is visible beside the button but is not its name, so
+    // a reader or usabl that wrongly speaks it as the name is caught.
+    body: '<button type="button"><svg width="16" height="16" aria-hidden="true"><rect width="16" height="16"/></svg></button> <span>Open menu</span>',
     steps: [TAB],
     cases: [words('focus-name', 0, ['open menu'], false), role(0, 'button', true), stopRole(0, true)],
   },
