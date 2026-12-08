@@ -15,9 +15,11 @@ import {
   docsGateWorkflowFor,
   EARLIER_DOCS_GATE_WORKFLOW,
   EARLIER_GATE_WORKFLOW,
+  earlierForm,
   ENGINE_REF_PLACEHOLDER,
   gateWorkflowFor,
   pinEngineRef,
+  TIMEOUT_TEXT,
   USABL_DOCS_GATE_WORKFLOW_PATH,
   USABL_GATE_WORKFLOW_PATH,
 } from '../../src/install/ci.js';
@@ -87,7 +89,8 @@ describe('install rewrites an unedited earlier draft and keeps its pin', () => {
 
   it('updates the history trust note and preserves the installed engine pin', async () => {
     const draft = historyWorkflow('trunk', true);
-    const old = draft.replaceAll('await out.writeFile(chunk);', 'await out.write(chunk);').replace(
+    // The earlier draft set no time limit, so it is built from this draft with the limits taken out.
+    const old = earlierForm(draft, TIMEOUT_TEXT).replaceAll('await out.writeFile(chunk);', 'await out.write(chunk);').replace(
       /The default-branch application shares the runner[^$]+?up to the committed floor\./,
       'The record itself came from a job that ran application code; a forged record can only\n' +
       '    # make later runs stricter, never greener, because the history can only lower the debt a run\n' +

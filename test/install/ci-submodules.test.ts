@@ -147,17 +147,18 @@ function expectNote(result: InstallResult, checkouts = 'build-app, usabl-scan, h
 // bytes. A later change that edits a draft on purpose updates these digests in that change. The two
 // gate digests changed when the Enforce accessibility step began to name what holds the merge, and
 // again when the verdict step grouped its outputs into one redirect; previous-draft.test.ts holds
-// the digests from before the first of those changes.
+// the digests from before the first of those changes. Every digest changed again when every job got
+// a time limit; workflow-timeouts.test.ts holds the digests from before that change.
 const MAIN_DRAFT_DIGESTS = {
   main: {
-    gate: '33a561e89605a852e79bfad4cd5a01f28c6feb1801333221e55f4fe7531d2b1e',
-    docs: 'd29f77a303cd2aa3383414bc8646c1242e3d325f0de5e2bfdbb3a969d096e2de',
-    history: '3dc922e7acad920b500fa56ae2f9e3d495046789664d5cd4f0cb7bb82a9ea502',
+    gate: '4e04f7b212113f98d606a912a1e7c8a4a8e68607b0407d1c39beb8dfbf4de72d',
+    docs: '5099a40f34b40583e8f34d77f1c73dcaab4369eccef61b459c8ba31a3a70bd5b',
+    history: '56b2210c254f5a68f23351425a9dcd51b3adb3f239cbb190cfe2cee1624bcef3',
   },
   trunk: {
-    gate: '6aa5d4a4b697596d00735d0190484fa61cdf5c6b820c299f9ab7e7ec9249f668',
-    docs: '808c664580d9456afbf4e2d5bfab195f6e2909a1fcd586221bfb1844f7d1ccc5',
-    history: 'a2ea4f1ab26d2ef8bebf2b8450fccfcb9d558166d2445a485eda201cf8a2e4b2',
+    gate: '411ca8ac802c7843d9193a1a973654eaf8b0710ee985fd01d854f7277d905ac8',
+    docs: '73138b0a68116670cfb66918eded61807195bacde09d11f1ed47e8674d06c81c',
+    history: 'dbd4b9e6a32e397de9b724ce57584d9f25be308454203214993e8a3b0fc4c4cf',
   },
 } as const;
 

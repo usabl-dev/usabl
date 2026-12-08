@@ -1,0 +1,339 @@
+/**
+ * Every job in every workflow `usabl install --ci` and `--docs-ci` write has a time limit. Nothing
+ * in usabl bounds a browser call that never returns, so without a limit a hung run holds its runner
+ * until GitHub ends the job, which takes hours.
+ *
+ * A job that hits its limit ends as failed or cancelled, never as a success. These tests read the
+ * generated text through a real YAML parser and run the required status step as written, so they
+ * hold the property that matters: a job that ran out of time can never leave "usabl-required"
+ * green or skipped.
+ *
+ * The draft from before the limits is usabl's own text. Install rewrites it to this draft and
+ * keeps its pin, and doctor reads it as this draft. A file with a limit changed by hand is a file
+ * a team edited: install refuses it and doctor reads it as drifted.
+ */
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { load } from 'js-yaml';
+import { describe, expect, it } from 'vitest';
+import { matchGlob } from '../../src/primitives/match-glob.js';
+import type { InstallFs, InstallResult } from '../../src/install/index.js';
+import type { EnginePin } from '../../src/install/build-info.js';
+import {
+  classifyDocsGateWorkflow,
+  classifyGateWorkflow,
+  docsGateWorkflowFor,
+  earlierForm,
+  gateWorkflowFor,
+  pinEngineRef,
+  REQUIRED_GATE_JOB,
+  TIMEOUT_TEXT,
+  USABL_DOCS_GATE_WORKFLOW_PATH,
+  USABL_GATE_WORKFLOW_PATH,
+  type GateWorkflowState,
+} from '../../src/install/ci.js';
+import { classifyHistoryWorkflow, historyWorkflow, installCi, USABL_HISTORY_WORKFLOW_PATH } from '../../src/install/history-ci.js';
+import { installDocsCi } from '../../src/install/docs-ci.js';
+import { NO_GIT } from '../../src/install/repo-git.js';
+import { collectDoctorReport, type SurfaceReport } from '../../src/doctor/index.js';
+
+const SHA = '0123456789abcdef0123456789abcdef01234567';
+const OTHER_SHA = 'fedcba9876543210fedcba9876543210fedcba98';
+const FILLED: EnginePin = { kind: 'filled', sha: SHA, version: '0.3.0' };
+const CONFIG = JSON.stringify({ appBaseUrl: 'http://127.0.0.1:9000' });
+const APP = { 'usabl.config.json': CONFIG, 'package.json': JSON.stringify({ scripts: { dev: 'vite' } }) };
+const GITMODULES = '[submodule "lib"]\n\tpath = lib\n\turl = https://github.com/example/lib.git\n';
+
+// Each spawned case starts a real node process, which is slow on a busy machine.
+const SPAWN_TIMEOUT_MS = 60_000;
+
+// The limit on each job, in minutes. Generous on purpose: a limit that is too low cancels an
+// honest long scan and blocks merges on a large app.
+const GATE_LIMITS = {
+  'usabl-engine': 15,
+  'build-app': 30,
+  'usabl-scan': 60,
+  'gate-comment': 5,
+  'usabl-policy': 10,
+  'usabl-required': 5,
+};
+const HISTORY_LIMITS = {
+  'usabl-engine': 15,
+  'history-scan': 60,
+  'history-append': 10,
+};
+
+interface Step {
+  name?: string;
+  run?: string;
+  env?: Record<string, string>;
+  'continue-on-error'?: unknown;
+}
+
+interface Job {
+  needs?: string | string[];
+  if?: string;
+  'timeout-minutes'?: unknown;
+  'continue-on-error'?: unknown;
+  steps: Step[];
+}
+
+const jobsOf = (workflow: string): Record<string, Job> => (load(workflow) as { jobs: Record<string, Job> }).jobs;
+
+const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+type Install = (fs: InstallFs, pin: EnginePin, git: typeof NO_GIT) => Promise<InstallResult>;
+
+interface Generated {
+  kind: string;
+  path: string;
+  draftFor: (branch: string, submodules?: boolean) => string;
+  classify: (raw: string | null) => GateWorkflowState;
+  install: Install;
+  limits: Record<string, number>;
+}
+
+const WORKFLOWS: Generated[] = [
+  { kind: 'gate', path: USABL_GATE_WORKFLOW_PATH, draftFor: gateWorkflowFor, classify: classifyGateWorkflow, install: installCi, limits: GATE_LIMITS },
+  { kind: 'docs', path: USABL_DOCS_GATE_WORKFLOW_PATH, draftFor: docsGateWorkflowFor, classify: classifyDocsGateWorkflow, install: installDocsCi, limits: GATE_LIMITS },
+  { kind: 'history', path: USABL_HISTORY_WORKFLOW_PATH, draftFor: historyWorkflow, classify: classifyHistoryWorkflow, install: installCi, limits: HISTORY_LIMITS },
+];
+
+// Every form of every workflow: main and another branch, without and with the submodule setting.
+const FORMS = WORKFLOWS.flatMap((workflow) =>
+  ['main', 'trunk'].flatMap((branch) =>
+    [false, true].map((submodules) => ({ workflow, branch, submodules, name: `${workflow.kind} ${branch}${submodules ? ' submodules' : ''}` })),
+  ),
+);
+
+// sha256 of each draft as main wrote it before every job got a time limit, with the placeholder
+// pin. The form usabl recognises as the draft before the limits must be exactly these bytes.
+const BEFORE_LIMITS_DIGESTS: Record<string, string> = {
+  'gate main': '33a561e89605a852e79bfad4cd5a01f28c6feb1801333221e55f4fe7531d2b1e',
+  'docs main': 'd29f77a303cd2aa3383414bc8646c1242e3d325f0de5e2bfdbb3a969d096e2de',
+  'history main': '3dc922e7acad920b500fa56ae2f9e3d495046789664d5cd4f0cb7bb82a9ea502',
+  'gate main submodules': 'cc53cfb87962da665a15680867101ca78e97223b3ecc9994cea39bb96daae28e',
+  'docs main submodules': '501c26f4b66feb2f60c432669318b57e1033d4589b07926b68df8ee1d8a82cbb',
+  'history main submodules': '8160b6e812ef71a3a6b91134805decbc1c923a3609c50522fbda24e9e0fc4c76',
+  'gate trunk': '6aa5d4a4b697596d00735d0190484fa61cdf5c6b820c299f9ab7e7ec9249f668',
+  'docs trunk': '808c664580d9456afbf4e2d5bfab195f6e2909a1fcd586221bfb1844f7d1ccc5',
+  'history trunk': 'a2ea4f1ab26d2ef8bebf2b8450fccfcb9d558166d2445a485eda201cf8a2e4b2',
+  'gate trunk submodules': '761d38e8fd380f27173eab2b212ca009fe244cdc34d11752366a504e48460e59',
+  'docs trunk submodules': 'bb70ed5e395e17e5f0c8e12c73211b5788b4121e7a29d92a38d64436f279d6e5',
+  'history trunk submodules': '69cee9b31e0f8cc35498ebc5023ac9d91fcf934198236e2169de3f8e69571eb6',
+};
+
+function memoryFs(files: Record<string, string>): InstallFs & { store: Record<string, string> } {
+  const store = { ...files };
+  return {
+    readFile: async (path) => store[path] ?? null,
+    glob: async (patterns) => Object.keys(store).filter((f) => patterns.some((p) => matchGlob(p, f))),
+    writeFile: async (path, contents) => {
+      store[path] = contents;
+    },
+    store,
+  };
+}
+
+async function doctor(files: Record<string, string>, id: string): Promise<SurfaceReport> {
+  const reports = await collectDoctorReport({
+    fs: {
+      readFile: async (path) => files[path] ?? null,
+      glob: async (patterns) => Object.keys(files).filter((f) => patterns.some((p) => matchGlob(p, f))),
+      writeFile: async () => {
+        throw new Error('doctor must never write');
+      },
+    },
+    readWorkflow: async (path) => files[path] ?? null,
+    gh: { getJson: async () => null },
+    configPath: 'usabl.config.json',
+    env: {},
+    probePlaywrightChromium: async () => 'wired',
+    probeChromiumSandbox: async () => 'available',
+  });
+  const found = reports.find((entry) => entry.id === id);
+  if (found === undefined) throw new Error(`no ${id} report`);
+  return found;
+}
+
+describe('the time limit on every generated job', () => {
+  it.each(FORMS)('$name: every job has its limit', ({ workflow, branch, submodules }) => {
+    for (const draft of [workflow.draftFor(branch, submodules), pinEngineRef(workflow.draftFor(branch, submodules), SHA)]) {
+      const limits = Object.fromEntries(Object.entries(jobsOf(draft)).map(([id, job]) => [id, job['timeout-minutes']]));
+      expect(limits).toEqual(workflow.limits);
+    }
+  });
+});
+
+// The required status step, as the generated text runs it: the node script between the heredoc
+// markers, and the env that names which job result each variable carries.
+function requiredStep(workflow: string): { script: string; results: Record<string, string>; verdictVar: string } {
+  const step = jobsOf(workflow)[REQUIRED_GATE_JOB]?.steps[0];
+  const run = step?.run ?? '';
+  const lines = run.split('\n');
+  expect(lines[0]).toBe("node <<'NODE'");
+  const end = lines.lastIndexOf('NODE');
+  expect(end).toBeGreaterThan(0);
+  const results: Record<string, string> = {};
+  let verdictVar = '';
+  for (const [name, value] of Object.entries(step?.env ?? {})) {
+    const result = /^\$\{\{ needs\.([a-z-]+)\.result \}\}$/.exec(value);
+    if (result?.[1] !== undefined) results[result[1]] = name;
+    if (value === '${{ needs.usabl-scan.outputs.verdict }}') verdictVar = name;
+  }
+  return { script: lines.slice(1, end).join('\n'), results, verdictVar };
+}
+
+function runRequired(
+  step: ReturnType<typeof requiredStep>,
+  event: string,
+  results: Record<string, string>,
+  verdict: string,
+): { code: number; output: string } {
+  const env: Record<string, string> = { EVENT_NAME: event, [step.verdictVar]: verdict };
+  for (const [job, name] of Object.entries(step.results)) env[name] = results[job] ?? '';
+  const outcome = spawnSync(process.execPath, ['-e', step.script], { env, encoding: 'utf8' });
+  if (outcome.error !== undefined) throw outcome.error;
+  return { code: outcome.status ?? 1, output: `${outcome.stdout}${outcome.stderr}` };
+}
+
+const CLEAN: Record<string, Record<string, string>> = {
+  pull_request: { 'usabl-engine': 'success', 'build-app': 'success', 'usabl-scan': 'success', 'gate-comment': 'success', 'usabl-policy': 'success' },
+  pull_request_review: { 'usabl-engine': 'success', 'build-app': 'skipped', 'usabl-scan': 'success', 'gate-comment': 'skipped', 'usabl-policy': 'success' },
+};
+
+describe('a job that hits its limit never reads as a pass', () => {
+  const gates = FORMS.filter(({ workflow }) => workflow.kind !== 'history');
+
+  it.each(gates)('$name: the required status always runs, needs every job, and nothing hides a failure', ({ workflow, branch, submodules }) => {
+    const jobs = jobsOf(workflow.draftFor(branch, submodules));
+    const required = jobs[REQUIRED_GATE_JOB];
+    // always() runs it after a dependency failed or was cancelled. A skipped required check
+    // counts as satisfied, so it must never be skippable.
+    expect(required?.if).toBe('always()');
+    expect(required?.needs).toEqual(['usabl-engine', 'build-app', 'usabl-scan', 'gate-comment', 'usabl-policy']);
+    // continue-on-error would report a timed-out job as a success.
+    for (const [id, job] of Object.entries(jobs)) {
+      expect(job['continue-on-error'], id).toBeUndefined();
+      for (const step of job.steps) expect(step['continue-on-error'], `${id}: ${step.name ?? ''}`).toBeUndefined();
+    }
+    const step = requiredStep(workflow.draftFor(branch, submodules));
+    expect(step.results).toEqual({
+      'usabl-engine': 'ENGINE_RESULT',
+      'build-app': 'BUILD_RESULT',
+      'usabl-scan': 'SCAN_RESULT',
+      'gate-comment': 'COMMENT_RESULT',
+      'usabl-policy': 'POLICY_RESULT',
+    });
+    expect(step.verdictVar).toBe('ACCESSIBILITY_VERDICT');
+  });
+
+  it('blocks when any job that ran ended failed or cancelled, on either event, even with a pass verdict', () => {
+    // The step script is the same in every gate form, so each distinct script is run once.
+    const scripts = new Map(gates.map(({ workflow, branch, submodules }) => {
+      const step = requiredStep(workflow.draftFor(branch, submodules));
+      return [step.script, step] as const;
+    }));
+    expect(scripts.size).toBe(1);
+    for (const step of scripts.values()) {
+      // The harness runs the real script: the clean shapes pass.
+      for (const event of Object.keys(CLEAN)) {
+        expect(runRequired(step, event, CLEAN[event] ?? {}, 'pass').code, event).toBe(0);
+      }
+      // GitHub ends a job that hits its limit as failed or cancelled. Either one blocks.
+      for (const [event, clean] of Object.entries(CLEAN)) {
+        for (const [job, result] of Object.entries(clean)) {
+          if (result !== 'success') continue;
+          for (const timedOut of ['failure', 'cancelled']) {
+            const outcome = runRequired(step, event, { ...clean, [job]: timedOut }, 'pass');
+            expect(outcome.code, `${event} ${job} ${timedOut}`).toBe(1);
+            expect(outcome.output).toContain('usabl required gate: NOT verified');
+            expect(outcome.output).toContain(`the ${job} job was ${timedOut}`);
+          }
+        }
+      }
+      // The shapes a timeout leaves behind: the jobs after it are skipped, and the judge publishes
+      // no verdict when it did not finish.
+      const shapes: Array<[string, Record<string, string>, string]> = [
+        ['pull_request', { 'usabl-engine': 'cancelled', 'build-app': 'skipped', 'usabl-scan': 'skipped', 'gate-comment': 'skipped', 'usabl-policy': 'skipped' }, ''],
+        ['pull_request', { 'usabl-engine': 'success', 'build-app': 'failure', 'usabl-scan': 'skipped', 'gate-comment': 'skipped', 'usabl-policy': 'failure' }, ''],
+        ['pull_request', { 'usabl-engine': 'success', 'build-app': 'success', 'usabl-scan': 'cancelled', 'gate-comment': 'skipped', 'usabl-policy': 'failure' }, ''],
+        ['pull_request_review', { 'usabl-engine': 'success', 'build-app': 'skipped', 'usabl-scan': 'failure', 'gate-comment': 'skipped', 'usabl-policy': 'failure' }, ''],
+      ];
+      for (const [event, results, verdict] of shapes) {
+        expect(runRequired(step, event, results, verdict).code, JSON.stringify(results)).toBe(1);
+      }
+    }
+  }, SPAWN_TIMEOUT_MS);
+
+  it('appends no history record when the history scan ran out of time', () => {
+    for (const { workflow, branch, submodules } of FORMS.filter((form) => form.workflow.kind === 'history')) {
+      const jobs = jobsOf(workflow.draftFor(branch, submodules));
+      // No always(): when the scan did not succeed, the append job is skipped and writes nothing.
+      expect(jobs['history-append']?.needs).toEqual(['usabl-engine', 'history-scan']);
+      expect(jobs['history-append']?.if).toBeUndefined();
+      for (const [id, job] of Object.entries(jobs)) expect(job['continue-on-error'], id).toBeUndefined();
+    }
+  });
+});
+
+describe('the draft from before the time limits', () => {
+  const beforeLimits = (draft: string): string => earlierForm(draft, TIMEOUT_TEXT);
+
+  it.each(FORMS)('$name: is byte for byte what main wrote before, and holds no limit', ({ workflow, branch, submodules, name }) => {
+    const before = beforeLimits(workflow.draftFor(branch, submodules));
+    expect(before).not.toContain('timeout-minutes');
+    expect(sha256(before)).toBe(BEFORE_LIMITS_DIGESTS[name]);
+  });
+
+  it.each(FORMS)('$name: doctor reads it as this draft', ({ workflow, branch, submodules }) => {
+    const before = beforeLimits(workflow.draftFor(branch, submodules));
+    expect(workflow.classify(before)).toBe('unpinned');
+    expect(workflow.classify(pinEngineRef(before, OTHER_SHA))).toBe('wired');
+  });
+
+  it.each(FORMS)('$name: install rewrites it to this draft, keeps its pin, and says why', async ({ workflow, branch, submodules }) => {
+    const before = pinEngineRef(beforeLimits(workflow.draftFor(branch, submodules)), OTHER_SHA);
+    const fs = memoryFs({ ...APP, ...(submodules ? { '.gitmodules': GITMODULES } : {}), [workflow.path]: before });
+    const result = await workflow.install(fs, FILLED, NO_GIT);
+    expect(result.exitCode).toBe(0);
+    expect(fs.store[workflow.path]).toBe(pinEngineRef(workflow.draftFor(branch, submodules), OTHER_SHA));
+    expect(result.message).toContain(
+      `Rewrote ${workflow.path}. It held the unedited draft an earlier 0.3.0 build wrote. This draft sets a time limit on every job, so a run that hangs no longer holds its runner for hours. The engine pin ${OTHER_SHA} is kept.`,
+    );
+  });
+
+  it('is not recognised with only some of its limits taken out', async () => {
+    const draft = pinEngineRef(gateWorkflowFor('main'), OTHER_SHA);
+    const partial = draft.replace('    timeout-minutes: 60\n', '');
+    expect(partial).not.toBe(draft);
+    expect(classifyGateWorkflow(partial)).toBe('drifted');
+    const fs = memoryFs({ ...APP, [USABL_GATE_WORKFLOW_PATH]: partial });
+    const result = await installCi(fs, FILLED, NO_GIT);
+    expect(result.exitCode).toBe(2);
+    expect(fs.store[USABL_GATE_WORKFLOW_PATH]).toBe(partial);
+  });
+});
+
+describe('a limit a team changed by hand', () => {
+  it.each(WORKFLOWS)('$kind: install refuses the file and names the line, and doctor reads it as drifted', async (workflow) => {
+    const draft = pinEngineRef(workflow.draftFor('main'), OTHER_SHA);
+    const edited = draft.replace('    timeout-minutes: 60\n', '    timeout-minutes: 120\n');
+    expect(edited).not.toBe(draft);
+    const line = edited.split('\n').indexOf('    timeout-minutes: 120') + 1;
+    expect(workflow.classify(edited)).toBe('drifted');
+
+    const fs = memoryFs({ ...APP, [workflow.path]: edited });
+    const result = await workflow.install(fs, FILLED, NO_GIT);
+    expect(result.exitCode).toBe(2);
+    expect(fs.store[workflow.path]).toBe(edited);
+    expect(result.message).toContain(
+      `Refusing to overwrite ${workflow.path}: it differs from the usabl draft, and the first difference is at line ${line} `,
+    );
+
+    const id = { gate: 'ci', docs: 'docs-ci', history: 'history-ci' }[workflow.kind] ?? '';
+    const found = await doctor({ [workflow.path]: edited }, id);
+    expect(found.state).toBe('drifted');
+    expect(found.nextStep).toContain('differs from the usabl draft');
+  });
+});
