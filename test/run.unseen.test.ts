@@ -540,14 +540,20 @@ describe('baseline against unseen screens', () => {
     expect(outcome.message).toContain('partial baseline');
   });
 
-  it('writes no floor at all when every screen is unseen', async () => {
+  it('shows why each unseen screen was missed and writes no floor', async () => {
     const written: Record<string, string> = {};
     const deps = makeFakeDeps({
       files: baselineFiles,
       headContents: baselineFiles,
       scans: {
         overview: blankScreen('overview'),
-        jobs: blankScreen('jobs'),
+        jobs: {
+          ...blankScreen('jobs'),
+          url: 'http://127.0.0.1:4200/jobs?view=morning#weekly',
+          stops: realStops('button'),
+          reachedSelectorPresent: false,
+          reachedWhenSelector: '#job-list',
+        },
         inventories: blankScreen('inventories'),
       },
     });
@@ -561,6 +567,40 @@ describe('baseline against unseen screens', () => {
     expect(outcome.wrote).toBe(false);
     expect(outcome.exitCode).toBe(4);
     expect(outcome.message).toContain('never saw the application');
+    expect(outcome.message).toMatch(/\/overview[^\n]*Every keyboard stop stayed on the document body/);
+    expect(outcome.message).toMatch(/\/jobs[^\n]*Nothing matched reachedWhen selector #job-list/);
+    expect(outcome.message).toMatch(/\/inventories[^\n]*Every keyboard stop stayed on the document body/);
+    expect(outcome.message).not.toContain('view=morning');
+    expect(outcome.message).not.toContain('weekly');
+    expect(outcome.message).not.toContain('..');
+    expect(outcome.message).toContain('No baseline floor was written.');
     expect(written).toEqual({});
+  });
+
+  it('bounds long gap reasons and counts the screens omitted from the list', async () => {
+    const surfaces = Array.from({ length: 21 }, (_, i) => ({
+      id: `page-${i}`,
+      url: `http://127.0.0.1:4200/page-${i}`,
+      files: ['fixtures/app/src/OverviewPage.tsx'],
+    }));
+    const scans = Object.fromEntries(surfaces.map(({ id, url }) => [id, {
+      ...blankScreen(id),
+      url,
+      stops: realStops('button'),
+      reachedSelectorPresent: false,
+      reachedWhenSelector: '#view-' + 'pending'.repeat(80),
+    }]));
+    const files = { 'usabl.config.json': '{}', 'fixtures/app/src/OverviewPage.tsx': 'export {};\n' };
+    const outcome = await runBaseline(
+      makeFakeDeps({ files, headContents: files, scans }),
+      testConfig({ surfaces }),
+      { writeFile: async () => { throw new Error('unexpected floor write'); } },
+    );
+
+    expect(outcome.exitCode).toBe(4);
+    const reasons = outcome.message.split('\n').filter((line) => line.includes('Nothing matched reachedWhen'));
+    expect(reasons).toHaveLength(20);
+    expect(reasons.every((line) => line.includes('[shortened,'))).toBe(true);
+    expect(outcome.message).toContain('1 more coverage gap not shown.');
   });
 });
