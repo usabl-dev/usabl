@@ -10,8 +10,11 @@
   a lower bound from the case count, and a two-run bound. usabl's side runs in Chromium; reader
   words come from recorded capture files. Live Orca capture, and NVDA and VoiceOver capture, are
   not built yet, so no screen reader has been measured. With no capture the command says so,
-  writes nothing, and exits 3. A class gets no number without real, repeatable reader data, and
-  synthetic captures are labeled on every line. Measurement only: no verdict, no receipt, and
+  writes nothing, and exits 3. A class gets a number only on complete, decided evidence: every
+  case decided on both sides in both runs, a should-fail case among them, no case where both
+  sides agree against the label, and at most one case changed between runs. Otherwise its status
+  says why. Synthetic captures are labeled on every line, and a reference line from recorded
+  files carries the start of each file's hash. Measurement only: no verdict, no receipt, and
   nothing is promoted. Gate effect: none.
 - `usabl doctor` reports the git version, as `git (<version>; usabl needs 2.30 or later)`. usabl
   needs git 2.30 or later, because it runs `git rev-parse --end-of-options`, which git learned in
