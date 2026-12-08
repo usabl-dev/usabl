@@ -562,6 +562,7 @@
   holds for an element a control names through `aria-labelledby`. A text field alone in a label
   keeps its name too: the field's own inner editor is not another field. No value reaches the
   evidence. Gate effect: none; the rule is preview.
+- The CLI and Stop hook keep UTF-8 characters intact when reading piped input.
 - The file reader answers whether a `workspaces` pattern is past the glob bound, for the platform it
   reads as. The check asked about the platform Node runs on, so a reader set to Windows on a Linux
   host skipped a `C:/**` entry, and no gap named the packages it hid. On a real platform the two
