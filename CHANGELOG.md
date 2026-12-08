@@ -965,6 +965,7 @@
   outside the repository or into a loop, has no target to compare, so it reads as changed even
   against itself and is reported on every pull request. That fails closed: each such pull request
   needs a code owner's approval. Cost: one more listing per ref.
+- If two Stop hooks read the same one-time override, only the hook that removes it skips the checks.
 - The Stop hook's deadline now fires whatever the checks do. It was a timer in the same thread as
   the checks, and a timer cannot fire while code runs without a break, so an agent could hold a
   stop past the host's limit: one source line of `import` and many spaces made the import reader

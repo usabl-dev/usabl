@@ -5884,7 +5884,10 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     reads the answer inside its limit.
   - Only one answer reaches the host. The check claims the answer with its first write of it
     (saving the receipt, removing the bypass file, or a line of output), and the deadline claims
-    it when it comes first. When the deadline comes after the check claimed it, the check's
+    it when it comes first. Only a stop that successfully removes the one-time bypass file
+    skips the checks. A stop that finds it already gone continues checking. If the deadline
+    expires while removal is pending, the deadline answers and the file may already be gone.
+    When the deadline comes after the check claimed it, the check's
     answer stands, receipt included, and the deadline writes nothing. The runner waits for that
     answer, then closes the browser and ends the process, each wait bounded as above. After a
     check answered, a browser close still running at the deadline is not waited for.

@@ -83,9 +83,7 @@ function harness(options: HarnessOptions = {}) {
         files.set(path, contents);
       },
       mkdir: async () => {},
-      unlink: async (path) => {
-        files.delete(path);
-      },
+      unlink: async (path) => files.delete(path),
     },
     pins: options.pins ?? memoryPinStore(),
     cwd: () => ROOT,

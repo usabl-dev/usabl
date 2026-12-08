@@ -1,3 +1,4 @@
+import { MessageChannel } from 'node:worker_threads';
 import { describe, expect, it } from 'vitest';
 import type { Deps, EvidenceFloor, Result, UsablConfig } from '../../src/contracts/index.js';
 import { makeFakeDeps } from '../../src/deps/fakes.js';
@@ -5,7 +6,7 @@ import { mintReceipt } from '../../src/evidence/receipt.js';
 import type { RunOptions } from '../../src/run.js';
 import { BYPASS_ONCE_PATH } from '../../src/surfaces/receipt-store.js';
 import { evaluateStopDecision } from '../../src/surfaces/stop-hook.js';
-import { runStopHookFromStdin, sessionPinFileName } from '../../src/surfaces/stop-hook-runner.js';
+import { runStopHookFromStdin, runStopHookWorker, sessionPinFileName } from '../../src/surfaces/stop-hook-runner.js';
 import { committedConfigBytes } from '../support/config-bytes.js';
 import { memoryPinStore } from '../support/memory-pin-store.js';
 import { acceptedDebtPin } from '../../src/trust/debt-pin.js';
@@ -39,9 +40,9 @@ class MemoryRunnerFs {
 
   async mkdir(_path: string): Promise<void> {}
 
-  async unlink(path: string): Promise<void> {
+  async unlink(path: string): Promise<boolean> {
     this.deleted.push(path);
-    this.files.delete(path);
+    return this.files.delete(path);
   }
 
   set(path: string, contents: string): void {
@@ -150,6 +151,52 @@ describe('stop-hook-runner protocol', () => {
     expect(stdout.join('')).not.toContain('"decision":"block"');
     expect(stderr.join('')).toContain('BYPASS');
     expect(stderr.join('')).toContain('NOT verified');
+  });
+
+  it('lets only the stop that removed the override skip the checks', async () => {
+    const first = makePorts();
+    const second = makePorts();
+    first.fs.set(BYPASS_ONCE_PATH, 'once');
+    second.ports.fs = first.fs;
+    await Promise.all([
+      runStopHookFromStdin('{}', first.ports),
+      runStopHookFromStdin('{}', second.ports),
+    ]);
+
+    expect(first.fs.deleted.filter(path => path === BYPASS_ONCE_PATH)).toHaveLength(2);
+    const outputs = [first.stderr.join(''), second.stderr.join('')];
+    expect(outputs.filter(output => output.includes('BYPASS consumed'))).toHaveLength(1);
+  });
+
+  it.each([true, false])('the worker uses the reported override removal result (%s)', async removed => {
+    const { port1, port2 } = new MessageChannel();
+    const output: string[] = [];
+    let configReads = 0;
+    port2.on('message', message => {
+      if (message.type !== 'write') return;
+      const { op, text } = message.write;
+      if (op === 'stdout' || op === 'stderr') output.push(text);
+      port2.postMessage({ type: 'reply', id: message.id, value: op === 'unlink' ? removed : undefined });
+    });
+    try {
+      await runStopHookWorker(port1, {
+        input: { stopHookActive: false, sessionId: null },
+        options: { cursorMode: false },
+        repository: { root: '/repo/test', inRepository: false, ownFolderInstead: false },
+      }, ports => ({
+        ...ports,
+        fs: { ...ports.fs, readFile: async path => path === BYPASS_ONCE_PATH ? 'once' : null },
+        readConfigBytes: async () => {
+          configReads += 1;
+          return { working: { status: 'missing' }, head: { status: 'no-work-tree' } };
+        },
+      }));
+      expect(output.join('').includes('BYPASS consumed')).toBe(removed);
+      expect(configReads).toBe(removed ? 0 : 1);
+    } finally {
+      port1.close();
+      port2.close();
+    }
   });
 
   it('blocks only by emitting one decision json object to stdout', async () => {

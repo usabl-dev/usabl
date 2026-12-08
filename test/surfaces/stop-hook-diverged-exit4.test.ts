@@ -116,7 +116,7 @@ describe('Stop hook on a run where every screen is unseen and guarded policy div
 
   function ports(stdout: string[], stderr: string[]): StopHookRunnerPorts {
     return {
-      fs: { readFile: async () => null, writeFile: async () => {}, mkdir: async () => {}, unlink: async () => {} },
+      fs: { readFile: async () => null, writeFile: async () => {}, mkdir: async () => {}, unlink: async () => false },
       pins: memoryPinStore(),
       cwd: () => '/repo/one',
       stdoutWrite: async (text) => {

@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Deps, EvidenceFloor, Result, UsablConfig } from '../../src/contracts/index.js';
 import { makeFakeDeps } from '../../src/deps/fakes.js';
+import { BYPASS_ONCE_PATH } from '../../src/surfaces/receipt-store.js';
 import { mintReceipt } from '../../src/evidence/receipt.js';
 import type { RunOptions } from '../../src/run.js';
 import { evaluateStopDecision } from '../../src/surfaces/stop-hook.js';
@@ -42,8 +43,8 @@ class MemoryRunnerFs {
 
   async mkdir(_path: string): Promise<void> {}
 
-  async unlink(path: string): Promise<void> {
-    this.files.delete(path);
+  async unlink(path: string): Promise<boolean> {
+    return this.files.delete(path);
   }
 }
 
@@ -182,6 +183,44 @@ function stdoutObjects(stdout: string[]): Array<Record<string, unknown>> {
 }
 
 describe('the Stop hook deadline', () => {
+  it('still reports a deadline when another stop consumed the override', async () => {
+    const deadline = fakeDeadline('600');
+    const h = harness(deadline);
+    await h.fs.writeFile(BYPASS_ONCE_PATH, 'once');
+    h.fs.unlink = async () => false;
+    h.ports.readConfigBytes = async () => {
+      deadline.fire();
+      return committedConfigBytes(committedConfigText);
+    };
+
+    await runStopHookFromStdin('{}', h.ports);
+    const answers = stdoutObjects(h.stdout);
+    expect(answers).toHaveLength(1);
+    expect(answers[0]?.['decision']).toBe('block');
+    expect(answers[0]?.['reason']).toContain('ran out of time');
+    expect(h.stderr.join('')).not.toContain('BYPASS consumed');
+  });
+
+  it('keeps the deadline answer when removal finishes late', async () => {
+    const deadline = fakeDeadline('600');
+    const h = harness(deadline);
+    await h.fs.writeFile(BYPASS_ONCE_PATH, 'once');
+    let finishRemoval: () => void = () => {};
+    h.fs.unlink = () => new Promise(resolve => {
+      finishRemoval = () => resolve(true);
+      deadline.fire();
+    });
+
+    await runStopHookFromStdin('{}', h.ports);
+    finishRemoval();
+    await settle();
+    const answers = stdoutObjects(h.stdout);
+    expect(answers).toHaveLength(1);
+    expect(answers[0]?.['decision']).toBe('block');
+    expect(answers[0]?.['reason']).toContain('ran out of time');
+    expect(h.stderr.join('')).not.toContain('BYPASS consumed');
+  });
+
   it('blocks once with the out-of-time message and saves no receipt when the deadline comes first', async () => {
     const deadline = fakeDeadline('600');
     const h = harness(deadline);

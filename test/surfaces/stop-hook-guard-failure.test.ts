@@ -134,7 +134,7 @@ describe('the Stop hook when the guard itself fails', () => {
 
   function ports(stdout: string[], stderr: string[], deps: Deps): StopHookRunnerPorts {
     return {
-      fs: { readFile: async () => null, writeFile: async () => {}, mkdir: async () => {}, unlink: async () => {} },
+      fs: { readFile: async () => null, writeFile: async () => {}, mkdir: async () => {}, unlink: async () => false },
       pins: memoryPinStore(),
       cwd: () => '/repo/one',
       stdoutWrite: async (text) => {
@@ -255,7 +255,7 @@ describe('the Stop hook when the stored receipt cannot be checked', () => {
         readFile: async (path) => (path === '.usabl/receipt.json' ? readReceipt() : null),
         writeFile: async () => {},
         mkdir: async () => {},
-        unlink: async () => {},
+        unlink: async () => false,
       },
       pins: memoryPinStore(),
       cwd: () => '/repo/one',
