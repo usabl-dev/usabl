@@ -10,7 +10,7 @@
  * Vite origin, not a hardcoded engine target. The engine always reads operator config.
  */
 import { readStdin } from './surfaces/read-stdin.js';
-import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { readFileSync, realpathSync } from 'node:fs';
 import { readRegularFile, readRegularText } from './deps/regular-file.js';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -475,7 +475,7 @@ async function runVerify(opts: CliOptions): Promise<number> {
       process.stderr.write('usabl: --app and --screen belong to usabl verify sensitivity. Calibration always runs its own corpus.\n');
       return 2;
     }
-    const [{ runVerifyCalibration }, { makeUsablSource }, { plannedReaderSources }] = await Promise.all([
+    const [{ runVerifyCalibration, readCaptureFile }, { makeUsablSource }, { plannedReaderSources }] = await Promise.all([
       import('./measure/calibration/command.js'),
       import('./measure/calibration/usabl-source.js'),
       import('./measure/calibration/source.js'),
@@ -485,7 +485,7 @@ async function runVerify(opts: CliOptions): Promise<number> {
       {
         now: () => new Date().toISOString(),
         engineVersion: async () => (await readCoreVersions()).runnerVersion,
-        readFile: (path) => readFile(path, 'utf8'),
+        readFile: readCaptureFile,
         readerSources: plannedReaderSources,
         usablSource: () => {
           let versions: Promise<Awaited<ReturnType<typeof readCoreVersions>>> | null = null;
