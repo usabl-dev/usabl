@@ -231,7 +231,44 @@ function quotedValue(word: string): RegExp {
 // backslash that opens another slash pair.
 const USERINFO_CHAR = String.raw`(?:[^\s/?#\\]|\\(?![/\\]))`;
 
-const VALUE_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
+/**
+ * How to search for a pattern whose failed attempts can be skipped in bulk.
+ *
+ * A JWT pattern opens with "eyJ" at a word boundary and then reads a run of base64url characters
+ * up to a dot. A hyphen is a base64url character that also makes a word boundary, so a run like
+ * eyJa-eyJa-eyJa offers a fresh start after every hyphen, and each start used to read the whole
+ * rest of the run looking for a dot before it failed. That made a long run cost the square of its
+ * length: 100,000 such characters took seconds.
+ *
+ * Every start inside one run reaches the same end of the run and needs the same text after it, and
+ * a later start has fewer characters before that end, never more. So when the first start fails,
+ * every later start in that run fails too. The search therefore tries
+ * each start the pattern could have, and after a miss it resumes at the end of the run. It finds
+ * exactly the matches the plain search finds, in the same places, and reads each run a bounded
+ * number of times.
+ */
+interface SkipAfterMiss {
+  /** Where an attempt can begin. Every match of the pattern begins at one of these. */
+  readonly start: RegExp;
+  /** The pattern itself, sticky, so it is tried at one position only. */
+  readonly attempt: RegExp;
+  /** The run an attempt reads before it needs a dot, sticky, so a miss can step past all of it. */
+  readonly run: RegExp;
+}
+
+// Only for the two JWT patterns below: the start and the run are theirs.
+function jwtSkipAfterMiss(pattern: RegExp): SkipAfterMiss {
+  return {
+    start: /\beyJ/g,
+    attempt: new RegExp(pattern.source, 'y'),
+    run: /[A-Za-z0-9_-]*/y,
+  };
+}
+
+const JWT_THREE_SEGMENTS = /\b(eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g;
+const JWT_TWO_SEGMENTS = /\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]*/g;
+
+const VALUE_PATTERNS: Array<{ pattern: RegExp; replacement: string; skip?: SkipAfterMiss }> = [
   // Authorization headers often carry bearer credentials that should never leave the raw Result.
   { pattern: /(authorization:\s*bearer\s+)\S+/gi, replacement: '$1[REDACTED]' },
   { pattern: /(authorization:\s*)\S+/gi, replacement: '$1[REDACTED]' },
@@ -243,10 +280,10 @@ const VALUE_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
   { pattern: quotedValue('password'), replacement: '$1$2[REDACTED]$2' },
   { pattern: quotedValue('secret'), replacement: '$1$2[REDACTED]$2' },
   // JWTs are common access-token payloads and can appear as bare values.
-  { pattern: /\b(eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g, replacement: '[REDACTED]' },
+  { pattern: JWT_THREE_SEGMENTS, replacement: '[REDACTED]', skip: jwtSkipAfterMiss(JWT_THREE_SEGMENTS) },
   // A JWT cut to two segments, a header and a payload. Both are JSON objects, so both open with
   // "eyJ", which is how base64 of a JSON object starts.
-  { pattern: /\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]*/g, replacement: '[REDACTED]' },
+  { pattern: JWT_TWO_SEGMENTS, replacement: '[REDACTED]', skip: jwtSkipAfterMiss(JWT_TWO_SEGMENTS) },
   // A lone segment only when it reads as a JWT header: base64 of an object whose first key is
   // "alg", "typ", or "kid", at least as long as the shortest real header. Any other lone "eyJ"
   // run is ordinary base64 JSON, such as an application's state in a query string, and rewriting
@@ -344,22 +381,65 @@ function collectRedactionSpans(
   spans: RedactionSpan[],
 ): void {
   VALUE_PATTERNS.forEach((entry, order) => {
+    const record = (match: RegExpExecArray): void => {
+      const first = match.index;
+      const last = match.index + match[0].length - 1;
+      const start = sourceIndex === null ? first : (sourceIndex[first] ?? first);
+      const end = (sourceIndex === null ? last : (sourceIndex[last] ?? last)) + 1;
+      spans.push({ start, end, text: expandReplacement(entry.replacement, match), order });
+    };
+
+    if (entry.skip !== undefined) {
+      collectSkippingMisses(reading, entry.skip, record);
+      return;
+    }
+
     entry.pattern.lastIndex = 0;
     let match = entry.pattern.exec(reading);
     while (match !== null) {
       if (match[0].length === 0) {
         entry.pattern.lastIndex += 1;
       } else {
-        const first = match.index;
-        const last = match.index + match[0].length - 1;
-        const start = sourceIndex === null ? first : (sourceIndex[first] ?? first);
-        const end = (sourceIndex === null ? last : (sourceIndex[last] ?? last)) + 1;
-        spans.push({ start, end, text: expandReplacement(entry.replacement, match), order });
+        record(match);
       }
       match = entry.pattern.exec(reading);
     }
     entry.pattern.lastIndex = 0;
   });
+}
+
+/**
+ * The same matches a global search of the pattern finds, found without retrying a run that has
+ * already failed. See SkipAfterMiss for why a miss covers the whole run.
+ */
+function collectSkippingMisses(
+  reading: string,
+  skip: SkipAfterMiss,
+  record: (match: RegExpExecArray) => void,
+): void {
+  let from = 0;
+  while (from < reading.length) {
+    skip.start.lastIndex = from;
+    const candidate = skip.start.exec(reading);
+    if (candidate === null) {
+      break;
+    }
+
+    skip.attempt.lastIndex = candidate.index;
+    const match = skip.attempt.exec(reading);
+    if (match !== null) {
+      record(match);
+      from = match.index + match[0].length;
+      continue;
+    }
+
+    skip.run.lastIndex = candidate.index;
+    skip.run.exec(reading);
+    from = skip.run.lastIndex;
+  }
+  skip.start.lastIndex = 0;
+  skip.attempt.lastIndex = 0;
+  skip.run.lastIndex = 0;
 }
 
 /**
