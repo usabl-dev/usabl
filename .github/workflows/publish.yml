@@ -1,0 +1,215 @@
+# Publish usabl to npm.
+#
+# npm trusts this workflow through OIDC (trusted publishing), so no npm token is stored anywhere.
+# Each release carries a provenance attestation that names this repository, the tag's commit,
+# and this workflow.
+#
+# Two jobs. `build` runs the repository's code: it installs, checks, builds, and packs. It holds
+# a read-only token and no publishing identity. `publish` holds the identity. It runs no
+# repository code and no dev dependency code: it downloads the tarball `build` made, checks its
+# digest, and hands it to npm. Publishing a tarball file runs none of the package's lifecycle
+# scripts.
+#
+# Only a pushed `v*` tag publishes. A manual run is always a dry run: it runs `build`, and
+# `publish` is skipped. The `npm` environment requires the owner's approval before `publish`
+# starts.
+
+name: publish
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
+      tarball_sha256: ${{ steps.pack.outputs.tarball_sha256 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          # Full history and every branch, so the ancestry check can read origin/main.
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+          # A cache can hold files another run wrote, so the release build uses none.
+          package-manager-cache: false
+
+      - name: Tag matches the package version
+        if: github.ref_type == 'tag'
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match the package.json version ${version}, so this release stops here."
+            exit 1
+          fi
+
+      - name: Tagged commit is on main
+        if: github.ref_type == 'tag'
+        run: |
+          if ! git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+            echo "The checkout has no origin/main, so the tagged commit cannot be checked against main."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" refs/remotes/origin/main; then
+            echo "Tag ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not a commit on main, so this release stops here."
+            exit 1
+          fi
+
+      - name: Install
+        run: npm ci
+
+      # The unit tests start Chromium, so `npm run check` needs it.
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      # These two steps are what `prepublishOnly` runs. The publish job publishes a tarball file,
+      # which runs no lifecycle script, so the checks run here.
+      - name: Typecheck, test, build, and package smoke test
+        run: npm run check
+
+      - name: Release build check
+        run: npx --no-install vite-node scripts/check-release-build.ts
+
+      - name: Build record names this commit
+        run: |
+          commit="$(node -p "require('./dist/build-info.json').commit")"
+          clean="$(node -p "require('./dist/build-info.json').clean")"
+          if [ "${commit}" != "${GITHUB_SHA}" ] || [ "${clean}" != "true" ]; then
+            echo "dist/build-info.json records commit ${commit} (clean: ${clean}), not a clean build of ${GITHUB_SHA}, so this release stops here."
+            exit 1
+          fi
+
+      - name: Pack
+        id: pack
+        run: |
+          mkdir "${RUNNER_TEMP}/usabl-package"
+          npm pack --ignore-scripts --pack-destination "${RUNNER_TEMP}/usabl-package"
+          version="$(node -p "require('./package.json').version")"
+          tarball="usabl-${version}.tgz"
+          if [ ! -f "${RUNNER_TEMP}/usabl-package/${tarball}" ]; then
+            echo "npm pack did not write ${tarball}."
+            exit 1
+          fi
+          echo "tarball=${tarball}" >> "$GITHUB_OUTPUT"
+          echo "tarball_sha256=$(sha256sum "${RUNNER_TEMP}/usabl-package/${tarball}" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish dry run
+        working-directory: ${{ runner.temp }}/usabl-package
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: npm publish --dry-run --ignore-scripts --access public "./${TARBALL}"
+
+      - name: Upload the package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: usabl-npm-package
+          path: ${{ runner.temp }}/usabl-package/${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error
+          # Long enough to cover a wait for the environment approval, short otherwise.
+          retention-days: 7
+
+  publish:
+    needs: build
+    # A pushed version tag only. A manual run never reaches this job, whatever ref it names.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      # Lets npm verify this run through OIDC and sign the provenance attestation.
+      id-token: write
+    steps:
+      - name: Download the package
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: usabl-npm-package
+          path: ${{ runner.temp }}/usabl-package
+
+      - name: Package matches the build
+        working-directory: ${{ runner.temp }}/usabl-package
+        env:
+          TARBALL: ${{ needs.build.outputs.tarball }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.tarball_sha256 }}
+        run: |
+          if [ "${TARBALL}" != "usabl-${GITHUB_REF_NAME#v}.tgz" ]; then
+            echo "The build packed ${TARBALL}, which does not match tag ${GITHUB_REF_NAME}."
+            exit 1
+          fi
+          if ! [[ "${EXPECTED_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "The build job gave no valid sha256 for the package, so nothing is published."
+            exit 1
+          fi
+          if [ "$(find . -mindepth 1 | wc -l)" != "1" ] || [ ! -f "${TARBALL}" ]; then
+            echo "The downloaded artifact is not exactly ${TARBALL}, so nothing is published."
+            exit 1
+          fi
+          actual="$(sha256sum "${TARBALL}" | cut -d' ' -f1)"
+          if [ "${actual}" != "${EXPECTED_SHA256}" ]; then
+            echo "The downloaded package has sha256 ${actual}, not the ${EXPECTED_SHA256} the build made, so nothing is published."
+            exit 1
+          fi
+
+      # No registry-url: with it, setup-node writes an .npmrc that reads a token from the
+      # environment and sets a placeholder token. npm's default registry is registry.npmjs.org.
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      # Trusted publishing needs npm 11.5.1 or later. Node 22 ships npm 10.
+      - name: Install npm for trusted publishing
+        run: |
+          npm install --global --ignore-scripts npm@11.21.3
+          if [ "$(npm --version)" != "11.21.3" ]; then
+            echo "npm is $(npm --version), not 11.21.3, so nothing is published."
+            exit 1
+          fi
+
+      # A tarball file runs no lifecycle script. --ignore-scripts keeps it that way.
+      - name: Publish
+        working-directory: ${{ runner.temp }}/usabl-package
+        env:
+          TARBALL: ${{ needs.build.outputs.tarball }}
+        run: npm publish "./${TARBALL}" --access public --provenance --ignore-scripts
+
+      - name: Registry has the package that was built
+        working-directory: ${{ runner.temp }}/usabl-package
+        env:
+          TARBALL: ${{ needs.build.outputs.tarball }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          expected="sha512-$(openssl dgst -sha512 -binary "${TARBALL}" | base64 -w0)"
+          # The registry can take a few seconds to serve a new version.
+          for _ in 1 2 3 4 5 6; do
+            integrity="$(npm view "usabl@${version}" dist.integrity --prefer-online 2>/dev/null || true)"
+            provenance="$(npm view "usabl@${version}" dist.attestations.provenance.predicateType --prefer-online 2>/dev/null || true)"
+            if [ -n "${integrity}" ]; then
+              break
+            fi
+            sleep 10
+          done
+          if [ "${integrity}" != "${expected}" ]; then
+            echo "The registry reports integrity '${integrity}' for usabl@${version}, not ${expected} from the package that was built."
+            exit 1
+          fi
+          if [ -z "${provenance}" ]; then
+            echo "usabl@${version} is published with the built package, but the registry shows no provenance attestation for it."
+            exit 1
+          fi
+          echo "usabl@${version} is on npm with integrity ${integrity} and provenance ${provenance}."
