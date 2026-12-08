@@ -25,7 +25,7 @@ import { isAscii } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readlinkSync, realpathSync, type BigIntStats } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, normalize, relative, isAbsolute } from 'node:path';
 import type { SparseRepository } from '../contracts/index.js';
@@ -1613,10 +1613,12 @@ async function lineEndingIds(repo: Repository, raws: readonly Buffer[]): Promise
   const scratch = await mkdtemp(join(tmpdir(), 'usabl-line-endings-'));
   try {
     const gitDir = join(scratch, 'repository');
-    const made = await runGit(scratch, ['init', '-q', '--bare', gitDir]);
+    const made = await runGit(scratch, ['init', '-q', '--bare', '--template=', gitDir]);
     if (made.code !== 0) {
       return raws.map(() => null);
     }
+    // The scratch repository uses no template. Create the folder for its line ending rule.
+    await mkdir(join(gitDir, 'info'), { recursive: true });
     await writeFile(join(gitDir, 'info', 'attributes'), '* text -filter -ident -working-tree-encoding\n');
     return await hashWith(
       repo,

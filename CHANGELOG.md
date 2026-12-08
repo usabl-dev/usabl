@@ -488,6 +488,8 @@
 
 ### Fixed
 
+- Usabl can read changed files when a custom Git template leaves out the `info` folder.
+
 - A link inside the glob part of a guarded entry is followed, locally and in CI. For the entry
   `policies/**/*.json`, the link `policies/sub` does not end in `.json`, so the matcher never
   selected it, and git stores nothing below a link. A pull request that added
