@@ -488,6 +488,9 @@
 
 ### Fixed
 
+- Debt tracking looks up each finding by its identifier when reading a screen’s history.
+  Large baselines avoid searching the same list once per finding.
+
 - A link inside the glob part of a guarded entry is followed, locally and in CI. For the entry
   `policies/**/*.json`, the link `policies/sub` does not end in `.json`, so the matcher never
   selected it, and git stores nothing below a link. A pull request that added
