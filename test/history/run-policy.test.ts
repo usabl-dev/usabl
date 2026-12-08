@@ -191,6 +191,31 @@ describe('with the overdue debt policy on', () => {
     expect(off.verdict).toBe('verified');
   });
 
+  it('shows the overdue debt in the pull request comment and the terminal summary, without element keys', async () => {
+    const blocked = await run(depsFor({ floor: DUE_PAST, drafts: [dialogAt(1)] }), ON);
+    const comment = projectPrComment(blocked, ON);
+    const summary = formatSummary(blocked);
+
+    expect(comment).toContain('### Overdue accessibility debt');
+    expect(comment).toContain(`overdue: \`clusters, ${DIALOG.rule}: 1 accessibility barrier, due 2026-10-01 (the due date on its floor entry)\``);
+    expect(comment).toContain('To accept them again, run usabl baseline --due');
+    expect(summary).toContain('This change touches a screen with overdue accessibility debt. It is blocked.');
+    expect(summary).not.toContain('This change adds an accessibility barrier.');
+    expect(summary).toContain('overdue accessibility debt on screens this change touches (blocks this run):');
+    expect(summary).toContain(`- screen clusters, rule ${DIALOG.rule}: 1 accessibility barrier, due 2026-10-01`);
+    expect(JSON.stringify(blocked.overdueDebt)).not.toContain(DIALOG.elementKey!);
+
+    const elsewhere = await run(depsFor({ floor: DUE_PAST, drafts: [], changed: 'fixtures/app/src/JobsPage.tsx' }), ON);
+    const warning = 'Warning: 1 accessibility barrier on screens this change does not touch is overdue. This does not block the change.';
+    expect(projectPrComment(elsewhere, ON)).toContain(warning);
+    expect(projectPrComment(elsewhere, ON)).not.toContain('### Overdue accessibility debt');
+    expect(formatSummary(elsewhere)).toContain(warning);
+
+    const idle = await run(depsFor({ floor: DUE_PAST, drafts: [], changed: 'README.md' }), ON);
+    expect(idle.verdict).toBeNull();
+    expect(projectPrComment(idle, ON)).toContain(warning);
+  });
+
   it('reads the policy from the trusted configuration when the change edits it', async () => {
     // A change that turns the policy off edits a guarded file, so it needs approval, and the run is
     // judged with the trusted configuration, where the policy is still on.

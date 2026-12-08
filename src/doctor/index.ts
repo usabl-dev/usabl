@@ -44,6 +44,7 @@ import { parseUsablConfig } from '../intake/config.js';
 import { uiFileGlobsRefusal } from '../intake/ui-file-globs.js';
 import type { UsablConfig } from '../contracts/index.js';
 import { parseEvidenceFloor } from '../evidence/floor.js';
+import { policyOn, policySentence } from '../history/policy.js';
 import { scannerNamesText, scannerVersionFix, unreadableScanners } from '../evidence/receipt.js';
 import type { ScannerVersions } from '../contracts/index.js';
 import { EVIDENCE_FLOOR_PATH } from '../baseline/index.js';
@@ -90,6 +91,7 @@ const SESSION_LABEL = `authenticated session (${STORAGE_STATE_ENV_VAR} or ${SESS
 const ROUTES_LABEL = 'route manifest (usabl.routes.json)';
 const EVIDENCE_FLOOR_LABEL = `evidence floor (${EVIDENCE_FLOOR_PATH})`;
 const WAIVERS_LABEL = `waiver ledger (${WAIVERS_PATH})`;
+const DEBT_POLICY_LABEL = 'overdue debt policy (debtPolicy in usabl.config.json)';
 const OVERLAY_LABEL = 'dev overlay plugin (Vite or webpack)';
 const STOP_HOOK_LABEL = 'claude stop hook (.claude/settings.json)';
 // One report per installed skill, so a missing or drifted usabl-fix skill is not hidden behind
@@ -426,6 +428,35 @@ async function collectEvidenceFloor(deps: DoctorDeps): Promise<SurfaceReport> {
     };
   }
   return { id: 'evidence-floor', label: EVIDENCE_FLOOR_LABEL, state: 'wired', nextStep: '' };
+}
+
+/**
+ * The overdue debt policy, reported only when it is on, so a repository without it sees the report
+ * it always saw. On with no deadline, nothing is overdue, and the report says so and how to set
+ * one. A config doctor cannot read is the config report's to name, so this one is left out then.
+ */
+async function collectDebtPolicy(deps: DoctorDeps): Promise<SurfaceReport | null> {
+  const raw = await deps.fs.readFile(deps.configPath);
+  if (raw === null) return null;
+  let policy;
+  try {
+    policy = parseUsablConfig(raw).debtPolicy;
+  } catch {
+    return null;
+  }
+  if (!policyOn(policy)) return null;
+  let dueDates = 0;
+  const floorText = await deps.fs.readFile(EVIDENCE_FLOOR_PATH);
+  if (floorText !== null) {
+    try {
+      dueDates = parseEvidenceFloor(JSON.parse(floorText)).entries.filter((entry) => entry.due !== undefined).length;
+    } catch {
+      // The evidence floor report names a floor that does not parse.
+    }
+  }
+  const sentence = policySentence(policy, dueDates);
+  const hasDeadline = policy.maxAgeDays !== undefined || dueDates > 0;
+  return { id: 'debt-policy', label: DEBT_POLICY_LABEL, state: hasDeadline ? 'wired' : 'missing', nextStep: sentence };
 }
 
 /**
@@ -1498,6 +1529,9 @@ export async function collectDoctorReport(deps: DoctorDeps): Promise<SurfaceRepo
   const labels = await readBranchLabels(deps);
   // The git report sits with the other tools usabl runs, after the browser and its sandbox.
   const gitReports = deps.probeGitVersion === undefined ? [] : [collectGitVersion(await deps.probeGitVersion())];
+  // Present only when the overdue debt policy is on. A read that fails leaves it out; the config
+  // and evidence floor reports name those failures.
+  const debtPolicy = await collectDebtPolicy(deps).catch(() => null);
   return [
     await guardRead('config', CONFIG_LABEL, () => collectConfig(deps)),
     await guardRead('session', SESSION_LABEL, () => collectSession(deps)),
@@ -1508,6 +1542,7 @@ export async function collectDoctorReport(deps: DoctorDeps): Promise<SurfaceRepo
     await guardRead('evidence-floor', EVIDENCE_FLOOR_LABEL, () => collectEvidenceFloor(deps)),
     await guardRead('readiness-signals', READINESS_SIGNALS_LABEL, () => collectReadinessSignals(deps)),
     await guardRead('waivers', WAIVERS_LABEL, () => collectWaivers(deps)),
+    ...(debtPolicy === null ? [] : [debtPolicy]),
     await guardRead('overlay', OVERLAY_LABEL, () => collectOverlay(deps)),
     await guardRead('stop-hook', STOP_HOOK_LABEL, () => collectStopHook(deps)),
     ...skillReports,

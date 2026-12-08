@@ -27,6 +27,7 @@ import { FULL_LIST_NOTE, listFileNotes, MAX_LISTED_FILES } from './file-notes.js
 import { NOTES_HEADING, screenNotes } from './notes.js';
 import { formatAppSourceLocation, formatDocsSourceLocation } from './source-location.js';
 import { describeVerdict, formatVerdictLine } from './verdict-line.js';
+import { overdueFacts, overdueNextStep, overdueWarningSentence } from './debt.js';
 
 /**
  * Page and scanner strings are untrusted at terminal egress.
@@ -282,6 +283,29 @@ function renderNoHistory(result: Result): string[] {
 }
 
 /**
+ * The overdue debt policy's lines, only when the policy was on. Overdue debt on a checked screen is
+ * listed by screen and rule with its age and due date, then what to do. Overdue debt elsewhere is
+ * one warning line. A screen id can come from a route literal, so it is neutralized like any
+ * printed value; the rest are usabl's words and numbers.
+ */
+function renderOverdueDebt(result: Result): string[] {
+  const overdue = result.overdueDebt;
+  if (overdue === undefined) return [];
+  const lines: string[] = [];
+  if (overdue.blocking.length > 0) {
+    lines.push('  overdue accessibility debt on screens this change touches (blocks this run):');
+    for (const entry of overdue.blocking) {
+      const where = `screen ${boundField(neutralizePrintedText(entry.screenId), 'gapRef')}, rule ${boundField(neutralizePrintedText(entry.rule), 'gapRef')}`;
+      lines.push(`    - ${where}: ${overdueFacts(entry)}`);
+    }
+    lines.push(`    next: ${overdueNextStep(overdue.blocking)}`);
+  }
+  const warning = overdueWarningSentence(overdue);
+  if (warning !== null) lines.push(`  ${warning}`);
+  return lines;
+}
+
+/**
  * One line when any screen was scanned in a browser without Chromium's sandbox. It never changes
  * the verdict, so it appears under any run. The words are usabl's own; only the count varies.
  */
@@ -468,6 +492,7 @@ export function formatSummary(result: Result, verdictNote?: string): string {
     lines.push(`    ${RECORDED_NOTE}`);
     lines.push(...renderFindingList(recorded, RECORDED_FIX_LABEL));
   }
+  lines.push(...renderOverdueDebt(result));
   lines.push(...renderFloorHeadroom(result));
   lines.push(...renderFloorUnconfirmed(result));
   lines.push(...renderNotEvaluated(result));

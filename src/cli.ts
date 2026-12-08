@@ -16,7 +16,7 @@ import { readRegularFile, readRegularText } from './deps/regular-file.js';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { run } from './run.js';
+import { parseWaiverLedger, run } from './run.js';
 import type { GitReader, Result, UsablConfig } from './contracts/index.js';
 import { buildDeps, readCoreVersions, readPackageVersion } from './deps/build.js';
 import { makeFsGlob, makeWorkflowReader } from './deps/fs.js';
@@ -106,7 +106,7 @@ import { appendRecord } from './history/append.js';
 import { makeHistoryGit } from './history/git.js';
 import { serializeRecord } from './history/record.js';
 import { recordMainScan } from './history/record-run.js';
-import { runDebt } from './history/report.js';
+import { runDebt, runOverdue, type DebtPolicyInputs } from './history/report.js';
 import { dueDateFrom, policySentence, setDebtPolicy } from './history/policy.js';
 import { parseEvidenceFloor } from './evidence/floor.js';
 import { runServeBuild } from './judge/serve-build.js';
@@ -142,6 +142,18 @@ async function dueDateCount(): Promise<number> {
   } catch {
     return 0;
   }
+}
+
+/**
+ * The overdue debt policy and the waivers, for usabl debt. Throws when either file exists and
+ * cannot be read. No config means no policy, and no waiver file means no waivers.
+ */
+async function debtPolicyInputs(read: (path: string) => Promise<string | null>, configPath: string): Promise<DebtPolicyInputs> {
+  const configText = await read(configPath);
+  const policy = configText === null ? undefined : parseConfigText(configText, () => {}).debtPolicy;
+  const waiverText = await read('.usabl-waivers.json');
+  const waivers = waiverText === null ? [] : parseWaiverLedger(JSON.parse(waiverText)).waivers;
+  return { policy, waivers };
 }
 
 /**
@@ -886,20 +898,30 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return 2;
     }
     const git = makeGitReader();
-    const readFloor = async (): Promise<string | null> => {
-      if (opts.trustedRef !== null) {
-        return git.show(opts.trustedRef, '.usabl-evidence.json');
-      }
+    // Policy files are read at the trusted ref when one is named, and from the working tree otherwise.
+    const readPolicyFile = async (path: string): Promise<string | null> =>
+      opts.trustedRef !== null ? git.show(opts.trustedRef, path) : readTextOrNull(path);
+    const readFloor = (): Promise<string | null> => readPolicyFile('.usabl-evidence.json');
+    const now = new Date().toISOString();
+    if (opts.debtSubcommand === 'overdue') {
+      // The scheduled main-branch check. A policy or waiver file it cannot read is a failure, never
+      // a report that nothing is overdue.
+      let inputs: DebtPolicyInputs;
       try {
-        return await readRegularText('.usabl-evidence.json');
+        inputs = await debtPolicyInputs(readPolicyFile, opts.configPath);
       } catch (error) {
-        if (isErrnoException(error) && error.code === 'ENOENT') {
-          return null;
-        }
-        throw error;
+        process.stderr.write(`usabl debt overdue: ${scrubString(error instanceof Error ? error.message : String(error))}\n`);
+        return 4;
       }
-    };
-    const outcome = await runDebt(makeHistoryGit(), readFloor, opts.trustedRef ?? 'HEAD', new Date().toISOString());
+      const outcome = await runOverdue(makeHistoryGit(), readFloor, opts.trustedRef ?? 'HEAD', now, inputs);
+      const stream = outcome.exitCode === 4 ? process.stderr : process.stdout;
+      stream.write(`${opts.json ? outcome.json : outcome.text}\n`);
+      return outcome.exitCode;
+    }
+    // Plain usabl debt shows the policy when it can read it. It decides nothing, so a config it
+    // cannot read leaves the report as it always was; usabl doctor names that problem.
+    const inputs = await debtPolicyInputs(readPolicyFile, opts.configPath).catch(() => undefined);
+    const outcome = await runDebt(makeHistoryGit(), readFloor, opts.trustedRef ?? 'HEAD', now, inputs);
     const stream = outcome.exitCode === 0 ? process.stdout : process.stderr;
     stream.write(`${opts.json ? outcome.json : outcome.text}\n`);
     return outcome.exitCode;

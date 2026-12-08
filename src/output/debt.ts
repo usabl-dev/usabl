@@ -15,7 +15,7 @@
  *
  * This unit formats text only. It must never decide a verdict.
  */
-import type { DebtStatus, DebtTrackingOff } from '../contracts/index.js';
+import type { DebtStatus, DebtTrackingOff, OverdueDebt, OverdueDebtEntry } from '../contracts/index.js';
 import { ownEntry, wholeNumberText } from './carried.js';
 
 function barriers(count: number): string {
@@ -72,4 +72,38 @@ const OFF_SENTENCES: Record<DebtTrackingOff, string> = {
 export function trackingOffSentence(debt: DebtStatus): string | null {
   if (debt.tracking === 'on' || debt.floorBarriers === 0) return null;
   return ownEntry(OFF_SENTENCES, debt.off?.cause) ?? 'Automatic debt tracking is off.';
+}
+
+/**
+ * One overdue debt line, without the screen id and the rule, which the caller prints as values
+ * because a screen id can come from a route literal in the application: how many accessibility
+ * barriers, how long they have been open, and when they were due and why.
+ */
+export function overdueFacts(entry: OverdueDebtEntry): string {
+  const open = entry.ageDays === null ? '' : `, open ${days(entry.ageDays)}`;
+  const why = entry.source === 'max-age' ? 'past debtPolicy.maxAgeDays' : 'the due date on its floor entry';
+  return `${barriers(entry.barriers)}${open}, due ${String(entry.due).slice(0, 10)} (${why})`;
+}
+
+/** What to do about overdue debt that blocks a change, for the sources the entries name. */
+export function overdueNextStep(entries: readonly OverdueDebtEntry[]): string {
+  const steps = ['Fix them in this change.'];
+  if (entries.some((entry) => entry.source === 'due-date')) {
+    steps.push('To accept them again, run usabl baseline --due <later date> and merge the reviewed floor.');
+  }
+  if (entries.some((entry) => entry.source === 'max-age')) {
+    steps.push('To allow older debt, raise debtPolicy.maxAgeDays in usabl.config.json in a reviewed change.');
+  }
+  steps.push('Or waive the rule on that screen with an expiry in a reviewed commit.');
+  return steps.join(' ');
+}
+
+/** The warning line for overdue debt on screens a change does not touch, or null when there is none. */
+export function overdueWarningSentence(overdue: OverdueDebt | undefined): string | null {
+  if (overdue === undefined || !Array.isArray(overdue.elsewhere) || overdue.elsewhere.length === 0) return null;
+  const count = overdue.elsewhere.reduce((sum, entry) => sum + (Number.isInteger(entry.barriers) ? entry.barriers : 0), 0);
+  return (
+    `Warning: ${barriers(count)} on screens this change does not touch ${count === 1 ? 'is' : 'are'} overdue. ` +
+    'This does not block the change. Run usabl debt to see them.'
+  );
 }

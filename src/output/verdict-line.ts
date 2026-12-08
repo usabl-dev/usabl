@@ -109,6 +109,26 @@ function notCoveredMeaning(result: Result): string | undefined {
   return coverageFailed ? NOT_COVERED_BOTH_MEANING : NOT_COVERED_UNDECIDED_MEANING;
 }
 
+/**
+ * The regression sentence when the only cause is overdue accessibility debt on a screen the change
+ * touches, from the overdue debt policy. The change added no barrier, so the default sentence would
+ * not be true. With a new barrier too, the default sentence stands. Undefined otherwise.
+ */
+function overdueRegressionMeaning(result: Result): string | undefined {
+  const blocking = result.overdueDebt?.blocking;
+  if (!Array.isArray(blocking) || blocking.length === 0) return undefined;
+  const findings: unknown = result.findings;
+  const failing =
+    !Array.isArray(findings) ||
+    findings.some(
+      (finding: Finding) =>
+        typeof finding === 'object' && finding !== null && isBlockingBarrier(finding) && finding.confidence === 'fail',
+    );
+  return failing ? undefined : OVERDUE_REGRESSION_MEANING;
+}
+
+const OVERDUE_REGRESSION_MEANING = 'This change touches a screen with overdue accessibility debt. It is blocked.';
+
 const IDLE_SYMBOL = '○'; // white circle: nothing happened
 const FAILED_SYMBOL = '!';
 const NO_VERDICT_SYMBOL = '?';
@@ -189,6 +209,7 @@ export function describeVerdict(result: Result): VerdictLine {
   const knownLimits = hasKnownLimits(result);
   const meaning =
     (result.verdict === 'not_covered' ? notCoveredMeaning(result) : undefined) ??
+    (result.verdict === 'regression' ? overdueRegressionMeaning(result) : undefined) ??
     ownEntry(VERDICT_MEANINGS, result.verdict) ??
     'usabl reached a verdict it has no words for.';
   return {
