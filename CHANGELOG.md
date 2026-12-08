@@ -488,7 +488,8 @@
 
 ### Fixed
 
-- Usabl can read changed files when a custom Git template leaves out the `info` folder.
+- Documentation findings keep the source file and valid line number supplied by the renderer.
+  When a source file cannot be read, Usabl keeps the finding and lists the possible source files.
 
 - A link inside the glob part of a guarded entry is followed, locally and in CI. For the entry
   `policies/**/*.json`, the link `policies/sub` does not end in `.json`, so the matcher never
@@ -922,6 +923,7 @@
   it starts, and every trusted read is at that commit. Each read found the name again before, so a
   ref moved to a commit with a live waiver just before the waivers read made a barrier read as
   VERIFIED, exit 0, where the honest answer is 1. The output still names the ref as typed.
+- Usabl can read changed files when a custom Git template leaves out the `info` folder.
 - Every read of a file or a listing at a ref in the git reader checks its objects: `show` (a
   folder too), `listEntries`, `lsFiles`, `lsFilesUnder`, `lsTree` and `blobSize`. Each reads the
   commit, every tree on the way, and each blob in Node, and checks each one against its id.
