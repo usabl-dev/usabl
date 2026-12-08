@@ -6,7 +6,7 @@
  * the whole scan.
  */
 import type { Draft, Page } from "../contracts/index.js";
-import { readRenderedSourceFromExtra } from "../primitives/rendered-source.js";
+import { readRenderedSourceFromExtra, sourceLineFromText } from "../primitives/rendered-source.js";
 
 async function readDomSource(
   page: Page,
@@ -22,11 +22,7 @@ async function readDomSource(
       return null;
     }
     const lineRaw = await page.getAttribute(trimmed, "data-source-line");
-    const parsed =
-      lineRaw === null || lineRaw === "" ? null : Number.parseInt(lineRaw, 10);
-    const sourceLine =
-      parsed !== null && Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-    return { sourceFile: file, sourceLine };
+    return { sourceFile: file, sourceLine: sourceLineFromText(lineRaw) };
   } catch {
     // A malformed selector or a path that resolves to more than one element makes the driver
     // throw. Drop the hint and leave the finding untouched. Losing a source hint is presentation
