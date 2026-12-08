@@ -488,7 +488,8 @@
 
 ### Fixed
 
-- If two Stop hooks read the same one-time override, only the hook that removes it skips the checks.
+- Documentation findings keep the source file and valid line number supplied by the renderer.
+  When a source file cannot be read, Usabl keeps the finding and lists the possible source files.
 
 - A link inside the glob part of a guarded entry is followed, locally and in CI. For the entry
   `policies/**/*.json`, the link `policies/sub` does not end in `.json`, so the matcher never
@@ -963,6 +964,7 @@
   outside the repository or into a loop, has no target to compare, so it reads as changed even
   against itself and is reported on every pull request. That fails closed: each such pull request
   needs a code owner's approval. Cost: one more listing per ref.
+- If two Stop hooks read the same one-time override, only the hook that removes it skips the checks.
 - The Stop hook's deadline now fires whatever the checks do. It was a timer in the same thread as
   the checks, and a timer cannot fire while code runs without a break, so an agent could hold a
   stop past the host's limit: one source line of `import` and many spaces made the import reader
