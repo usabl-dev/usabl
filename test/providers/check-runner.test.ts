@@ -372,6 +372,28 @@ describe('makeCheckRunner', () => {
     expect(scan.gaps[0]?.reason).toContain('page did not stop changing');
   });
 
+  it.each([
+    ["browserType.launch: Executable doesn't exist at /example/chrome", 'npx playwright install chromium'],
+    ['browserType.launch: missing system library', 'missing system library'],
+  ])('names the browser check when Chromium fails to start: %s', async (message, detail) => {
+    const runner = makeCheckRunner({
+      browser: {
+        open: async () => { throw new Error(message); },
+        close: async () => {},
+      },
+      providers: [],
+      config: testConfig(),
+      allowedCapabilities: ['live'],
+      stepRunner: makeStepRunner(),
+    });
+
+    const scan = await runner.scan(SCREEN);
+    expect(scan.gaps).toHaveLength(1);
+    expect(scan.gaps[0]).toMatchObject({ ref: SCREEN.url, state: 'not-covered' });
+    expect(scan.gaps[0]?.reason).toContain('usabl doctor');
+    expect(scan.gaps[0]?.reason).toContain(detail);
+  });
+
   it('names surfaces[].url as the fix when nothing answers at a surface url', async () => {
     const runner = makeCheckRunner({
       browser: {

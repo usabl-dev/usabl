@@ -357,14 +357,39 @@ function unplacedFileLines(coverages: ReadonlyArray<Result['coverage']>): string
 // List at most this many coverage gaps, then count the rest.
 const MAX_LISTED_GAPS = 20;
 
+function coverageGapLines(gaps: readonly CoverageGap[]): string[] {
+  if (gaps.length === 0) return [];
+  const lines = ['Coverage gaps:'];
+  for (const gap of gaps.slice(0, MAX_LISTED_GAPS)) {
+    const ref = boundField(scrubOutboundData(gap.ref), 'gapRef');
+    const reason = boundField(scrubOutboundData(gap.reason), 'gapReason');
+    lines.push(`  - ${ref}: ${reason}`);
+  }
+  const hidden = gaps.length - MAX_LISTED_GAPS;
+  if (hidden > 0) lines.push(`  ${hidden} more coverage gap${hidden === 1 ? '' : 's'} not shown.`);
+  return lines;
+}
+
+function incompleteGapLines(coverages: ReadonlyArray<Result['coverage']>): string[] {
+  const gaps = new Map<string, CoverageGap>();
+  for (const coverage of coverages) {
+    for (const gap of coverage.gaps) {
+      // Unplaced files have their own list. Two scans can report the same screen and reason.
+      if (gap.state !== 'unresolved') gaps.set(JSON.stringify([gap.ref, gap.reason]), gap);
+    }
+  }
+  return [...unplacedFileLines(coverages), ...coverageGapLines([...gaps.values()])];
+}
+
 // The default refusal when coverage is incomplete. A floor is an acceptance of existing debt, so a
 // run that admits it did not see everything must not mint one. Name the numbers and the two ways
 // out: fix coverage, or ask for a partial floor over only the cleanly scanned screens.
-function formatCoverageRefusal(unresolvedFiles: number, gaps: number, unplaced: string[]): string {
+function formatCoverageRefusal(coverage: Result['coverage']): string {
+  const { unresolvedFiles, gaps } = notEvaluatedCounts(coverage);
   return [
     'refused: coverage gaps remain, so no baseline floor was written.',
     `  gaps: ${gaps}, unresolved files: ${unresolvedFiles}.`,
-    ...unplaced,
+    ...incompleteGapLines([coverage]),
     'a floor accepts existing debt, so it must come from a run that saw the whole application.',
     'fix coverage first (session, auth, URL, or file mapping), then re-run baseline.',
     `or re-run with --partial to floor only the cleanly scanned screens.`,
@@ -373,10 +398,11 @@ function formatCoverageRefusal(unresolvedFiles: number, gaps: number, unplaced: 
 
 // The refusal when --partial was asked for but no screen was cleanly scanned. Writing an empty
 // floor would look like a real acceptance of an empty debt set, so refuse instead.
-function formatNothingCleanRefusal(): string {
+function formatNothingCleanRefusal(coverages: ReadonlyArray<Result['coverage']>): string {
   return [
     'refused: --partial was requested but nothing was cleanly scanned.',
     'every screen reported a coverage gap, so there is no clean screen to floor.',
+    ...incompleteGapLines(coverages),
     'fix coverage first (session, auth, or URL), then re-run baseline.',
   ].join('\n');
 }
@@ -434,17 +460,7 @@ function measuredCoverage(coverage: Result['coverage'], floorGaps: readonly Cove
 function refusedRun(result: Result): BaselineOutcome | null {
   if (result.exitCode === 4) {
     const lines = [`refused: ${boundField(scrubOutboundData(result.summary), 'summary')}`];
-    const gaps = result.coverage.gaps;
-    if (gaps.length > 0) {
-      lines.push('Coverage gaps:');
-      for (const gap of gaps.slice(0, MAX_LISTED_GAPS)) {
-        const ref = boundField(scrubOutboundData(gap.ref), 'gapRef');
-        const reason = boundField(scrubOutboundData(gap.reason), 'gapReason');
-        lines.push(`  - ${ref}: ${reason}`);
-      }
-      const hidden = gaps.length - MAX_LISTED_GAPS;
-      if (hidden > 0) lines.push(`  ${hidden} more coverage gap${hidden === 1 ? '' : 's'} not shown.`);
-    }
+    lines.push(...coverageGapLines(result.coverage.gaps));
     lines.push('No baseline floor was written.');
     return {
       exitCode: 4,
@@ -548,19 +564,17 @@ export async function runBaseline(
 
   // Coverage must be complete in both scans. A screen one scan could not reach is not one the
   // floor can speak for, whichever scan missed it.
-  const incompleteRun = [firstRun, secondRun]
-    .map(({ result, floorGaps }) => ({ ...result, coverage: measuredCoverage(result.coverage, floorGaps) }))
-    .find((result) => coverageIncomplete(result.coverage));
+  const coverages = [firstRun, secondRun].map(({ result, floorGaps }) => measuredCoverage(result.coverage, floorGaps));
+  const incomplete = coverages.find(coverageIncomplete);
 
   // Default baseline refuses when coverage is incomplete. A floor is an acceptance of existing
   // debt, so it must not be minted from a run that admits it did not see the whole application.
   // Exit 3 is not_covered, the same channel the check path uses for incomplete coverage.
-  if (incompleteRun !== undefined && opts.partial !== true) {
-    const counts = notEvaluatedCounts(incompleteRun.coverage);
+  if (incomplete !== undefined && opts.partial !== true) {
     return {
       exitCode: 3,
       wrote: false,
-      message: formatCoverageRefusal(counts.unresolvedFiles, counts.gaps, unplacedFileLines([incompleteRun.coverage])),
+      message: formatCoverageRefusal(incomplete),
       entryCount: 0,
     };
   }
@@ -568,7 +582,7 @@ export async function runBaseline(
   // A partial baseline over incomplete runs floors only the screens both scans saw cleanly. Over
   // runs that were already complete the flag is a no-op: this branch is skipped, and the complete
   // write after it runs and omits the scope field.
-  if (opts.partial === true && incompleteRun !== undefined) {
+  if (opts.partial === true && incomplete !== undefined) {
     // Clean in both scans. A screen with a gap in either one is skipped.
     const cleanInSecond = cleanlyScannedScreenIds(second);
     const cleanScreenIds = new Set([...cleanlyScannedScreenIds(first)].filter((id) => cleanInSecond.has(id)));
@@ -578,7 +592,7 @@ export async function runBaseline(
       return {
         exitCode: 3,
         wrote: false,
-        message: formatNothingCleanRefusal(),
+        message: formatNothingCleanRefusal(coverages),
         entryCount: 0,
       };
     }

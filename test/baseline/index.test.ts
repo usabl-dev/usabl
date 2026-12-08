@@ -523,7 +523,28 @@ describe('runBaseline', () => {
     expect(result.wrote).toBe(false);
     expect(writer.writes).toHaveLength(0);
     expect(result.message).toContain('coverage gaps remain');
+    expect(result.message).toContain('  - clusters: page rendered nothing under the session');
     expect(result.message).toContain('--partial');
+  });
+
+  it('bounds and scrubs the screen reasons in an incomplete baseline', async () => {
+    const gaps: ScreenScan['gaps'] = Array.from({ length: 21 }, (_, index) => ({
+      ref: `http://127.0.0.1:5173/page-${index}?view=morning`,
+      state: 'not-covered',
+      reason: 'The scan did not finish. '.repeat(100),
+    }));
+    const deps = makeFakeDeps({ ...withPolicyFiles({}), scans: { clusters: scanWith([], gaps) } });
+    const writer = new MemoryBaselineFs();
+
+    const result = await runBaseline(deps, testConfig(), writer);
+
+    expect(result.exitCode).toBe(3);
+    expect(writer.writes).toHaveLength(0);
+    const details = result.message.split('\n').filter((line) => line.startsWith('  - '));
+    expect(details).toHaveLength(20);
+    expect(details.every((line) => line.includes('[shortened,'))).toBe(true);
+    expect(result.message).not.toContain('view=morning');
+    expect(result.message).toContain('1 more coverage gap not shown.');
   });
 
   it('with --partial writes only cleanly scanned screens and marks the floor partial', async () => {
@@ -587,6 +608,7 @@ describe('runBaseline', () => {
     expect(result.wrote).toBe(false);
     expect(writer.writes).toHaveLength(0);
     expect(result.message).toContain('nothing was cleanly scanned');
+    expect(result.message.split('\n').filter((line) => line === '  - clusters: page rendered nothing under the session')).toHaveLength(1);
   });
 
   it('a clean baseline writes no scope field, so the bytes match a complete floor', async () => {

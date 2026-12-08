@@ -50,8 +50,9 @@ describe('a shared file usabl cannot place on a screen', () => {
     });
     expect(outcome.exitCode).toBe(3);
     expect(writes).toEqual([]);
-    const line = outcome.message.split('\n').find((entry) => entry.includes(SHARED_LAYOUT_FILE));
-    expect(line, outcome.message).toBeDefined();
+    const lines = outcome.message.split('\n').filter((entry) => entry.includes(SHARED_LAYOUT_FILE));
+    expect(lines, outcome.message).toHaveLength(1);
+    const [line] = lines;
     expect(line).toMatch(/^ {2}- src\/layout\/AppLayout\.tsx: /);
     expect(line).toContain("could not resolve '@/layout/AppLayout'");
     expect(line).toMatch(FIX);
