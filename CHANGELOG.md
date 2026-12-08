@@ -4,6 +4,15 @@
 
 ### Added
 
+- `usabl verify calibration [--transcripts <file> ...] [--json]`: compares usabl's voice
+  transcript of a fixed corpus of 22 pages with screen reader captures and writes
+  `.usabl/calibration.json`, with agreement per obligation class and reader in both directions,
+  a lower bound from the case count, and a two-run bound. usabl's side runs in Chromium; reader
+  words come from recorded capture files. Live Orca capture, and NVDA and VoiceOver capture, are
+  not built yet, so no screen reader has been measured. With no capture the command says so,
+  writes nothing, and exits 3. A class gets no number without real, repeatable reader data, and
+  synthetic captures are labeled on every line. Measurement only: no verdict, no receipt, and
+  nothing is promoted. Gate effect: none.
 - `usabl doctor` reports the git version, as `git (<version>; usabl needs 2.30 or later)`. usabl
   needs git 2.30 or later, because it runs `git rev-parse --end-of-options`, which git learned in
   2.30, so a ref that starts with a dash is never read as an option. An older git is reported as
