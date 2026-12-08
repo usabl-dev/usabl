@@ -35,6 +35,34 @@ describe('readHistory', () => {
     expect(await readHistory(store.writer, 'origin/main')).toMatchObject({ kind: 'off', cause: 'no-base', head: 'h1' });
   });
 
+  it('is off in a shallow clone, which cannot list every commit of main', async () => {
+    // A shallow clone stops the walk of main at its cut, so older records would drop out while the
+    // status still said on. Without them a pair of absences can release debt an older record would
+    // have marked intermittent.
+    const store = makeFakeHistory({
+      refs: { 'origin/usabl/history': 'h1', HEAD: COMMIT_A },
+      main: { [COMMIT_A]: [] },
+      commits: { h1: { '2026-10.jsonl': lines(run(1)) } },
+    });
+    const reader = { ...store.writer, isShallow: async () => true };
+
+    const read = await readHistory(reader, 'HEAD');
+
+    expect(read).toMatchObject({ kind: 'off', cause: 'no-base', head: 'h1' });
+    expect(read.kind === 'off' ? read.detail : null).toContain('shallow');
+  });
+
+  it('reads a clone that is not shallow as before', async () => {
+    const store = makeFakeHistory({
+      refs: { 'origin/usabl/history': 'h1', HEAD: COMMIT_A },
+      main: { [COMMIT_A]: [] },
+      commits: { h1: { '2026-10.jsonl': lines(run(1)) } },
+    });
+    const reader = { ...store.writer, isShallow: async () => false };
+
+    expect(await readHistory(reader, 'HEAD')).toMatchObject({ kind: 'on', head: 'h1' });
+  });
+
   it('is off, naming the file and line, when one record cannot be read', async () => {
     const store = makeFakeHistory({
       refs: { 'origin/usabl/history': 'h1', HEAD: COMMIT_A },

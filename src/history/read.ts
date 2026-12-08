@@ -31,6 +31,10 @@ export type HistoryRead =
   | { kind: 'off'; cause: DebtTrackingOff; detail: string | null; head: string | null }
   | { kind: 'on'; head: string; base: string; records: HistoryRecord[]; tip?: TipRead };
 
+const SHALLOW_DETAIL =
+  'this clone is shallow, so git cannot list every commit of main and usabl cannot tell which history records ' +
+  'apply. Fetch the full history with git fetch --unshallow, or check out with fetch-depth: 0.';
+
 export function off(cause: DebtTrackingOff, head: string | null, detail: string | null = null): HistoryRead {
   return { kind: 'off', cause, detail, head };
 }
@@ -63,6 +67,15 @@ export async function readHistory(reader: HistoryReader | undefined, baseRef: st
     base = null;
   }
   if (base === null) return off('no-base', head);
+  // A shallow clone cannot list every commit of main, so records on commits past its cut would not
+  // apply, and the run would still say tracking is on. Without them, two absences can release debt
+  // that an older record would have marked intermittent. Tracking is off instead, with the reason,
+  // which is the floor-only behavior of a run without history. CI checks out with fetch-depth 0.
+  try {
+    if ((await reader.isShallow?.()) === true) return off('no-base', head, SHALLOW_DETAIL);
+  } catch (err) {
+    return off('unreadable', head, readFailure(err) ?? 'git could not tell whether this clone is shallow');
+  }
 
   const records: HistoryRecord[] = [];
   try {

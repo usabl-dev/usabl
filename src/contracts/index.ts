@@ -1390,6 +1390,10 @@ export interface HistoryReader {
   // Up to `limit` commit ids reachable from `commit`, as git lists them from the parents it
   // stores, the commit itself first. Nothing is checked: it only says which commits to read next.
   listCommits?(commit: string, limit: number): Promise<string[]>;
+  // Whether the repository is a shallow clone. A walk of main stops at the shallow cut, so records
+  // on older commits would drop out of a run without a word. Optional; a reader without it is read
+  // as a full clone.
+  isShallow?(): Promise<boolean>;
 }
 
 export interface Deps {
