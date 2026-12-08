@@ -1369,6 +1369,10 @@ comments.
   already did. A preview token in a configured screen URL no longer reaches a pull request. The
   overlay and the stop hook keep the URL as written, because the overlay matches a gap to its
   screen by the exact URL, and the config loader warns about that.
+- Redaction time grows in proportion to the length of the text, also on a page dense with
+  credential-shaped strings and on near misses built to make a pattern reread the text. A dense
+  1 MB page scrubs in about half a second. The measurements and the tests that hold them are under
+  Threat 9, "Credential-dense input".
 
 **Status:** [x] Local-first; egress redaction and neutralization ship, with anchors matched
 through invisible characters and redaction on both sides of the strip. [ ] Telemetry decision
@@ -2135,23 +2139,48 @@ Every other field on the endpoint is unframed, and each is listed here with its 
   `importChain`, and a finding's `appSource` hold file paths from the repository, and
   `workspaceRoot` is the folder the dev server runs in.
 
-**Not handled:** credential-dense hostile input costs more than it did. About three million
-characters of back-to-back credentials take roughly 0.7 s to redact, and roughly 1.5 s with
-a 100 MiB peak when a look-through character is present, against about 0.1 s before the
-value-split fix. Ordinary large text got faster. This is a denial-of-service hardening item
-for later, not a correctness defect: every span is still redacted, and the surface-level
-field caps limit what reaches an agent. Addresses with userinfo are now redacted spans too.
-Measured on one machine, 2.8 million characters made of nothing but `http://u:p@h/ ` took 1.6 to
-2.8 s to scrub, about 0.6 to 1.0 microseconds per character, against 66 to 92 ms (about 0.03
-microseconds per character) before. Ordinary text with plain URLs, 2.9 million characters, took 98
-to 344 ms against 78 to 270 ms before.
+**Credential-dense input:** scrub time grows in proportion to the length of the text, for every
+input shape measured. Page text is chosen by whoever controls the page, so a pattern whose cost
+grew with the square of the text would let one page stall a scan.
+
+That was true of the two JWT patterns until 2026-12-08. A run such as `eyJa-eyJa-eyJa` gave them a
+fresh start after every hyphen, and each start reread the rest of the run looking for a dot. As one
+run with no dot, 100 KB took 9 s to redact once and 28 s to scrub, and the time grew about a hundred
+times when the text grew ten times, so 1 MB would have taken many minutes. The search now resumes at
+the end of the run after a miss. Every later start in that run would fail the same way, so it finds
+exactly the same matches. Text is never cut to a length to get there.
+
+Measured on 2026-12-08 on a shared eight-core machine under a load of 15 to 21, `scrubString`,
+median of five runs, at 1 MB: back-to-back credentials of every shape the scrubber redacts, about
+0.47 s; the same with a zero width space between every character, about 0.25 s; a JWT near-miss
+run, about 0.19 s, or 0.43 s with an invisible character in each unit; quoted values that never
+close, about 0.57 s; ordinary prose, about 40 ms. Near misses for every other pattern (a key and a
+long run of spaces, a short token value, userinfo with no `@`, GitHub prefixes one character short,
+`authorization:` and `storageState:` with nothing after them) were already linear and stayed so.
+Each shape takes about ten times longer when its text is ten times longer.
+`test/surfaces/scrub-redaction-time.test.ts` holds this: one long text against ten short pieces of
+the same total length, a ratio near 1 when the cost is linear and near 10 when it is not, with the
+test failing at 4; and a dense 1 MB page of every shape under 10 s. The old search measured a ratio
+of 11.2 on that test. `test/surfaces/scrub-redaction-agreement.test.ts` requires output equal to the
+old search on 12,000 generated inputs, so no redaction was lost.
+
+The constant cost of dense input is still higher than it once was. About three million characters
+of back-to-back credentials take roughly 0.7 s to redact, and roughly 1.5 s with a 100 MiB peak
+when a look-through character is present, against about 0.1 s before the value-split fix. Ordinary
+large text got faster. Every span is still redacted, and the surface-level field caps limit what
+reaches an agent. Addresses with userinfo are redacted spans too. Measured on one machine, 2.8
+million characters made of nothing but `http://u:p@h/ ` took 1.6 to 2.8 s to scrub, about 0.6 to 1.0
+microseconds per character, against 66 to 92 ms (about 0.03 microseconds per character) before.
+Ordinary text with plain URLs, 2.9 million characters, took 98 to 344 ms against 78 to 270 ms
+before.
 
 **Status:** [x] All three controls ship. The bidirectional controls are the full Unicode
 `Bidi_Control` set. Eleven splitters, every split position, the reordering payload, eight
 renderer forgeries, and the block-markup and autolink forms are covered by tests. [x]
 Post-render autolinks are mitigated by the code spans, as above. [ ] usabl does not report
 that a page attempted a forgery; it removes them silently. [ ] Compatibility-normalized
-markers are out of scope, as above. [ ] Credential-dense input cost is open, as above.
+markers are out of scope, as above. [x] Credential-dense input is scrubbed in time that grows
+in proportion to its length, as above.
 
 ---
 

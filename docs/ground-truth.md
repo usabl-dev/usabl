@@ -7822,6 +7822,10 @@ not blocking).
 - Full loop (all affected, parallel, under 10 screens): under 30 seconds.
 - Per-screen cold: 1-4 seconds (dominated by the walk).
 - CI wall-clock: under 3 minutes with browser binary cached.
+- Scrubbing page text: time in proportion to its length, for every input shape, with no cut to a
+  length. A dense 1 MB page of credential-shaped strings and near misses scrubs in about 0.5 s on a
+  loaded machine. The test holds the growth ratio and a 10 s limit for that page (threat model,
+  Threat 9, "Credential-dense input").
 
 ---
 
