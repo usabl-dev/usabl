@@ -61,7 +61,7 @@ async function stop(options: { continuation: boolean; withRefusals: boolean }): 
         written.push(path);
       },
       mkdir: async () => {},
-      unlink: async () => {},
+      unlink: async () => false,
     },
     pins: memoryPinStore(),
     cwd: () => '/repo/one',

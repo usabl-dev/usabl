@@ -452,19 +452,27 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     await fixture.close();
   });
 
-  it('reads the images a page shows with the name and role the accessibility tree gives them', async () => {
-    const pixel = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
-    const html =
-      '<!doctype html><html lang="en"><head><title>Images</title></head><body><main>' +
-      `<img id="logo" src="${pixel}" alt="Company logo">` +
-      `<img id="divider" src="${pixel}" alt="">` +
-      `<img id="bare" src="${pixel}">` +
-      '<span id="rating" role="img" aria-label="Rated 4 of 5">****</span>' +
-      '<button id="save">Save</button>' +
-      '</main></body></html>';
-    const page = await driver.open(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
-    try {
-      await page.gotoReady();
+  describe('static image fixture', () => {
+    let page: UsablPage;
+
+    beforeAll(async () => {
+      const pixel = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+      const html =
+        '<!doctype html><html lang="en"><head><title>Images</title></head><body><main>' +
+        `<img id="logo" src="${pixel}" alt="Company logo">` +
+        `<img id="divider" src="${pixel}" alt="">` +
+        `<img id="bare" src="${pixel}">` +
+        '<span id="rating" role="img" aria-label="Rated 4 of 5">****</span>' +
+        '<button id="save">Save</button>' +
+        '</main></body></html>';
+      page = await driver.open(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    });
+
+    afterAll(async () => {
+      await page?.close();
+    });
+
+    it('reads the images a page shows with the name and role the accessibility tree gives them', async () => {
       const read = await readPageImages(page);
       const byId = (id: string) => read.images.find((image) => image.elementPath.includes(id));
 
@@ -476,9 +484,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
       expect(byId('bare')).toMatchObject({ decorative: false });
       expect(byId('bare')?.name ?? '').toBe('');
       expect(byId('rating')).toMatchObject({ name: 'Rated 4 of 5', decorative: false });
-    } finally {
-      await page.close();
-    }
+    });
   });
 
   // Chromium names an image button with no text of its own "Submit". The read must not hand that

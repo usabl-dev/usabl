@@ -8,6 +8,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { open, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -50,6 +51,33 @@ function goodBuild(base: string): string {
 }
 
 describe('extractBuildArchive', () => {
+  it('preserves a full asset when one write accepts only part of a chunk', async () => {
+    const base = scratch();
+    const asset = Buffer.alloc(1024 * 1024 + 20, 0x61);
+    asset.fill(0x62, 1024 * 1024);
+    writeFileSync(join(base, 'asset.bin'), asset);
+    const archive = join(base, 'build.tar');
+    tar(base, ['--create', '--file', archive, 'asset.bin']);
+
+    const handle = await open(archive, 'r');
+    const prototype: { write(bytes: Buffer): Promise<unknown> } = Object.getPrototypeOf(handle);
+    await handle.close();
+    const shortWrite = vi.spyOn(prototype, 'write').mockImplementation(async function (this: FileHandle, bytes: Buffer) {
+      const length = Math.ceil(bytes.length / 2);
+      await this.writeFile(bytes.subarray(0, length));
+      return { bytesWritten: length, buffer: bytes };
+    });
+    const into = join(base, 'out');
+    try {
+      expect((await extractBuildArchive(archive, into)).ok).toBe(true);
+      const copied = readFileSync(join(into, 'asset.bin'));
+      expect(copied.length).toBe(asset.length);
+      expect(copied.equals(asset)).toBe(true);
+    } finally {
+      shortWrite.mockRestore();
+    }
+  });
+
   it('writes every regular file and directory of a clean build', async () => {
     const base = scratch();
     const archive = goodBuild(base);

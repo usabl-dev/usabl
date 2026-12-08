@@ -488,6 +488,9 @@
 
 ### Fixed
 
+- When `usabl baseline` cannot measure any screen, it prints the affected URLs and the reasons
+  it recorded. It reports up to 20 coverage gaps and counts any others.
+
 - Documentation findings keep the source file and valid line number supplied by the renderer.
   When a source file cannot be read, Usabl keeps the finding and lists the possible source files.
 
@@ -564,6 +567,7 @@
   holds for an element a control names through `aria-labelledby`. A text field alone in a label
   keeps its name too: the field's own inner editor is not another field. No value reaches the
   evidence. Gate effect: none; the rule is preview.
+- The CLI and Stop hook keep UTF-8 characters intact when reading piped input.
 - The file reader answers whether a `workspaces` pattern is past the glob bound, for the platform it
   reads as. The check asked about the platform Node runs on, so a reader set to Windows on a Linux
   host skipped a `C:/**` entry, and no gap named the packages it hid. On a real platform the two
@@ -575,6 +579,7 @@
   anchored only at the end, whose time grows with the square of a long run of the repeated
   character: a CODEOWNERS pattern with 30,000 slashes took 1.5 seconds, and a word of 50,000
   letters before a `#` took 5 seconds.
+- Build archive extraction writes each complete file before the judge scans it.
 - The browser opens each context with the session usabl read, never its path. Playwright read the
   saved session file again by its path for each page, after usabl checked it, so a named pipe put
   there during a stop could hold that read. `buildDeps` now reads the file once and hands Playwright
@@ -872,6 +877,8 @@
   for each folder level. A full clone with a missing object keeps the `git fsck` advice. The Stop
   hook's lookup of the starting commit tells a partial clone apart with the same config read. Gate
   effect: none; the read still fails closed.
+- Debt tracking looks up each finding by its identifier when reading a screen’s history.
+  Large baselines avoid searching the same list once per finding.
 - The tree a history record holds no longer depends on the changed list's hash cache. That cache
   keeps a file's hash by its size and times, and a write through a memory map can change the bytes
   and keep both times, so a stale entry could read a changed file as unchanged and record HEAD's
@@ -880,6 +887,7 @@
   of 1.5 to 5.4 on 8 cores: 1.3 to 1.9 s for the fresh walk, where the cached changed list and
   HEAD's tree took 0.9 to 2.0 s. A changed checkout now walks once instead of twice. Gate effect:
   none; only the history of main scans records this tree.
+- `usabl --version` prints the installed package version, including outside a configured project.
 - The `usabl doctor` command tests started the real `gh` with the person's gh login, 12 times,
   because doctor always reads the branch rule. They now put a `gh` that logs and fails first on
   PATH, outside the work folder. With a logging `gh` first on PATH, the doctor, install, and judge
@@ -927,6 +935,7 @@
   it starts, and every trusted read is at that commit. Each read found the name again before, so a
   ref moved to a commit with a live waiver just before the waivers read made a barrier read as
   VERIFIED, exit 0, where the honest answer is 1. The output still names the ref as typed.
+- Usabl can read changed files when a custom Git template leaves out the `info` folder.
 - Every read of a file or a listing at a ref in the git reader checks its objects: `show` (a
   folder too), `listEntries`, `lsFiles`, `lsFilesUnder`, `lsTree` and `blobSize`. Each reads the
   commit, every tree on the way, and each blob in Node, and checks each one against its id.
@@ -968,6 +977,7 @@
   outside the repository or into a loop, has no target to compare, so it reads as changed even
   against itself and is reported on every pull request. That fails closed: each such pull request
   needs a code owner's approval. Cost: one more listing per ref.
+- If two Stop hooks read the same one-time override, only the hook that removes it skips the checks.
 - The Stop hook's deadline now fires whatever the checks do. It was a timer in the same thread as
   the checks, and a timer cannot fire while code runs without a break, so an agent could hold a
   stop past the host's limit: one source line of `import` and many spaces made the import reader

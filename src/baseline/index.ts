@@ -18,7 +18,8 @@ import { sortBy } from '../primitives/sortKey.js';
 import { runWithFloorGaps } from '../run.js';
 import { EVIDENCE_FLOOR_PATH, parseEvidenceFloor } from '../evidence/floor.js';
 import { groupByScreen, isUnconfirmedAbsence, keptUnconfirmedLines, observeFloor } from '../floor/unconfirmed.js';
-import { scrubString } from '../surfaces/scrub.js';
+import { boundField } from '../output/bounded-text.js';
+import { scrubOutboundData, scrubString } from '../surfaces/scrub.js';
 import { checkGuard } from '../trust/guard.js';
 
 // Re-exported for the commands that already import it from here. It is defined with the parser.
@@ -343,19 +344,18 @@ function unplacedFileLines(coverages: ReadonlyArray<Result['coverage']>): string
     return [];
   }
   const refs = [...byRef.keys()].sort();
-  const hidden = refs.length - MAX_LISTED_UNPLACED;
+  const hidden = refs.length - MAX_LISTED_GAPS;
   return [
     `files usabl could not place on any screen: ${refs.length}`,
-    ...refs.slice(0, MAX_LISTED_UNPLACED).map((ref) => `  - ${scrubString(ref)}: ${scrubString(byRef.get(ref) ?? '')}`),
+    ...refs.slice(0, MAX_LISTED_GAPS).map((ref) => `  - ${scrubString(ref)}: ${scrubString(byRef.get(ref) ?? '')}`),
     ...(hidden > 0
       ? [`  ${hidden} more files not shown. Place the files above, then run usabl baseline again to list the rest.`]
       : []),
   ];
 }
 
-// A large app can hold hundreds of files usabl cannot place, often for one shared cause. The list
-// prints this many, the same bound usabl check uses, then the count of the rest.
-const MAX_LISTED_UNPLACED = 20;
+// List at most this many coverage gaps, then count the rest.
+const MAX_LISTED_GAPS = 20;
 
 // The default refusal when coverage is incomplete. A floor is an acceptance of existing debt, so a
 // run that admits it did not see everything must not mint one. Name the numbers and the two ways
@@ -433,10 +433,23 @@ function measuredCoverage(coverage: Result['coverage'], floorGaps: readonly Cove
  */
 function refusedRun(result: Result): BaselineOutcome | null {
   if (result.exitCode === 4) {
+    const lines = [`refused: ${boundField(scrubOutboundData(result.summary), 'summary')}`];
+    const gaps = result.coverage.gaps;
+    if (gaps.length > 0) {
+      lines.push('Coverage gaps:');
+      for (const gap of gaps.slice(0, MAX_LISTED_GAPS)) {
+        const ref = boundField(scrubOutboundData(gap.ref), 'gapRef');
+        const reason = boundField(scrubOutboundData(gap.reason), 'gapReason');
+        lines.push(`  - ${ref}: ${reason}`);
+      }
+      const hidden = gaps.length - MAX_LISTED_GAPS;
+      if (hidden > 0) lines.push(`  ${hidden} more coverage gap${hidden === 1 ? '' : 's'} not shown.`);
+    }
+    lines.push('No baseline floor was written.');
     return {
       exitCode: 4,
       wrote: false,
-      message: `refused: ${result.summary}. No baseline floor was written.`,
+      message: lines.join('\n'),
       entryCount: 0,
     };
   }

@@ -51,6 +51,10 @@ try {
   });
   assert.equal(tarballInstall.status, 0, failure('tarball install with scripts', tarballInstall));
 
+  const version = run('npm', ['exec', '--no', '--', 'usabl', '--version'], { cwd: tarballApp });
+  assert.equal(version.status, 0, failure('installed usabl version', version));
+  assert.equal(version.stdout, report[0].version + '\n');
+
   const extracted = join(workspace, 'extracted');
   await mkdir(extracted);
   const untar = run('tar', ['-xzf', join(workspace, filename), '-C', extracted]);

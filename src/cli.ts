@@ -9,6 +9,7 @@
  * Sample `usabl.config.json` URLs (`http://127.0.0.1:5173`) are the fixture app's
  * Vite origin, not a hardcoded engine target. The engine always reads operator config.
  */
+import { readStdin } from './surfaces/read-stdin.js';
 import { mkdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { readFileSync, realpathSync } from 'node:fs';
 import { readRegularFile, readRegularText } from './deps/regular-file.js';
@@ -17,7 +18,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { run } from './run.js';
 import type { GitReader, Result, UsablConfig } from './contracts/index.js';
-import { buildDeps, readCoreVersions } from './deps/build.js';
+import { buildDeps, readCoreVersions, readPackageVersion } from './deps/build.js';
 import { makeFsGlob, makeWorkflowReader } from './deps/fs.js';
 import { gitProcess, trustedProcess } from './deps/git-environment.js';
 import { gitIgnoreState, readStorageStateEnv } from './deps/session.js';
@@ -115,14 +116,6 @@ import { formatBrief } from './output/brief.js';
 // The config loader lives in intake so the stop hook and the overlay host can read config without
 // loading every command. Re-exported here for callers that import it from the CLI.
 export { loadConfig, parseConfigText };
-
-async function readStdin(): Promise<string> {
-  const chunks: string[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
-  }
-  return chunks.join('');
-}
 
 function isErrnoException(error: unknown): error is NodeJS.ErrnoException {
   return typeof error === 'object' && error !== null && 'code' in error;
@@ -507,7 +500,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   // Help and unknown flags are answered before anything runs, so asking how to use a command
   // never loads config, opens a browser, reads stdin, or writes a file.
   const preflight = preflightCli(argv);
-  if (preflight !== null && preflight.kind === 'help') {
+  if (preflight?.kind === 'version') {
+    process.stdout.write((await readPackageVersion()) + '\n');
+    return 0;
+  }
+  if (preflight?.kind === 'help') {
     process.stdout.write(preflight.text);
     return 0;
   }

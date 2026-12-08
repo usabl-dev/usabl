@@ -60,6 +60,20 @@ describe('usabl help', () => {
     await nothingWritten();
   });
 
+  it('prints the package version without a configured project', async () => {
+    const pkg = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
+    expect(await main(['--version'])).toBe(0);
+    expect(stdout.join('')).toBe(pkg.version + '\n');
+    expect(stderr.join('')).toBe('');
+    await nothingWritten();
+  });
+
+  it('keeps the version flag at the root', async () => {
+    expect(await main(['check', '--version'])).toBe(2);
+    expect(stdout.join('')).toBe('');
+    expect(stderr.join('')).toContain('check does not take --version');
+  });
+
   it('lists every command the CLI dispatches', () => {
     const names = CLI_COMMANDS.map((command) => command.name).sort();
     expect(names).toEqual(

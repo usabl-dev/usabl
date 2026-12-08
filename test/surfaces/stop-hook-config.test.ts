@@ -76,9 +76,7 @@ function harness(bytes: ConfigBytes) {
         files.set(path, contents);
       },
       mkdir: async () => {},
-      unlink: async (path) => {
-        files.delete(path);
-      },
+      unlink: async (path) => files.delete(path),
     },
     pins: memoryPinStore(),
     cwd: () => '/repo/one',

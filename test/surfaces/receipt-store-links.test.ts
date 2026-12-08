@@ -226,7 +226,7 @@ describe('A receipt save that fails for another reason', () => {
         writeFile: async () => {
           throw eacces();
         },
-        unlink: async () => {},
+        unlink: async () => false,
       },
       pins: memoryPinStore(),
       stdoutWrite: async (text) => {

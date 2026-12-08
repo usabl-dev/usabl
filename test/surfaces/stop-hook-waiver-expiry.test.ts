@@ -88,8 +88,8 @@ class MemoryFs {
     this.files.set(path, contents);
   }
   async mkdir(_path: string): Promise<void> {}
-  async unlink(path: string): Promise<void> {
-    this.files.delete(path);
+  async unlink(path: string): Promise<boolean> {
+    return this.files.delete(path);
   }
 }
 
