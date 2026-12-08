@@ -6,7 +6,7 @@
  */
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page as PwPage } from 'playwright';
 import { readDesignAxTree, readFullAxTree } from './ax-tree.js';
-import type { ActionSettle, AncestorAttributesRead, AnnouncementDrain, AnnouncementSource, AnnouncementSourcesDrain, AnnouncementUndecidable, ApiResponse, AxNode, AxTreeRead, BoxLimit, DesignAxTreeRead, BrowserDriver, ElementBox, ElementTarget, FocusUnreadable, HostMarkup, Page, ReadinessOutcome, ReadinessProbe, RowContextRead, UnreadRegionName } from '../contracts/index.js';
+import type { ActionSettle, AncestorAttributesRead, AnnouncementDrain, AnnouncementSource, AnnouncementSourcesDrain, AnnouncementUndecidable, ApiResponse, AxNode, AxTreeRead, BoxLimit, DesignAxTreeRead, BrowserDriver, ElementBox, ElementTarget, FocusUnreadable, HostMarkup, Page, ReadinessOutcome, ReadinessProbe, RowContextRead, StopElementFacts, StopFacts, UnreadRegionName } from '../contracts/index.js';
 import { BOX_LIMITS } from '../primitives/box-limits.js';
 import { firstLine } from '../primitives/first-line.js';
 import { neutralize } from '../primitives/neutralize.js';
@@ -707,8 +707,7 @@ const DEEP_FOCUS_EXPRESSION = `(function () {
 // holds the light content slotted into it, and it climbs out of a same-origin frame to the frame
 // element. Node types are compared by number, because an element in a frame has that frame's own
 // constructors.
-const ACTIVE_MODAL_DIALOGS_FUNCTION = `function () {
-  ${DEEP_FOCUS_IMPL}
+const MODAL_PATHS_IMPL = `
   ${MODAL_RULE_IMPL}
   const frameOf = (node) => {
     try {
@@ -739,14 +738,75 @@ const ACTIVE_MODAL_DIALOGS_FUNCTION = `function () {
     const frame = frameOf(element);
     return frame ? deepPath(frame) + FRAME_STEP + pathIn(element, root) : pathIn(element, root);
   };
-  const focus = deepFocus();
-  const paths = [];
-  for (let current = focus.element; current; current = up(current)) {
-    if (isOpenModalOn(current, up)) {
-      paths.push(deepPath(current));
+  const modalPaths = (focus) => {
+    const paths = [];
+    for (let current = focus.element; current; current = up(current)) {
+      if (isOpenModalOn(current, up)) {
+        paths.push(deepPath(current));
+      }
     }
+    return paths;
+  };
+`;
+
+const ACTIVE_MODAL_DIALOGS_FUNCTION = `function () {
+  ${DEEP_FOCUS_IMPL}
+  ${MODAL_PATHS_IMPL}
+  return modalPaths(deepFocus());
+}`;
+
+// The scroll and frame facts of the focused element, for the keyboard walk's role check. Each axis
+// is read on its own: it is set up to scroll when its computed overflow is auto or scroll, and it
+// scrolls when it is also larger inside than its box. The style is read through the element's own
+// window, so an element in a same-origin frame is read with that frame's styles. A read that
+// throws gives null, and the walk then reports a gap, never a pass.
+const STOP_ELEMENT_FACTS_IMPL = `
+  const SCROLL_STYLES = new Set(['auto', 'scroll']);
+  const stopElementFacts = (focus) => {
+    const element = focus.element;
+    if (!element || focus.unreadable !== null) {
+      return null;
+    }
+    try {
+      const tag = element.localName;
+      const view = element.ownerDocument && element.ownerDocument.defaultView ? element.ownerDocument.defaultView : window;
+      const style = view.getComputedStyle(element);
+      const setUpX = SCROLL_STYLES.has(style.overflowX);
+      const setUpY = SCROLL_STYLES.has(style.overflowY);
+      const scrollsX = setUpX && element.scrollWidth > element.clientWidth;
+      const scrollsY = setUpY && element.scrollHeight > element.clientHeight;
+      return {
+        frame: tag === 'iframe' || tag === 'frame',
+        scrolls: scrollsX || scrollsY,
+        scrollSetUp: setUpX || setUpY,
+      };
+    } catch (_error) {
+      return null;
+    }
+  };
+`;
+
+// The element facts as the browser returned them, or null when they are missing or not in the shape
+// STOP_ELEMENT_FACTS_IMPL gives. Null is a read that failed, which the walk reports as a gap.
+function stopElementFactsOf(value: unknown): StopElementFacts | null {
+  const frame = getProp(value, 'frame');
+  const scrolls = getProp(value, 'scrolls');
+  const scrollSetUp = getProp(value, 'scrollSetUp');
+  if (typeof frame !== 'boolean' || typeof scrolls !== 'boolean' || typeof scrollSetUp !== 'boolean') {
+    return null;
   }
-  return paths;
+  return { frame, scrolls, scrollSetUp };
+}
+
+// One read per keyboard walk stop: the modal dialogs that hold focus, as ACTIVE_MODAL_DIALOGS_FUNCTION
+// gives them, and the facts of the focused element. Both come from one focus read, so they describe
+// the same element.
+const ACTIVE_STOP_FACTS_FUNCTION = `function () {
+  ${DEEP_FOCUS_IMPL}
+  ${MODAL_PATHS_IMPL}
+  ${STOP_ELEMENT_FACTS_IMPL}
+  const focus = deepFocus();
+  return { modals: modalPaths(focus), element: stopElementFacts(focus) };
 }`;
 
 // The world the focus and style reads run in, for the same reason as the path world. A page that
@@ -2906,6 +2966,14 @@ function wrapPage(
     },
     async designAxTree(): Promise<DesignAxTreeRead> {
       return readDesignAxTree((method, params) => cdp.send(method as never, params as never));
+    },
+    async activeStopFacts(): Promise<StopFacts> {
+      const read = await callInWorld(cdp, READ_WORLD, 'read the facts of the focused element', ACTIVE_STOP_FACTS_FUNCTION);
+      const modals = getProp(read, 'modals');
+      if (!Array.isArray(modals) || !modals.every((path): path is string => typeof path === 'string')) {
+        throw new Error('the browser could not read the modal dialogs that hold focus: the read returned something other than a list of paths');
+      }
+      return { modals, element: stopElementFactsOf(getProp(read, 'element')) };
     },
     async activeModalDialogs(): Promise<string[]> {
       const paths = await callInWorld(cdp, READ_WORLD, 'read the modal dialogs that hold focus', ACTIVE_MODAL_DIALOGS_FUNCTION);

@@ -725,6 +725,27 @@ export interface DocArtifact {
 // 'focus-too-deep': focus sits under more shadow roots and frames than the read follows.
 export type FocusUnreadable = 'closed-shadow-root' | 'frame-unreadable' | 'focus-too-deep';
 
+// What the keyboard walk reads about the focused element at one stop, beside its accessibility node.
+// Each axis is read on its own: an axis is set up to scroll when its computed overflow is auto or
+// scroll, and it scrolls when it is set up to scroll and its scroll size is larger than its client
+// size. No page text is read.
+export interface StopElementFacts {
+  // The focused element is an iframe or frame element itself, with nothing inside it focused.
+  frame: boolean;
+  // At least one axis scrolls.
+  scrolls: boolean;
+  // At least one axis is set up to scroll, whether or not it scrolls now.
+  scrollSetUp: boolean;
+}
+
+// The facts the keyboard walk reads at each stop in one call. `modals` is what
+// Page.activeModalDialogs gives. `element` is null when nothing has focus or the element read
+// failed.
+export interface StopFacts {
+  modals: string[];
+  element: StopElementFacts | null;
+}
+
 // Why a drain cannot say which announcements a screen reader heard.
 // 'closed-shadow-modal': a modal dialog is open inside a closed shadow root. The capture cannot see
 // it, so it cannot tell which regions it leaves out of the accessibility tree.
@@ -1054,6 +1075,10 @@ export interface Page {
   // holds the content slotted into it, and it climbs out of same-origin frames. Empty when no such
   // dialog holds focus, and when nothing has focus.
   activeModalDialogs(): Promise<string[]>;
+  // The same modal dialog paths and the scroll and frame facts of the element that has focus, in
+  // one read in the read world, followed into open shadow roots and same-origin frames as the
+  // other focus reads are. The keyboard walk calls it once per stop. See StopFacts.
+  activeStopFacts(): Promise<StopFacts>;
   // The DOM backend node id of the element that has focus, followed into open shadow roots and
   // same-origin frames. Null when nothing has focus, and null when activeFocusUnreadable reports a
   // reason, because the element read then would be the host or the frame, not the control.

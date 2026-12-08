@@ -21,6 +21,7 @@ import { STALE_REGION_LISTING_NOTE_REF, UNREAD_REGION_NOTE_REF } from '../../out
 import { scrubString } from '../../surfaces/scrub.js';
 import { ROW_READ_KEY, readFocusedRow } from '../row-scope.js';
 import { makeStepRunner } from './steps.js';
+import { checkStopRole, makeStopRoleBudget, STOP_ROLE_CLASS, type StopRoleClock } from './stop-role.js';
 import { readWalkEnd, REGION_TAB_BOUND, type WalkEnd, type WalkStopIdentity } from './walk-end.js';
 import { walkScreenConfig } from '../../intake/keyboard-walk-config.js';
 
@@ -47,6 +48,11 @@ export interface KeyboardWalkProviderOptions {
   // Set by checkPage for a page it was given with no screenId. It reads no config for that page,
   // so the gap text names only the checkPage options, never a setting under the id `page`.
   unlabeledPage?: boolean;
+  // Runs the role check on each stop (rule voicing/stop-no-role). The core provider stack turns it
+  // on for every live scan. Left out, the walk runs exactly as it did before the rule.
+  stopRole?: boolean;
+  // The wait before the role check reads a stop again. Injected only by tests.
+  sleep?: (ms: number) => Promise<void>;
 }
 
 function isUnnamedInteractive(node: AxNode): boolean {
@@ -427,6 +433,11 @@ export function isWalkReachGap(gap: CoverageGap, screen: { id: string; url: stri
 export function makeKeyboardWalkProvider(options: KeyboardWalkProviderOptions = {}): Provider {
   const now = options.now ?? (() => Date.now());
   const unlabeledPage = options.unlabeledPage === true;
+  const stopRole = options.stopRole === true;
+  const roleClock: StopRoleClock = {
+    now,
+    sleep: options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+  };
   const stepRunner = makeStepRunner();
 
   return {
@@ -454,7 +465,11 @@ export function makeKeyboardWalkProvider(options: KeyboardWalkProviderOptions = 
       // run, and page loads, transcripts, and other providers spend real time between screens.
       // Anchored at construction, that time is already gone when the first walk starts, so the
       // walk returns nothing on every screen while coverage still reads clean.
-      const deadline = wallClockMs === undefined ? null : now() + wallClockMs;
+      let deadline = wallClockMs === undefined ? null : now() + wallClockMs;
+      // The role check's budget of second reads, for this walk. Promotion is read from the config the
+      // run was given; under a trusted ref that is the trusted config, and checkPage gives none.
+      const roleBudget = makeStopRoleBudget();
+      const promoted = (ctx.config.promotedObligations ?? []).includes(STOP_ROLE_CLASS);
 
       const drafts: Draft[] = [];
       const seenPaths = new Set<string>();
@@ -550,7 +565,11 @@ export function makeKeyboardWalkProvider(options: KeyboardWalkProviderOptions = 
         }
 
         stopsWalked += 1;
-        walked.push({ path, key: await ctx.page.activeElementKey(), modals: await ctx.page.activeModalDialogs() });
+        const key = await ctx.page.activeElementKey();
+        // With the role check on, one read gives the modal dialogs and the facts the check needs, so a
+        // stop that passes costs no more reads than it did before.
+        const facts = stopRole ? await ctx.page.activeStopFacts() : null;
+        walked.push({ path, key, modals: facts === null ? await ctx.page.activeModalDialogs() : facts.modals });
 
         const node = await ctx.page.activeNode();
         if (node === null) {
@@ -560,6 +579,22 @@ export function makeKeyboardWalkProvider(options: KeyboardWalkProviderOptions = 
 
         if (isUnnamedInteractive(node)) {
           drafts.push(await withFocusedRow(ctx.page, unnamedInteractiveDraft(ctx.screen.id, path, node)));
+        } else if (facts !== null) {
+          const spentBefore = roleBudget.spentMs;
+          drafts.push(
+            ...(await checkStopRole(
+              ctx.page,
+              { screenId: ctx.screen.id, elementPath: path, stop: stopsWalked, promoted },
+              { node, focusPath: stops[0]?.elementPath ?? '', element: facts.element },
+              roleBudget,
+              roleClock,
+            )),
+          );
+          // The second read waits outside the walk's budget, so the check can never cut the walk
+          // short and change what the walk reports.
+          if (deadline !== null) {
+            deadline += roleBudget.spentMs - spentBefore;
+          }
         }
       }
 

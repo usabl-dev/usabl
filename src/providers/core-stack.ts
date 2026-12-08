@@ -47,8 +47,11 @@ export function makeCoreProviders(options: CoreProviderOptions = {}): Provider[]
     return providers;
   }
 
-  const walkOptions: { wallClockMs: number; tabCap?: number; unlabeledPage?: boolean } = {
+  // Every live scan runs the walk's role check (voicing/stop-no-role). Its drafts are preview unless
+  // the trusted config promotes the stop-role class.
+  const walkOptions: { wallClockMs: number; tabCap?: number; unlabeledPage?: boolean; stopRole: true } = {
     wallClockMs: options.wallClockMs ?? KEYBOARD_WALL_CLOCK_MS,
+    stopRole: true,
   };
   if (options.tabCap !== undefined) {
     walkOptions.tabCap = options.tabCap;

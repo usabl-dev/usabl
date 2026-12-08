@@ -111,6 +111,12 @@ export function makeFakePage(overrides: Partial<Page> = {}): Page {
     activeUnreadRegion: async () => null,
     // Nor any modal dialog, so no dialog holds focus.
     activeModalDialogs: async () => [],
+    // The stop facts read the modal dialogs through the page's own activeModalDialogs, so a test
+    // that scripts that one scripts both. A fake page has no DOM, so it has no element to read
+    // scroll facts from.
+    async activeStopFacts(this: Page) {
+      return { modals: await this.activeModalDialogs(), element: null };
+    },
     // A fake page has no DOM, so no element has a backend node id to report.
     focusedNodeId: async () => null,
     // Nor one for the control a click step names.
