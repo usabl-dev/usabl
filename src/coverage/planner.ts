@@ -289,9 +289,19 @@ function problemList(problems: readonly string[]): string {
 
 // What to do about a tsconfig usabl could not read, why, and what that means for its aliases. A
 // file whose extends usabl could not follow was read, and the configs it names were not, or not
-// in full. TypeScript reports an error for each case that reaches here, and the team can fix it in
-// the committed file. Every surface cuts the reason at 400 characters, so what to do comes first.
+// in full. The team can fix each case that reaches here in the committed file, and TypeScript
+// reports an error for each, except a top config usabl cannot open, such as tsconfig.app.json as a
+// link to a device, which TypeScript reads only when something names it. Every surface cuts the
+// reason at 400 characters, so what to do comes first.
 function unreadableAliasConfigText(aliasConfig: AliasConfig, ref: string): { fix: string; what: string } {
+  // A top config that is there but that usabl cannot open as a file, read with the same guard as an
+  // extends target.
+  if (aliasConfig.unopened?.includes(ref) === true) {
+    return {
+      fix: `Fix ${ref}, then run usabl again.`,
+      what: `usabl cannot open ${ref} as a file: it may be a link that loops or leads to something that is not a file. So usabl read no path aliases from it`,
+    };
+  }
   const problems = aliasConfig.unfollowedExtends?.find((entry) => entry.ref === ref)?.problems ?? [];
   if (problems.length === 0) {
     return {

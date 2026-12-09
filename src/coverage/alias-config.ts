@@ -27,9 +27,13 @@ export interface AliasConfig {
   // The tsconfig files TypeScript would report an error for, an error the team can fix in the
   // committed file, sorted: one that does not parse, even with comments and trailing commas
   // allowed, or whose root is not an object, and one whose extends comes back to a config already
-  // in its chain, is empty, is not a string, or names something usabl cannot open as a file.
+  // in its chain, is empty, is not a string, or names something usabl cannot open as a file. A top
+  // config usabl cannot open as a file, such as a link that loops, is here too, and in `unopened`.
   // Absent when there are none.
   unreadable?: string[];
+  // The top configs in `unreadable` that usabl found but could not open as a file at all, sorted.
+  // Absent when there are none.
+  unopened?: string[];
   // For each file in `unreadable` whose own text was read but whose extends could not be followed,
   // why, one line for each problem, sorted by file. A file in `unreadable` not named here did not
   // parse.
@@ -119,11 +123,13 @@ function shownName(name: string): string {
 interface ChainFindings {
   unreadable: Map<string, Set<string>>;
   notFollowed: Map<string, Set<string>>;
+  // The top configs usabl found but could not open as a file. Each is in `unreadable` too.
+  unopened: Set<string>;
   gitignores: Map<string, IgnoredNames | null>;
 }
 
 function newFindings(): ChainFindings {
-  return { unreadable: new Map(), notFollowed: new Map(), gitignores: new Map() };
+  return { unreadable: new Map(), notFollowed: new Map(), unopened: new Set(), gitignores: new Map() };
 }
 
 // One chain read: each config it read, so a base two parents extend is read once, how many extends
@@ -151,6 +157,11 @@ function noteUnreadable(read: ChainRead, file: string, problem?: string): void {
 
 function noteNotFollowed(read: ChainRead, file: string, problem: string): void {
   if (read.found !== undefined) noteIn(read.found.notFollowed, file, problem);
+}
+
+function noteUnopened(read: ChainRead, file: string): void {
+  noteUnreadable(read, file);
+  read.found?.unopened.add(file);
 }
 
 // The plain names and paths one .gitignore lists. A line with no slash, other than one at its end,
@@ -263,6 +274,24 @@ type ExtendsTarget =
   | { kind: 'package' }
   | { kind: 'outside' };
 
+// What is at the path of a config, read with one guard for every config usabl reads: a top config,
+// an extends target, and a references entry. Nothing there, or a folder, is missing. A name that is
+// there but that usabl cannot open as a file, such as a link that loops or a link to a device, is
+// cannot-open, never an error that stops the run. So is a name with a NUL character: no file has
+// one.
+type OpenedConfig = { kind: 'file'; file: string; text: string } | { kind: 'missing' } | { kind: 'cannot-open' };
+
+async function openConfig(fs: FsGlob, file: string): Promise<OpenedConfig> {
+  if (file.includes('\u0000')) return { kind: 'cannot-open' };
+  let text: string | null;
+  try {
+    text = await readConfigText(fs, file);
+  } catch {
+    return { kind: 'cannot-open' };
+  }
+  return text === null ? { kind: 'missing' } : { kind: 'file', file, text };
+}
+
 async function resolveExtends(fs: FsGlob, dir: string, entry: string): Promise<ExtendsTarget> {
   const name = entry.replace(/\\/gu, '/');
   if (name === '') return { kind: 'empty' };
@@ -277,14 +306,9 @@ async function resolveExtends(fs: FsGlob, dir: string, entry: string): Promise<E
   const tried = joined.endsWith('.json') ? [joined] : [joined, `${joined}.json`];
   let unopened = false;
   for (const file of tried) {
-    let text: string | null;
-    try {
-      text = await readConfigText(fs, file);
-    } catch {
-      unopened = true;
-      continue;
-    }
-    if (text !== null) return { kind: 'file', file, text };
+    const opened = await openConfig(fs, file);
+    if (opened.kind === 'file') return opened;
+    if (opened.kind === 'cannot-open') unopened = true;
   }
   return unopened ? { kind: 'cannot-open' } : { kind: 'missing', tried };
 }
@@ -316,11 +340,14 @@ function isConfigObject(value: unknown): value is Record<string, unknown> {
 // is written down as not followed, and the run checks every screen: a target that does not exist,
 // such as a config a framework writes when it sets up, a package, a path outside the repository, a
 // config past the tenth in the chain, and names past the fiftieth in the chain.
-// A top-level config that does not exist is no error: most apps have no tsconfig.app.json.
+// A top-level config that does not exist is no error: most apps have no tsconfig.app.json. One that
+// is there but that usabl cannot open as a file is read with the same guard as an extends target,
+// and gives the same result: it is written down as unreadable, a gap the team can fix.
 async function readTsconfigChain(fs: FsGlob, file: string, read: ChainRead): Promise<TsconfigLayer[]> {
-  const text = await readConfigText(fs, file);
-  if (text === null) return [];
-  return readTsconfigLayers(fs, file, text, read, [file]);
+  const opened = await openConfig(fs, file);
+  if (opened.kind === 'cannot-open') noteUnopened(read, file);
+  if (opened.kind !== 'file') return [];
+  return readTsconfigLayers(fs, file, opened.text, read, [file]);
 }
 
 async function readTsconfigLayers(
@@ -770,13 +797,15 @@ function under(dir: string, file: string): string {
 
 /**
  * The nearest folder at or above a file that holds one of the named configs, climbing to the
- * repository root. The repository root ('') when no folder below it holds one.
+ * repository root. The repository root ('') when no folder below it holds one. A config that is
+ * there but that usabl cannot open as a file, such as a link that loops, still marks its folder,
+ * and the read of the config then says it cannot be opened.
  */
 async function nearestConfigDir(fs: FsGlob, fromFile: string, candidates: readonly string[]): Promise<string> {
   let dir = path.dirname(path.normalize(fromFile.replace(/^\/+/u, '')));
   while (dir !== '.' && dir !== '' && !dir.startsWith('..')) {
     for (const candidate of candidates) {
-      if ((await fs.readFile(`${dir}/${candidate}`)) !== null) return dir;
+      if ((await openConfig(fs, `${dir}/${candidate}`)).kind !== 'missing') return dir;
     }
     dir = path.dirname(dir);
   }
@@ -842,17 +871,19 @@ async function aliasSetFrom(
 // The unreadable, unfollowedExtends, and notFollowed fields, sorted, each left out when it is
 // empty, so an AliasConfig with every config read in full has the same shape it always had. The
 // same file read from two places gives the same problems, and each problem is kept once.
-function findingFields(found: ChainFindings): Pick<AliasConfig, 'unreadable' | 'unfollowedExtends' | 'notFollowed'> {
+function findingFields(found: ChainFindings): Pick<AliasConfig, 'unreadable' | 'unopened' | 'unfollowedExtends' | 'notFollowed'> {
   const listed = (map: ReadonlyMap<string, ReadonlySet<string>>): UnfollowedExtends[] =>
     [...map.keys()]
       .sort()
       .map((file) => ({ ref: file, problems: [...(map.get(file) ?? [])].sort() }))
       .filter((entry) => entry.problems.length > 0);
   const unreadable = [...found.unreadable.keys()].sort();
+  const unopened = [...found.unopened].sort();
   const unfollowed = listed(found.unreadable);
   const notFollowed = listed(found.notFollowed);
   return {
     ...(unreadable.length === 0 ? {} : { unreadable }),
+    ...(unopened.length === 0 ? {} : { unopened }),
     ...(unfollowed.length === 0 ? {} : { unfollowedExtends: unfollowed }),
     ...(notFollowed.length === 0 ? {} : { notFollowed }),
   };
