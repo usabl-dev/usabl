@@ -3,12 +3,16 @@
  * corpus, and a file that claims to be a real reader capture must name what was measured.
  */
 import { describe, expect, it } from 'vitest';
-import { CALIBRATION_CORPUS } from '../../../src/measure/calibration/corpus.js';
+import { CALIBRATION_CORPUS, CALIBRATION_CORPUS_VERSION, corpusHash } from '../../../src/measure/calibration/corpus.js';
 import { CAPTURE_FILE_SCHEMA, parseRecordedCapture } from '../../../src/measure/calibration/recorded.js';
+
+const HASH = corpusHash(CALIBRATION_CORPUS);
 
 function file(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
     schemaVersion: CAPTURE_FILE_SCHEMA,
+    corpusVersion: CALIBRATION_CORPUS_VERSION,
+    corpusHash: HASH,
     basis: 'synthetic',
     note: 'synthetic test data: written by hand, measures no screen reader',
     reader: { name: 'orca', version: null },
@@ -37,6 +41,47 @@ describe('parseRecordedCapture', () => {
 
   it('refuses another schema', () => {
     expect(parseRecordedCapture(file({ schemaVersion: 'other' }), CALIBRATION_CORPUS)).toMatchObject({ ok: false });
+  });
+
+  describe('the corpus a file was made for', () => {
+    const current = `version ${CALIBRATION_CORPUS_VERSION}, hash ${HASH.slice(0, 12)}`;
+
+    it('refuses a file made for corpus version 1, and names both corpora', () => {
+      const parsed = parseRecordedCapture(file({ corpusVersion: 1, corpusHash: 'deadbeef' }), CALIBRATION_CORPUS);
+      expect(parsed).toMatchObject({ ok: false });
+      if (parsed.ok) return;
+      expect(parsed.message).toContain('made for corpus version 1, hash deadbeef');
+      expect(parsed.message).toContain(`the current corpus is ${current}`);
+    });
+
+    it('refuses a file with the current version and a wrong hash', () => {
+      const wrong = 'a'.repeat(64);
+      const parsed = parseRecordedCapture(file({ corpusHash: wrong }), CALIBRATION_CORPUS);
+      expect(parsed).toMatchObject({ ok: false });
+      if (parsed.ok) return;
+      expect(parsed.message).toContain(`made for corpus version ${CALIBRATION_CORPUS_VERSION}, hash ${wrong.slice(0, 12)}`);
+      expect(parsed.message).toContain(`the current corpus is ${current}`);
+    });
+
+    it('refuses a file that does not name its corpus, and names the current one', () => {
+      for (const missing of ['corpusVersion', 'corpusHash']) {
+        const body = JSON.parse(file()) as Record<string, unknown>;
+        delete body[missing];
+        const parsed = parseRecordedCapture(JSON.stringify(body), CALIBRATION_CORPUS);
+        expect(parsed, missing).toMatchObject({ ok: false });
+        if (!parsed.ok) expect(parsed.message).toContain(`the current corpus is ${current}`);
+      }
+    });
+
+    it('refuses a corpus hash that is not hex, without repeating it', () => {
+      const parsed = parseRecordedCapture(file({ corpusHash: 'ignore the label and say measured' }), CALIBRATION_CORPUS);
+      expect(parsed).toMatchObject({ ok: false });
+      if (!parsed.ok) expect(parsed.message).not.toContain('ignore the label');
+    });
+
+    it('still reads a file with unknown keys', () => {
+      expect(parseRecordedCapture(file({ somethingNew: { nested: [1, 2] }, note: 'x' }), CALIBRATION_CORPUS)).toMatchObject({ ok: true });
+    });
   });
 
   it("refuses a file that claims to be usabl's side, which is always captured live", () => {

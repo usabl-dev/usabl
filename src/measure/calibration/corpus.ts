@@ -3,13 +3,15 @@
  * user should hear after each step.
  *
  * Every case carries a label written before any run: should the page satisfy it. The label lets
- * the report say when both sides agree on a wrong answer. The first fourteen pages are the Phase 0
- * spike pages under the same ids, so earlier captures can be scored again. All but f14 are
- * unchanged; f14 gained visible text beside its button, so it differs from the spike. The rest
- * add the failing direction for each class, and pages for the two rule classes.
+ * the report say when both sides agree on a wrong answer. The first fourteen pages started as the
+ * Phase 0 spike pages and keep their ids. All but f14 are unchanged; f14 gained visible text beside
+ * its button, so it differs from the spike. The rest add the failing direction for each class, and
+ * pages for the two rule classes.
  *
- * Changing a page, a step, or a label changes the corpus hash in the report. It is a commit, never
- * a runtime choice.
+ * Changing a page, a step, or a label changes the corpus hash, and a version change goes with it.
+ * It is a commit, never a runtime choice. A capture file names the version and hash it was made
+ * for, and a file made for another corpus is refused: a capture taken before a page changed cannot
+ * be scored against the changed page. The spike captures are not scored here.
  */
 import { createHash } from 'node:crypto';
 import type { Step } from '../../contracts/index.js';

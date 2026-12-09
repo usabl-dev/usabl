@@ -7,9 +7,13 @@
  * the speech-dispatcher version (null when there was none), when it ran, and the machine. usabl's
  * own side is never read from a file: it is always captured live.
  *
+ * A file names the corpus it was made for, by version and hash. A capture taken before a page,
+ * a step, or a label changed cannot be scored against the changed corpus, so a file made for
+ * another corpus, or one that does not say, is refused.
+ *
  * Measurement only. Nothing on the run or gate path imports this module.
  */
-import type { CorpusFixture } from './corpus.js';
+import { CALIBRATION_CORPUS_VERSION, corpusHash, type CorpusFixture } from './corpus.js';
 import type { Capture, CapturedFixture, CapturedStep, CaptureEnvironment } from './source.js';
 
 export const CAPTURE_FILE_SCHEMA = 'usabl.calibration-capture.v1';
@@ -71,6 +75,28 @@ function stepOf(value: unknown, fixture: CorpusFixture): CapturedStep {
   return { step, utterances, windowEndMs: nullableNumber(value.windowEndMs, 'windowEndMs') };
 }
 
+const HEX_HASH = /^[0-9a-f]{1,64}$/;
+
+/** Refuses a file made for a corpus other than this one, and says which corpus each is. */
+function checkCorpus(body: Record<string, unknown>, corpus: readonly CorpusFixture[]): void {
+  const hash = corpusHash(corpus);
+  const current = `the current corpus is version ${CALIBRATION_CORPUS_VERSION}, hash ${hash.slice(0, 12)}`;
+  const version = body.corpusVersion;
+  const named = body.corpusHash;
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || typeof named !== 'string' || !HEX_HASH.test(named)) {
+    refuse(
+      `the file does not name the corpus it was made for (corpusVersion, a whole number, and corpusHash, the corpus SHA-256 in hex), and ${current}. ` +
+        'Capture again on the current corpus',
+    );
+  }
+  if (version !== CALIBRATION_CORPUS_VERSION || named !== hash) {
+    refuse(
+      `the file was made for corpus version ${version}, hash ${named.slice(0, 12)}, and ${current}. ` +
+        'A capture taken on other pages, steps, or labels cannot be scored against this corpus. Capture again on the current corpus',
+    );
+  }
+}
+
 function fixturesOf(value: unknown, corpus: readonly CorpusFixture[]): CapturedFixture[] {
   if (!Array.isArray(value)) refuse('fixtures must be a list');
   const byId = new Map(corpus.map((fixture) => [fixture.id, fixture]));
@@ -100,6 +126,7 @@ export function parseRecordedCapture(text: string, corpus: readonly CorpusFixtur
     }
     if (!isRecord(body)) refuse('the file must hold one JSON object');
     if (body.schemaVersion !== CAPTURE_FILE_SCHEMA) refuse(`schemaVersion must be ${CAPTURE_FILE_SCHEMA}`);
+    checkCorpus(body, corpus);
     if (body.basis !== 'reader' && body.basis !== 'synthetic') {
       refuse('basis must be "reader" or "synthetic"; usabl\'s own side is always captured live, never read from a file');
     }

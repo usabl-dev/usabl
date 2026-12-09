@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { runVerifyCalibration, type VerifyCalibrationPorts } from '../../../src/measure/calibration/command.js';
-import { CALIBRATION_CORPUS } from '../../../src/measure/calibration/corpus.js';
+import { CALIBRATION_CORPUS, CALIBRATION_CORPUS_VERSION, corpusHash } from '../../../src/measure/calibration/corpus.js';
 import { CAPTURE_FILE_SCHEMA } from '../../../src/measure/calibration/recorded.js';
 import { CALIBRATION_REPORT_PATH } from '../../../src/measure/calibration/report.js';
 import { notImplementedSource, type Capture, type CaptureSource } from '../../../src/measure/calibration/source.js';
@@ -34,10 +34,13 @@ function fakeUsablCapture(): Capture {
 }
 
 // A synthetic reader that says the case words, in Orca's role words, when the page should satisfy the case.
-function syntheticFile(run: number, dropFixture: string | null = null): string {
+function syntheticFile(run: number, dropFixture: string | null = null, corpus: Record<string, unknown> = {}): string {
   const orcaWords: Record<string, string> = { button: 'push button', textbox: 'entry', checkbox: 'check box' };
   return JSON.stringify({
     schemaVersion: CAPTURE_FILE_SCHEMA,
+    corpusVersion: CALIBRATION_CORPUS_VERSION,
+    corpusHash: corpusHash(CALIBRATION_CORPUS),
+    ...corpus,
     basis: 'synthetic',
     note: 'synthetic test data: written by a test, measures no screen reader',
     reader: { name: 'orca', version: null },
@@ -166,6 +169,18 @@ describe('usabl verify calibration with recorded files', () => {
     expect(await runVerifyCalibration({ transcripts: ['bad.json'], json: false }, h.ports)).toBe(2);
     expect(h.err.join('')).toContain('bad.json');
     expect(h.written.size).toBe(0);
+  });
+
+  it('refuses files made for an earlier corpus with exit 2, names both corpora, and writes nothing', async () => {
+    const old = { corpusVersion: 1, corpusHash: 'deadbeef' };
+    const h = harness({ 'run-1.json': syntheticFile(1, null, old), 'run-2.json': syntheticFile(2, null, old) });
+    expect(await runVerifyCalibration({ transcripts: ['run-1.json', 'run-2.json'], json: false }, h.ports)).toBe(2);
+    const text = h.err.join('');
+    expect(text).toContain('run-1.json');
+    expect(text).toContain('made for corpus version 1, hash deadbeef');
+    expect(text).toContain(`the current corpus is version ${CALIBRATION_CORPUS_VERSION}, hash ${corpusHash(CALIBRATION_CORPUS).slice(0, 12)}`);
+    expect(h.written.size).toBe(0);
+    expect(h.usablCalls).toEqual([]);
   });
 
   it('refuses a missing file', async () => {
