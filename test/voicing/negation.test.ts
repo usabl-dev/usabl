@@ -65,6 +65,27 @@ describe('obligationSatisfied does not count a word said right after a contracti
     expect(obligationSatisfied(['saved'], [live('Draft sent, saved')])).toBe(true);
     expect(obligationSatisfied(['checked'], [name('Cat'), state('checked')])).toBe(true);
   });
+
+  // Every English contraction of "not" whose stem ends in "n", typed with the plain apostrophe and
+  // with the modifier letter apostrophe.
+  it.each(['isn', 'wasn', 'aren', 'weren', 'don', 'doesn', 'didn', 'can', 'couldn', 'won', 'wouldn', 'shouldn', 'hasn', 'haven', 'hadn', 'mustn', 'needn', 'ain'])(
+    'does not take a word right after %s\'t',
+    (stem) => {
+      expect(obligationSatisfied(['saved'], [live(`It ${stem}'t saved`)])).toBe(false);
+      expect(obligationSatisfied(['saved'], [live(`It ${stem}${MODIFIER_APOSTROPHE}t saved`)])).toBe(false);
+    },
+  );
+
+  // Any word that ended in "n" followed by the word "t" read as a contraction, so a name such as a
+  // spreadsheet's "Column T" stopped the word after it. Only the stems of real contractions count.
+  it.each([
+    ['selected', 'Column T selected'],
+    ['saved', 'Plan T saved'],
+    ['saved', 'Option T saved'],
+    ['saved', `Plan${MODIFIER_APOSTROPHE}t saved`],
+  ])('takes %j in %j, where the word before t is not a contraction', (required, text) => {
+    expect(obligationSatisfied([required], [live(text)])).toBe(true);
+  });
 });
 
 describe('obligationSatisfied does not count a word that a negating prefix is joined to by a hyphen', () => {
