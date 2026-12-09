@@ -123,14 +123,20 @@ function scan(
 
 // Splits a run script into the simple commands it runs. Command substitutions count as
 // commands. Redirections are dropped. Shell keywords and leading variable assignments are
-// skipped.
+// skipped. A [[ ]] test is one command: a | or && inside it belongs to the test, as part of a
+// regular expression or a logical operator, and runs nothing. A command substitution inside it
+// was already read out by scan.
 function commands(run: string): string[] {
   const chunks: string[] = [];
   const [top] = scan(run, 0, false, chunks);
   chunks.push(top);
   const found: string[] = [];
   for (const chunk of chunks) {
-    const bare = chunk.replace(/\s*\d?>>?&?\s*[^\s;|&]+/g, "");
+    const bare = chunk
+      .replace(/\s*\d?>>?&?\s*[^\s;|&]+/g, "")
+      .replace(/(?<=^|[\s;&|!])\[\[ [^\n]*? \]\]/g, (test) =>
+        test.replace(/[|&;]/g, " "),
+      );
     for (const piece of bare.split(/\n|;|&&|\|\||\|/)) {
       let words = piece.trim().split(/\s+/).filter(Boolean);
       while (
@@ -817,6 +823,23 @@ describe("publish workflow", () => {
     for (const { job, step } of allSteps(workflow)) {
       expect(step.run ?? "", `${job}: ${step.name}`).not.toContain("${{");
     }
+  });
+
+  it("reads a [[ ]] test as one command, and still finds the commands around and inside it", () => {
+    expect(
+      commands('if ! [[ "${v}" =~ ^(0|[1-9][0-9]*)$ ]]; then\n  echo "no"\n  exit 1\nfi'),
+    ).toEqual(["[[ STR =~ ^(0 [1-9][0-9]*)$ ]]", "echo STR", "exit 1", "fi"]);
+    expect(commands('[[ "$(curl -s https://example.com)" == x ]] && wget y')).toEqual([
+      "curl -s https://example.com",
+      "[[ STR == x ]]",
+      "wget y",
+    ]);
+    expect(commands('[[ -n "${a}" && -n "${b}" ]] || exit 1; [[ x ]]|tee y')).toEqual([
+      "[[ -n STR -n STR ]]",
+      "exit 1",
+      "[[ x ]]",
+      "tee y",
+    ]);
   });
 
   it("keeps repository code out of the stage job: an allowlist of commands", () => {
