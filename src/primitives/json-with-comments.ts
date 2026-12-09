@@ -20,7 +20,20 @@ export function parseJsonWithComments(text: string): { value: unknown } | null {
 }
 
 function isJsonSpace(char: string): boolean {
-  return char === ' ' || char === '\t' || char === '\n' || char === '\r';
+  return char === ' ' || char === '\t' || isLineBreak(char);
+}
+
+// The line breaks TypeScript knows: a line feed, a carriage return, U+2028, and U+2029. Each ends a
+// line comment.
+function isLineBreak(char: string): boolean {
+  return char === '\n' || char === '\r' || char === '\u2028' || char === '\u2029';
+}
+
+// Where the line comment that starts at `from` ends: at the first line break, or at the end.
+function lineCommentEnd(text: string, from: number): number {
+  let end = from;
+  while (end < text.length && !isLineBreak(text.charAt(end))) end += 1;
+  return end;
 }
 
 // The text with comments and trailing commas removed, or null when a string or a block comment
@@ -52,10 +65,9 @@ function stripCommentsAndTrailingCommas(text: string): string | null {
       continue;
     }
     if (char === '/' && text.charAt(index + 1) === '/') {
-      const end = text.indexOf('\n', index + 2);
       // A space keeps two values the comment stood between apart.
       out.push(' ');
-      index = end === -1 ? text.length : end;
+      index = lineCommentEnd(text, index + 2);
       continue;
     }
     if (char === '/' && text.charAt(index + 1) === '*') {
@@ -75,7 +87,8 @@ function stripCommentsAndTrailingCommas(text: string): string | null {
       continue;
     }
     if (isJsonSpace(char)) {
-      out.push(char);
+      // JSON.parse reads only four space characters, so U+2028 and U+2029 become a space.
+      out.push(char === '\u2028' || char === '\u2029' ? ' ' : char);
     } else {
       keep(char);
     }
