@@ -1322,7 +1322,14 @@ At the stop named by an obligation's `afterStep`, the structural tier checks tha
 control has an accessible name, that it has the `focusedRole` when one is given, and that a
 live region received some text when `mustAnnounce` is true. The voicing tier checks that the
 words of that stop, the focused control's name, role, and states and the live text, hold every
-`requiredTokens` word, compared without case or punctuation in any script. Two checks prove
+`requiredTokens` word, compared without case or punctuation in any script. A required phrase
+counts only as whole words: the text on each side of it must be the start or end of the words,
+or a space. So "unchecked" does not meet "checked", "undeleted" does not meet "deleted", and
+"unsaved" does not meet "saved". A phrase can still run across two announcements, such as the
+name and the role. One limit: Han, Hiragana, Katakana, Thai, Lao, Khmer, and Myanmar are written
+without spaces between words, so where a character in one of those scripts meets the phrase, on
+either side of the edge, that edge counts as a word edge. A longer word in those scripts still
+meets a shorter one inside it: "未削除" (not deleted) still meets "削除" (deleted). Two checks prove
 less than their names suggest. Because there is always one stop per step, the "focus did not
 reach the window" draft never fires on a scan; it fires only for a hand-built transcript. And
 `maxTabPath` is compared with the number of stops, which is the number of steps the contract

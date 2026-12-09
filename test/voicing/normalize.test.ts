@@ -32,4 +32,23 @@ describe('matching words in any script', () => {
     // words that never said it.
     expect(obligationSatisfied(['削除'], [{ text: '保存しました' }])).toBe(false);
   });
+
+  it('still matches whole words only in a script written with spaces', () => {
+    expect(obligationSatisfied(['gelöscht'], [{ text: 'Zeile ungelöscht' }])).toBe(false);
+    expect(obligationSatisfied(['gelöscht'], [{ text: 'Zeile gelöscht' }])).toBe(true);
+  });
+
+  // Han, Hiragana, Katakana, Thai, Lao, Khmer, and Myanmar are written without spaces between
+  // words, so a word boundary rule would miss every phrase inside a longer run. Where a script like
+  // that meets the match, the match counts as it did before whole words, which is a stated limit:
+  // a negated or longer word still satisfies the shorter one.
+  it('keeps matching inside a run of a script written without spaces, as a stated limit', () => {
+    expect(obligationSatisfied(['削除'], [{ text: '未削除' }])).toBe(true);
+    expect(obligationSatisfied(['บันทึก'], [{ text: 'ไม่บันทึกแล้ว' }])).toBe(true);
+  });
+
+  it('keeps matching where a word meets a script written without spaces', () => {
+    expect(obligationSatisfied(['ok'], [{ text: '削除ok' }])).toBe(true);
+    expect(obligationSatisfied(['削除'], [{ text: 'abc削除' }])).toBe(true);
+  });
 });

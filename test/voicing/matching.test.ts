@@ -9,6 +9,10 @@ const name = (text: string): AnnouncementToken => ({
   source: 'ax-tree',
 });
 
+const role = (text: string): AnnouncementToken => ({ kind: 'role', text, fromTree: true, source: 'ax-tree' });
+
+const state = (text: string): AnnouncementToken => ({ kind: 'state', text, fromTree: true, source: 'ax-tree' });
+
 const live = (text: string): AnnouncementToken => ({
   kind: 'live',
   text,
@@ -38,5 +42,33 @@ describe('obligationSatisfied', () => {
     expect(obligationSatisfied(['Cluster deleted', 'success'], [live('Cluster deleted'), live('Alert: success')])).toBe(
       true,
     );
+  });
+});
+
+describe('obligationSatisfied matches whole words only', () => {
+  // A substring match read the opposite word as the required one, so a page that said the
+  // opposite of what a user must hear passed.
+  it('does not take "unchecked" for a required "checked"', () => {
+    expect(obligationSatisfied(['checked'], [name('Subscribe'), state('unchecked')])).toBe(false);
+  });
+
+  it('does not take "undeleted" for a required "deleted"', () => {
+    expect(obligationSatisfied(['deleted'], [live('Row undeleted')])).toBe(false);
+  });
+
+  it('does not take "unsaved" for a required "saved"', () => {
+    expect(obligationSatisfied(['saved'], [live('You have unsaved changes')])).toBe(false);
+  });
+
+  it('does not take the start of a longer word for a required word', () => {
+    expect(obligationSatisfied(['check'], [state('checked')])).toBe(false);
+  });
+
+  it('still matches a phrase that spans two announcements', () => {
+    expect(obligationSatisfied(['updates checkbox'], [name('Subscribe to updates'), role('checkbox')])).toBe(true);
+  });
+
+  it('finds a whole word after a part-word use of it earlier in the text', () => {
+    expect(obligationSatisfied(['saved'], [live('Unsaved changes were saved')])).toBe(true);
   });
 });
