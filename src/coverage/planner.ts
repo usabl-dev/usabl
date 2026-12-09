@@ -278,6 +278,20 @@ function aliasConflictNotes(graph: Awaited<ReturnType<typeof buildImportGraph>>,
   return notes.map(({ ref, reason }) => ({ ref, reason }));
 }
 
+// One note per tsconfig usabl found but could not parse, sorted by file. usabl read no aliases from
+// it, so a screen that reaches a changed file only through one of them is not in the plan, and
+// nothing else in the result would say so when another screen reaches the same file.
+function unreadableAliasConfigNotes(aliasConfig: AliasConfig): DiscoveryNote[] {
+  return (aliasConfig.unreadable ?? []).map((ref) => ({
+    ref,
+    reason:
+      `usabl could not read ${ref}: it is not valid JSON, even with comments and trailing commas allowed. ` +
+      'So usabl read no path aliases from it, and an import through an alias it sets is not followed. ' +
+      'A screen that reaches a changed file only through such an import is not checked. ' +
+      `Fix the syntax error in ${ref} and run usabl again.`,
+  }));
+}
+
 interface RouteGraph {
   graph: Awaited<ReturnType<typeof buildImportGraph>>;
   aliasConfig: AliasConfig;
@@ -720,7 +734,7 @@ export async function computeCoverage(
     }
   }
 
-  const discoveryNotes = aliasConflictNotes(graph, uiFiles);
+  const discoveryNotes = [...unreadableAliasConfigNotes(aliasConfig), ...aliasConflictNotes(graph, uiFiles)];
   return {
     changedFiles,
     affected: [...affectedByScreen.values()],

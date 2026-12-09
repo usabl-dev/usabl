@@ -5,6 +5,7 @@
  */
 import { posix as path } from 'node:path';
 import type { FsGlob } from '../contracts/index.js';
+import { parseJsonWithComments } from '../primitives/json-with-comments.js';
 import { trimTrailingSlashes } from '../primitives/trailing-text.js';
 
 export interface AliasMapping {
@@ -23,6 +24,9 @@ export interface AliasConfig {
   // is resolved against `mappings` and against each of these, and when they disagree every file
   // found is followed. Absent when only one set of configs was read.
   otherSources?: AliasMapping[][];
+  // The tsconfig files that exist but do not parse, even with comments and trailing commas
+  // allowed, sorted. usabl read no aliases from them. Absent when every config it read parsed.
+  unreadable?: string[];
 }
 
 const TSCONFIG_CANDIDATES = ['tsconfig.json', 'tsconfig.app.json'];
@@ -79,24 +83,25 @@ const MAX_EXTENDS_DEPTH = 10;
 // options win over what it extends, and in an extends list a later entry wins over an earlier one.
 // Only a relative path is followed. A package name such as @tsconfig/node20 resolves through
 // node_modules, which usabl does not read, and a path that leaves the repository is never read. A
-// config that cannot be read or parsed ends its branch of the chain: the paths it may hold are not
-// read, so an import through them stays unresolved and disclosed.
+// config is read as JSON with comments and trailing commas, as the compiler reads it. A config
+// that cannot be read or parsed ends its branch of the chain: the paths it may hold are not read,
+// so an import through them stays unresolved and disclosed. One that exists but does not parse is
+// added to `unreadable`, so the run can say so.
 async function readTsconfigChain(
   fs: FsGlob,
   file: string,
   seen: Set<string>,
+  unreadable?: Set<string>,
 ): Promise<TsconfigLayer[]> {
   if (seen.has(file) || seen.size >= MAX_EXTENDS_DEPTH) return [];
   seen.add(file);
   const raw = await fs.readFile(file);
   if (raw === null) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
+  const parsed = parseJsonWithComments(raw)?.value;
+  if (!isRecord(parsed)) {
+    unreadable?.add(file);
     return [];
   }
-  if (!isRecord(parsed)) return [];
   const dir = path.dirname(file);
   const own = parsed['compilerOptions'];
   const layers: TsconfigLayer[] = [{ dir, compilerOptions: isRecord(own) ? own : {} }];
@@ -106,7 +111,7 @@ async function readTsconfigChain(
     if (typeof parent !== 'string' || !(parent.startsWith('./') || parent.startsWith('../'))) continue;
     const joined = path.normalize(path.join(dir, parent));
     if (joined === '..' || joined.startsWith('../')) continue;
-    layers.push(...(await readTsconfigChain(fs, joined.endsWith('.json') ? joined : `${joined}.json`, seen)));
+    layers.push(...(await readTsconfigChain(fs, joined.endsWith('.json') ? joined : `${joined}.json`, seen, unreadable)));
   }
   return layers;
 }
@@ -487,10 +492,10 @@ export async function aliasConfigDirs(fs: FsGlob, fromFile: string): Promise<{ t
   };
 }
 
-async function tsconfigMappingsIn(fs: FsGlob, dir: string): Promise<AliasMapping[]> {
+async function tsconfigMappingsIn(fs: FsGlob, dir: string, unreadable: Set<string>): Promise<AliasMapping[]> {
   const mappings: AliasMapping[] = [];
   for (const candidate of TSCONFIG_CANDIDATES) {
-    mappings.push(...tsconfigPathMappings(await readTsconfigChain(fs, under(dir, candidate), new Set())));
+    mappings.push(...tsconfigPathMappings(await readTsconfigChain(fs, under(dir, candidate), new Set(), unreadable)));
   }
   return mappings;
 }
@@ -514,14 +519,23 @@ export async function loadAliasConfig(fs: FsGlob, dir = ''): Promise<AliasConfig
 }
 
 async function loadAliasConfigFrom(fs: FsGlob, tsconfigDir: string, viteDir: string): Promise<AliasConfig> {
-  const tsconfigMappings = await tsconfigMappingsIn(fs, tsconfigDir);
+  const unreadable = new Set<string>();
+  const tsconfigMappings = await tsconfigMappingsIn(fs, tsconfigDir, unreadable);
   const viteMappings = await viteMappingsIn(fs, viteDir);
   // No invented "~/ -> ./" default. A tilde import only resolves when the project actually
   // configures it; otherwise it stays disclosed as alias-unconfigured, not silently attributed.
   return {
     mappings: mergeMappings(tsconfigMappings, viteMappings),
     hasAliasConfig: tsconfigMappings.length > 0 || viteMappings.length > 0,
+    ...withUnreadable(unreadable),
   };
+}
+
+// The unreadable field, sorted, or nothing when the list is empty, so an AliasConfig with every
+// config read has the same shape it always had.
+function withUnreadable(files: Iterable<string>): { unreadable?: string[] } {
+  const sorted = [...new Set(files)].sort();
+  return sorted.length === 0 ? {} : { unreadable: sorted };
 }
 
 /**
@@ -562,6 +576,7 @@ export async function loadAppAliasConfig(fs: FsGlob, fromFile: string): Promise<
   const app = await loadAliasConfigFrom(fs, tsconfigDir, viteDir);
   if (tsconfigDir === '' && viteDir === '') return app;
   const root = await loadAliasConfig(fs);
-  if (!root.hasAliasConfig || JSON.stringify(root.mappings) === JSON.stringify(app.mappings)) return app;
-  return { ...app, hasAliasConfig: true, otherSources: [root.mappings] };
+  const unreadable = withUnreadable([...(app.unreadable ?? []), ...(root.unreadable ?? [])]);
+  if (!root.hasAliasConfig || JSON.stringify(root.mappings) === JSON.stringify(app.mappings)) return { ...app, ...unreadable };
+  return { ...app, hasAliasConfig: true, otherSources: [root.mappings], ...unreadable };
 }
