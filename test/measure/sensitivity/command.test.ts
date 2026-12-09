@@ -254,7 +254,7 @@ describe('usabl verify from the command line', () => {
     const err = capture();
     expect(await main(['verify'])).toBe(2);
     expect(await main(['verify', 'speed'])).toBe(2);
-    expect(err.join('')).toContain('verify has one subcommand: usabl verify sensitivity');
+    expect(err.join('')).toContain('verify has two subcommands: usabl verify sensitivity and usabl verify calibration');
   });
 
   it('refuses --screen without --app before any browser opens', async () => {

@@ -19,6 +19,7 @@ import { checkPfTableHeaderAssoc } from './pf-table-header-assoc.js';
 import { checkPfToastLiveRegion } from './pf-toast-live-region.js';
 import { checkPfToolbarLabeledWhenRepeated } from './pf-toolbar-labeled-when-repeated.js';
 import { packNotApplicable } from '../design-system-pack.js';
+import { readDraftRowsNow } from '../row-scope.js';
 import { probeDialogs, probeMenus } from './probes.js';
 import { SEL } from './selectors.js';
 
@@ -131,10 +132,14 @@ export function makeRulepackProvider(extraChecks: RulepackCheck[] = []): Provide
       for (const check of named) {
         try {
           const output = await check.run(ctx);
+          // Each draft's table row is read as soon as its check returns, on the page that check
+          // judged. A static check only reads, and the probes after it click, which can insert or
+          // move table rows. The probes read each control's row before they act on it, so those
+          // drafts already carry one and are not read again here.
           if (Array.isArray(output)) {
-            drafts.push(...output);
+            drafts.push(...(await readDraftRowsNow(ctx.page, output)));
           } else {
-            drafts.push(...output.drafts);
+            drafts.push(...(await readDraftRowsNow(ctx.page, output.drafts)));
             gaps.push(...output.gaps);
           }
         } catch (err) {

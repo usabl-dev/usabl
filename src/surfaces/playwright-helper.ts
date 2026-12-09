@@ -127,7 +127,11 @@ export function summarizePageCheck(drafts: Draft[], gaps: CoverageGap[]): PageCh
   if (advisory.length === 0) {
     return { verdict, failures, needsReview, gaps, drafts, summary: counts };
   }
-  const summary = `${counts}\nadvisory: ${advisory.length} preview finding(s), shown for review and never counted in the verdict`;
+  // A preview draft usabl could not judge is not a finding, so the line counts the two apart.
+  const findings = advisory.filter((d) => d.confidence === 'fail').length;
+  const unjudged = advisory.length - findings;
+  const listed = unjudged === 0 ? `${findings} preview finding(s)` : `${findings} preview finding(s) and ${unjudged} preview check(s) usabl could not judge`;
+  const summary = `${counts}\nadvisory: ${listed}, shown for review and never counted in the verdict`;
   return { verdict, failures, needsReview, gaps, drafts, summary, advisory };
 }
 

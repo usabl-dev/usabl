@@ -47,8 +47,11 @@ export function makeCoreProviders(options: CoreProviderOptions = {}): Provider[]
     return providers;
   }
 
-  const walkOptions: { wallClockMs: number; tabCap?: number; unlabeledPage?: boolean } = {
+  // Every live scan runs the walk's role check (voicing/stop-no-role). Its drafts are preview unless
+  // the trusted config promotes the stop-role class.
+  const walkOptions: { wallClockMs: number; tabCap?: number; unlabeledPage?: boolean; stopRole: true } = {
     wallClockMs: options.wallClockMs ?? KEYBOARD_WALL_CLOCK_MS,
+    stopRole: true,
   };
   if (options.tabCap !== undefined) {
     walkOptions.tabCap = options.tabCap;
@@ -96,7 +99,7 @@ export const PROVIDER_PROVES: Readonly<Record<string, string>> = {
     'Checks Red Hat Design System elements are put together as their documentation requires, such as buttons with a label and tabs paired with panels.',
   'docs-rulepack': 'Checks heading order on the rendered documentation page.',
   'keyboard-walk':
-    'Tabs through the screen as it loaded and checks that each focus stop has a name and that focus is not trapped.',
+    'Tabs through the screen as it loaded and checks that each focus stop has a name and that focus is not trapped. It also checks that each stop has a role a screen reader can say; a stop with none is a preview finding.',
   deque: 'Runs the rules of Deque axe DevTools that axe-core does not have. Its findings are preview.',
   evinced: 'Runs the Evinced issue checks on the rendered page. Its findings are preview.',
 };

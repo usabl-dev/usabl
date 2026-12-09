@@ -131,4 +131,33 @@ describe('prepareJudge', () => {
     if (!prepared.ok) throw new Error('expected ok');
     expect([...prepared.isolation.allowedOrigins]).toEqual(['http://127.0.0.1:4000']);
   });
+
+  it('warns about a URL query in the trusted config, as the working-tree loader does, and runs on', async () => {
+    // The judge runs on the config from the trusted ref, so this is the config whose URLs it uses
+    // in CI. The warning names the field and never the value.
+    const trusted = JSON.stringify({
+      appBaseUrl: 'http://127.0.0.1:5173',
+      uiFileGlobs: ['src/**'],
+      discovery: { routerFile: 'src/App.tsx', wideBlastGlobs: [] },
+      surfaces: [{ id: 'orders', url: 'http://127.0.0.1:5173/orders-judge?token=SECRETPOISON', files: ['src/Orders.tsx'] }],
+      guardedPaths: [],
+    });
+    const logged: string[] = [];
+    const prepared = await prepareJudge({
+      trustedRef: 'origin/main',
+      configPath: 'usabl.config.json',
+      buildDigestEnv: undefined,
+      readAtRef: async (_ref, path) => (path === 'usabl.config.json' ? trusted : null),
+      readWorking: async () => null,
+      log: (text) => logged.push(text),
+    });
+
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    expect(prepared.config?.surfaces[0]?.id).toBe('orders');
+    const warning = logged.find((line) => line.includes('surfaces[0].url has a query string or a fragment'));
+    expect(warning).toBeDefined();
+    expect(warning?.endsWith('\n')).toBe(true);
+    expect(logged.join('')).not.toContain('SECRETPOISON');
+  });
 });
