@@ -519,24 +519,38 @@
 
 - Voice requirements match `requiredTokens` as whole words. A substring match took "unchecked"
   for "checked", "undeleted" for "deleted", and "unsaved" for "saved", so a page that said the
-  opposite passed. A phrase can still run across two announcements. Han, Hiragana, Katakana,
-  Thai, Lao, Khmer, and Myanmar are written without spaces, so where one of them meets a match
-  it counts as before: "未削除" still meets "削除". Gate effect: for a promoted class, an
-  obligation met only inside a longer word now fails and blocks; for a preview class, it now
-  shows a preview finding and the verdict does not change.
+  opposite passed. A phrase can still run across two announcements. Write each required word
+  whole, as the reader says it: another form of a word no longer meets it, so "delete" does not
+  meet "deleted" and "item" does not meet "items", and a Korean stem no longer meets the word
+  with its ending, so "삭제" does not meet "삭제되었습니다". Han, Hiragana, Katakana, Thai, Lao,
+  Khmer, and Myanmar are written without spaces, so where one of them meets a match it counts as
+  before: "未削除" still meets "削除". Other scripts written without spaces, such as Javanese or
+  Tai Tham, now match by whole words, so a phrase inside a longer run of one of them no longer
+  meets. Gate effect: for a promoted class, an obligation met only inside a longer word now fails
+  and blocks; for a preview class, it now shows a preview finding and the verdict does not change.
 
-- The voice transcript says the false and mixed states a screen reader says: "checked", "not
-  checked", or "mixed" for a checkbox, "pressed", "not pressed", or "mixed" for a toggle button,
-  and "expanded" or "collapsed". The browser gives checked and pressed as text, so before this
-  the transcript never said them, even for a checked box. A false "selected" is still not said.
-  Gate effect: for a promoted class, an obligation that names one of these words can now pass
-  where it always failed; for a preview class, those preview findings go away and the verdict
-  does not change.
+- usabl says the states a screen reader says for a control: "checked", "not checked", or "mixed"
+  for a checkbox, "on" or "off" for a switch, "pressed", "not pressed", or "mixed" for a toggle
+  button, "collapsed" for a control that can expand and is closed, and "invalid" for a field the
+  browser marks invalid. The browser gives checked, pressed, and invalid as text, so before this
+  none of them was said, not even for a checked box, and a switch would have said "checked" where
+  a reader says "on". "expanded" was already said. A false "selected" is still not said. These
+  are the keyboard walk's words, so every keyboard walk stop in the result, the announcements in
+  the pull request comment, and the announcement snippets in the docs output show them too; that
+  changes no finding and no verdict. Gate effect: for a promoted class, an obligation that names
+  one of the new words can now pass where it always failed; for a preview class, those preview
+  findings go away and the verdict does not change.
 
-- A required word said right after "not" no longer counts, so "not checked" does not meet
-  "checked", while it meets "not checked". Gate effect: for a promoted class, such an obligation
-  now fails and blocks; for a preview class, it shows a preview finding and the verdict does not
-  change.
+- A required word said right after a negating word no longer counts. The negating words are
+  "not", "partially", "cannot", and a contraction of "not" such as "isn't", and a negating prefix
+  joined by a hyphen, "un-" or "non-", makes one word with the word after it. So "not checked",
+  "isn't checked", and "un-checked" do not meet "checked", "Cannot save" does not meet "save",
+  and "Non-compliant" does not meet "compliant", while "not checked" meets "not checked" and
+  "pre-checked" still meets "checked". A name that says "not" counts too: "Do not disturb" no
+  longer meets "disturb", so require "do not disturb". `usabl verify calibration` reads the same
+  rule for every phrase, where before it read only "not" and "partially" before checked,
+  pressed, and expanded. Gate effect: for a promoted class, such an obligation now fails and
+  blocks; for a preview class, it shows a preview finding and the verdict does not change.
 
 - `usabl baseline` refuses, with exit 2 and no file written, to record a screen id or element key
   with a URL parameter whose name looks like a credential, such as `token`, `session`, or
