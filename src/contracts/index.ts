@@ -1406,8 +1406,9 @@ export interface HistoryReader {
   // stores, the commit itself first. Nothing is checked: it only says which commits to read next.
   listCommits?(commit: string, limit: number): Promise<string[]>;
   // Whether the repository is a shallow clone. A walk of main stops at the shallow cut, so records
-  // on older commits would drop out of a run without a word. Optional; a reader without it is read
-  // as a full clone.
+  // on older commits would drop out of a run without a word. Optional; when a history branch exists,
+  // a reader without it is read as a shallow clone, so a run with it ends as a coverage gap. A
+  // wrapper of a reader must pass it on.
   isShallow?(): Promise<boolean>;
 }
 

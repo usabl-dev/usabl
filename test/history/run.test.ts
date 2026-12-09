@@ -226,6 +226,24 @@ describe('in a shallow clone', () => {
     expect(cut.debt?.off).toEqual({ cause: 'shallow', detail: expect.stringContaining('shallow') });
   });
 
+  it('is the same coverage gap, not a pass, when the reader cannot say whether the clone is shallow', async () => {
+    // The walk of main stops at a cut, so the record at A drops out and one confirmation is not
+    // enough to close the slot. Read as a full clone, the barrier main confirmed fixed was carried.
+    const drafts = [dialogAt(1), dialogAt(7)];
+    const cutWalk = makeFakeHistory({
+      refs: { 'origin/usabl/history': 'h1', HEAD: COMMIT_B },
+      main: { [COMMIT_B]: [] },
+      commits: { h1: { '2026-10.jsonl': CONFIRMED.map((record) => `${serializeRecord(record)}\n`).join('') } },
+    }).writer;
+    const { isShallow: _isShallow, ...unknown } = cutWalk as HistoryReader;
+    const result = await run(depsFor({ floor: FLOOR, drafts, history: unknown }), config);
+
+    expect(result.verdict).toBe('not_covered');
+    expect(result.receipt).toBeNull();
+    expect(result.coverage.gaps).toEqual([SHALLOW_GAP]);
+    expect(result.debt?.off).toEqual({ cause: 'shallow', detail: expect.stringContaining('could not tell whether this clone is shallow') });
+  });
+
   it('is a coverage gap whatever the history holds, while the floor accepts what the change shows', async () => {
     const cut = await run(depsFor({ floor: FLOOR, drafts: [dialogAt(1)], history: shallow(historyOf([]).writer) }), config);
 

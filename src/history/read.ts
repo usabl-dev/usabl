@@ -35,6 +35,10 @@ const SHALLOW_DETAIL =
   'this clone is shallow, so git cannot list every commit of main and usabl cannot tell which history records ' +
   'apply. Fetch the full history with git fetch --unshallow, or check out with fetch-depth: 0.';
 
+const SHALLOW_UNKNOWN_DETAIL =
+  'the history reader could not tell whether this clone is shallow, so usabl cannot tell which history records ' +
+  'apply. Read the history with a reader that answers isShallow, in a full clone.';
+
 export function off(cause: DebtTrackingOff, head: string | null, detail: string | null = null): HistoryRead {
   return { kind: 'off', cause, detail, head };
 }
@@ -65,9 +69,12 @@ export async function readHistory(reader: HistoryReader | undefined, baseRef: st
   // that an older record would have marked intermittent. So tracking is off, with its own cause. It
   // is checked before the base, because a shallow clone can also lack the base. The run does not
   // fall back to the committed floor quietly: the gate gets a gap for any finding that floor
-  // accepts (see historyUnappliedReason in tracking.ts). CI checks out with fetch-depth 0.
+  // accepts (see historyUnappliedReason in tracking.ts). CI checks out with fetch-depth 0. A reader
+  // that cannot answer is read as shallow, never as a full clone: a wrapper that dropped the method
+  // made the CI judge and the Stop hook read a cut history as complete. A failed answer is unreadable.
+  if (reader.isShallow === undefined) return off('shallow', head, SHALLOW_UNKNOWN_DETAIL);
   try {
-    if ((await reader.isShallow?.()) === true) return off('shallow', head, SHALLOW_DETAIL);
+    if ((await reader.isShallow()) === true) return off('shallow', head, SHALLOW_DETAIL);
   } catch (err) {
     return off('unreadable', head, readFailure(err) ?? 'git could not tell whether this clone is shallow');
   }

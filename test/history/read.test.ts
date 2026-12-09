@@ -67,6 +67,46 @@ describe('readHistory', () => {
     expect(await readHistory(reader, 'HEAD')).toMatchObject({ kind: 'off', cause: 'no-history' });
   });
 
+  // A reader that cannot say whether the clone is shallow, such as one a wrapper built and that did
+  // not pass the question on, must not read as a full clone. The history walk would stop at a cut
+  // nobody knows about, and the run would still say tracking is on.
+  it('reads a reader that cannot say whether the clone is shallow as shallow', async () => {
+    const store = makeFakeHistory({
+      refs: { 'origin/usabl/history': 'h1', HEAD: COMMIT_A },
+      main: { [COMMIT_A]: [] },
+      commits: { h1: { '2026-10.jsonl': lines(run(1)) } },
+    });
+    const { isShallow: _isShallow, ...reader } = store.writer as typeof store.writer & { isShallow?: unknown };
+
+    const read = await readHistory(reader, 'HEAD');
+
+    expect(read).toMatchObject({ kind: 'off', cause: 'shallow', head: 'h1' });
+    expect(read.kind === 'off' ? read.detail : null).toContain('could not tell whether this clone is shallow');
+  });
+
+  it('is off with no history branch when the reader cannot say whether the clone is shallow', async () => {
+    const store = makeFakeHistory({ main: { [COMMIT_A]: [] }, refs: { HEAD: COMMIT_A } });
+    const { isShallow: _isShallow, ...reader } = store.writer as typeof store.writer & { isShallow?: unknown };
+
+    expect(await readHistory(reader, 'HEAD')).toMatchObject({ kind: 'off', cause: 'no-history' });
+  });
+
+  it('is unreadable, never a full clone, when the shallow question fails', async () => {
+    const store = makeFakeHistory({
+      refs: { 'origin/usabl/history': 'h1', HEAD: COMMIT_A },
+      main: { [COMMIT_A]: [] },
+      commits: { h1: { '2026-10.jsonl': lines(run(1)) } },
+    });
+    const reader = {
+      ...store.writer,
+      isShallow: async (): Promise<boolean> => {
+        throw new Error('git rev-parse failed');
+      },
+    };
+
+    expect(await readHistory(reader, 'HEAD')).toMatchObject({ kind: 'off', cause: 'unreadable', head: 'h1' });
+  });
+
   it('reads a clone that is not shallow as before', async () => {
     const store = makeFakeHistory({
       refs: { 'origin/usabl/history': 'h1', HEAD: COMMIT_A },
