@@ -2293,6 +2293,14 @@ outside every table as the control in an accepted row. Either way a new barrier 
   values and no removed node's name, so page script cannot answer for it and a deleted row's data
   does not reach output.
 
+- Voicing lane findings on the surfaces: a voice finding carries page text, such as the observed
+  announcement, and every surface seals it by the same carrier rule as any other finding. It is
+  scrubbed, framed for a model on the stop hook, neutralized on the terminal, put in a code span
+  inside the frame on the pull request comment, and set as text on the overlay. A preview voice
+  finding is listed in each surface's advisory group and never blocks; the stop hook's allow line
+  for advisory findings holds a count and usabl's own words only. Tests feed markup, an
+  instruction, and a credential-shaped value through a voice finding on each surface.
+
 **Not handled:** the interaction contract tiers drain through the keyboard step runner, which does
 not run the closed shadow root check, so a change outside a modal there can still count as heard.
 One page operation still runs in the page's own world: the element count that
