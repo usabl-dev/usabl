@@ -5,6 +5,7 @@
  */
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AxNode, Draft, ElementRef, ProviderContext } from '../../contracts/index.js';
+import { readDraftRowsNow } from '../row-scope.js';
 import { SEL } from './selectors.js';
 
 const FOCUS_SETTLE_TIMEOUT_MS = 2_500;
@@ -61,11 +62,21 @@ async function waitFor(predicate: () => Promise<boolean>, timeoutMs = FOCUS_SETT
   return false;
 }
 
+/**
+ * Reads the table row of each draft made for one control, right after the probe acted on it, on
+ * the page it judged. The click on the next control can insert or move table rows, and a row read
+ * after that could name another row.
+ */
+async function readRowsSince(ctx: ProviderContext, drafts: Draft[], first: number): Promise<void> {
+  drafts.splice(first, drafts.length - first, ...(await readDraftRowsNow(ctx.page, drafts.slice(first))));
+}
+
 export async function probeDialogs(ctx: ProviderContext): Promise<Draft[]> {
   const triggers = await ctx.page.queryAll(SEL.dialogTrigger);
   const drafts: Draft[] = [];
 
   for (const trigger of triggers) {
+    const first = drafts.length;
     try {
       const triggerNode = await ctx.page.axAt(trigger.selector);
       // SEL.dialogTrigger has two arms and they mean different things when no dialog opens.
@@ -158,6 +169,8 @@ export async function probeDialogs(ctx: ProviderContext): Promise<Draft[]> {
           'Verify the dialog opens and closes cleanly, then re-run.',
         ),
       );
+    } finally {
+      await readRowsSince(ctx, drafts, first);
     }
   }
 
@@ -191,6 +204,7 @@ export async function probeMenus(ctx: ProviderContext): Promise<Draft[]> {
   const drafts: Draft[] = [];
 
   for (const toggle of toggles) {
+    const first = drafts.length;
     try {
       const toggleNode = await ctx.page.axAt(toggle.selector);
       // A toggle whose menu is already open closes it on the click, so the click would show no new
@@ -311,6 +325,8 @@ export async function probeMenus(ctx: ProviderContext): Promise<Draft[]> {
           'Verify the menu opens and closes cleanly, then re-run.',
         ),
       );
+    } finally {
+      await readRowsSince(ctx, drafts, first);
     }
   }
 

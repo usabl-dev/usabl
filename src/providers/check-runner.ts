@@ -445,8 +445,10 @@ export function makeCheckRunner(deps: CheckRunnerDeps): CheckRunner {
               },
             },
           );
-          // The row a finding sits in is read on the same page the providers saw, before anything
-          // else changes it, so the gate can key a control repeated in every table row per row.
+          // The row a finding sits in keys a control repeated in every table row per row. Most
+          // providers read it on the page they judged and carry it on the draft. This reads the row
+          // of every other draft, on the page as the last provider left it, which a probe or a flow
+          // may have changed.
           const rows = await attachRowScopeToDrafts(
             page,
             screen,

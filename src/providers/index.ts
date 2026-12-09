@@ -19,6 +19,7 @@ import type {
   WalkRecord,
 } from '../contracts/index.js';
 import { firstLine } from '../primitives/first-line.js';
+import { readDraftRowsNow } from './row-scope.js';
 
 /**
  * Thrown by a provider that failed part way and still has preview drafts from the work it finished,
@@ -74,10 +75,12 @@ function dirtyPageGap(providerId: string, mutatorId: string): CoverageGap {
  * the order every CLI scan had. Each group keeps the caller's order, because a provider list is
  * also a stated running order.
  */
+const readsOnly = (provider: Provider): boolean => provider.mutatesPageState !== true && provider.navigatesOnPurpose !== true;
+
 function orderByPageEffect(providers: Provider[]): Provider[] {
   const navigates = (provider: Provider): boolean => provider.navigatesOnPurpose === true;
   return [
-    ...providers.filter((provider) => provider.mutatesPageState !== true && !navigates(provider)),
+    ...providers.filter(readsOnly),
     ...providers.filter((provider) => provider.mutatesPageState === true && !navigates(provider)),
     ...providers.filter(navigates),
   ];
@@ -203,7 +206,11 @@ export async function runProviders(
     const draftsBefore = drafts.length;
     try {
       const output = normalizeOutput(await provider.run(ctx));
-      drafts.push(...output.drafts);
+      // A provider that only reads the page judged it as it is now, and every provider before it
+      // only read it too. So each draft's table row is read here, before a probe or a flow can move
+      // the rows. A provider that changes the page reads its own rows as it goes, or leaves them to
+      // the read after every provider.
+      drafts.push(...(readsOnly(provider) ? await readDraftRowsNow(ctx.page, output.drafts) : output.drafts));
       applicability.push(...output.applicability);
       notes.push(...output.notes);
       // A provider that isolates its own checks discloses each failed check as a scoped gap.

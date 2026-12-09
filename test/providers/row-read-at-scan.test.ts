@@ -1,0 +1,189 @@
+/**
+ * A finding's table row is read on the page the provider judged, before a later provider changes
+ * the page. axe and the PatternFly rulepack name an element by its place among its siblings, so a
+ * probe that inserts a detail row moves every row below it, and a row read after that would name
+ * the control one row up. These tests stand in a fake page whose rows move when something clicks.
+ */
+import { describe, expect, it } from 'vitest';
+import type { Draft, ElementTarget, Page, Provider, ProviderContext, RowContextRead } from '../../src/contracts/index.js';
+import { makeFakePage } from '../../src/deps/fakes.js';
+import { runProviders } from '../../src/providers/index.js';
+import { attachRowScopeToDrafts, readDraftRowsNow, ROW_READ_KEY, ROW_TARGET_KEY } from '../../src/providers/row-scope.js';
+import { probeDialogs } from '../../src/providers/rulepack/probes.js';
+import { testConfig } from '../helpers.js';
+
+const SCREEN = { id: 'jobs', url: 'http://app.test/jobs' };
+const GAMMA_PATH = 'tr:nth-child(3) > td:nth-child(3) > button';
+
+function draft(over: Partial<Draft> = {}): Draft {
+  return {
+    rule: 'button-name', layer: 'axe', severity: 'critical', evidenceClass: 'deterministic',
+    screenId: SCREEN.id, elementPath: GAMMA_PATH, elementName: null,
+    role: null, whatUserExperiences: '', why: '', fix: '', evidence: {}, confidence: 'fail',
+    ...over,
+  };
+}
+
+const keyed = (key: string): RowContextRead => ({
+  kind: 'keyed',
+  table: '[["label","Jobs"]]',
+  source: 'header',
+  key,
+  role: 'button',
+  path: 'td:nth-child(3) > button:nth-child(1)',
+  otherKeys: ['alpha', 'beta', 'gamma'].filter((other) => other !== key),
+  otherTables: [],
+});
+
+/**
+ * A page with rows alpha, beta, and gamma. A click inserts a detail row under alpha, so the third
+ * row is beta from then on. Every row read is counted.
+ */
+function movingRows(): { page: Page; reads: () => number; clicks: () => number } {
+  let clicks = 0;
+  let reads = 0;
+  const page = makeFakePage({
+    click: async () => {
+      clicks += 1;
+    },
+    rowContext: async (target: ElementTarget) => {
+      reads += 1;
+      if (target !== GAMMA_PATH) return { kind: 'unreadable', reason: 'element-missing' };
+      return keyed(clicks === 0 ? 'gamma' : 'beta');
+    },
+  });
+  return { page, reads: () => reads, clicks: () => clicks };
+}
+
+function rowOf(d: Draft): unknown {
+  return d.evidence.extra?.[ROW_READ_KEY];
+}
+
+function rowScopeOf(d: Draft): Record<string, unknown> {
+  const scope = d.evidence.extra?.['rowScope'];
+  if (typeof scope !== 'object' || scope === null) throw new Error('expected a row scope');
+  return scope as Record<string, unknown>;
+}
+
+describe('readDraftRowsNow', () => {
+  it('reads the row now and keeps it when the rows move before the late read', async () => {
+    const { page, reads } = movingRows();
+    const [read] = await readDraftRowsNow(page, [draft()]);
+    expect(rowOf(read!)).toMatchObject({ kind: 'scoped' });
+    await page.click('button[aria-expanded]');
+
+    const late = await attachRowScopeToDrafts(page, SCREEN, [read!]);
+    const [atScan] = (await attachRowScopeToDrafts(movingRows().page, SCREEN, [draft()])).drafts;
+    // The row is gamma's, as it was when the draft was made, not beta's, which the path names now.
+    expect(rowScopeOf(late.drafts[0]!)).toEqual(rowScopeOf(atScan!));
+    expect(late.gaps).toEqual([]);
+    // The late read does not read a row the draft already carries, so the read moved, it did not
+    // double.
+    expect(reads()).toBe(1);
+  });
+
+  it('gives the same row scope as the late read on a page that holds still', async () => {
+    const { page } = movingRows();
+    const early = await attachRowScopeToDrafts(page, SCREEN, await readDraftRowsNow(page, [draft()]));
+    const late = await attachRowScopeToDrafts(page, SCREEN, [draft()]);
+    expect(early).toEqual(late);
+  });
+
+  it('carries a read that fails as its reason, and the late pass marks the draft unverified', async () => {
+    const page = makeFakePage({
+      rowContext: async () => {
+        throw new Error('target closed');
+      },
+    });
+    const [read] = await readDraftRowsNow(page, [draft()]);
+    expect(rowOf(read!)).toEqual({ kind: 'unkeyed', reason: 'read-failed' });
+    const out = await attachRowScopeToDrafts(makeFakePage(), SCREEN, [read!]);
+    expect(out.drafts[0]!.confidence).toBe('unverified');
+    expect(out.drafts[0]!.evidence.extra?.['rowScope']).toBeUndefined();
+    expect(out.gaps).toHaveLength(1);
+  });
+
+  it('reads by the target a provider left, and a target that is not one as a failed read', async () => {
+    const seen: ElementTarget[] = [];
+    const page = makeFakePage({
+      rowContext: async (target) => {
+        seen.push(target);
+        return { kind: 'none' };
+      },
+    });
+    const target = [['#frame'], ['button']];
+    const [good, bad] = await readDraftRowsNow(page, [
+      draft({ evidence: { extra: { [ROW_TARGET_KEY]: target } } }),
+      draft({ evidence: { extra: { [ROW_TARGET_KEY]: 'not a target' } } }),
+    ]);
+    expect(seen).toEqual([target]);
+    expect(rowOf(good!)).toEqual({ kind: 'none' });
+    expect(rowOf(bad!)).toEqual({ kind: 'unkeyed', reason: 'read-failed' });
+    // The target stays for the late pass, which removes both keys from the draft.
+    expect(good!.evidence.extra?.[ROW_TARGET_KEY]).toEqual(target);
+  });
+
+  it('leaves a preview draft and a draft that already carries a row as they are', async () => {
+    const { page, reads } = movingRows();
+    const preview = draft({ evidenceClass: 'preview' });
+    const carried = draft({ evidence: { extra: { [ROW_READ_KEY]: { kind: 'none' } } } });
+    const out = await readDraftRowsNow(page, [preview, carried]);
+    expect(out).toEqual([preview, carried]);
+    expect(reads()).toBe(0);
+  });
+});
+
+describe('runProviders reads rows before a provider changes the page', () => {
+  const ctxFor = (page: Page): ProviderContext => ({ page, screen: SCREEN, config: testConfig() });
+
+  it('reads the rows of a provider that only reads the page before a provider that clicks runs', async () => {
+    const { page } = movingRows();
+    const reader: Provider = { id: 'reader', layer: 'axe', capabilities: ['live'], run: async () => [draft()] };
+    const clicker: Provider = {
+      id: 'clicker',
+      layer: 'pf',
+      capabilities: ['live'],
+      mutatesPageState: true,
+      run: async (ctx) => {
+        await ctx.page.click('button[aria-expanded]');
+        return [];
+      },
+    };
+    // The clicker is listed first, and runs last, as every provider that changes the page does.
+    const result = await runProviders([clicker, reader], ctxFor(page), ['live']);
+    const [atScan] = await readDraftRowsNow(movingRows().page, [draft()]);
+    expect(rowOf(result.drafts[0]!)).toEqual(rowOf(atScan!));
+  });
+
+  it('leaves the drafts of a provider that changes the page to that provider or the late read', async () => {
+    const { page, reads } = movingRows();
+    const changer: Provider = { id: 'changer', layer: 'flow', capabilities: ['live'], mutatesPageState: true, run: async () => [draft()] };
+    const result = await runProviders([changer], ctxFor(page), ['live']);
+    expect(rowOf(result.drafts[0]!)).toBeUndefined();
+    expect(reads()).toBe(0);
+  });
+});
+
+describe('probeDialogs reads each control row right after it acts on it', () => {
+  it('reads the row of a draft before the next control is clicked', async () => {
+    // Two controls promise a dialog and open none. The first click moves the rows. Each draft's row
+    // is read after its own click and before the next one.
+    let clicks = 0;
+    const rowsAtRead: number[] = [];
+    const page = makeFakePage({
+      queryAll: async (selector: string) => (selector.includes('aria-haspopup') ? [{ selector: '#first' }, { selector: '#second' }] : []),
+      getAttribute: async (_selector: string, name: string) => (name === 'aria-haspopup' ? 'dialog' : null),
+      click: async () => {
+        clicks += 1;
+      },
+      rowContext: async () => {
+        rowsAtRead.push(clicks);
+        return { kind: 'none' };
+      },
+    });
+    const drafts = await probeDialogs({ page, screen: SCREEN, config: testConfig() });
+    expect(drafts).toHaveLength(2);
+    expect(drafts.every((d) => rowOf(d) !== undefined)).toBe(true);
+    expect(rowsAtRead).toEqual([1, 2]);
+  }, 30_000);
+});
