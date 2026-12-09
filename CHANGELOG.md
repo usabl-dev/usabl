@@ -371,9 +371,12 @@
   the room the accessibility barriers leave, so they never push one out of the message, and a
   stop that is let through says how many there are and how to see them; in Claude Code the
   person sees that line, in Cursor it is in the hook output log. The pull request comment adds
-  the note under its advisory heading. Near its size limit the comment is fitted first as if
-  there were no advisory finding, and advisory findings and their note take only the room that
-  is left, so they never cost a gating finding its line or its detail. Gate effect: none.
+  the note under its advisory heading. Near its size limit, when the rest of the comment fits as
+  it is, nothing else is cut and advisory findings and their note take only the room that is
+  left. When it does not, every advisory finding is left out first and the cut goes on through
+  the other tiers as before, so a gating finding keeps its line and its detail wherever it kept
+  them before this change for the same Result. The advisory heading never shows with nothing
+  under it. Gate effect: none.
   Advisory findings never block, and no verdict, exit code, receipt, floor, or baseline changes.
   A voice finding whose class a team promoted is deterministic and shows as blocking.
 - `usabl install --ci` and `usabl install --docs-ci` set up submodules in the CI checkouts usabl
