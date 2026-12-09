@@ -93,6 +93,7 @@ import {
   type HookContext,
   type StoredReceiptPinState,
 } from './stop-hook.js';
+import { advisoryAllowNotice } from './stop-hook.js';
 import {
   BYPASS_ONCE_PATH,
   loadReceipt,
@@ -2544,9 +2545,11 @@ async function runStopChecks(
       }
       return 0;
     }
+    // Advisory findings never block. An allow says how many there are and how to see them.
+    const allowNotices = [...notices, ...advisoryAllowNotice(result, checkCommand)];
     await emitProtocolAllow(
       ports,
-      { message: decision.message, notices, quiet: isQuietDecision(result, decision.message) },
+      { message: decision.message, notices: allowNotices, quiet: isQuietDecision(result, decision.message) },
       options,
     );
     return 0;

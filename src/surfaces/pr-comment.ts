@@ -20,6 +20,7 @@ import { NOT_A_LIST, ownEntry, wholeNumberText } from '../output/carried.js';
 import { listFileNotes } from '../output/file-notes.js';
 import { computeConformance } from '../output/conformance.js';
 import { fixOrAbsence, isBlockingBarrier, UNRECOGNIZED_GAP_STATE } from '../output/disclosure.js';
+import { ADVISORY_HEADING, ADVISORY_NOTE } from '../output/disclosure.js';
 import { unconfirmedNotice } from '../output/floor-notice.js';
 import { hasKnownLimits, screenNotes } from '../output/notes.js';
 import { debtSentence, trackingOffSentence } from '../output/debt.js';
@@ -726,6 +727,14 @@ function renderFindingGroup(
   );
 }
 
+// The advisory section. With findings in it, a note under the heading says in the words every
+// surface uses that usabl does not block on them and that they come from checks still in preview.
+// With none it is the plain "none" section it always was.
+function renderAdvisoryGroup(findings: Finding[]): CommentSection {
+  const group = renderFindingGroup(ADVISORY_HEADING, findings, 'advisory');
+  return findings.length === 0 ? group : { ...group, before: [...group.before, '', `_${ADVISORY_NOTE}_`, ''] };
+}
+
 // The headline is built from the group's fields rather than from one formatted string, so every
 // field the Result carried can be sealed on its own: the screen id, which the router fallback
 // derives from a route literal in the application, and the status, severity, layer, and rule,
@@ -1107,7 +1116,7 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
   const blank = fixed(['']);
   const findingSections: CommentPart[] =
     collapsedGating !== null
-      ? [collapsedGating, blank, renderFindingGroup('Advisory (non-gating)', advisory, 'advisory')]
+      ? [collapsedGating, blank, renderAdvisoryGroup(advisory)]
       : [
           // A new finding usabl could not decide blocks the run, but it is not an accessibility
           // barrier found, so it has its own heading. Failures first, as the terminal lists them.
@@ -1125,7 +1134,7 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
           blank,
           renderFindingGroup('Known (recorded debt)', deterministicRecorded, 'recorded', true),
           blank,
-          renderFindingGroup('Advisory (non-gating)', advisory, 'advisory'),
+          renderAdvisoryGroup(advisory),
         ];
   const optional = (part: CommentSection | null): CommentPart[] => (part === null ? [] : [part]);
 

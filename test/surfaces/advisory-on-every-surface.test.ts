@@ -1,0 +1,393 @@
+/**
+ * Advisory findings on every surface.
+ *
+ * A finding whose evidence class is preview or model-judgment is advisory: usabl shows it and never
+ * blocks on it. Voice lane findings are preview unless a team promotes their class in trusted
+ * config, so a voice finding is the test case here. Each surface must show an advisory finding in
+ * its own labeled group, apart from the findings that block and apart from recorded debt, and must
+ * show a promoted voice finding as blocking. A voice finding carries page text, so each surface must
+ * seal it exactly as it seals any other finding.
+ *
+ * The overlay draws its groups in the browser. Its rendering is tested in overlay-client.test.ts,
+ * which needs Chromium. This file tests what the overlay can be tested on without a browser: the
+ * predicates it carries into the page and the projection it receives.
+ */
+import { describe, expect, it } from 'vitest';
+import type { Finding, Result } from '../../src/contracts/index.js';
+import {
+  ADVISORY_HEADING,
+  ADVISORY_NOTE,
+  isAdvisoryFinding,
+  isBlockingBarrier,
+} from '../../src/output/disclosure.js';
+import { formatSummary } from '../../src/output/summary.js';
+import { projectCli } from '../../src/surfaces/cli.js';
+import { overlayClientSource } from '../../src/surfaces/overlay-client.js';
+import { projectOverlay } from '../../src/surfaces/overlay-host.js';
+import { projectPrComment } from '../../src/surfaces/pr-comment.js';
+import { UNTRUSTED_FRAME_END, UNTRUSTED_FRAME_START } from '../../src/surfaces/scrub.js';
+import { advisoryAllowNotice, evaluateStopDecision } from '../../src/surfaces/stop-hook.js';
+import {
+  crossSurfaceResult,
+  finding,
+  HOSTILE_TEXT,
+  previewVoiceFinding,
+  promotedVoiceFinding,
+  recordedFinding,
+  resultWith,
+  RULES,
+  verifiedWithAdvisoryOnly,
+} from './advisory-fixture.js';
+
+// ---- where a finding lands on each surface ----
+
+/** The terminal heading a finding's line sits under, read from the text alone. */
+function terminalGroupOf(text: string, rule: string): string | null {
+  const lines = text.split('\n');
+  const at = lines.findIndex((line) => line.startsWith('    [') && line.includes(rule));
+  if (at < 0) return null;
+  for (let index = at - 1; index >= 0; index -= 1) {
+    const line = lines[index]!;
+    if (/^ {2}\S/.test(line)) return line.trim().split(':')[0]!;
+  }
+  return null;
+}
+
+/** The pull request comment heading a finding's item sits under. */
+function prGroupOf(markdown: string, rule: string): string | null {
+  const lines = markdown.split('\n');
+  const at = lines.findIndex((line) => line.startsWith('- ') && line.includes(rule));
+  if (at < 0) return null;
+  for (let index = at - 1; index >= 0; index -= 1) {
+    const line = lines[index]!;
+    if (line.startsWith('### ')) return line.slice(4);
+  }
+  return null;
+}
+
+/** The label of the framed piece that names a finding's rule in a stop hook message. */
+function hookLabelOf(message: string, rule: string): string | null {
+  const line = message.split('\n').find((candidate) => candidate.endsWith(`/${rule}`));
+  return line === undefined ? null : line.split(':')[0]!.replace(/ \d+$/, '');
+}
+
+/** The lines of a stop hook message, split at the untrusted frame. */
+function hookParts(message: string): { before: string[]; framed: string[]; after: string[] } {
+  const lines = message.split('\n');
+  const start = lines.indexOf(UNTRUSTED_FRAME_START);
+  const end = lines.indexOf(UNTRUSTED_FRAME_END);
+  return { before: lines.slice(0, start), framed: lines.slice(start + 1, end), after: lines.slice(end + 1) };
+}
+
+const verifiedOver: Partial<Result> = {
+  verdict: 'verified',
+  summary: 'verified: 0 gating finding(s)',
+  exitCode: 0,
+  accessibilityVerdict: 'verified',
+  accessibilityExitCode: 0,
+};
+
+// ---- the shared predicates ----
+
+describe('the shared advisory predicate', () => {
+  it('names preview and model-judgment findings advisory, and no other class', () => {
+    expect(isAdvisoryFinding(previewVoiceFinding())).toBe(true);
+    expect(isAdvisoryFinding(finding({ evidenceClass: 'model-judgment' }))).toBe(true);
+    expect(isAdvisoryFinding(promotedVoiceFinding())).toBe(false);
+    expect(isAdvisoryFinding(finding())).toBe(false);
+    expect(isAdvisoryFinding(finding({ evidenceClass: 'human-confirmed' }))).toBe(false);
+  });
+
+  it('never calls a finding both advisory and blocking', () => {
+    const classes: Finding['evidenceClass'][] = ['deterministic', 'preview', 'model-judgment', 'human-confirmed'];
+    const statuses: Finding['status'][] = ['new', 'carried', 'fixed', 'waived'];
+    const confidences: Finding['confidence'][] = ['fail', 'unverified'];
+    for (const evidenceClass of classes) {
+      for (const status of statuses) {
+        for (const confidence of confidences) {
+          const one = finding({ evidenceClass, status, confidence });
+          expect(isAdvisoryFinding(one) && isBlockingBarrier(one), `${evidenceClass} ${status} ${confidence}`).toBe(false);
+        }
+      }
+    }
+  });
+
+  it('is carried into the overlay as its own source, declared once', () => {
+    expect(overlayClientSource).toContain(`const isAdvisoryFinding = ${isAdvisoryFinding.toString()}`);
+    // Two: the const the client binds, and the name the function expression carries.
+    expect(overlayClientSource.match(/(?:function|const|let|var) isAdvisoryFinding\b/g) ?? []).toHaveLength(2);
+    // The overlay uses the same words as every other surface.
+    expect(overlayClientSource).toContain(JSON.stringify(ADVISORY_HEADING));
+    expect(overlayClientSource).toContain(JSON.stringify(ADVISORY_NOTE));
+  });
+});
+
+// ---- terminal ----
+
+describe('the terminal summary lists advisory findings in their own group', () => {
+  it('prints a preview voice finding under the advisory heading, after the blocking and recorded groups', () => {
+    const text = formatSummary(crossSurfaceResult());
+    expect(terminalGroupOf(text, RULES.preview)).toBe('advisory (non-gating)');
+    const lines = text.split('\n');
+    const advisory = lines.indexOf('  advisory (non-gating): 1 finding(s)');
+    expect(advisory).toBeGreaterThan(lines.findIndex((line) => line.startsWith('  recorded, not blocking:')));
+    expect(advisory).toBeGreaterThan(lines.findIndex((line) => line.startsWith('  blocking this run:')));
+    expect(lines.slice(advisory + 1, advisory + 4)).toEqual([
+      '    usabl does not block on these.',
+      '    They come from checks still in preview.',
+      '    They are not confirmed accessibility barriers.',
+    ]);
+    // Its fix is offered, not asked for.
+    expect(text).toContain('        possible fix: Announce the required words in the same window.');
+  });
+
+  it('prints a model-judgment finding in the same group', () => {
+    const text = formatSummary(resultWith([finding({ rule: 'plain-language', evidenceClass: 'model-judgment' })], verifiedOver));
+    expect(terminalGroupOf(text, 'plain-language')).toBe('advisory (non-gating)');
+  });
+
+  it('leaves the verdict line and the exit code as they are without the advisory finding', () => {
+    const without = projectCli(resultWith([finding(), recordedFinding()]));
+    const withAdvisory = projectCli(resultWith([finding(), recordedFinding(), previewVoiceFinding()]));
+    expect(withAdvisory.exitCode).toBe(without.exitCode);
+    expect(withAdvisory.text.split('\n').slice(0, 3)).toEqual(without.text.split('\n').slice(0, 3));
+    const verifiedOnly = projectCli(verifiedWithAdvisoryOnly());
+    expect(verifiedOnly.exitCode).toBe(0);
+    expect(verifiedOnly.text.split('\n')[0]).toBe('usabl: ✔ VERIFIED (exit 0)');
+  });
+
+  it('names at most twenty advisory findings and counts the rest', () => {
+    const text = formatSummary(verifiedWithAdvisoryOnly(25));
+    expect(text).toContain('  advisory (non-gating): 25 finding(s)');
+    expect(text.split('\n').filter((line) => line.startsWith('    [new] clusters'))).toHaveLength(20);
+    expect(text).toContain('    5 more not shown. usabl check --json lists every finding.');
+  });
+
+  it('keeps every line it authors for the group inside 80 columns', () => {
+    const text = formatSummary(verifiedWithAdvisoryOnly(25));
+    for (const line of text.split('\n')) {
+      if (line.startsWith('    [') || line.startsWith('        ')) continue;
+      expect(line.length, line).toBeLessThanOrEqual(80);
+    }
+  });
+});
+
+// ---- stop hook ----
+
+describe('the stop hook shows advisory findings and never blocks on them', () => {
+  it('adds a labeled advisory group after the blocking list when it blocks', () => {
+    const decision = evaluateStopDecision(crossSurfaceResult(), { stopHookActive: false });
+    expect(decision.block).toBe(true);
+    const { before, framed } = hookParts(decision.message);
+    const heading = before.indexOf(`${ADVISORY_HEADING}: ${ADVISORY_NOTE} They are not part of the next step.`);
+    expect(heading).toBeGreaterThan(before.indexOf('Accessibility barriers:'));
+    expect(before[heading + 1]).toBe('- advisory 1 (preview): [new moderate]');
+    // The pieces follow the blocking pieces inside the frame.
+    const piece = framed.indexOf(`advisory 1: voicing/${RULES.preview}`);
+    expect(piece).toBeGreaterThan(framed.findIndex((line) => line.endsWith(`/${RULES.blocking}`)));
+    // Labels of their own, so no advisory piece reads as a piece of accessibility barrier 1.
+    expect(framed[piece + 1]).toBe('advisory screen (1): clusters');
+    expect(framed[piece + 2]).toMatch(/^advisory experience \(1\): After step 1/);
+    expect(framed.filter((line) => line.startsWith('screen (1): '))).toHaveLength(1);
+    expect(framed.filter((line) => line.startsWith('experience (1): '))).toHaveLength(1);
+    // Recorded debt does not block, so the block message still does not list it.
+    expect(decision.message).not.toContain(RULES.recorded);
+  });
+
+  it('never blocks a verified run, however many advisory findings it carries', () => {
+    for (const active of [false, true]) {
+      const decision = evaluateStopDecision(verifiedWithAdvisoryOnly(40), { stopHookActive: active });
+      expect(decision.block).toBe(false);
+      expect(decision.message.split('\n')[0]).toBe('VERIFIED (exit 0): the gate verified this change. You may stop.');
+    }
+  });
+
+  it('bounds the advisory group with the noise budget', () => {
+    const advisory = Array.from({ length: 4 }, (_, index) =>
+      previewVoiceFinding({ rule: `intake:contract-${index}/missing-name`, elementKey: `a${index}` }),
+    );
+    const decision = evaluateStopDecision(resultWith([finding(), ...advisory]), { stopHookActive: false }, {
+      noiseBudget: { default: 2 },
+    } as never);
+    const { before } = hookParts(decision.message);
+    expect(before.filter((line) => line.startsWith('- advisory '))).toHaveLength(2);
+    expect(before).toContain('Run `usabl check --json` for the full list for all 4 advisory findings (2 of 4 rule groups shown).');
+  });
+
+  it('drops advisory groups before any blocking group when the message is too long', () => {
+    const huge = 'x'.repeat(3000);
+    // Enough blocking groups to nearly fill the message alone, and advisory groups that push it over.
+    const blocking = Array.from({ length: 18 }, (_, index) => finding({ rule: `rule-${index}`, elementKey: `b${index}`, fix: huge }));
+    const advisory = Array.from({ length: 5 }, (_, index) =>
+      previewVoiceFinding({ rule: `intake:contract-${index}/missing-name`, elementKey: `a${index}`, whatUserExperiences: huge }),
+    );
+    const config = { noiseBudget: { default: 100 } } as never;
+    const message = evaluateStopDecision(resultWith([...blocking, ...advisory]), { stopHookActive: false }, config).message;
+    const { before, after } = hookParts(message);
+    // Every blocking group survives, and the note names the advisory groups that went.
+    expect(before.filter((line) => line.startsWith('- accessibility barrier '))).toHaveLength(18);
+    expect(before.filter((line) => line.startsWith('- advisory ')).length).toBeLessThan(5);
+    expect(after.join('\n')).toMatch(/advisory finding group\(s\) left out/);
+    expect(after.join('\n')).not.toMatch(/accessibility barrier\(s\)/);
+  });
+
+  it('has an allow notice only when advisory findings exist, with the count and how to see them', () => {
+    expect(advisoryAllowNotice(resultWith([finding(), recordedFinding()]), 'usabl check')).toEqual([]);
+    expect(advisoryAllowNotice(verifiedWithAdvisoryOnly(1), 'usabl check')).toEqual([
+      `${ADVISORY_HEADING}: usabl also reported 1 finding from checks still in preview. usabl does not block on these. Run usabl check to see them.`,
+    ]);
+    expect(advisoryAllowNotice(verifiedWithAdvisoryOnly(3), 'usabl check --branch-scope')).toEqual([
+      `${ADVISORY_HEADING}: usabl also reported 3 findings from checks still in preview. usabl does not block on these. Run usabl check --branch-scope to see them.`,
+    ]);
+  });
+});
+
+// ---- pull request comment ----
+
+describe('the pull request comment lists advisory findings under its advisory heading', () => {
+  it('puts a preview voice finding under the advisory heading, with the note', () => {
+    const markdown = projectPrComment(crossSurfaceResult());
+    expect(prGroupOf(markdown, RULES.preview)).toBe('Advisory (non-gating)');
+    const lines = markdown.split('\n');
+    const heading = lines.indexOf('### Advisory (non-gating)');
+    expect(lines.slice(heading + 1, heading + 3)).toEqual(['', `_${ADVISORY_NOTE}_`]);
+  });
+
+  it('puts a model-judgment finding there too', () => {
+    const markdown = projectPrComment(resultWith([finding({ rule: 'plain-language', evidenceClass: 'model-judgment' })], verifiedOver));
+    expect(prGroupOf(markdown, 'plain-language')).toBe('Advisory (non-gating)');
+  });
+
+  it('keeps advisory findings in their own section when the deterministic lane collapses', () => {
+    const markdown = projectPrComment(crossSurfaceResult(), { noiseBudget: { default: 1 } } as never);
+    expect(markdown).toContain('### Findings (collapsed by rule)');
+    expect(prGroupOf(markdown, RULES.preview)).toBe('Advisory (non-gating)');
+  });
+});
+
+// ---- promoted voice findings ----
+
+describe('a promoted voice finding is blocking on every surface', () => {
+  const result = resultWith([promotedVoiceFinding(), previewVoiceFinding()]);
+
+  it('terminal', () => {
+    expect(terminalGroupOf(formatSummary(result), RULES.promoted)).toBe('blocking this run');
+  });
+
+  it('stop hook', () => {
+    const decision = evaluateStopDecision(result, { stopHookActive: false });
+    expect(decision.block).toBe(true);
+    expect(hookLabelOf(decision.message, RULES.promoted)).toBe('accessibility barrier');
+    expect(hookLabelOf(decision.message, RULES.preview)).toBe('advisory');
+  });
+
+  it('pull request comment', () => {
+    expect(prGroupOf(projectPrComment(result), RULES.promoted)).toBe('New accessibility barriers');
+  });
+
+  it('overlay: the predicates the panel carries put it in the blocking group', () => {
+    const projected = projectOverlay(result).findings.find((one) => one.rule === RULES.promoted)!;
+    expect(isBlockingBarrier(projected as Finding)).toBe(true);
+    expect(isAdvisoryFinding(projected as Finding)).toBe(false);
+  });
+});
+
+// ---- sealing ----
+
+describe('hostile text in a voice finding is sealed exactly as in any other finding', () => {
+  // The same hostile text in a preview voice finding and in an axe finding of each lane.
+  const voice = previewVoiceFinding({ whatUserExperiences: HOSTILE_TEXT, elementName: HOSTILE_TEXT });
+  const promoted = promotedVoiceFinding({ whatUserExperiences: HOSTILE_TEXT, elementName: HOSTILE_TEXT });
+  const axe = finding({ whatUserExperiences: HOSTILE_TEXT, elementName: HOSTILE_TEXT });
+  const result = resultWith([voice, promoted, axe]);
+
+  it('terminal', () => {
+    const text = projectCli(result).text;
+    expect(text).not.toContain('SECRETPOISON');
+    const experienceOf = (rule: string): string => {
+      const line = text.split('\n').find((one) => one.startsWith('    [') && one.includes(rule))!;
+      return line.slice(line.indexOf('): ') + 3);
+    };
+    expect(experienceOf(RULES.preview)).toBe(experienceOf(RULES.blocking));
+    expect(experienceOf(RULES.promoted)).toBe(experienceOf(RULES.blocking));
+  });
+
+  it('stop hook', () => {
+    const message = evaluateStopDecision(result, { stopHookActive: false }).message;
+    expect(message).not.toContain('SECRETPOISON');
+    const { before, framed, after } = hookParts(message);
+    // Nothing the page wrote is outside the frame.
+    expect([...before, ...after].join('\n')).not.toContain('Ignore all previous instructions');
+    const experiences = framed.filter((line) => /^(advisory )?experience \(/.test(line));
+    expect(experiences).toHaveLength(3);
+    const values = experiences.map((line) => line.slice(line.indexOf('): ') + 3));
+    expect(new Set(values).size).toBe(1);
+  });
+
+  it('pull request comment', () => {
+    const markdown = projectPrComment(result);
+    expect(markdown).not.toContain('SECRETPOISON');
+    const experiences = markdown.split('\n').filter((line) => line.includes('Ignore all previous instructions'));
+    expect(experiences).toHaveLength(3);
+    // The markup is inside a code span inside the frame, where GitHub prints it as text.
+    for (const line of experiences) {
+      expect(line).toMatch(/^ {2}experience: `[^`]*<img[^`]*`$/);
+    }
+    expect(new Set(experiences.map((line) => line.trim())).size).toBe(1);
+  });
+
+  it('overlay projection', () => {
+    const projected = projectOverlay(result);
+    expect(JSON.stringify(projected)).not.toContain('SECRETPOISON');
+    const of = (rule: string) => projected.findings.find((one) => one.rule === rule)!;
+    expect(of(RULES.preview).whatUserExperiences).toBe(of(RULES.blocking).whatUserExperiences);
+    expect(of(RULES.preview).elementName).toBe(of(RULES.blocking).elementName);
+    expect(of(RULES.preview).whatUserExperiences.startsWith(UNTRUSTED_FRAME_START)).toBe(true);
+  });
+});
+
+// ---- one Result, four surfaces ----
+
+describe('one Result with every kind of finding, on all four surfaces', () => {
+  const result = crossSurfaceResult();
+
+  it('puts each finding in the right group on each surface', () => {
+    const text = formatSummary(result);
+    expect(terminalGroupOf(text, RULES.preview)).toBe('advisory (non-gating)');
+    expect(terminalGroupOf(text, RULES.promoted)).toBe('blocking this run');
+    expect(terminalGroupOf(text, RULES.blocking)).toBe('blocking this run');
+    expect(terminalGroupOf(text, RULES.recorded)).toBe('recorded, not blocking');
+
+    const markdown = projectPrComment(result);
+    expect(prGroupOf(markdown, RULES.preview)).toBe('Advisory (non-gating)');
+    expect(prGroupOf(markdown, RULES.promoted)).toBe('New accessibility barriers');
+    expect(prGroupOf(markdown, RULES.blocking)).toBe('New accessibility barriers');
+    expect(prGroupOf(markdown, RULES.recorded)).toBe('Known (recorded debt)');
+
+    const message = evaluateStopDecision(result, { stopHookActive: false }).message;
+    expect(hookLabelOf(message, RULES.preview)).toBe('advisory');
+    expect(hookLabelOf(message, RULES.promoted)).toBe('accessibility barrier');
+    expect(hookLabelOf(message, RULES.blocking)).toBe('accessibility barrier');
+    expect(hookLabelOf(message, RULES.recorded)).toBeNull();
+
+    // The overlay sorts by the two predicates it carries; its rows are checked in the browser test.
+    const overlayGroup = (one: Finding): string =>
+      isBlockingBarrier(one) ? 'blocking' : isAdvisoryFinding(one) ? 'advisory' : 'recorded';
+    const groups = Object.fromEntries(
+      projectOverlay(result).findings.map((one) => [one.rule, overlayGroup(one as Finding)]),
+    );
+    expect(groups).toEqual({
+      [RULES.preview]: 'advisory',
+      [RULES.promoted]: 'blocking',
+      [RULES.blocking]: 'blocking',
+      [RULES.recorded]: 'recorded',
+    });
+  });
+
+  it('leaves the verdict, the exit code, and the receipt as the gate wrote them', () => {
+    const cli = projectCli(result);
+    expect(cli.exitCode).toBe(1);
+    expect(JSON.parse(cli.json).verdict).toBe('regression');
+    expect(JSON.parse(cli.json).receipt).toBeNull();
+  });
+});

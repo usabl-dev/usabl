@@ -180,6 +180,38 @@ export function isBlockingBarrier(finding: Finding): boolean {
 }
 
 /**
+ * Whether a finding is advisory: usabl shows it and never blocks on it.
+ *
+ * Preview and model-judgment findings are advisory. A voice lane finding is preview until a team
+ * promotes its obligation class in trusted config, and findings from the optional engines are
+ * preview too. Neither class has been measured well enough to block a run, so every surface lists
+ * these in a group of their own, never beside the findings that block and never beside recorded
+ * debt, which the gate accepted after a check that can block.
+ *
+ * This decides which group an advisory finding is shown in, never whether anything blocks. That
+ * stays with isBlockingBarrier, which returns false for every finding this returns true for. It
+ * closes over nothing, so the overlay carries its source into the browser as it is.
+ */
+export function isAdvisoryFinding(finding: Finding): boolean {
+  return finding.evidenceClass === 'preview' || finding.evidenceClass === 'model-judgment';
+}
+
+/** The name every surface gives the group of advisory findings. */
+export const ADVISORY_HEADING = 'Advisory (non-gating)';
+
+/**
+ * What every surface says about that group, one sentence per entry, so the terminal can print one
+ * per line inside 80 columns and every other surface joins them.
+ */
+export const ADVISORY_NOTE_SENTENCES: readonly string[] = [
+  'usabl does not block on these.',
+  'They come from checks still in preview.',
+  'They are not confirmed accessibility barriers.',
+];
+
+export const ADVISORY_NOTE = ADVISORY_NOTE_SENTENCES.join(' ');
+
+/**
  * The blocking count in the gate's words, split by confidence.
  *
  * `found` counts the blocking findings that failed, and `undecided` the ones usabl could not

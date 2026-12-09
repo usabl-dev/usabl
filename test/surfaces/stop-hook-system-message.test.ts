@@ -271,6 +271,65 @@ describe('Claude Stop hook allows that carry a notice write a systemMessage the 
   });
 });
 
+/**
+ * Advisory findings never block a stop. An allow from a run that has some carries one line with
+ * their count and how to see them. In Claude Code the line reaches the person through the
+ * systemMessage, and in Cursor it reaches only the hook output log, as every other allow notice
+ * does. The agent is never asked to keep working because of one.
+ */
+describe('advisory findings on an allow', () => {
+  const advisory = (count: number): Result['findings'] =>
+    Array.from({ length: count }, (_, index) => ({
+      rule: 'intake:delete-row-announces/missing-announcement',
+      layer: 'voicing',
+      severity: 'moderate',
+      evidenceClass: 'preview',
+      screenId: 'clusters',
+      elementPath: `#row-${index}`,
+      elementName: 'Delete row',
+      role: 'button',
+      whatUserExperiences: 'After step 1, the expected announcement words were missing.',
+      why: 'why',
+      fix: 'fix',
+      evidence: {},
+      confidence: 'unverified',
+      elementKey: `row-${index}`,
+      identityBasis: 'name',
+      status: 'new',
+    }));
+  const NOTICE =
+    'Advisory (non-gating): usabl also reported 2 findings from checks still in preview. usabl does not block on these. Run usabl check to see them.';
+
+  it('a verified run with advisory findings is not blocked, and the person sees the count', async () => {
+    const h = harness({ engine: result({ findings: advisory(2) }) });
+    const message = await stop(h, input(false));
+    expect(message.startsWith('VERIFIED (exit 0): the gate verified this change. You may stop.')).toBe(true);
+    expect(message.split('\n')).toContain(NOTICE);
+  });
+
+  it('a blocking verdict let through on a continuation carries the same line', async () => {
+    const h = harness({
+      engine: result({ verdict: 'regression', exitCode: 1, summary: 'regression: 1 gating finding(s)', findings: advisory(2) }),
+    });
+    const message = await stop(h, input(true));
+    expect(message).toContain('NOT verified. usabl let this stop through without blocking again');
+    expect(message.split('\n')).toContain(NOTICE);
+  });
+
+  it('Cursor gets {} and the line goes to the hook output log only', async () => {
+    const h = harness({ engine: result({ findings: advisory(2) }) });
+    expect(await runStopHookFromStdin('{}', h.ports, { cursorMode: true })).toBe(0);
+    expect(h.stdout()).toBe('{}\n');
+    expect(h.stderr().split('\n')).toContain(NOTICE);
+  });
+
+  it('a verified run with no advisory finding stays quiet', async () => {
+    const h = harness({ engine: result({ findings: [] }) });
+    expect(await runStopHookFromStdin(input(false), h.ports)).toBe(0);
+    expect(h.stdout()).toBe('');
+  });
+});
+
 describe('Claude Stop hook output that does not change', () => {
   it('a verified allow with no notice writes nothing to stdout', async () => {
     const h = harness();

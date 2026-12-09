@@ -176,6 +176,12 @@ export interface BoundedMessageInput {
   groupFooter?: (shownGroups: number) => string | null;
   // Pieces printed in the frame after every group's pieces, such as the coverage gap lines.
   tailPieces?: string[];
+  // Advisory findings, each a headline printed after the blocking groups and their footer, under
+  // `advisoryHeading`, and pieces printed in the frame after the blocking groups' pieces. usabl
+  // never blocks on them, so a shortened message drops them first, before any blocking group.
+  advisoryGroups?: BoundedGroup[];
+  advisoryHeading?: string;
+  advisoryFooter?: (shownGroups: number) => string | null;
 }
 
 /**
@@ -189,12 +195,13 @@ export interface BoundedGroup {
   undecided?: boolean;
 }
 
-function noteFor(omitted: number, dropped: readonly BoundedGroup[] = []): string {
+function noteFor(omitted: number, dropped: readonly BoundedGroup[] = [], droppedAdvisory = 0): string {
   const checks = dropped.filter((group) => group.undecided === true).length;
   const barriers = dropped.length - checks;
   const parts = [
     ...(barriers > 0 ? [`${barriers} accessibility barrier(s)`] : []),
     ...(checks > 0 ? [`${checks} undecided check(s)`] : []),
+    ...(droppedAdvisory > 0 ? [`${droppedAdvisory} advisory finding group(s)`] : []),
   ];
   const left = parts.length > 0 ? ` (${parts.join(' and ')} left out)` : '';
   return `[shortened to fit the message budget, ${omitted} line(s) omitted${left}; run usabl check --json for the full list]`;
@@ -227,7 +234,22 @@ export function assembleBoundedMessage(input: BoundedMessageInput): string {
   // tail pieces are dropped one at a time; a group's pieces go with its headline.
   const lead = [...input.pieces];
   const tail = [...(input.tailPieces ?? [])];
+  const allAdvisory = [...(input.advisoryGroups ?? [])];
+  const advisory = [...allAdvisory];
   let omitted = 0;
+
+  // Empty when no advisory group is shown, so a message with none renders as it always did.
+  const advisoryLines = (): string[] => {
+    if (advisory.length === 0) {
+      return [];
+    }
+    const footer = input.advisoryFooter?.(advisory.length) ?? null;
+    return [
+      ...(input.advisoryHeading === undefined ? [] : [input.advisoryHeading]),
+      ...advisory.map((group) => group.headline),
+      ...(footer === null ? [] : [footer]),
+    ];
+  };
 
   const groupLines = (): string[] => {
     if (groups.length === 0) {
@@ -240,17 +262,22 @@ export function assembleBoundedMessage(input: BoundedMessageInput): string {
       ...(footer === null ? [] : [footer]),
     ];
   };
-  const framed = (): string[] => [...lead, ...groups.flatMap((group) => group.pieces), ...tail];
+  const framed = (): string[] => [
+    ...lead,
+    ...groups.flatMap((group) => group.pieces),
+    ...advisory.flatMap((group) => group.pieces),
+    ...tail,
+  ];
 
   const render = (): string => {
-    const lines = [...scaffold, ...groupLines()];
+    const lines = [...scaffold, ...groupLines(), ...advisoryLines()];
     const pieces = framed();
     if (pieces.length > 0) {
       lines.push(input.frame(pieces));
     }
     if (omitted > 0) {
       // Groups are dropped from the end, so the dropped ones are the tail of the original list.
-      lines.push(noteFor(omitted, allGroups.slice(groups.length)));
+      lines.push(noteFor(omitted, allGroups.slice(groups.length), allAdvisory.length - advisory.length));
     }
     return lines.join('\n');
   };
@@ -265,9 +292,15 @@ export function assembleBoundedMessage(input: BoundedMessageInput): string {
   // many went. Coverage lines go after them, because there are at most a handful and each one
   // limits what the whole run can claim. Then leading pieces past the kept ones, then scaffold
   // lines past the kept ones.
+  // Advisory groups go before all of that: usabl never blocks on them.
   const canDrop = (): boolean =>
-    groups.length > 0 || tail.length > 0 || lead.length > keepPieces || scaffold.length > input.keep;
+    advisory.length > 0 || groups.length > 0 || tail.length > 0 || lead.length > keepPieces || scaffold.length > input.keep;
   const drop = (): number => {
+    const advisoryGroup = advisory.pop();
+    if (advisoryGroup !== undefined) {
+      omitted += 1 + advisoryGroup.pieces.length;
+      return advisoryGroup.headline.length + 1 + advisoryGroup.pieces.reduce((total, piece) => total + piece.length + 1, 0);
+    }
     const group = groups.pop();
     if (group !== undefined) {
       omitted += 1 + group.pieces.length;
@@ -284,11 +317,16 @@ export function assembleBoundedMessage(input: BoundedMessageInput): string {
   // its longest form. This over-counts by a few characters, so it never stops short.
   const lengthOf = (lines: string[]): number => lines.reduce((total, line) => total + line.length + 1, 0);
   const frameCost = input.frame([]).length + 1;
-  const lineCount = scaffold.length + lead.length + tail.length + groups.reduce((n, g) => n + 1 + g.pieces.length, 0);
-  const footerCost = (input.groupFooter?.(totalGroups)?.length ?? 0) + 1;
+  const lineCount =
+    scaffold.length + lead.length + tail.length + [...groups, ...advisory].reduce((n, g) => n + 1 + g.pieces.length, 0);
+  // The advisory footer is counted only when there are advisory groups, so a message with none is
+  // estimated exactly as it always was.
+  const footerCost =
+    (input.groupFooter?.(totalGroups)?.length ?? 0) + 1 +
+    (allAdvisory.length === 0 ? 0 : (input.advisoryFooter?.(allAdvisory.length)?.length ?? 0) + 1);
   let estimate =
-    lengthOf(scaffold) + lengthOf(groupLines()) + footerCost + lengthOf(framed()) + frameCost +
-    noteFor(lineCount, allGroups).length + 1;
+    lengthOf(scaffold) + lengthOf(groupLines()) + lengthOf(advisoryLines()) + footerCost + lengthOf(framed()) + frameCost +
+    noteFor(lineCount, allGroups, allAdvisory.length).length + 1;
   while (estimate > budget && canDrop()) {
     estimate -= drop();
   }
