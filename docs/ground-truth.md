@@ -5231,9 +5231,18 @@ end of a waiver it applied, or a change to a local file it binds.
 
 Scope and limits, stated plainly so the proof is not oversold:
 - The engine hash covers first-party engine code, not the `node_modules` dependency
-  bytes. Dependency identity is bound by version through `scannerVersions`, not by a
-  content hash; folding a lockfile content-hash into the fingerprint is a planned
-  follow-up.
+  bytes. Dependency identity is bound by version, not by a content hash: axe-core,
+  Playwright, and Chromium through `scannerVersions`, and the source parser,
+  `@babel/parser`, through the engine identity in `runnerVersion`. The parser reads route
+  files and import edges, so its output decides which screens a change touches, and
+  `package.json` pins it exactly, but an override or a hand install could still swap it. So
+  `runnerVersion` is `<package version>+<hash>`, where the hash joins the hash of the engine
+  files with the parser's version (`engineIdentityHash` in `src/deps/build.ts`). A receipt
+  made with one parser version does not match a run with another. When the parser's version
+  cannot be read, building the run fails, as it does when the engine files cannot be found,
+  so no receipt binds an engine it cannot name. Upgrading to the release that added the
+  parser version changes every engine identity once, so existing receipts stop matching
+  once. Folding a lockfile content-hash into the fingerprint is a planned follow-up.
 - The hash keys on relative paths normalized to `/`, so it is identical across
   operating systems. Mint and verify must use the same deployment shape: a receipt
   minted from a source run and one minted from the built package carry different engine
