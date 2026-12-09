@@ -15,13 +15,17 @@ import type { Draft } from '../../src/contracts/index.js';
 import { checkPage, watchActions, type ActionWatch } from '../../src/surfaces/playwright-helper.js';
 import { watchSessionOf } from '../../src/voicing/action-watch.js';
 import { observedActions, watchedActionDrafts, type WatchRecords } from '../../src/voicing/watched-actions.js';
+import { BROWSER_HOOK_LIMIT_MS, SCAN_WITH_WAIT_LIMIT_MS } from '../support/timing.js';
 
-// Each action waits at least two seconds for its window, and the first read of each page waits for
-// it to settle. Measured on a loaded machine, one test takes up to about 20 seconds; the budget is
-// three times that. The 51-action test has its own budget below.
-const BROWSER_BUDGET_MS = 60_000;
-// 51 actions, each with its own window of at least two seconds and its own read at rest.
-const MANY_ACTIONS_BUDGET_MS = 600_000;
+// Time limits follow the rule in test/support/timing.ts. Each action waits at least two seconds for
+// its window, and the first read of each page waits for it to settle, so each test has the limit for
+// a scan that also waits. Measured on a loaded machine, one test takes up to about 20 seconds.
+// The 51-action test repeats a bounded window on purpose, so it has its own limit below.
+//
+// 51 actions, each with its own window of at least two seconds and its own read at rest. A run of
+// this test alone took 134 seconds on a heavily loaded machine. Three times that is 402 seconds, so
+// the limit is 600 seconds.
+const MANY_ACTIONS_LIMIT_MS = 600_000;
 
 function page(title: string, body: string, script = ''): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>${title}</title></head><body><main><h1>${title}</h1>${body}</main><script>${script}</script></body></html>`;
@@ -333,7 +337,7 @@ function outcomes(drafts: readonly Draft[]): string[] {
   return drafts.map((draft) => (draft.confidence === 'fail' ? 'finding' : String(draft.evidence.extra?.reason)));
 }
 
-describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the watch of a test\'s own actions in Chromium', { timeout: BROWSER_BUDGET_MS }, () => {
+describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the watch of a test\'s own actions in Chromium', { timeout: SCAN_WITH_WAIT_LIMIT_MS }, () => {
   let browser: Browser;
   let server: Server;
   let baseUrl: string;
@@ -357,12 +361,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the watch of a test\'s o
       throw new Error('test server has no port');
     }
     baseUrl = `http://127.0.0.1:${address.port}`;
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await browser?.close();
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   // A fresh page with a watch started before page.goto, at rest when the test begins.
   async function watched(path: string): Promise<{ context: BrowserContext; page: Page; watch: ActionWatch }> {
@@ -839,7 +843,7 @@ requirements:
     expect(runs[1]).toBe(runs[0]);
   });
 
-  it('judges the first 50 actions and gives the rest one gap', { timeout: MANY_ACTIONS_BUDGET_MS }, async () => {
+  it('judges the first 50 actions and gives the rest one gap', { timeout: MANY_ACTIONS_LIMIT_MS }, async () => {
     await use('/nothing', async (pwPage, watch) => {
       for (let tap = 0; tap < 51; tap += 1) {
         await pwPage.click('#tap');
