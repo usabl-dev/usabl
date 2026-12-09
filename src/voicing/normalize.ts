@@ -17,23 +17,39 @@ const MODIFIER_APOSTROPHE = String.fromCodePoint(0x02bc);
 export const STATE_ONLY_WORDS: readonly string[] = ['on', 'off'];
 
 /**
- * The one negation rule. The voice lane and calibration both read it, for every phrase. English
- * only. Missing a match is the safe side: it gives a finding, never a pass.
+ * The one negation rule. The voice lane and calibration both read it, for every phrase, through
+ * negatedAt. English only. Missing a match is the safe side: it gives a finding, never a pass.
  *
- * - words: a match right after one of these does not count, so "not checked" does not meet
- *   "checked". "partially" is here because a reader can say "partially checked" for a mixed box,
- *   and a page can say "Partially saved".
- * - contractionStems: a match right after one of these joined to "t" by an apostrophe does not
- *   count. Normalizing turns the apostrophe in "isn't" into a space, so "isn't" compares as the
- *   two words "isn t". The modifier letter apostrophe is a letter, so "isnʼt" keeps it and stays one
- *   word. Only these stems count, so "Column T" and "Plan T" are not read as contractions.
+ * A match does not count when a negating word comes up to `window` words before it. Reading stays
+ * inside the announcement that holds the start of the match, and inside its clause, and it stops at
+ * a word in `stopWords`. So "Changes could not be saved" does not meet "saved", while a checkbox
+ * named "Do not notify" still says "checked", "Not a member? Your draft is saved" still meets
+ * "saved", and "not only saved but synced" still meets "synced".
+ *
+ * - words: the negating words. "not checked" does not meet "checked". "partially" is here because
+ *   a reader can say "partially checked" for a mixed box, and a page can say "Partially saved".
+ * - contractionStems: one of these joined to "t" by an apostrophe is a negating word. Normalizing
+ *   turns the apostrophe in "isn't" into a space, so "isn't" compares as the two words "isn t". The
+ *   modifier letter apostrophe is a letter, so "isnʼt" keeps it and stays one word. Only these stems
+ *   count, so "Column T" and "Plan T" are not read as contractions.
  * - hyphenPrefixes: one of these joined by a hyphen to the word after it says the opposite of that
  *   word, as in "un-checked" and "Non-compliant". normalizeToken joins the two into one word, so
  *   "un-checked" compares as "unchecked" and the plain word is not a whole word there. A prefix
  *   that does not negate, such as "pre" in "pre-checked", is not here and splits at the hyphen.
+ * - window: how many words before the match are read.
+ * - stopWords: reading stops at one of these.
+ * - clauseEnds: one of these followed by white space in the raw text ends a clause. Normalizing
+ *   removes them, so normalizeClauses splits the raw text there first.
  */
-export const NEGATION: Readonly<{ words: readonly string[]; contractionStems: readonly string[]; hyphenPrefixes: readonly string[] }> = {
-  words: ['not', 'partially', 'cannot'],
+export const NEGATION: Readonly<{
+  words: readonly string[];
+  contractionStems: readonly string[];
+  hyphenPrefixes: readonly string[];
+  window: number;
+  stopWords: readonly string[];
+  clauseEnds: readonly string[];
+}> = {
+  words: ['not', 'partially', 'cannot', 'no', 'never', 'nothing'],
   contractionStems: [
     'isn',
     'wasn',
@@ -55,6 +71,9 @@ export const NEGATION: Readonly<{ words: readonly string[]; contractionStems: re
     'ain',
   ],
   hyphenPrefixes: ['un', 'non'],
+  window: 3,
+  stopWords: ['but'],
+  clauseEnds: ['.', ',', ';', ':', '?', '!'],
 };
 
 // Whether the word at index in words negates what follows it: a negating word, the "t" of a
@@ -113,17 +132,72 @@ export function normalizeToken(raw: string | null): string {
     .trim();
 }
 
+// The end of a clause in raw text: clause punctuation followed by white space.
+const CLAUSE_END = new RegExp(`(?<=[${NEGATION.clauseEnds.map((mark) => mark.replace(/[\\\]^-]/gu, '\\$&')).join('')}])\\s+`, 'u');
+
 /**
- * Whether a match that starts at index is negated by the rule in NEGATION. text is normalized, so
- * it holds only letters, digits, marks, and single spaces. Only what comes right before is read:
- * "not yet checked" still meets "checked", and so does "couldn't be checked".
+ * Normalized text, and where each clause starts in it. The text holds only letters, digits, marks,
+ * and single spaces, so it no longer shows where an announcement or a clause ends.
  */
-export function negatedAt(text: string, index: number): boolean {
-  if (index < 2 || text[index - 1] !== ' ') {
+export interface NormalizedClauses {
+  readonly text: string;
+  // Ascending. The first is 0 when the text is not empty.
+  readonly clauseStarts: readonly number[];
+}
+
+/**
+ * Normalizes each text and joins them with one space, the way the matcher reads them, and keeps
+ * where each text and each clause in it starts. Each text is one announcement, or one utterance in
+ * calibration. A phrase can still run across two of them; only the negation rule reads the edges.
+ */
+export function normalizeClauses(texts: ReadonlyArray<string | null>): NormalizedClauses {
+  let text = '';
+  const clauseStarts: number[] = [];
+  for (const raw of texts) {
+    if (raw === null) {
+      continue;
+    }
+    // Removed before the split as well, so an invisible character cannot end a clause.
+    for (const part of raw.replace(DEFAULT_IGNORABLE, '').split(CLAUSE_END)) {
+      const normalized = normalizeToken(part);
+      if (normalized.length === 0) {
+        continue;
+      }
+      clauseStarts.push(text.length === 0 ? 0 : text.length + 1);
+      text = text.length === 0 ? normalized : `${text} ${normalized}`;
+    }
+  }
+  return { text, clauseStarts };
+}
+
+/**
+ * Whether a match that starts at index in the normalized text is negated by the rule in NEGATION.
+ * Up to NEGATION.window words before the match are read, nearest first, inside the clause that
+ * holds the start of the match. A match that starts inside a run of a script written without spaces
+ * reads the part of the run before it as one word.
+ */
+export function negatedAt(clauses: NormalizedClauses, index: number): boolean {
+  let start = 0;
+  for (const clauseStart of clauses.clauseStarts) {
+    if (clauseStart > index) {
+      break;
+    }
+    start = clauseStart;
+  }
+  const before = clauses.text.slice(start, index).trim();
+  if (before.length === 0) {
     return false;
   }
-  const words = text.slice(0, index - 1).split(' ');
-  return negatingWord(words, words.length - 1);
+  const words = before.split(' ');
+  for (let at = words.length - 1; at >= 0 && at >= words.length - NEGATION.window; at -= 1) {
+    if (NEGATION.stopWords.includes(words[at] ?? '')) {
+      return false;
+    }
+    if (negatingWord(words, at)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Scripts written without spaces between words. A word boundary rule would miss every phrase inside
@@ -164,16 +238,16 @@ function isWordEdge(outside: string | undefined, inside: string | undefined): bo
   return outside === undefined || outside === ' ' || isUnspaced(outside) || isUnspaced(inside);
 }
 
-// Whether the phrase occurs in the text as whole words, and not right after a negating word. The
-// transcript says "not checked" for a box that is not checked, and that holds the whole word
-// "checked". Both are already normalized, so they hold only letters, digits, marks, and single
-// spaces.
-function holdsWholePhrase(text: string, phrase: string): boolean {
+// Whether the phrase occurs in the text as whole words, and not negated. The transcript says "not
+// checked" for a box that is not checked, and that holds the whole word "checked". Both are already
+// normalized, so they hold only letters, digits, marks, and single spaces.
+function holdsWholePhrase(clauses: NormalizedClauses, phrase: string): boolean {
+  const text = clauses.text;
   const first = charAt(phrase, 0);
   const last = charBefore(phrase, phrase.length);
   for (let at = text.indexOf(phrase); at >= 0; at = text.indexOf(phrase, at + 1)) {
     const end = at + phrase.length;
-    if (isWordEdge(charBefore(text, at), first) && isWordEdge(charAt(text, end), last) && !negatedAt(text, at)) {
+    if (isWordEdge(charBefore(text, at), first) && isWordEdge(charAt(text, end), last) && !negatedAt(clauses, at)) {
       return true;
     }
   }
@@ -185,10 +259,8 @@ export function obligationSatisfied(required: string[], announcements: Array<{ t
   // cannot fabricate a miss, and cannot hide a real hit.
   // Join with spaces so phrases can match across adjacent announcement tokens.
   // Include all announcement texts here because toast outcomes can arrive only as live tokens.
-  const haystack = announcements
-    .map((token) => normalizeToken(token.text))
-    .filter((token) => token.length > 0)
-    .join(' ');
+  // Keep where each announcement and clause starts, for the negation rule.
+  const haystack = normalizeClauses(announcements.map((token) => token.text));
 
   // Whole words only. A substring match took "unchecked" for "checked" and "unsaved" for "saved",
   // so a page that said the opposite of the required words passed.

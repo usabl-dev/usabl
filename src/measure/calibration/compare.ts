@@ -2,15 +2,16 @@
  * The token comparison between usabl's side and a reader's side of one case, and the lower bound
  * on agreement.
  *
- * Both sides are normalized with the voicing lane's own `normalizeToken`. A phrase is present only
- * on word boundaries, and a phrase negated by the voicing lane's own rule (`negatedAt`) does not
- * count, so "checked" is not met by "not checked" and "saved" is not met by "Changes not saved".
+ * Both sides are normalized with the voicing lane's own `normalizeClauses`, one utterance at a time.
+ * A phrase is present only on word boundaries, and a phrase negated by the voicing lane's own rule
+ * (`negatedAt`) does not count, so "checked" is not met by "not checked" and "saved" is not met by
+ * "Changes could not be saved". That rule reads inside one utterance and one clause.
  * usabl names roles the way Chromium does; a reader names them in its own words, read through a
  * fixed list per reader.
  *
  * Measurement only. Nothing on the run or gate path imports this module.
  */
-import { negatedAt, normalizeToken } from '../../voicing/normalize.js';
+import { negatedAt, normalizeClauses, normalizeToken, type NormalizedClauses } from '../../voicing/normalize.js';
 import type { CalibrationCase, CorpusFixture } from './corpus.js';
 import type { CapturedStep } from './source.js';
 
@@ -40,8 +41,13 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** Whether a phrase occurs in already normalized text, on word boundaries. */
-export function phrasePresent(normalizedText: string, phrase: string): boolean {
+/**
+ * Whether a phrase occurs in normalized text, on word boundaries. Plain text that is already
+ * normalized is read as one clause, since it no longer shows where a clause ends.
+ */
+export function phrasePresent(normalized: NormalizedClauses | string, phrase: string): boolean {
+  const clauses: NormalizedClauses = typeof normalized === 'string' ? { text: normalized, clauseStarts: [0] } : normalized;
+  const normalizedText = clauses.text;
   const wanted = normalizeToken(phrase);
   if (wanted.length === 0 || normalizedText.length === 0) {
     return false;
@@ -51,7 +57,7 @@ export function phrasePresent(normalizedText: string, phrase: string): boolean {
   const pattern = new RegExp(`(?<=^| )${escapeRegExp(wanted)}(?= |$)`, 'gu');
   // Every match is tried, overlapping ones too, so a negated match cannot hide a later one that is not.
   for (let match = pattern.exec(normalizedText); match !== null; match = pattern.exec(normalizedText)) {
-    if (!negatedAt(normalizedText, match.index)) {
+    if (!negatedAt(clauses, match.index)) {
       return true;
     }
     pattern.lastIndex = match.index + 1;
@@ -60,14 +66,15 @@ export function phrasePresent(normalizedText: string, phrase: string): boolean {
 }
 
 /** Whether a role is spoken, in usabl's role names or in the reader's own words. */
-export function rolePresent(reader: string, normalizedText: string, role: string): boolean {
+export function rolePresent(reader: string, normalized: NormalizedClauses | string, role: string): boolean {
   const list = reader === 'usabl' ? undefined : READER_ROLE_WORDS[reader]?.[role];
   const spoken = list ?? [role];
-  return spoken.some((word) => phrasePresent(normalizedText, word));
+  return spoken.some((word) => phrasePresent(normalized, word));
 }
 
-function stepText(step: CapturedStep): string {
-  return normalizeToken(step.utterances.map((utterance) => utterance.text).join(' '));
+// Each utterance keeps its edges, so the negation rule does not read across them.
+function stepText(step: CapturedStep): NormalizedClauses {
+  return normalizeClauses(step.utterances.map((utterance) => utterance.text));
 }
 
 /** usabl's side: spoken, not spoken, a gap, or absent because the rule never ran. */
@@ -97,7 +104,7 @@ function combine(match: CalibrationCase['match'], hits: boolean[]): boolean {
   return match === 'all' ? hits.every(Boolean) : hits.some(Boolean);
 }
 
-function itemHits(entry: CalibrationCase, reader: string, text: string): boolean[] {
+function itemHits(entry: CalibrationCase, reader: string, text: NormalizedClauses): boolean[] {
   return [...entry.phrases.map((phrase) => phrasePresent(text, phrase)), ...entry.roles.map((name) => rolePresent(reader, text, name))];
 }
 

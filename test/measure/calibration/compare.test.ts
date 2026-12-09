@@ -40,18 +40,25 @@ describe('phrasePresent', () => {
     expect(phrasePresent('menu partially expanded', 'expanded')).toBe(false);
   });
 
-  // Known limits, kept as tests so a change to them is seen. The matcher looks only at the one word
-  // right before a state word, after punctuation is removed, and it reads English only.
-  it('still counts "checked" after "not yet", because only the word right before is read', () => {
-    expect(phrasePresent('box not yet checked', 'checked')).toBe(true);
+  // The matcher reads up to three words before a phrase, inside one utterance and one clause, and
+  // it reads English only. Known limits are kept as tests so a change to them is seen.
+  it('does not count "checked" after "not yet", because three words back are read', () => {
+    expect(phrasePresent('box not yet checked', 'checked')).toBe(false);
   });
 
   it('still counts "checked" after "nicht", because other languages are not handled here', () => {
     expect(phrasePresent('box nicht checked', 'checked')).toBe(true);
   });
 
-  it('does not count "checked" after a sentence that ends in "not", because punctuation is removed first', () => {
+  it('does not count "checked" after "not" in already normalized text, which has no clause ends', () => {
     expect(phrasePresent('is not checked', 'checked')).toBe(false);
+  });
+
+  it('counts a phrase that starts a new sentence or a new utterance after "not"', () => {
+    const meets = (phrase: string, ...texts: string[]) => compareCase(fixtureWith([textCase([phrase])]), 0, said(...texts), undefined, 'orca').usabl;
+    expect(meets('checked', 'It is not. Checked')).toBe(true);
+    expect(meets('button', 'NOT', 'button')).toBe(true);
+    expect(meets('saved', 'Changes could not be saved')).toBe(false);
   });
 
   it('normalizes the phrase the same way as the text', () => {
@@ -75,7 +82,9 @@ describe('phrasePresent', () => {
     ['checked', 'Box pre-checked', true],
     ['cannot save', 'Cannot save', true],
     ['do not disturb', 'Do not disturb', true],
-    ['checked', 'box not yet checked', true],
+    ['checked', 'box not yet checked', false],
+    ['saved', 'Changes could not be saved', false],
+    ['saved', 'No changes saved', false],
   ])('reads %j in %j the same way as the voice lane', (phrase, text, expected) => {
     expect(phrasePresent(normalizeToken(text), phrase)).toBe(expected);
     expect(obligationSatisfied([phrase], [{ text }])).toBe(expected);
