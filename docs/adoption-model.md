@@ -87,7 +87,18 @@ each stage matters; this section is what a team actually types, in order.
    intermittent, by screen and rule, and are not recorded; see
    [Screens that show live data](#screens-that-show-live-data). It refuses when other
    guarded paths are dirty, when either scan crashed or had coverage gaps, or when nothing
-   matched the interface globs.
+   matched the interface globs. It also refuses, with exit 2, to write a screen id or element
+   key with a URL parameter whose name looks like a credential, such as `token`, `session`, or
+   `api_key` (and, in a screen id, `code` or `key`), in the query, the fragment, or a path
+   parameter. The message names the field, the screen without its URL parameters, and the
+   word that matched, never the value, and says what to change. A floor that already holds
+   such an identity blocks every later baseline until that entry is removed or renamed. For a
+   screen id, rename it in `usabl.config.json` and replace the old id in
+   `.usabl-evidence.json` in the same change, so its debt is kept. For an element key carried
+   from the old floor, declare `reachedWhen` for its screen, or delete that one entry from
+   `.usabl-evidence.json` by hand, which only makes the gate stricter. The floor is a guarded
+   file, so a code owner reviews that change. See
+   [the ground truth](ground-truth.md#evidence-floor).
 9. (human) Review and merge the floor as an `approval_required` accept. After it lands,
    carried debt does not gate. New, unwaived barriers above the floor still do, and so do
     unconfirmed coverage and later edits to the guarded policy files. When barriers are fixed,
@@ -146,7 +157,12 @@ that, and what to do.
   identity across rows. usabl still compares it the old way, and on screens where it now finds
   barriers in keyed rows it reports a coverage gap until you run `usabl baseline` and merge the
   version 3 floor. `usabl baseline` itself does not refuse on that gap, or on the version 1 gap,
-  because it is the command that clears them. A waiver scoped to one element key of such a control names the old key; rewrite
+  because it is the command that clears them. It does refuse, with exit 3, when an entry of the
+  old floor would be carried because the run could not confirm its screen rendered: that entry
+  may count accessibility barriers in table rows, and a version 3 floor would read it as
+  accessibility barriers outside them.
+  Declare `reachedWhen` for that screen and run it again, or remove the entry on purpose with
+  `usabl floor prune --unconfirmed` first. A waiver scoped to one element key of such a control names the old key; rewrite
   it with the new key from `usabl check --json`.
 
 ### Phase 4: install the surfaces (human, one draft per run)

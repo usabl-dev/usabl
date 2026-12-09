@@ -1,6 +1,8 @@
 /**
  * Attach the table row a finding's element sits in, so the gate can key a control repeated in every
- * row per row. It runs after the providers, on the live page, the way the DOM source hint does.
+ * row per row. A provider reads the row on the page it judged, with readDraftRowsNow, and carries
+ * it on the draft. attachRowScopeToDrafts runs after the providers, on the live page, and reads the
+ * row of any draft that carries none.
  *
  * The row and its table are named by page text: a key attribute, a row header, a caption, an id.
  * That text is often customer data, such as a host or a user name. It never leaves this module: it
@@ -34,6 +36,8 @@ import { slug } from '../primitives/slug.js';
  * selector names nothing, or the wrong element. ROW_READ_KEY holds a CarriedRow: a row the provider
  * read itself, at the element, while it had it. The keyboard walk reads the row of the element it
  * focused, because a stop's path can be missing or name another element by the time the walk ends.
+ * Its role check reads the row once the walk ends, from the element it has just confirmed by key,
+ * because later providers can change the page before this module runs.
  */
 export const ROW_TARGET_KEY = 'rowTarget';
 export const ROW_READ_KEY = 'rowRead';
@@ -148,6 +152,71 @@ export async function readFocusedRow(page: Page, hash: RowHash = sha256): Promis
   let read: RowRead;
   try {
     read = await page.focusedRowContext();
+  } catch {
+    read = { kind: 'read-failed' };
+  }
+  return carry(read, hash);
+}
+
+/**
+ * Reads the row of each draft's element now and carries it on the draft under ROW_READ_KEY. A
+ * provider calls it on the page it judged, before it or any provider after it changes the page.
+ * Read later, after a probe or a flow, the element path can name another element: axe names an
+ * element by its place, so a detail row a probe inserts moves every row below it, and the path then
+ * names the control one row up. That row's key would let a new accessibility barrier read as one
+ * the floor accepted in another row.
+ *
+ * It reads what attachRowScopeToDrafts would read, the same way, so a page that holds still gets
+ * the same row either way. Only drafts whose class gates are read. A draft that already carries a
+ * row keeps it, and a draft whose shape this code does not know is left for the late read. A read
+ * that fails is carried as its reason, never as no row. One page call per draft read.
+ */
+export async function readDraftRowsNow(page: Page, drafts: readonly Draft[], hash: RowHash = sha256): Promise<Draft[]> {
+  const out: Draft[] = [];
+  for (const draft of drafts) {
+    const evidence: unknown = draft.evidence;
+    const extra: unknown = typeof evidence === 'object' && evidence !== null ? draft.evidence.extra : null;
+    const known = extra === undefined || (typeof extra === 'object' && extra !== null && !Array.isArray(extra));
+    if (draft.evidenceClass !== 'deterministic' || !known || (extra !== undefined && Object.hasOwn(extra, ROW_READ_KEY))) {
+      out.push(draft);
+      continue;
+    }
+    const target = extra !== undefined && Object.hasOwn(extra, ROW_TARGET_KEY) ? (rowTargetOf((extra as Record<string, unknown>)[ROW_TARGET_KEY]) ?? 'invalid') : null;
+    const row: CarriedRow =
+      target === 'invalid' ? { kind: 'unkeyed', reason: 'read-failed' } : carry(await readRow(page, target ?? draft.elementPath), hash);
+    out.push({ ...draft, evidence: { ...draft.evidence, extra: { ...draft.evidence.extra, [ROW_READ_KEY]: row } } });
+  }
+  return out;
+}
+
+/**
+ * Reads the row of one element now and returns it hashed. A provider calls it before it acts on the
+ * element, when acting can move the element's row, and carries the result on each draft it makes
+ * about that element with withCarriedRow. It reads what readDraftRowsNow reads for a draft whose path
+ * names the element, so a page that holds still gets the same row either way. A read that fails is
+ * carried as its reason, never as no row.
+ */
+export async function readElementRow(page: Page, target: ElementTarget, hash: RowHash = sha256): Promise<CarriedRow> {
+  return carry(await readRow(page, target), hash);
+}
+
+/** The draft with this row carried under ROW_READ_KEY, unless its class does not gate or it carries one. */
+export function withCarriedRow(draft: Draft, row: CarriedRow): Draft {
+  const extra = draft.evidence.extra;
+  if (draft.evidenceClass !== 'deterministic' || (extra !== undefined && Object.hasOwn(extra, ROW_READ_KEY))) return draft;
+  return { ...draft, evidence: { ...draft.evidence, extra: { ...extra, [ROW_READ_KEY]: row } } };
+}
+
+/**
+ * Reads the row of the element a target names, only while that element has the given key, and
+ * returns it hashed, for a provider to carry on its draft under ROW_READ_KEY. A provider that has
+ * confirmed an element after it lost focus reads its row this way, from that element, before later
+ * providers can change the page. A read that fails is carried as a reason, never as no row.
+ */
+export async function readRowAtKey(page: Page, target: ElementTarget, key: string, hash: RowHash = sha256): Promise<CarriedRow> {
+  let read: RowRead;
+  try {
+    read = await page.rowContextAtKey(target, key);
   } catch {
     read = { kind: 'read-failed' };
   }

@@ -144,6 +144,12 @@ async function mount(
   await page.route('http://usabl.test/**', async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === '/__usabl/result') {
+      // The real dev server refuses a read without this header, so this one does too. Every test
+      // here then shows the client sends it.
+      if (route.request().headers()['x-usabl-overlay'] !== '1') {
+        await route.fulfill({ status: 403, contentType: 'text/plain', body: 'forbidden' });
+        return;
+      }
       if (responseDelayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, responseDelayMs));
       }

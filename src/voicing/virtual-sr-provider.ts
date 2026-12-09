@@ -4,6 +4,7 @@
  * It must never mint a verdict and must never self-promote evidence classes.
  */
 import type { Draft, InteractionContract, Provider, StepRunner } from '../contracts/index.js';
+import type { StopRow } from './stop-rows.js';
 import { runStructuralTier } from './structural.js';
 import { runVoicingTier } from './voicing.js';
 
@@ -17,6 +18,9 @@ export interface VirtualSrProviderOptions {
   // contract would cover the other. A scan sets intake:<id>, so the rule reads
   // intake:<id>/missing-name. Left out, the tiers' voicing/ rules are kept.
   rulePrefix?: string;
+  // Where the step runner's observer records the row read at each stop; see readingStopRows. It is
+  // cleared before each contract runs. Left out, each draft's row is read when the provider returns.
+  stopRows?: Map<number, StopRow>;
 }
 
 const TIER_RULE_PREFIX = 'voicing/';
@@ -48,13 +52,14 @@ export function makeVirtualSrProvider(
           continue;
         }
 
+        options.stopRows?.clear();
         const stops = await stepRunner.run(ctx.page, contract.steps);
         // Structural checks prove windows are reachable; voicing checks prove wording.
         // Reporting both tiers avoids fake greens from partial evidence.
-        drafts.push(...runStructuralTier(contract, stops, ctx.screen.id, promotedObligations));
+        drafts.push(...runStructuralTier(contract, stops, ctx.screen.id, promotedObligations, options.stopRows));
         // Promotion is read-only runtime input from config. Writing it here would launder
         // advisory evidence into a gate signal without explicit operator policy.
-        drafts.push(...runVoicingTier(contract, stops, ctx.screen.id, promotedObligations));
+        drafts.push(...runVoicingTier(contract, stops, ctx.screen.id, promotedObligations, options.stopRows));
       }
 
       return drafts.map((draft) => scopeRule(draft, options.rulePrefix));
