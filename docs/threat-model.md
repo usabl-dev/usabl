@@ -2814,7 +2814,11 @@ GitHub token can at worst stage a package that a person must still approve.
   sha256.
 - The `stage` job is the only job with `id-token: write`. It runs no repository code: no
   checkout, no `npm ci`, no `npm run`. Its inline programs read files as data and run nothing
-  from the tarball. It fails unless the downloaded tarball's sha256 equals the build's, and
+  from the tarball. It fails unless the version in the tag name has the form `verify` accepts:
+  three numbers, then an optional prerelease part after a hyphen, and no build metadata after a
+  `+`. So in a staged version a hyphen means a prerelease, and only then. npm drops build
+  metadata when it stages, so a version with a `+` would be staged as another version. It
+  also fails unless the downloaded tarball's sha256 equals the build's, and
   the tarball holds only what `npm pack` writes: gzip data with no bytes after it, plain ustar
   file entries, each name in plain form under `package/` (no empty, `.`, or `..` segment, no
   backslash, no control character, only printable ASCII), no name twice even by letter case, no
@@ -2825,16 +2829,19 @@ GitHub token can at worst stage a package that a person must still approve.
   they are named, because npm applies them to the entries after them. The check reads the raw tar
   headers itself and refuses anything unusual instead of looking for the right `package.json`,
   because npm must read the same file the check reads. Then there is exactly one
-  `package/package.json`. That file must name `usabl` at the tag's version, and its
-  `publishConfig` must hold nothing but `access`. A limit: `npm pack` writes a pax extended
+  `package/package.json`. That file must name `usabl` at the tag's version, its
+  `publishConfig` must hold nothing but `access`, and it must have no top-level `tag` field.
+  npm 11.21.3 stages under that field's value when it is set, in place of the tag the workflow
+  chose (`libnpmpublish`, `manifest.tag || defaultTag`). A limit: `npm pack` writes a pax extended
   header for a file name outside plain ASCII and for a path too long to split into the ustar name
   and prefix fields. The check refuses it, so such a release stops before staging, with a
   message that names the cause and says how to find the file. The job then
   installs npm 11.21.3 from a tarball whose sha512 matches a fixed value. It stages the file
-  with provenance and `--ignore-scripts`; staging a tarball file runs no lifecycle script. It
-  always passes `--tag`, chosen in the step from the version in the tag name: `next` for a
-  version with a hyphen, such as `0.3.0-rc.1`, and `latest` for any other. The two words are
-  fixed in the step, and no input sets them. It fails unless npm reports the staged integrity
+  with provenance and `--ignore-scripts`; staging a tarball file runs no lifecycle script. The
+  step picks the tag from the version in the tag name. It passes `--tag next` for a version
+  with a hyphen, such as `0.3.0-rc.1`, and no `--tag` for any other, so npm applies `latest`
+  itself. It never passes `--force`. No input, no npm config the workflow writes or reads,
+  and no package.json field sets the tag. It fails unless npm reports the staged integrity
   as the tarball's sha512, then writes the tag, commit, version, dist-tag, sha256, sha512, stage
   id, and the release checklist's six steps, in the checklist's order, to the run summary. A
   test fails if the summary's steps and the checklist's steps differ.
@@ -2924,9 +2931,17 @@ release candidate under an npm dist-tag other than `latest`, so these are proven
 release that users install by default. npm 11 refuses to stage a prerelease version without
 `--tag` (read in `lib/commands/publish.js` of the pinned npm 11.21.3, not run). The
 `npm stage publish` command is a subclass of that command. So the stage job passes `--tag next` for a release
-candidate. A limit: when `--tag` is given, npm skips its own check that refuses to tag a version
-lower than one already published as `latest`. So the stage job would tag a lower plain version
-`latest`, and the checklist tells the owner to reject that.
+candidate. For a plain version it passes no `--tag`. npm then applies `latest`, and it refuses
+to stage a plain version lower than the highest version already published that is not a
+prerelease and not deprecated (`lib/commands/publish.js` lines 176 to 188 and 254 to 280, read,
+not run). It does not compare with where `latest` points. An explicit `--tag`, even
+`--tag latest`, turns that check off, and so do `tag` in any npm config and `publishConfig.tag`.
+That is why the workflow passes no `--tag` for a plain version and sets no npm config, and why
+the manifest check refuses every `publishConfig` key but `access`. A limit: npm skips the check
+without a word when it cannot read the package from the registry, for example on a registry or
+network error, because it then sees no published versions (lines 277 to 279). It also ignores a
+deprecated higher version. So the check is not a guarantee, and the checklist still tells the
+owner to reject a version lower than the current `latest`.
 
 **Settings someone must make. None of these is made yet:**
 

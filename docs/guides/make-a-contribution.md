@@ -252,10 +252,12 @@ sha256=TARBALL_SHA256_FROM_THE_RUN_SUMMARY
 
    It must show the package name `usabl` and your version. It must show the tag `latest` for
    a plain version such as `0.3.0`, and the tag `next` for a release candidate such as
-   `0.3.0-rc.1`. The workflow picks the tag from the version: a version with a hyphen gets
-   `next`, any other gets `latest`. Because the workflow always names the tag, npm does not
-   run its own check that refuses `latest` for a version lower than one already published.
-   So if your version is lower than the current `latest`, reject it.
+   `0.3.0-rc.1`. The workflow picks the tag from the version: it stages a version with a
+   hyphen with `--tag next`, and any other version with no `--tag`, so npm applies `latest`
+   itself. Without `--tag`, npm refuses a plain version lower than the highest plain version
+   already published. But npm skips that check without a word when it cannot read the
+   package from the registry, and it ignores a deprecated version. So if your version is
+   lower than the current `latest`, reject it.
 
 4. Download the staged package into an empty folder and check its digest:
 
@@ -354,9 +356,11 @@ So the first release should be a release candidate, such as `0.3.0-rc.1`, under 
 dist-tag (the name `npm install` uses to pick a version) other than `latest`, such as `next`.
 Then these are proven before a release that users install by default. npm 11 refuses to stage a
 prerelease version without `--tag` (read in `lib/commands/publish.js` of the pinned npm 11.21.3,
-not run). So the workflow always passes `--tag`: `next` for a version with a hyphen, such as
-`0.3.0-rc.1`, and `latest` for any other. It takes the tag from the version in the tag name,
-never from an input. Whether `npm install usabl` then still picks the last plain version, and not
+not run). So the workflow passes `--tag next` for a version with a hyphen, such as
+`0.3.0-rc.1`. It passes no `--tag` for any other version, so npm applies `latest` and keeps its
+own check against a lower version. It takes the tag from the version in the tag name, never
+from an input, and it refuses a package.json with a `tag` field, which npm would use in place
+of either. Whether `npm install usabl` then still picks the last plain version, and not
 the release candidate, can only be checked on the registry.
 
 ## Reports and feedback
