@@ -449,10 +449,12 @@ function driftMessage(
  * stop: a commit id, or NO_HISTORY when there was no ref. Every other name, and every read of a
  * commit by id, goes to the reader as before. With no head the pins can give back, which happens
  * only when a guarded path has the history pin's name, the ref cannot be read, so the run fails
- * and gives no verdict.
+ * and gives no verdict. Every optional method of the reader is passed on: without isShallow, a stop in
+ * a shallow clone read the history cut at the shallow line as complete and verified a change a full
+ * clone blocks. test/deps/reader-wrappers.test.ts fails when a method of the interface is not passed on.
  */
-function historyAtHead(history: HistoryReader, head: string | null): HistoryReader {
-  const { ancestorsAmong, commitParents, listCommits, commitsAfter } = history;
+export function historyAtHead(history: HistoryReader, head: string | null): HistoryReader {
+  const { ancestorsAmong, commitParents, listCommits, commitsAfter, isShallow } = history;
   return {
     ref: history.ref,
     resolveCommit: async (name) => {
@@ -471,6 +473,7 @@ function historyAtHead(history: HistoryReader, head: string | null): HistoryRead
     ...(commitParents === undefined ? {} : { commitParents: (commits: readonly string[]) => commitParents.call(history, commits) }),
     ...(listCommits === undefined ? {} : { listCommits: (commit: string, limit: number) => listCommits.call(history, commit, limit) }),
     ...(commitsAfter === undefined ? {} : { commitsAfter: (of: string, since: string) => commitsAfter.call(history, of, since) }),
+    ...(isShallow === undefined ? {} : { isShallow: () => isShallow.call(history) }),
   };
 }
 

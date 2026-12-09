@@ -39,9 +39,14 @@ export function gitReaderAtCommit(git: GitReader, name: string, commit: string):
   };
 }
 
-/** A history reader that judges a run whose base is `name` as of `commit`. */
+/**
+ * A history reader that judges a run whose base is `name` as of `commit`. Every optional method of
+ * the reader is passed on: a run reads a missing one as a weaker reader. Without isShallow, the CI
+ * judge read the history cut at a shallow clone's line as complete, and a change a full clone blocks
+ * verified. test/deps/reader-wrappers.test.ts fails when a method of the interface is not passed on.
+ */
 export function historyReaderAtCommit(history: HistoryReader, name: string, commit: string): HistoryReader {
-  const { ancestorsAmong, commitParents, listCommits } = history;
+  const { ancestorsAmong, commitParents, commitsAfter, isShallow, listCommits } = history;
   return {
     ref: history.ref,
     resolveCommit: (ref) => history.resolveCommit(ref === name ? commit : ref),
@@ -51,6 +56,8 @@ export function historyReaderAtCommit(history: HistoryReader, name: string, comm
     ...(ancestorsAmong === undefined ? {} : { ancestorsAmong: (ids: readonly string[], of: string) => ancestorsAmong.call(history, ids, of) }),
     ...(commitParents === undefined ? {} : { commitParents: (ids: readonly string[]) => commitParents.call(history, ids) }),
     ...(listCommits === undefined ? {} : { listCommits: (at: string, limit: number) => listCommits.call(history, at, limit) }),
+    ...(commitsAfter === undefined ? {} : { commitsAfter: (of: string, since: string) => commitsAfter.call(history, of, since) }),
+    ...(isShallow === undefined ? {} : { isShallow: () => isShallow.call(history) }),
   };
 }
 
