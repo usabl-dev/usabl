@@ -1,6 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -236,13 +242,15 @@ const manifestEntry: TarEntry = {
 function runStageStep(
   name: string,
   tarball: Buffer,
+  version = "1.2.3",
 ): { status: number | null; output: string } {
   const { workflow } = read();
   const step = workflow.jobs.stage.steps.find((item) => item.name === name);
   const root = mkdtempSync(join(tmpdir(), "usabl-publish-step-"));
   const folder = join(root, "package");
+  const file = `usabl-${version}.tgz`;
   mkdirSync(folder);
-  writeFileSync(join(folder, "usabl-1.2.3.tgz"), tarball);
+  writeFileSync(join(folder, file), tarball);
   writeFileSync(join(root, "step.sh"), step?.run ?? "exit 1");
   const result = spawnSync(
     "bash",
@@ -252,8 +260,9 @@ function runStageStep(
       encoding: "utf8",
       env: {
         PATH: process.env.PATH ?? "",
-        TARBALL: "usabl-1.2.3.tgz",
-        GITHUB_REF_NAME: "v1.2.3",
+        TARBALL: file,
+        EXPECTED_SHA256: createHash("sha256").update(tarball).digest("hex"),
+        GITHUB_REF_NAME: `v${version}`,
       },
     },
   );
@@ -377,6 +386,65 @@ describe("publish workflow: the tarball check before staging", () => {
     expect(result.output).toMatch(/nothing is staged/);
     expect(result.output).toMatch(/outside plain ASCII/);
     expect(result.output).toMatch(/too long/);
+  });
+
+  // npm stages under `manifest.tag || defaultTag` (libnpmpublish in npm 11.21.3), so a tag field
+  // in package.json would override the tag the Stage step chose.
+  const tagged: Array<[string, string, Record<string, unknown>]> = [
+    ["a release candidate that names latest", "1.0.0-rc.1", { tag: "latest" }],
+    ["a plain version that names another tag", "1.2.3", { tag: "crafted" }],
+    ["an empty tag field", "1.2.3", { tag: "" }],
+    ["a null tag field", "1.2.3", { tag: null }],
+  ];
+
+  it.each(tagged)("refuses a package.json tag field: %s", (_label, version, extra) => {
+    const manifest = JSON.stringify({ name: "usabl", version, ...extra });
+    const tarball = gzipSync(tarBody([{ name: "package/package.json", data: manifest }]));
+    const result = runStageStep(MANIFEST_STEP, tarball, version);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toMatch(/nothing is staged/);
+    expect(result.output).toMatch(/tag/);
+  });
+
+  it("accepts a release candidate whose package.json has no tag field", () => {
+    const manifest = JSON.stringify({ name: "usabl", version: "1.0.0-rc.1" });
+    const tarball = gzipSync(tarBody([{ name: "package/package.json", data: manifest }]));
+    const result = runStageStep(MANIFEST_STEP, tarball, "1.0.0-rc.1");
+    expect(result.status, result.output).toBe(0);
+  });
+});
+
+// The Stage step reads a hyphen as a prerelease. That holds only for versions the verify run
+// accepts: build metadata after + may hold a hyphen, and npm drops build metadata when it stages.
+describe("publish workflow: the version check before staging", () => {
+  const BUILD_STEP = "Package matches the build";
+  const tarball = gzipSync(tarBody([manifestEntry]));
+
+  it.each(["1.2.3", "0.3.0", "1.2.3-rc.1", "1.0.0-0", "0.3.0-beta.2"])(
+    "accepts %s",
+    (version) => {
+      const result = runStageStep(BUILD_STEP, tarball, version);
+      expect(result.status, result.output).toBe(0);
+    },
+  );
+
+  it.each(["1.2.3+build-5", "1.2.3+b", "1.2.3-rc.1+build", "01.2", "1.2", "1.2.3-", "1.2.3-rc_1"])(
+    "refuses %s before staging",
+    (version) => {
+      const result = runStageStep(BUILD_STEP, tarball, version);
+      expect(result.status, result.output).toBe(1);
+      expect(result.output).toMatch(/nothing is staged/);
+    },
+  );
+
+  it("uses the same version pattern as the verify run", () => {
+    const { workflow } = read();
+    const pattern = (run: string | undefined) =>
+      /\[\[ "\$\{[A-Z_#v]+\}" =~ (\S+) \]\]/.exec(run ?? "")?.[1];
+    const build = workflow.jobs.stage.steps.find((step) => step.name === BUILD_STEP);
+    const verify = workflow.jobs.verify.steps.find((step) => /attestations/.test(step.run ?? ""));
+    expect(pattern(verify?.run)).toBe("^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$");
+    expect(pattern(build?.run)).toBe(pattern(verify?.run));
   });
 });
 
@@ -791,7 +859,9 @@ describe("publish workflow", () => {
       /^npm --version$/,
       /^npm pack --ignore-scripts --pack-destination STR npm@\d+\.\d+\.\d+$/,
       /^npm install --global --ignore-scripts STR$/,
-      /^npm stage publish STR --tag STR --access public --provenance --ignore-scripts --json$/,
+      // Two exact forms: --tag next for a prerelease, and no --tag for a plain version.
+      /^npm stage publish STR --tag next --access public --provenance --ignore-scripts --json$/,
+      /^npm stage publish STR --access public --provenance --ignore-scripts --json$/,
     ];
     const found = stage.steps.flatMap((step) => commands(step.run ?? ""));
     expect(found.length).toBeGreaterThan(0);
@@ -871,9 +941,11 @@ describe("publish workflow", () => {
     const stageRun = steps[stageAt]?.run ?? "";
     expect(stageAt).toBeGreaterThan(stepIndex(stage, /npm install --global/));
     // The argument is the tarball file the build job packed, never a directory.
-    expect(stageRun).toMatch(
-      /\bnpm stage publish "\.\/\$\{TARBALL\}" --tag "\$\{dist_tag\}" --access public --provenance --ignore-scripts --json\b/,
-    );
+    const staged = [...stageRun.matchAll(/\bnpm stage publish [^\n]*/g)].map((match) => match[0]);
+    expect(staged).toEqual([
+      'npm stage publish "./${TARBALL}" --tag next --access public --provenance --ignore-scripts --json > "${RUNNER_TEMP}/stage-result.json"',
+      'npm stage publish "./${TARBALL}" --access public --provenance --ignore-scripts --json > "${RUNNER_TEMP}/stage-result.json"',
+    ]);
     expect(steps[stageAt]?.env?.TARBALL).toBe(
       "${{ needs.build.outputs.tarball }}",
     );
@@ -938,6 +1010,12 @@ describe("publish workflow", () => {
     expect(last?.run).toContain("npm stage list usabl");
     expect(last?.run).toContain("npm stage reject");
     expect(last?.run).toContain("Do not approve it");
+    // npm can refuse a version before any upload, so the note does not say a package exists
+    // in every case.
+    expect(last?.run).toContain(
+      "may exist on npm only if this run reached the npm stage publish command and npm took the upload",
+    );
+    expect(last?.run).toContain("then nothing is staged");
   });
 
   it("checks the live package and its provenance in a manual run that changes nothing", () => {
@@ -1088,6 +1166,21 @@ function shortMainNames(run: string): string[] {
   );
 }
 
+// Every value given to gh's --ref, anywhere in the text, and to its short form -r in a gh
+// command. A quote before the value does not hide it.
+function refValues(text: string): string[] {
+  const values: string[] = [];
+  for (const match of text.matchAll(/--ref(?:[\s=]+)["']?([^\s`"']*)/g)) {
+    values.push(match[1] ?? "");
+  }
+  for (const line of text.matchAll(/\bgh\s[^\n]*/g)) {
+    for (const match of line[0].matchAll(/(?:^|\s)-r(?:[\s=]+)?["']?([^\s`"']*)/g)) {
+      values.push(match[1] ?? "");
+    }
+  }
+  return values;
+}
+
 const CHECKLIST = "docs/guides/make-a-contribution.md";
 const THREAT_MODEL = "docs/threat-model.md";
 
@@ -1165,13 +1258,93 @@ describe("publish workflow: the run summary follows the owner's checklist", () =
       [THREAT_MODEL, readFileSync(THREAT_MODEL, "utf8")],
     ];
     for (const [path, text] of sources) {
-      for (const match of text.matchAll(/--ref[\s=]+([^\s`"']+)/g)) {
-        expect(match[1], path).toBe("refs/heads/main");
+      for (const value of refValues(text)) {
+        expect(value, path).toBe("refs/heads/main");
       }
     }
     expect(readFileSync(CHECKLIST, "utf8")).toContain(
       "gh workflow run publish.yml --ref refs/heads/main",
     );
+  });
+
+  const refForms: Array<[string, string]> = [
+    ["gh workflow run publish.yml --ref main -f version=1.2.3", "main"],
+    ["gh workflow run publish.yml --ref=main", "main"],
+    ['gh workflow run publish.yml --ref "main" -f version=1.2.3', "main"],
+    ["gh workflow run publish.yml --ref 'main'", "main"],
+    ["gh workflow run publish.yml -r main -f version=1.2.3", "main"],
+    ['gh workflow run publish.yml -r "main"', "main"],
+    ["gh workflow run publish.yml -r=main", "main"],
+    ["gh workflow run publish.yml -rmain", "main"],
+    ["start it with `--ref main` on the branch", "main"],
+  ];
+
+  it.each(refForms)("reads the ref in: %s", (line, value) => {
+    expect(refValues(line)).toEqual([value]);
+  });
+
+  it("reads no ref from other short flags", () => {
+    expect(refValues("rm -rf build && grep -r main docs && gh workflow run publish.yml -f version=1")).toEqual([]);
+  });
+
+  // Checklist step 5 compares the local build with the staged download. Two missing or empty
+  // files unzip to two empty streams that cmp calls the same, so the command must check both
+  // files first. These cases run the checklist's own lines with bash.
+  function runCompare(
+    files: Record<string, Buffer | "link">,
+    env: Record<string, string>,
+  ): { status: number | null; output: string } {
+    const section = releaseSection();
+    const start = section.indexOf("local_tgz=");
+    const line = section.indexOf("same content as the staged package", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(line).toBeGreaterThan(start);
+    const script = section.slice(start, section.indexOf("\n", line));
+    const dir = mkdtempSync(join(tmpdir(), "usabl-publish-compare-"));
+    for (const [name, data] of Object.entries(files)) {
+      if (data === "link") {
+        symlinkSync(join(dir, "usabl-1.2.3.tgz"), join(dir, name));
+      } else {
+        writeFileSync(join(dir, name), data);
+      }
+    }
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-c", script], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH ?? "", ...env },
+    });
+    return { status: result.status, output: `${result.stdout}${result.stderr}` };
+  }
+
+  const tar = tarBody([manifestEntry, { name: "package/index.js", data: "export {};" }]);
+  const other = tarBody([manifestEntry, { name: "package/index.js", data: "export { x };" }]);
+  const set = { version: "1.2.3", staged: "staged.tgz" };
+
+  it("reports a match for the same tar under different gzip bytes", () => {
+    const result = runCompare(
+      { "usabl-1.2.3.tgz": gzipSync(tar, { level: 9 }), "staged.tgz": gzipSync(tar, { level: 1 }) },
+      set,
+    );
+    expect(result.status, result.output).toBe(0);
+    expect(result.output).toContain("same content as the staged package");
+  });
+
+  const failClosed: Array<[string, Record<string, Buffer | "link">, Record<string, string>]> = [
+    ["the content differs", { "usabl-1.2.3.tgz": gzipSync(tar), "staged.tgz": gzipSync(other) }, set],
+    ["both files are missing", {}, set],
+    ["both files are empty", { "usabl-1.2.3.tgz": Buffer.alloc(0), "staged.tgz": Buffer.alloc(0) }, set],
+    ["staged names the local file", { "usabl-1.2.3.tgz": gzipSync(tar) }, { version: "1.2.3", staged: "usabl-1.2.3.tgz" }],
+    ["staged is a link to the local file", { "usabl-1.2.3.tgz": gzipSync(tar), "staged.tgz": "link" }, set],
+    ["staged has bytes after the gzip data", { "usabl-1.2.3.tgz": gzipSync(tar), "staged.tgz": Buffer.concat([gzipSync(tar), Buffer.from("extra")]) }, set],
+    ["staged is not gzip", { "usabl-1.2.3.tgz": gzipSync(tar), "staged.tgz": tar }, set],
+    ["staged is not set", { "usabl-1.2.3.tgz": gzipSync(tar), "staged.tgz": gzipSync(tar) }, { version: "1.2.3" }],
+    ["version is not set", { "usabl-.tgz": gzipSync(tar), "staged.tgz": gzipSync(tar) }, { staged: "staged.tgz" }],
+  ];
+
+  it.each(failClosed)("reports no match when %s", (_label, files, env) => {
+    const result = runCompare(files, env);
+    expect(result.status, result.output).not.toBe(0);
+    expect(result.output).not.toContain("same content as the staged package");
   });
 
   it("says in checklist step 3 which dist-tag a plain version and a release candidate get", () => {
@@ -1234,23 +1407,35 @@ function runStageCommand(refName: string): { status: number | null; output: stri
 
 describe("publish workflow: the npm dist-tag", () => {
   // npm 11 refuses to stage a prerelease version without --tag (lib/commands/publish.js in npm
-  // 11.21.3). A release candidate must not become the version npm installs by default.
-  const cases: Array<[string, string]> = [
-    ["v1.2.3", "latest"],
-    ["v0.3.0", "latest"],
-    ["v1.2.3-rc.1", "next"],
-    ["v0.3.0-beta", "next"],
-    ["v1.0.0-0", "next"],
+  // 11.21.3). A release candidate must not become the version npm installs by default. A plain
+  // version gets no --tag: npm then applies latest itself, and refuses a version lower than the
+  // highest plain version already published. Any explicit tag, even latest, turns that off.
+  const tail = ["--access", "public", "--provenance", "--ignore-scripts", "--json"];
+  const cases: Array<[string, string, string[]]> = [
+    ["v1.2.3", "latest", ["stage", "publish", "./usabl-1.2.3.tgz", ...tail]],
+    ["v0.3.0", "latest", ["stage", "publish", "./usabl-1.2.3.tgz", ...tail]],
+    ["v1.2.3-rc.1", "next", ["stage", "publish", "./usabl-1.2.3.tgz", "--tag", "next", ...tail]],
+    ["v0.3.0-beta", "next", ["stage", "publish", "./usabl-1.2.3.tgz", "--tag", "next", ...tail]],
+    ["v1.0.0-0", "next", ["stage", "publish", "./usabl-1.2.3.tgz", "--tag", "next", ...tail]],
   ];
 
-  it.each(cases)("stages %s under %s", (refName, tag) => {
+  it.each(cases)("stages %s under %s", (refName, tag, args) => {
     const result = runStageCommand(refName);
     expect(result.status, result.output).toBe(0);
-    const at = result.args.indexOf("--tag");
-    expect(at, result.args.join(" ")).toBeGreaterThan(-1);
-    expect(result.args[at + 1]).toBe(tag);
-    expect(result.args.filter((arg) => arg === "--tag")).toHaveLength(1);
+    // The exact arguments: no --force, and --tag only for a prerelease.
+    expect(result.args).toEqual(args);
     expect(result.outputs).toContain(`dist_tag=${tag}\n`);
+  });
+
+  it("passes no --force and no -f to any npm command", () => {
+    const { workflow } = read();
+    for (const { job, step } of allSteps(workflow)) {
+      for (const command of commands(step.run ?? "")) {
+        if (/^npm\b/.test(command)) {
+          expect(command, `${job}: ${step.name}`).not.toMatch(/(^|\s)(--force|-f)(\s|=|$)/);
+        }
+      }
+    }
   });
 
   it("takes the dist-tag from no input and no expression", () => {

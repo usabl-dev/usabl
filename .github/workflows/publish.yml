@@ -158,12 +158,19 @@ jobs:
           name: usabl-npm-package
           path: ${{ runner.temp }}/usabl-package
 
+      # The version must have the form the verify job accepts. Then a hyphen in it means a
+      # prerelease, and only then, which the Stage step relies on. Build metadata after a +
+      # may hold a hyphen, and npm drops it when it stages, so such a version stops here.
       - name: Package matches the build
         working-directory: ${{ runner.temp }}/usabl-package
         env:
           TARBALL: ${{ needs.build.outputs.tarball }}
           EXPECTED_SHA256: ${{ needs.build.outputs.tarball_sha256 }}
         run: |
+          if ! [[ "${GITHUB_REF_NAME#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Tag ${GITHUB_REF_NAME} does not name a version such as 0.3.0 or 0.3.0-rc.1 with no build metadata, so nothing is staged."
+            exit 1
+          fi
           if [ "${TARBALL}" != "usabl-${GITHUB_REF_NAME#v}.tgz" ]; then
             echo "The build packed ${TARBALL}, which does not match tag ${GITHUB_REF_NAME}."
             exit 1
@@ -182,9 +189,9 @@ jobs:
             exit 1
           fi
 
-      # npm reads the name, the version, and publishConfig from the tarball's own package.json,
-      # and publishConfig can change the registry or the tag. This step reads that file as data
-      # and runs nothing from the tarball.
+      # npm reads the name, the version, publishConfig, and tag from the tarball's own
+      # package.json, and publishConfig and tag can change the registry or the dist-tag. This
+      # step reads that file as data and runs nothing from the tarball.
       #
       # The rule is to refuse anything unusual, not to find the right package.json. This check
       # and npm must read the same file. npm's tar reader drops one path level and lets a later
@@ -305,6 +312,11 @@ jobs:
                 process.exit(1);
               }
             }
+            // npm stages under a top-level tag field in place of the tag the Stage step chose.
+            if (Object.prototype.hasOwnProperty.call(manifest, "tag")) {
+              console.error("package/package.json has a tag field, which npm would use as the dist-tag in place of the one this workflow chose, so nothing is staged.");
+              process.exit(1);
+            }
           ' "${TARBALL}" "${GITHUB_REF_NAME#v}"
 
       # No registry-url: with it, setup-node writes an .npmrc that reads a token from the
@@ -337,11 +349,15 @@ jobs:
       # A tarball file runs no lifecycle script. --ignore-scripts keeps it that way. The result
       # goes to a file outside the package folder, for the next step to read.
       #
-      # npm 11 refuses to stage a prerelease version without --tag. So the step picks the npm
-      # dist-tag from the version in the tag name, which the build job and the manifest check
-      # above match to package.json. A version with a hyphen, such as 0.3.0-rc.1, is staged
-      # under next, so a release candidate is never what npm installs by default. Any other
-      # version is staged under latest. The two words are fixed here, and no input sets them.
+      # The step picks the npm dist-tag from the version in the tag name, which the build job
+      # and the checks above match to package.json. A version with a hyphen is a prerelease
+      # (the version check above makes sure), such as 0.3.0-rc.1. npm 11 refuses to stage a
+      # prerelease without --tag, so it is staged with --tag next and is not what npm installs
+      # by default. Any other version is staged with no --tag, so npm applies latest itself.
+      # npm then refuses a version lower than the highest plain version already published.
+      # Any explicit tag, even --tag latest, turns that check off, so none is passed here, and
+      # nothing in this workflow sets a tag in npm's config. The manifest check above refuses
+      # publishConfig.tag and a tag field, which would also set the tag.
       - name: Stage
         id: stage
         working-directory: ${{ runner.temp }}/usabl-package
@@ -350,11 +366,13 @@ jobs:
         run: |
           if [[ "${GITHUB_REF_NAME#v}" == *-* ]]; then
             dist_tag=next
+            echo "dist_tag=${dist_tag}" >> "$GITHUB_OUTPUT"
+            npm stage publish "./${TARBALL}" --tag next --access public --provenance --ignore-scripts --json > "${RUNNER_TEMP}/stage-result.json"
           else
             dist_tag=latest
+            echo "dist_tag=${dist_tag}" >> "$GITHUB_OUTPUT"
+            npm stage publish "./${TARBALL}" --access public --provenance --ignore-scripts --json > "${RUNNER_TEMP}/stage-result.json"
           fi
-          echo "dist_tag=${dist_tag}" >> "$GITHUB_OUTPUT"
-          npm stage publish "./${TARBALL}" --tag "${dist_tag}" --access public --provenance --ignore-scripts --json > "${RUNNER_TEMP}/stage-result.json"
 
       # A trusted publisher token cannot read a staged package back (npm allows it to stage
       # only), so this step checks what npm reported for the upload. The approver checks the
@@ -449,7 +467,7 @@ jobs:
       - name: Explain a failure after staging
         if: (failure() || cancelled()) && steps.stage.outcome != 'skipped'
         run: |
-          message="This run failed or was cancelled at or after the staging step. A staged package for usabl ${GITHUB_REF_NAME#v} may exist on npm. It is not public. Do not approve it. On a machine you trust, find it with npm stage list usabl and remove it with npm stage reject, or reject it on npmjs.com. Then fix the cause and run the release again."
+          message="This run failed or was cancelled at or after the staging step. A staged package for usabl ${GITHUB_REF_NAME#v} may exist on npm only if this run reached the npm stage publish command and npm took the upload. npm refuses some versions before any upload, such as a version already published or a plain version lower than one already published, and then nothing is staged. A staged package is not public. Do not approve it. On a machine you trust, look for it with npm stage list usabl and remove it with npm stage reject, or reject it on npmjs.com. Then fix the cause and run the release again."
           echo "${message}"
           echo "${message}" >> "$GITHUB_STEP_SUMMARY"
 
