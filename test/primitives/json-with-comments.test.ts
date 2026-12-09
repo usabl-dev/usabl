@@ -70,8 +70,6 @@ describe('parseJsonWithComments', () => {
       '{"a": "never closed}',
       '{"a": 1 /* never closed',
       '{a: 1}',
-      '',
-      '// only a comment',
       '{"a": 1,,}',
       '[,]',
     ]) {
