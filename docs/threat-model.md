@@ -2439,7 +2439,10 @@ outside every table as the control in an accepted row. Either way a new barrier 
   exposed only in that world, carries an integer that the client checks against the calling context
   and frame. It counts only trusted events, so a page cannot forge an action. A page can suppress
   one, with an earlier capture listener or `document.open()`, so a change with no input is an
-  `unobserved change` gap and `document.open()` is a navigation, never a pass. Its tree reads and
+  `unobserved change` gap and `document.open()` is a navigation, never a pass. A watch started
+  after `page.goto` can miss a click that a page listener added earlier stops while the pointer
+  events still arrive, which leaves no gap; the supported order, the watch before `page.goto`,
+  puts the watch's listener first. Its tree reads and
   actions are capped per page, and its evidence holds no names and no values. Its output is
   preview and helper-only: it never reaches the gate, a receipt, or CI.
 
