@@ -1372,7 +1372,8 @@ comments.
   the userinfo, the query, and the fragment of every URL in the Result, as `checkPage` output
   already did. A preview token in a configured screen URL no longer reaches a pull request. The
   overlay and the stop hook keep the URL as written, because the overlay matches a gap to its
-  screen by the exact URL, and the config loader warns about that.
+  screen by the exact URL, and the config loader warns about that. The CI judge gives the same
+  warning for the config it reads from the trusted ref, which is the config it runs on in CI.
 - Screen ids and element keys are an exception to that rule: they keep URL queries as written, so
   floor keys match byte for byte, and hashing the query would break every existing floor. The
   floor is a committed file, so `usabl baseline` refuses, writing nothing, to record an identity

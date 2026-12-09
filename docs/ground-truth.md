@@ -3390,8 +3390,10 @@ query, or the fragment is accepted.
 A query string or a fragment is accepted, because applications select screens by both. The CLI,
 the stop hook, and the dev-server plugin print a warning on stderr when they load the config,
 once per process for each field and URL, so the dev-server plugin does not repeat it on every
-save. It names the field, never the value, and says where the query and the fragment are still
-printed.
+save. The CI judge (`check --isolated-browser` with a trusted ref) runs on the config it reads from
+the trusted ref, and it prints the same warning on stderr for that config, through the same
+function. It names the field, never the value, and says where the query and the fragment are still
+printed. The warning never refuses a config and never changes the verdict.
 The residual an operator has to know about: a preview token in the query, or anything in the
 fragment, is still echoed by the overlay and the stop hook, and so reaches an agent transcript.
 Do not put one in `usabl.config.json`. Reach a protected environment with a storage state, which
