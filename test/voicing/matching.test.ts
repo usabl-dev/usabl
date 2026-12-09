@@ -72,3 +72,32 @@ describe('obligationSatisfied matches whole words only', () => {
     expect(obligationSatisfied(['saved'], [live('Unsaved changes were saved')])).toBe(true);
   });
 });
+
+describe('obligationSatisfied reads a required "on" or "off" only from the state of the stop', () => {
+  // A switch says "on" or "off", and names often hold those words, as in "Turn on Wi-Fi". Read
+  // from the whole stop, a switch that is off and named "Turn on Wi-Fi" met a required "on".
+  const stop = (label: string, words: string) => [name(label), role('switch'), state('focusable'), state('focused'), state(words)];
+
+  it('does not take "on" in the name of a switch that is off', () => {
+    expect(obligationSatisfied(['on'], stop('Turn on Wi-Fi', 'off'))).toBe(false);
+  });
+
+  it('does not take "off" in the name of a switch that is on', () => {
+    expect(obligationSatisfied(['off'], stop('Turn off alerts', 'on'))).toBe(false);
+  });
+
+  it('takes the state of the switch, in any case', () => {
+    expect(obligationSatisfied(['on'], stop('Turn on Wi-Fi', 'on'))).toBe(true);
+    expect(obligationSatisfied(['Off'], stop('Dark mode', 'off'))).toBe(true);
+  });
+
+  it('does not take "on" from live text or from text with no kind', () => {
+    expect(obligationSatisfied(['on'], [name('Dark mode'), live('Dark mode on')])).toBe(false);
+    expect(obligationSatisfied(['on'], [{ text: 'on' }])).toBe(false);
+  });
+
+  it('reads a longer phrase that holds "on" from every word, as before', () => {
+    expect(obligationSatisfied(['dark mode on'], [name('Dark mode'), live('Dark mode on')])).toBe(true);
+    expect(obligationSatisfied(['turn on'], stop('Turn on Wi-Fi', 'off'))).toBe(true);
+  });
+});

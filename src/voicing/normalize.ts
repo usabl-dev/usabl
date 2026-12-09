@@ -3,8 +3,18 @@
  * This unit normalizes comparator inputs, then checks required phrases.
  * It must never rewrite finding display text or mint any verdict signal.
  */
+import type { AnnouncementToken } from '../contracts/index.js';
 
 const MODIFIER_APOSTROPHE = String.fromCodePoint(0x02bc);
+
+/**
+ * Words usabl says only as a state, which names also often hold: "on" and "off" for a switch, as
+ * in a switch named "Turn on alerts". A required phrase that is exactly one of these is met only by
+ * a state of the stop that says it, never by the name or live text, so a switch that is off and
+ * named "Turn on alerts" does not meet "on". A longer phrase that holds the word reads every word
+ * of the stop, as any other phrase does.
+ */
+export const STATE_ONLY_WORDS: readonly string[] = ['on', 'off'];
 
 /**
  * The one negation rule. The voice lane and calibration both read it, for every phrase. English
@@ -170,7 +180,7 @@ function holdsWholePhrase(text: string, phrase: string): boolean {
   return false;
 }
 
-export function obligationSatisfied(required: string[], announcements: Array<{ text: string | null }>): boolean {
+export function obligationSatisfied(required: string[], announcements: Array<{ text: string | null; kind?: AnnouncementToken['kind'] }>): boolean {
   // Compare normalized text on both sides so punctuation and spacing in transcripts
   // cannot fabricate a miss, and cannot hide a real hit.
   // Join with spaces so phrases can match across adjacent announcement tokens.
@@ -184,6 +194,13 @@ export function obligationSatisfied(required: string[], announcements: Array<{ t
   // so a page that said the opposite of the required words passed.
   return required.every((token) => {
     const normalized = normalizeToken(token);
-    return normalized.length === 0 || holdsWholePhrase(haystack, normalized);
+    if (normalized.length === 0) {
+      return true;
+    }
+    if (STATE_ONLY_WORDS.includes(normalized)) {
+      // A token with no kind is not known to be a state, so it does not count.
+      return announcements.some((announcement) => announcement.kind === 'state' && normalizeToken(announcement.text) === normalized);
+    }
+    return holdsWholePhrase(haystack, normalized);
   });
 }

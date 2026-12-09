@@ -73,7 +73,8 @@ function stateWords(role: string | null, state: string, value: unknown): string 
   if (state === 'checked' && role === 'switch') {
     // A switch has no mixed state. The browser gives "mixed" only for a checkbox input with role
     // switch that a script made indeterminate, and no reader capture shows what a reader says
-    // there, so usabl says nothing for it.
+    // there, so usabl says nothing for it. A required "on" or "off" is met only by this state, not
+    // by the name (STATE_ONLY_WORDS in the voicing normalizer).
     if (isTrue) return 'on';
     return isFalse ? 'off' : null;
   }
