@@ -549,7 +549,8 @@
 - `usabl baseline` refuses, with exit 3, to carry an entry of a version 1 or 2 floor into a
   version 3 floor when the run could not confirm the entry's screen rendered. Such an entry may
   count accessibility barriers in table rows, and version 3 read it as accepting the same number
-  outside table rows. The message names the screens and rules and the two ways forward. It and
+  outside table rows. The message names the screens, the rules (a rule id with URL characters or a
+  credential-like word is replaced by a fixed phrase and counted), and the two ways forward. It and
   the version 1 placeholder refusal print each screen without its URL parameters, so a token in
   a screen id is not printed. Gate effect: an accessibility barrier outside table rows that an old
   carried entry used to accept is now never written as accepted.
@@ -567,6 +568,35 @@
   like `a.a.a` with no `://`, no longer stalls a scan: scrubbing it took time that grew with the
   square of its length, and now grows in proportion to it. Redaction and URL stripping output are
   unchanged.
+
+- Egress redaction now reads a quoted password or secret past a quote with a backslash before it,
+  so `password="a\" b"` loses all of `a\" b`, where before the rest of the value after `a\` was
+  printed. A quoted value with no closing quote on its line is now removed to the end of the line;
+  before, only its first word was. The next line is kept. The cost: a Windows path that ends in a
+  backslash inside quotes, or a hint with an open quote, loses the rest of its line. Gate effect:
+  none; only printed text changes.
+
+- Egress redaction now removes the value of a URL parameter whose name holds `token`, `session`,
+  `secret`, `password`, `passwd`, `apikey`, `signature`, or `credential`, with the name read the way
+  `usabl baseline` reads it: after `?`, `&`, `#`, or `;`, after percent decoding, and before `=`,
+  `\=`, or `/`. So `orders?token%3D<value>`, `app;jsessionid=<value>`, and `orders?api_key/<value>`
+  no longer print the value. An ordinary parameter with such a word, such as `?session=keynote`,
+  loses its value too, and in the overlay a coverage gap for a screen whose configured URL holds one
+  is no longer shown on that screen. Gate effect: none; the gate matches floor keys before the scrub.
+
+- The scrub no longer throws `Maximum call stack size exceeded` on a run of millions of
+  characters, such as 5.6 million characters of `eyJa-`, an open `secret="` before 8.4 million
+  characters, or 16 million characters after `http://`. The throw stopped the command that called
+  the scrub. A text the patterns still cannot finish is replaced by one fixed note and never printed
+  in part. Gate effect: none.
+
+- `usabl baseline` now scrubs the screens its partial report lists, which it printed as written.
+  Every baseline line prints a screen id or a coverage gap ref without its URL parameters when one
+  of them has a credential-like name under the screen id rule, such as `?code=`, and the
+  intermittent list prints a rule id through the same check as the refusals. Baseline, `usabl floor
+  prune`, and `usabl debt` cut a printed screen id to 80 characters, and the debt ledger table cuts
+  an element key to 400, each marked `[shortened, N characters omitted]`. The floor and the JSON
+  keep them whole. Gate effect: none.
 - When `usabl init` cannot read the dev server's port, it tells you to update both `appBaseUrl`
   and each generated `surfaces[].url` in `usabl.config.json`. The CI setup instructions also
   tell you to keep each route path when changing the server address.
