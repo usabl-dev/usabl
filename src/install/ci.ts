@@ -260,6 +260,7 @@ export const JOB_TIMEOUT_MINUTES = {
   // an app near it in the gate would never get a history record.
   historyScan: { variable: 'USABL_HISTORY_SCAN_TIMEOUT_MINUTES', minutes: 90 },
   historyAppend: { variable: 'USABL_HISTORY_APPEND_TIMEOUT_MINUTES', minutes: 10 },
+  overdueDebt: { variable: 'USABL_OVERDUE_DEBT_TIMEOUT_MINUTES', minutes: 10 },
 } as const;
 
 /** One job's time limit: the repository variable that sets it, and the default in minutes. */
@@ -1220,9 +1221,10 @@ export function earlierForm(draft: string, text: EarlierText): string {
 export type PreviousChange = 'latest' | 'timeouts' | 'download' | 'previous';
 
 // The earlier drafts of one draft, newest first. `latest` holds the parts the newest change added,
-// as [this draft, the draft before it], and is taken out first: the time limits are taken out of
-// the draft before that change, because no draft had that change without a limit. None of the
-// older drafts set a time limit, so each one is built from the draft with the limits taken out.
+// as [this draft, the draft before it], and is taken out first. A job it adds carries its own time
+// limit, so taking the limits out first would change that job's text, `latest` would then match
+// nothing, and no earlier draft would be recognized. None of the older drafts set a time limit,
+// so each one is built from the draft before `latest` with the limits taken out.
 // Whole drafts are compared, so a file with only some of a change taken back is someone's edit and
 // stays untouched.
 function earlierRevisions(

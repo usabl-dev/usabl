@@ -78,6 +78,7 @@ const HISTORY_LIMITS = {
   // scans, where the gate splits that work across build-app and usabl-scan.
   'history-scan': { variable: 'USABL_HISTORY_SCAN_TIMEOUT_MINUTES', minutes: 90 },
   'history-append': { variable: 'USABL_HISTORY_APPEND_TIMEOUT_MINUTES', minutes: 10 },
+  'overdue-debt': { variable: 'USABL_OVERDUE_DEBT_TIMEOUT_MINUTES', minutes: 10 },
 };
 
 const DIGITS_1_TO_9 = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];

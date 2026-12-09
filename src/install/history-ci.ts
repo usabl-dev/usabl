@@ -106,7 +106,7 @@ export const OVERDUE_DEBT_JOB = `
     # this job never runs on one, so do not make it a required check.
     if: \${{ !cancelled() && needs.usabl-engine.result == 'success' && needs.history-scan.result != 'skipped' }}
     needs: [usabl-engine, history-scan, history-append]
-    runs-on: ubuntu-latest
+${runsOnWithLimit(JOB_TIMEOUT_MINUTES.overdueDebt)}
     permissions:
       contents: read
       # Only the artifact fetch uses this: it lists this run's artifacts and downloads the engine.
@@ -364,8 +364,9 @@ const PREVIOUS_HISTORY_TEXT: EarlierText = [...PREVIOUS_DOWNLOAD_TEXT, [HISTORY_
 
 // What an earlier 0.3.0 build wrote in place of these parts: no overdue-debt job, no time limit on
 // any job, comments and step names that said main for the default branch, and the engine step with
-// no guard for a repository named usabl. The overdue-debt job is taken out before the time limits,
-// because no earlier draft had that job, with or without a limit.
+// no guard for a repository named usabl. The overdue-debt job is taken out before the time limits.
+// The job has its own limit, so taking the limits out first would change the job's text, the job
+// would then match nothing here and stay in, and no earlier draft would be recognized.
 const EARLIER_HISTORY_TEXT: EarlierText = [
   ...LATEST_HISTORY_TEXT,
   ...TIMEOUT_TEXT,
