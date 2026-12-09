@@ -34,7 +34,9 @@ export const REAL_PROCESS_BUDGET_MS = 60_000;
  *
  * A test that would need more than 60 seconds by this rule does not get a larger limit here. A
  * large limit would hide a slow product path. Such a test keeps the limit it has and is named
- * for a later look.
+ * for a later look. The one exception is a test that repeats a scan the product bounds, several
+ * times on purpose. It sets its own limit by the same rule, in a named constant at the test that
+ * says how many scans it runs and how long they took.
  *
  * Use the constant for the kind of test, not a new number.
  */
@@ -42,8 +44,12 @@ export const REAL_PROCESS_BUDGET_MS = 60_000;
 /** A beforeAll or afterAll that launches or closes Chromium, or starts or stops the page server beside it. */
 export const BROWSER_HOOK_LIMIT_MS = 30_000;
 
-/** A test that opens one page in a launched browser and runs one scan or a few page reads. Measured at up to 10 seconds. */
-export const ONE_SCAN_LIMIT_MS = 30_000;
+/**
+ * A test that opens one page in a launched browser and runs one scan or a few page reads. Measured
+ * at up to 15.1 seconds on a heavily loaded machine. Three times that is 45.3 seconds, so the limit
+ * is 50 seconds.
+ */
+export const ONE_SCAN_LIMIT_MS = 50_000;
 
 /**
  * A test that scans a page and also waits: for a readiness signal, for content that mounts late,

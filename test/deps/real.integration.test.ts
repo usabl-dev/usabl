@@ -1410,6 +1410,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     expect(scan.applicability).toEqual([]);
   }, SCAN_WITH_WAIT_LIMIT_MS);
 
+  // The next test runs five whole scans of one page, so it does not fit the limit for one scan.
+  // The five took 54.1 seconds together on a heavily loaded machine. Three times that is 162.3
+  // seconds, so the limit is 165 seconds.
+  const TOOLTIP_SCANS = 5;
+  const TOOLTIP_SCANS_LIMIT_MS = 165_000;
+
   it('does not report a tooltip its own walk opened as a barrier', async () => {
     // The false positive this closes. The walk focuses the control, the tooltip mounts outside any
     // landmark, focusBody blurs it, and the element lingers through its fade out. axe reported it
@@ -1428,7 +1434,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     });
 
     // Repeated, because the defect was intermittent: about one run in five before the wait.
-    for (let attempt = 0; attempt < 5; attempt += 1) {
+    for (let attempt = 0; attempt < TOOLTIP_SCANS; attempt += 1) {
       const scan = await runner.scan({ id: 'tooltip-screen', url: fixture.tooltipOnFocusUrl });
       // Nothing about the tooltip node itself, and no orphan-content violation, which is the
       // shape axe reported it in on the real application.
@@ -1437,7 +1443,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
       // The whole page is clean, so any draft at all would be the scanner reporting on itself.
       expect(scan.drafts).toEqual([]);
     }
-  }, 60_000);
+  }, TOOLTIP_SCANS_LIMIT_MS);
 
   it('sees a password field inside an open shadow root at the requested address', async () => {
     // The widened secondary signal. The URL never changed and document.querySelectorAll finds
@@ -1817,13 +1823,14 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
         // This measures the readiness wait alone, the time inside gotoReady. Navigation and the
         // landing read are not in it. The page first settles at about 1.5 s, in its pause, so the
         // 3 s cap ends the wait near 4.5 s. The cap is counted from the first settled moment, so
-        // the wait ran at least 3 s. It ended before 15 s, so the cap the config set is what ended
-        // it: the 15 s default cap, counted from that same moment, could not end it sooner, and
-        // the 60 s readiness budget ends later still. The upper bound is wide so a slow runner
-        // cannot fail it. It does not prove the wait ended close to 4.5 s.
+        // the wait ran at least 3 s. It ended before 12 s, so the cap the config set is what ended
+        // it: the 15 s default cap, counted from that same moment, could not end it before 15 s,
+        // and the 60 s readiness budget ends later still. A wait that ran to the default cap took
+        // at least 15 s, so it fails here with 3 s to spare. The bound leaves a slow runner room
+        // past 4.5 s. It does not prove the wait ended close to 4.5 s.
         expect(result.readinessWaitsMs).toHaveLength(1);
         expect(result.readinessWaitsMs[0]).toBeGreaterThanOrEqual(3_000);
-        expect(result.readinessWaitsMs[0]).toBeLessThan(15_000);
+        expect(result.readinessWaitsMs[0]).toBeLessThan(12_000);
       }, SCAN_WITH_WAIT_LIMIT_MS);
 
       it('ends the wait at the signal cap when the table mounts while the probe runs', async () => {

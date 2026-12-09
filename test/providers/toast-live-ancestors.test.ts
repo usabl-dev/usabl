@@ -580,7 +580,7 @@ describe('pf-toast-live-region: a hostile or very deep page', () => {
       </script>
       <div aria-live="polite"><div aria-live="off">${ALERT}</div></div>`;
     expect(await draftsFor(body)).toBe(1);
-  }, 20_000);
+  });
 
   it('discloses a gap, never a pass, when the ancestor walk passes the depth cap', async () => {
     // A polite region sits above 600 plain wrappers. The cap stops the walk before it gets there,
