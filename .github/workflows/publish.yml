@@ -161,14 +161,17 @@ jobs:
       # The version must have the form the verify job accepts. Then a hyphen in it means a
       # prerelease, and only then, which the Stage step relies on. Build metadata after a +
       # may hold a hyphen, and npm drops it when it stages, so such a version stops here.
+      # npm also drops a leading zero, so 01.2.3 would be staged as 1.2.3. So no number and no
+      # numeric prerelease part may start with 0 unless it is 0, and no prerelease part may be
+      # empty. Then npm stages every version this check accepts under the same name.
       - name: Package matches the build
         working-directory: ${{ runner.temp }}/usabl-package
         env:
           TARBALL: ${{ needs.build.outputs.tarball }}
           EXPECTED_SHA256: ${{ needs.build.outputs.tarball_sha256 }}
         run: |
-          if ! [[ "${GITHUB_REF_NAME#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "Tag ${GITHUB_REF_NAME} does not name a version such as 0.3.0 or 0.3.0-rc.1 with no build metadata, so nothing is staged."
+          if ! [[ "${GITHUB_REF_NAME#v}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$ ]]; then
+            echo "Tag ${GITHUB_REF_NAME} does not name a version such as 0.3.0 or 0.3.0-rc.1, with no leading zero and no build metadata, so nothing is staged."
             exit 1
           fi
           if [ "${TARBALL}" != "usabl-${GITHUB_REF_NAME#v}.tgz" ]; then
@@ -520,7 +523,7 @@ jobs:
           EXPECTED_INTEGRITY: ${{ inputs.integrity }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          if ! [[ "${VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$ ]]; then
             echo "The version input is not a version number such as 0.3.0."
             exit 1
           fi

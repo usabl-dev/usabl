@@ -422,11 +422,23 @@ describe("publish workflow: the tarball check before staging", () => {
 
 // The Stage step reads a hyphen as a prerelease. That holds only for versions the verify run
 // accepts: build metadata after + may hold a hyphen, and npm drops build metadata when it stages.
+// npm also drops a leading zero, so 01.2.3 would be staged as 1.2.3, and the run would fail
+// after the upload. The check takes only versions npm stages under the same name.
 describe("publish workflow: the version check before staging", () => {
   const BUILD_STEP = "Package matches the build";
   const tarball = gzipSync(tarBody([manifestEntry]));
 
-  it.each(["1.2.3", "0.3.0", "1.2.3-rc.1", "1.0.0-0", "0.3.0-beta.2"])(
+  it.each([
+    "1.2.3",
+    "0.3.0",
+    "1.2.3-rc.1",
+    "1.2.3-rc.0",
+    "0.3.0-rc.1",
+    "1.0.0-0",
+    "0.3.0-beta.2",
+    "1.2.3-alpha.beta",
+    "10.20.30",
+  ])(
     "accepts %s",
     (version) => {
       const result = runStageStep(BUILD_STEP, tarball, version);
@@ -434,7 +446,22 @@ describe("publish workflow: the version check before staging", () => {
     },
   );
 
-  it.each(["1.2.3+build-5", "1.2.3+b", "1.2.3-rc.1+build", "01.2", "1.2", "1.2.3-", "1.2.3-rc_1"])(
+  it.each([
+    "1.2.3+build-5",
+    "1.2.3+b",
+    "1.2.3-rc.1+build",
+    "01.2",
+    "1.2",
+    "1.2.3-",
+    "1.2.3-rc_1",
+    "01.2.3",
+    "1.02.3",
+    "1.2.03",
+    "1.2.3-rc.01",
+    "1.2.3-01",
+    "1.2.3-.",
+    "1.2.3-a..b",
+  ])(
     "refuses %s before staging",
     (version) => {
       const result = runStageStep(BUILD_STEP, tarball, version);
@@ -449,7 +476,11 @@ describe("publish workflow: the version check before staging", () => {
       /\[\[ "\$\{[A-Z_#v]+\}" =~ (\S+) \]\]/.exec(run ?? "")?.[1];
     const build = workflow.jobs.stage.steps.find((step) => step.name === BUILD_STEP);
     const verify = workflow.jobs.verify.steps.find((step) => /attestations/.test(step.run ?? ""));
-    expect(pattern(verify?.run)).toBe("^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$");
+    // The strict form: no leading zero in a number or in a numeric prerelease part, and no
+    // empty prerelease part.
+    expect(pattern(verify?.run)).toBe(
+      "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$",
+    );
     expect(pattern(build?.run)).toBe(pattern(verify?.run));
   });
 });
