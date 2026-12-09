@@ -618,6 +618,33 @@ requirements:
       }
       expect(results[1]).toBe(results[0]);
     });
+
+    // checkPage without a watch gives the result it gave before the watch existed, on every fixture
+    // these tests use: a page the watch watched and then stopped gives the same result, byte for
+    // byte, as a page that was never watched.
+    for (const path of Object.keys(PAGES)) {
+      it(`gives the same result without a watch on ${path} as on a page that was never watched`, async () => {
+        const results: string[] = [];
+        for (const withWatch of [false, true]) {
+          const context = await browser.newContext();
+          try {
+            const pwPage = await context.newPage();
+            const watch = withWatch ? await watchActions(pwPage) : null;
+            await pwPage.goto(`${baseUrl}${path}`);
+            if (watch !== null) {
+              expect(await watch.settled()).toBe(true);
+              await watch.stop();
+            }
+            const result = await checkPage(pwPage, { tabCap: 10 });
+            expect(result).not.toHaveProperty('observed');
+            results.push(JSON.stringify(result));
+          } finally {
+            await context.close();
+          }
+        }
+        expect(results[1]).toBe(results[0]);
+      });
+    }
   });
 
   it('finds no silent change when Delete moves focus to the next row\'s named Delete button', async () => {
