@@ -1744,20 +1744,17 @@ Cost. The facts the rule needs ride on the read the walk already made at each st
 scroll and frame facts of the focused element, in one call. So a stop costs no added round trip,
 whether it passes or fails; a unit test compares the page calls between each two presses of Tab with
 and without the rule and finds them the same. After the walk, a walk with at least one recorded
-stop costs one 300 ms wait and one read by path per recorded stop. That time is outside the walk's
-deadline, but it still counts toward a limit on the whole run, such as the stop hook's.
+stop costs one 300 ms wait and one read by path per stop that had no useful role, and, when the
+class is promoted, one row read per stop the read by path confirmed. Those reads are bounded at
+10000 ms per screen, so the rule adds at most about 10.3 seconds per screen after the walk. That
+time is outside the walk's deadline, but it still counts toward a limit on the whole run, such as
+the stop hook's, or the timeout of a Playwright test that calls `checkPage`.
 
-Measured on fixture pages in real Chromium, five walks each with and without the rule, on a shared
-machine. With the shipped 15 second budget, at a load average of 17 to 27, neither sixty named
-buttons nor sixty focusable `div` cards finished inside the budget, with the rule or without it,
-so that run measures the machine, not the rule. On it, the reads after the walk of the 29 to 45
-cards the walk reached added about 2.5 s, about 50 ms a read. With a 120 second budget and the real
-clock for the reads, while the load average fell from 26 to 10, the medians were: sixty buttons
-20352 ms without the rule and 14281 ms with it; sixty cards 12780 ms and 10496 ms; one button and
-one card 447 ms and 687 ms. The load fell during the run, so the rule-on walks ran later on a
-quieter machine, and these differences are inside the noise. Every one of the five sixty-card
-walks with the rule gave sixty findings and no gap. The walk's time on `usabl-app` has not been
-measured with the rule yet.
+Measured on fixture pages in real Chromium, on a loaded shared machine (load average 17 to 27):
+the reads after the walk of the 29 to 45 cards the walk reached took about 2.5 s in all, about 55
+to 86 ms a read. Walk times with and without the rule were measured too, but the machine load
+changed during that run by more than any difference between them, so they show nothing about the
+rule and are not given here. The rule's cost on a real application has not been measured yet.
 
 Measurement so far. The Phase 0 spike measured token agreement on contract obligations, not this
 rule: `focus-name` on nine fixtures with one failing case, and `focus-role` on nine fixtures with
@@ -6722,6 +6719,13 @@ the only verdict authority. It also acts on the caller's page: the keyboard walk
 the PatternFly probes open and close dialogs and menus, and each flow and voice requirement on
 the page's surface runs its authored steps, clicks and key presses, on that page. A voice
 requirement also waits for the page to settle after each step (section 7.5).
+
+Time. After the keyboard walk, the stop role rule (section 7.5.2) can add up to about 10.3 seconds
+per screen: one 300 ms wait and at most 10000 ms of reads, on a page with many stops that have no
+useful role. Playwright gives each test 30 seconds by default, so a `checkPage` call on such a page
+can run past that and time out. A timeout is a failed test, never a pass. To give the check more
+time, raise the test's timeout: call `test.setTimeout(120_000)` in the test, or set `timeout` in
+`playwright.config.ts`.
 
 Only deterministic drafts decide the page verdict, as in the gate: a deterministic `fail` is in
 `failures`, and a deterministic `unverified` is in `needsReview`. Any other draft, such as a voice
