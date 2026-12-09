@@ -120,6 +120,15 @@ describe('parseJsonWithComments', () => {
       readsAsTypescript('{"a": "a raw\ttab and a raw line separator"}');
     });
 
+    it('the number forms TypeScript reads', () => {
+      readsAsTypescript('{"a": 0x1F, "b": 0o17, "c": 0B101, "d": .5, "e": 1., "f": 1_000, "g": 1.e3, "h": 0x1_F}');
+      readsAsTypescript('{"a": [1e3, 2.5E-1, 0, 0.0, 10, 123456789012345678901234567890, 1e999]}');
+    });
+
+    it('a minus sign apart from its number', () => {
+      readsAsTypescript('{"a": - 1, "b": -\n/* note */ .5, "c": -0x10}');
+    });
+
     it('gives an error where TypeScript reports one', () => {
       for (const text of [
         String.raw`{"a": "\1"}`,
@@ -132,6 +141,17 @@ describe('parseJsonWithComments', () => {
         '{"a": "ends with a backslash \\',
         '{"a": "a raw\nline feed"}',
         "{'a': 1}",
+        '{"a": 01}',
+        '{"a": 08}',
+        '{"a": 1n}',
+        '{"a": 1__0}',
+        '{"a": 1_}',
+        '{"a": 0x}',
+        '{"a": 1e}',
+        '{"a": 1a}',
+        '{"a": +1}',
+        '{"a": - "b"}',
+        '{"a": 1.2.3}',
       ]) {
         expect(ts.parseConfigFileTextToJson('tsconfig.json', text).error).toBeDefined();
         expect(parseJsonWithComments(text)).toBeNull();
