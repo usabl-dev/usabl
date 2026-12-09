@@ -8,7 +8,7 @@ import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Page } from '../../src/contracts/index.js';
 import { makeRealBrowserDriver } from '../../src/deps/real.js';
-import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
+import { BROWSER_HOOK_LIMIT_MS, REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
 const DEFINE = `<script>
   customElements.define('x-open', class extends HTMLElement { constructor() { super();
@@ -58,12 +58,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('component markup and sha
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('no port');
     base = `http://127.0.0.1:${address.port}`;
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await driver.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   async function open(path: string): Promise<Page> {
     const page = await driver.open(base + path);

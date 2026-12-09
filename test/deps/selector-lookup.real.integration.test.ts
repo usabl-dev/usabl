@@ -3,6 +3,7 @@ import { performance } from 'node:perf_hooks';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page as PwPage } from 'playwright';
 import { backendNodeIdForSelector } from '../../src/deps/real.js';
+import { BROWSER_HOOK_LIMIT_MS, ONE_SCAN_LIMIT_MS } from '../support/timing.js';
 
 // The lookup as it was before it stopped fetching the whole document. It is kept here only as the
 // reference the current lookup is compared with, selector by selector, on the same page.
@@ -110,7 +111,9 @@ function largePage(rows: number): string {
   return `<!doctype html><html lang="en"><head><title>Large</title></head><body><table><tbody>${parts.join('')}</tbody></table></body></html>`;
 }
 
-describe.skipIf(process.env.USABL_INTEGRATION !== '1')('selector lookup against the whole-document reference', () => {
+// Each test opens a page in a launched browser and makes a few lookups, so it gets the limit for
+// one scan. The test that times many lookups on a large page keeps its own larger limit.
+describe.skipIf(process.env.USABL_INTEGRATION !== '1')('selector lookup against the whole-document reference', { timeout: ONE_SCAN_LIMIT_MS }, () => {
   let server: Server;
   let base: string;
   let browser: Browser;
@@ -141,12 +144,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('selector lookup against 
     base = `http://127.0.0.1:${address.port}`;
     browser = await chromium.launch({ headless: true });
     context = await browser.newContext();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await browser?.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   async function open(path: string): Promise<{ pw: PwPage; cdp: CDPSession }> {
     const pw = await context.newPage();
