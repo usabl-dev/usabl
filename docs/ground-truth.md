@@ -6190,11 +6190,12 @@ than code units, or fewer code units than characters, so the body is under 65,53
 Every carried value is cut to a fixed length, marked `[shortened, N characters omitted]`.
 Coverage gaps are named up to 20 per state, and one line counts the rest of each state, as the
 transcript names up to 20 stops per screen. When the body is still over the bound, whole items
-are cut, lowest priority first: announcements, disclosed notes, recorded
-debt, notices for floored accessibility barriers not seen, gaps after the first of each state, the framed
-detail under a gating finding, and last a gating finding's first line. Advisory findings are not
-in this order. The comment is fitted without them, and they take only the room that is left
-(section 16). The marker, the verdict
+are cut, lowest priority first: advisory findings, announcements, disclosed notes, excluded
+files (one group of files that share a reason at a time), recorded debt and other findings that
+do not gate, notices for floored accessibility barriers not seen, gaps after the first of each
+state, the framed detail under a gating finding, and last a gating finding's first line. When the
+rest of the comment fits as it is, nothing else is cut, and advisory findings take the room that
+is left (section 16). The marker, the verdict
 line, the approval line, the judge line, the receipt, the conformance counts, the debt lines,
 and the first coverage gap of each state are never cut, so every gap state the run had stays
 named. Each section that lost items says how
@@ -7793,14 +7794,21 @@ existed.
   screens, each screen with advisory findings has a chip that counts them, and the lead sentence
   on a verified run no longer calls them recorded.
 - **PR comment:** grouped under `### Advisory (non-gating)` below the gating sections, with the
-  note in italics under the heading when the section holds a finding. The comment is first
-  fitted to its size bound with the section as it reads with no advisory finding, so every other
-  line is exactly what it would be without them. Advisory findings then take only the room that
-  is left: all of them when they fit, else as many from the front as fit and a line that counts
-  the rest. The note goes with the last of them and is not counted as an item. A comment already
-  shortened shows none of them. When none fit, one line says how many were left out, if that
-  line fits; otherwise the section is its heading alone. The note under the verdict counts only
-  the items cut from the rest of the comment.
+  note in italics under the heading when the section holds a finding. Near the size bound there
+  are two cases. When the rest of the comment fits as it is, nothing else is cut, and the section
+  takes the room that is left: all of the advisory findings when they fit, else as many from the
+  front as fit and a line that counts the rest. The note goes with the last of them and is not
+  counted as an item. When none fits, the section is its heading and that line; when those two
+  lines do not fit either, the section is left out whole. Nothing outside the section is cut, so
+  the note under the verdict is not printed. When the rest does not fit as it is, every advisory
+  finding is left out first, as the lowest tier, and the cut goes on through the other tiers in
+  order. The section is then its heading and the line that counts them, and the note under the
+  verdict counts them with every other item left out. The cut then reaches each later tier at the
+  same point as when advisory findings were cut after announcements, notes, and excluded files,
+  so a gating finding keeps its line and its frame wherever it kept them then. The heading never
+  shows alone. At a limit far below the real one, where the comment is over even with everything
+  cut, the section is left out whole and the note under the verdict still counts its findings.
+  The conformance line counts advisory findings by class, as it always did.
 - **CLI:** `advisory (non-gating): N finding(s)` after the blocking and recorded groups and the
   floor lines, then the note, one sentence per line, then each finding printed and bounded like
   any other, with its fix labelled `possible fix`. At most 20 are named; the rest are counted, and
