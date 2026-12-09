@@ -1619,8 +1619,9 @@ editable field takes that value too (a select gives its chosen option, a slider 
 field its text), so the read marks it the same way and `addedNames` leaves it out, and so does a
 name built from contents that hold an element with such a name. A name built through
 `aria-labelledby` from a field itself can still hold that field's value, and the rule does not
-take a name apart. A description, from `aria-describedby`, is never read, so it never reaches
-evidence. Background announcements are found only from the drain taken before the first step: a
+take a name apart. The text of a description, from `aria-describedby`, is never read, so it never
+reaches evidence. The tree read keeps only which nodes a description names, for the hover rule of
+the watch below. Background announcements are found only from the drain taken before the first step: a
 ticker that first writes inside a step's window, or between two steps, reads as speech that step
 caused. A live region that is drawn again, as a new element, counts as a new region, so a ticker
 that draws its region again is not known as background. The settle element count still runs in the
@@ -1631,6 +1632,152 @@ What it never does. It never minds the words: "Saved" after Delete passes this r
 contract that requires "deleted". It never blocks: the class is preview, so the gate ignores it
 and `checkPage` lists it as advisory, until calibration (section 26) measures it in both
 directions. It never reads page text as instructions.
+
+**An additional step source: a team's own Playwright tests.** A team that writes no flow
+requirement and no contract, but has Playwright tests, already performs the actions this rule
+needs. The Playwright helper (section 11.6) can watch those actions and apply this rule to each
+one. The rule does not change: the same three reads, the same finding, and the same gaps, plus the
+gaps this source adds below. The watch lives in `src/voicing/action-watch.ts` (the client),
+`src/deps/watch-world.ts` (the script it installs in the page), and `src/voicing/watched-actions.ts`
+(the judgment and the drafts). Its drafts carry the rule id `voicing/silent-change` and come from a
+provider with the id `watched-actions`. They are preview and helper-only: they never reach the
+gate, a receipt, or CI. A test uses it like this:
+
+```ts
+const watch = await watchActions(page); // before page.goto, so the watch sees the page from the start
+await page.goto('/clusters');
+expect(await watch.settled()).toBe(true);
+await page.getByRole('button', { name: 'Save' }).click();
+await expect(page.getByRole('status')).toHaveText('Saved'); // wait for a visible result
+expect(await watch.settled()).toBe(true); // before the next action
+const result = await checkPage(page, { watch });
+```
+
+`watchActions` resolves once the watch is installed. `watch.settled()` resolves `true` once the
+watch has read the page at rest and nothing has changed since, and `false` when that does not
+happen within 30 seconds. A test calls it before each action it wants judged. Without it, an action
+can land before the watch has read the page as it is, and that action is a gap, not a verdict.
+`watch.stop()` ends the watch. `checkPage` with `watch` stops it too, after any open window ends and
+before any provider runs, so the keyboard walk's Tab presses, the PatternFly probes, and a flow
+requirement's own clicks are never read as the test's actions. A watch passed with a different
+page, or an object `watchActions` did not return, throws. A watch that a test never stops lives
+until the page closes and judges nothing.
+
+What the watch owns. Its own CDP session and network tracker, and its own isolated world,
+`usabl-watch`, on the main frame. The world is installed in every new document through
+`Page.addScriptToEvaluateOnNewDocument`, and in the current document when the watch starts. It
+holds a capture-phase listener on the window for `pointerover`, `pointermove`, `pointerdown`,
+`click`, `keydown`, `keyup`, `beforeinput`, and `wheel`; a `MutationObserver` on the document and
+on each open shadow root, found at install, at each read at rest, and inside each added subtree; and
+its own copy of the live-region capture, apart from the one `checkPage` installs later, so the two
+drains never read each other's records. One binding, exposed in that world only, carries an
+integer and nothing else. The script runs only in the top frame, the client checks the calling
+context and frame, and it drops any payload that is not an integer. The client reads each action's
+facts from the world by that number.
+
+What an observed action is. A trusted `click`, or a trusted `keydown` of Enter or Space on a
+focused control that activates. Space in a text field is typing, Space on a link scrolls, Enter in
+a text area or an editable region adds a line, and a held key repeats: none of them is an action.
+The events one input causes are one action: Enter on a button fires its click during the key
+press, Space fires its click after the key comes up, a click on a label forwards a click to its
+control, and Enter in a field submits through the form's button. A key group ends when its key
+comes up (for Space, after the click that follows) or at the next trusted input. A pointer group
+ends at its click. Playwright's `click`, `press`, and `keyboard.press` send trusted input, so they
+are observed. A click from page script, such as `element.click()` inside `page.evaluate`, is not
+trusted and is not observed. Typing and Tab are not actions.
+
+Which element is the control. The nearest element on the event's composed path with a widget role
+or native activation, so an icon inside a button gives the button, and a button inside an open
+shadow root is found through the path. A label click gives the label's control. Enter in a field
+gives the form's submit button when the form submits through one. With no widget on the path, as
+for a `div` with a click handler, the control is the deepest element on the path. A path that
+starts at the host of a closed shadow root cannot be read, and the action is a gap.
+
+When the watch takes its snapshot. At the first trusted event of the input: for a pointer, the
+first `pointerover` or `pointermove` on the control since the last read at rest, or the
+`pointerdown`; for keys, the `keydown`. So a menu that opens on `pointerdown` is part of the
+action. At that moment the world records the control and its path, the focused element, the counts
+below, and, when the control holds a value, the texts that value shows as. It also moves every live
+region that wrote before the action into the background set, so an announcement made before the
+action is never credited to it.
+
+How the before read stays honest. The rule needs the tree before the action, and the action cannot
+be paused for a read. So the watch keeps the last tree it read at rest: after the first settle of
+each document, after each judged window, and once the page has had no change and no trusted input
+for 250 ms. The world counts DOM changes and trusted inputs. A read at rest is kept only when both
+counts held across it. An action is judged against the read at rest that was current at its
+snapshot. If either count moved since that read, as typing into a debounced filter, a hover, a
+timer, or the test's own `evaluate` does, the action is a gap (`stale baseline`). The read at rest
+is made before the control is known, so when the control holds a value, its ancestors get their
+names with that value taken out from the texts the snapshot recorded. While the read is current,
+nothing changed the page or sent input since it, so those are the texts it saw. A move of a range
+alone is then no page change, as in the flow loop.
+
+Hover rules for the watch. Playwright moves the pointer before it clicks, which can open a hint. A
+node with role `tooltip`, and a node the acted control names through `aria-describedby`, are left
+out of both reads with everything under them. No such rule covers the page around the control: a
+tooltip or a described node that holds the control stays in, and so does a described landmark.
+`aria-controls` that names an element holding the control, or a landmark, exempts nothing. Chromium
+does not give the `aria-controls` relation for ids inside a shadow root, though it does give
+`aria-describedby` there, so the watch reads the acted control's `aria-controls` from the DOM in its
+own world and adds it. A hint that another control names is not exempt: when the pointer leaves one
+control for the next, the first control's hint closing is a change in the next action's window.
+
+The window. Each action's window ends by the same settle the flow loop's window ends by, read in
+the watch's world, and only once the input's own events are over and the observer has seen no
+change for 500 ms.
+
+The gaps this source adds, each an `unverified` preview draft with the reason named:
+
+- `stale baseline`: above.
+- `no baseline`: the action came before the first read at rest of its document.
+- `overlapping actions`: another trusted input landed while the action's window was open. Both
+  actions are gaps.
+- `page never quiet`: every action after 200 reads at rest on one page.
+- `unreadable control`: the control is inside a closed shadow root, or could not be resolved.
+- `navigated`: the main frame loaded a new document, `document.open()` replaced it, or the address
+  path changed through `pushState`. The action that caused it is a gap. The watch installs itself
+  in the new document and reads it at rest again. A document that unloads before the watch reads
+  the action leaves a gap with no control path, and says so.
+- `unobserved change`: the tree changed between two reads at rest with no trusted input between
+  them. It is one page-level draft with a count. A page can stop the watch's listener with an
+  earlier capture listener on the window; the change is then reported here, never passed. A page
+  with a timer also produces it.
+- `too many actions`: more than 50 actions on one page. The first 50 are judged, and the rest are
+  one page-level draft.
+- `background announcements`: a live region that wrote outside every window, such as a ticker, is
+  never credited as an action's speech, and the action is this gap.
+
+What reaches the evidence. A finding names the action's number, its input (`click`, `Enter`, or
+`Space`), and the control's path; the counts of added, removed, and changed nodes by role; and
+whether the control left the page, as a Delete button removed with its row does. It holds no names,
+added or removed, and no values, so an email address in a deleted row or in a toast never reaches
+it. Every draft goes through the provider seam (`runProviders`) and the scrubber, as every helper
+draft does.
+
+Outcomes measured in real Chromium (`test/surfaces/playwright-watch.real.integration.test.ts`):
+
+- A menu shown by `:focus-within`, with no DOM change, does not move the counts. The read after the
+  action sees the menu's links, focus stays on the button, nothing is announced, and the action is
+  a finding.
+- A menu toggle with no `aria-controls` that shows a list of links and keeps focus is a finding:
+  with no relation, the list is a change no one heard.
+- A click inside an open shadow root is judged, even with a selector the flow driver's lookup
+  cannot resolve, because the watch reads the composed path. A silent one is a finding. Only a
+  closed shadow root is an `unreadable control` gap.
+
+Known limits. Actions inside a child frame are not observed. Changes inside a closed shadow root are
+not observed. A change the observer cannot see, such as a menu shown by `:hover` or `:focus-within`
+with no DOM change, does not move the counts; the read after the action still sees it. Playwright
+calls that act through script events rather than trusted input, `fill`, `selectOption`, and
+`setInputFiles`, are not observed, which matters for a native select filter. A test that acts
+faster than the window, or changes the page between actions by other means, gets a gap rather than
+a verdict; call `watch.settled()` and wait for a visible result between actions. Overlap gaps
+depend on how fast the test runs, which is one more reason this output never reaches the gate. On
+an unconfirmed screen the drafts are dropped, and the `observed` counts are still reported.
+
+Cost. One tree read per judged window, at most 200 reads at rest per page, and at most 50 judged
+windows per page. Each tree read has the bounds above.
 
 #### 7.5.2 A role on every keyboard stop (no contract needed)
 
@@ -7158,6 +7305,30 @@ after the checks, and a part that no longer holds drops the drafts and becomes t
 adopted page records only the requests sent after `checkPage` was called, so a response the page
 received while it loaded is not seen, and a screen that declares a response is always a gap
 here. That screen is checked with the CLI.
+
+**Watching a test's own actions.** `watchActions(page)` starts a watch of the actions the test
+performs on the page, for the silent change rule (section 7.5.1, "An additional step source"). Start
+it before `page.goto`. Between actions, wait for a visible result and then for `watch.settled()`.
+Pass the watch to `checkPage` as `options.watch`, or call `watch.stop()` to end it without a report.
+`checkPage` stops the watch before any provider runs, so its own Tab presses, probes, and flow
+steps are never read as the test's actions. A watch from another page, or a value `watchActions`
+did not return, throws. Each action the rule finds silent, and each it could not judge, is one
+preview draft in `advisory`; none is ever in `failures` or `needsReview`, and none changes the page
+verdict. With a watch, the result also has `observed: { actions, judged, gaps }` and one more
+summary line:
+
+- `watched actions: 0 actions observed, so the silent change rule judged nothing the test did`,
+  when the watch observed none, so a test that performed no trusted action never reads as clean;
+- `watched actions: N action(s) observed, J judged, G not judged; preview, never counted in the
+  verdict`, otherwise. `G` counts every action that was a gap, the actions past the limit of 50
+  among them.
+
+On a page that was not confirmed as its screen, the watch's drafts are dropped with every other
+draft, `observed` is still reported, and the line adds `; their drafts were dropped with every
+other draft, because the page was not confirmed as the screen`. The summary is scrubbed like the
+rest of the result, which joins its lines with spaces. Without a watch, `checkPage` returns what it
+returned before: no `observed` field and no extra line. The watch's output never reaches the gate,
+a receipt, or CI.
 
 ### 11.7 Other coding assistants (seam)
 

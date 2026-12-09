@@ -2434,6 +2434,15 @@ outside every table as the control in an accepted row. Either way a new barrier 
   values and no removed node's name, so page script cannot answer for it and a deleted row's data
   does not reach output.
 
+- Voicing lane: the watch of a test's own actions (`watchActions` in the Playwright helper) runs
+  its listener and observer in an isolated world the page cannot see or call, and its one binding,
+  exposed only in that world, carries an integer that the client checks against the calling context
+  and frame. It counts only trusted events, so a page cannot forge an action. A page can suppress
+  one, with an earlier capture listener or `document.open()`, so a change with no input is an
+  `unobserved change` gap and `document.open()` is a navigation, never a pass. Its tree reads and
+  actions are capped per page, and its evidence holds no names and no values. Its output is
+  preview and helper-only: it never reaches the gate, a receipt, or CI.
+
 - Voicing lane: the stop role rule (`voicing/stop-no-role`) drives no step of its own. It reads the
   accessibility tree the browser computes over CDP at each keyboard walk stop, and its scroll facts
   in an isolated world. After the walk it finds each failing stop's element again by its path in
