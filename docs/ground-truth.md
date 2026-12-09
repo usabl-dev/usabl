@@ -277,7 +277,7 @@ src/
     axe/              axe-core (section 7.1)
     rulepack/         the PatternFly rulepack, one pf-*.ts file per rule (section 7.2)
     rhds/             the Red Hat Design System rulepack, one rhds-*.ts file per rule (section 7.2.1)
-    keyboard-walk/    the keyboard walk (section 7.3)
+    keyboard-walk/    the keyboard walk and its stop role rule (sections 7.3 and 7.5.2)
     docs-rulepack/    checks for rendered documentation (section 7.6)
     engines/          the optional Deque and Evinced engines, preview (section 7.7)
   coverage/           maps changed files to screens: import graph, aliases, routes, docs manifests, and completeness (section 8)
@@ -303,6 +303,7 @@ src/
   session/            usabl session: sign in once and save the storage state
   measure/            measurement only, never in the run or gate path: fleet insights and identity stability (section 25)
     sensitivity/      usabl verify sensitivity (section 25)
+    calibration/      usabl verify calibration: voice transcript against screen reader captures (section 26)
 fixtures/
 test/
 usabl.config.json
@@ -1014,7 +1015,8 @@ Runs a small set of data-step kinds passed as data: `tab`, `press-escape`, `acti
 and `assert-announced(region, contains)`.
 
 Marks any focus it cannot confirm as `unverified` rather than passing. Does not hang
-on a focus trap.
+on a focus trap. On every live scan it also runs the stop role rule, `voicing/stop-no-role`, on
+each stop: a preview check that the stop has a role a screen reader can say (section 7.5.2).
 
 **How the walk ends.** The walk starts on the body. Only focus on the body can complete it: a
 browser moves focus there after the last control on the page. A script that blurs a control
@@ -1100,8 +1102,9 @@ barrier not seen. A walk that ends exactly at its stop cap with the end confirme
 the extra Tab that confirms the end is not a stop. The trap draft (`keyboard-walk-trap`) stays a
 draft beside the gap.
 
-An open modal dialog is read at each stop, by `Page.activeModalDialogs`, from the element
-that has focus up the flat tree: a slotted element climbs through its slot, a shadow root
+An open modal dialog is read at each stop, by `Page.activeModalDialogs`, or by
+`Page.activeStopFacts` when the stop role rule runs, which returns the same paths in the same call
+as the facts that rule needs. The read goes from the element that has focus up the flat tree: a slotted element climbs through its slot, a shadow root
 climbs to its host, and a same-origin frame climbs to its frame element. A `dialog` element
 counts only in the browser's own `:modal` state, which only `showModal()` gives it, so a
 dialog opened with `show()` or the `open` attribute is not modal. An element whose first
@@ -1628,6 +1631,160 @@ What it never does. It never minds the words: "Saved" after Delete passes this r
 contract that requires "deleted". It never blocks: the class is preview, so the gate ignores it
 and `checkPage` lists it as advisory, until calibration (section 26) measures it in both
 directions. It never reads page text as instructions.
+
+#### 7.5.2 A role on every keyboard stop (no contract needed)
+
+The stop role rule is an additional check in the voicing lane. It runs on every live scan, so a
+team that writes no flow requirement and no contract still gets one voice check on every screen.
+Its rule id is `voicing/stop-no-role`, and it lives in `src/providers/keyboard-walk/stop-role.ts`.
+
+What it checks. A screen reader speaks the focused control's name and role at a Tab stop. The
+name half was already checked: the keyboard walk reports `keyboard-walk-unnamed-interactive` for
+a stop with an interactive role and no name, and axe reports its name rules for widget roles. The
+role half was not: a stop whose role is `generic`, `none`, or `presentation` tells the user
+nothing about what the element does. The walk's name rule skips such a stop, because `generic` is
+not in its list of interactive roles, and axe's `focus-order-semantics` rule is experimental and
+off. This rule checks that the role of the focused node is none of those three.
+
+Where it runs. Inside the keyboard walk's own stop loop (section 7.3), on the node the walk
+already reads at each stop. It adds no Tab and needs only the `live` capability. The core provider
+stack turns it on, so the CLI, the stop hook, the overlay, CI, and `checkPage` all run it. It
+emits nothing for a stop the walk itself judges: a null node (the walk's unconfirmed-focus draft),
+an unnamed interactive role (the walk's own rule), the body, and focus the walk cannot read or a
+trap, where the walk ends with its cut short gap before any node read. A stop is named by the
+walk's own path for it.
+
+A stop that fails is a finding: rule `voicing/stop-no-role`, layer `voicing`, evidence class
+`preview`, severity `serious`, confidence `fail`. Its element path is the walk's path for the stop.
+Its evidence is the stop, counted from 1 (`evidence.extra.stop`), and the role that was read
+(`evidence.role`). It never holds the name, a value, or nearby text, so an `aria-label` that holds
+an email address cannot reach a pull request comment. The role goes through the scrubber. The fix
+text reads: use a native control, or give the element the role it acts as, so a screen reader can
+say what it is.
+
+Late roles. The rule reads the stop with no wait, and it adds nothing between two presses of Tab:
+no wait, no read of its own. A wait at the stop would let a page timer move focus or add controls
+before the next Tab, so the walk could skip stops, lose one of its own findings, or read a revisit
+as a trap. During the walk the rule only records each stop that fails, with its stop number, its
+walk path, and the role it had. Once the walk has ended (its loop, its deadline, and its own drafts
+are done), the rule waits once, 300 ms (`STOP_ROLE_REREAD_WAIT_MS`), and then reads each recorded
+element again by its path through `Page.axAtTarget`, without moving focus. The path is split where it
+enters a same-origin frame and where it enters an open shadow root, and each part must name exactly
+one element, the way the row read finds an element (section 9). The read runs in the isolated read
+world. A role that has arrived by then is a gap, never a pass: a screen reader speaks at focus, so a
+role set later was probably not heard. A stop that still has no role is the finding. The draft
+keeps the role the stop had at focus. The wait and the reads come after the walk's deadline, so they
+never cut the walk short and never change what it finds. Their time is bounded on the walk's own
+clock: from the end of the wait, at most 10000 ms (`STOP_ROLE_REREAD_BUDGET_MS`) of reads, and a
+recorded stop not read by then is a gap. On a page with sixty focusable `div` cards that is sixty
+findings and one wait.
+
+Timing. A role that a script sets very shortly after focus can read as present at the stop (no
+draft) or as arrived late (a gap), depending on when the read at the stop lands. That depends on the
+machine. This is to be measured before the class is promoted (section 26). Either way the stop is
+not a finding, because the role was there by the time the element was read again.
+
+What is a gap, never a finding and never a pass. Each is an `unverified` draft on the stop, with
+the reason in `evidence.extra.reason`:
+
+- `role read empty`: the browser gave a node for the element but no role, at the stop or after the
+  walk; or the read after the walk failed or gave no node;
+- `role arrived after focus`: the read after the walk found a role;
+- `element not found`: after the walk, the path named no element, so it may have left the page;
+- `element not unique`: after the walk, the path named more than one element;
+- `element not reachable`: after the walk, the path could not be followed, such as into a frame that
+  went to another origin;
+- `element changed`: after the walk, the path named one element, but not the one the walk reached.
+  The rule compares the browser's own node id of the element it read with the key
+  `Page.activeElementKey` gave at the stop, which the walk already reads. A path built from
+  positions can name a new element once the page has changed, and that element's role says nothing
+  about the stop. A stop whose key could not be read is this gap too;
+- `stop has no path`: the walk could not compute a path for the stop, so it cannot be found again;
+- `role not re-read`: the 10000 ms for reads after the walk ran out before this stop;
+- `row not read`: only when the class is promoted. The element was confirmed after the walk, but
+  its table row could not be read from it, so the stop cannot be told apart from one in another row;
+- `editable region, spoken role not measured`: the node has the `editable` state, such as a
+  `contenteditable` `div`, and no role. A screen reader usually speaks it as an edit field, and
+  nothing here has measured that yet;
+- `scroller without overflow`: the element is set up to scroll but holds nothing to scroll now, so
+  the rule cannot tell a card from an empty scroller;
+- `scroll read failed`: the read that tells a scroll container from other content failed.
+
+A failed read of the node at the stop throws and turns the whole walk into the provider gap it was
+before this rule, so that is not one of these cases.
+
+Which stops can be read by path. The walk follows focus through open shadow roots and same-origin
+frames only, and a stop it cannot read (a closed shadow root, a frame from another origin) is a
+region, not a stop this rule judges. So every recorded stop has a path in the top document, in open
+shadow roots, or in same-origin frames, and `Page.axAtTarget` follows all three. A path can still
+fail after the walk: the element left, a second element took the same id, a new element took its
+place, or the frame went to another origin. Each is a gap above, never a guess.
+
+What it never reports. A scroll container, whatever its `tabindex`. Chromium focuses an overflow
+region on its own, with no attribute, and axe's fix for `scrollable-region-focusable` adds
+`tabindex="0"` to one, so documentation pages carry code blocks and table wrappers that are generic
+with no name. Both are focused content, not widgets. An element scrolls when, on either axis, its
+computed overflow is `auto` or `scroll` and its scroll size is larger than its client size. The
+read happens in the isolated read world, never the page's world, through the element's own window,
+so an element in a same-origin frame is read with that frame's styles. An `iframe` or `frame` stop
+is not reported either: its name is axe's `frame-title` rule, and its role is the frame's, not the
+app's.
+
+The roles Chromium reports. Read over CDP in a real-Chromium test
+(`test/providers/keyboard-walk-stop-role.real.integration.test.ts`), with Playwright 1.62.1: a
+`pre` with `tabindex="0"` reports `generic`; a `section` with `tabindex="0"` and no name reports
+`generic`; a `div` with `contenteditable="true"` and no role reports `generic`. So a focusable `pre` with
+the default `overflow` that does not scroll is a finding. A `pre` that scrolls is not reported, and a
+`pre` with `overflow: auto` or `scroll` that fits its box is a gap (`scroller without overflow`). A
+contenteditable `div` with no role has the `editable` state, so it is a gap (`editable region,
+spoken role not measured`), not a finding; giving it `role="textbox"` clears the gap. Phase 4
+calibration (section 26) measures what readers say at these stops.
+
+Cost. The facts the rule needs ride on the read the walk already made at each stop:
+`Page.activeStopFacts` returns the open modal dialogs, as `Page.activeModalDialogs` did, and the
+scroll and frame facts of the focused element, in one call. So a stop costs no added round trip,
+whether it passes or fails; a unit test compares the page calls between each two presses of Tab with
+and without the rule and finds them the same. After the walk, a walk with at least one recorded
+stop costs one 300 ms wait and one read by path per stop that had no useful role, and, when the
+class is promoted, one row read per stop the read by path confirmed. Those reads are bounded at
+10000 ms per screen, so the rule adds at most about 10.3 seconds per screen after the walk. That
+time is outside the walk's deadline, but it still counts toward a limit on the whole run, such as
+the stop hook's, or the timeout of a Playwright test that calls `checkPage`.
+
+Measured on fixture pages in real Chromium, on a loaded shared machine (load average 17 to 27):
+the reads after the walk of the 29 to 45 cards the walk reached took about 2.5 s in all, about 55
+to 86 ms a read. Walk times with and without the rule were measured too, but the machine load
+changed during that run by more than any difference between them, so they show nothing about the
+rule and are not given here. The rule's cost on a real application has not been measured yet.
+
+Measurement so far. The Phase 0 spike measured token agreement on contract obligations, not this
+rule: `focus-name` on nine fixtures with one failing case, and `focus-role` on nine fixtures with
+none in the failing direction. So this rule is unmeasured, and those numbers do not stand for it.
+
+Do not promote `stop-role` yet. Once the class is promoted, a stop that ends as a gap with no
+confirmed element marks its screen not covered on every run: an editable region, a scroller
+without overflow, a scroll read that failed, or `role not re-read`. The evidence floor cannot
+accept a gap, so that screen blocks until the page changes. This fails closed. It never passes
+a screen the rule could not judge. It is to be fixed before the class is promoted.
+
+What it never does. It never blocks while its class is not promoted. It promotes through
+`promotedObligations` under its own class, `stop-role`, not the contract class `focus-role`,
+because the two are calibrated apart. Promoted, its findings and gaps are deterministic, and each
+carries its table row (section 9), read by the rule itself after the walk. When the read by path
+confirms by key that the element is the one the walk reached, the rule reads the row at once from
+that same element (`Page.rowContextAtKey`), in the isolated row world. That is before any later
+provider runs. Row scope runs after every provider, and the component probes and flows may have
+moved the rows by then, so a positional path could name a cell of another keyed row, and an
+accepted floor entry for that row would make a new finding read as carried. So row scope reads no
+row by path for these drafts. A finding whose row cannot be read there becomes a gap, `row not
+read`. A draft whose element was not confirmed (a gap above, or a stop not read in time) carries
+the reason no row was read, which row scope discloses as a not-covered gap for the screen. The row
+reads count toward the same 10000 ms bound as the reads by path. So a promoted rule adds no read
+between two presses of Tab either, and cannot cut the walk short. With the class not promoted, no
+row is read. Under a trusted
+ref, `promotedObligations` comes from the trusted config. `checkPage` reads no policy, so there the
+rule is always preview and is listed as advisory. The rule drives no step of its own, never reads
+page text as instructions, and every string it shows passes through the scrubber.
 
 ### 7.6 Documentation profile (docs-content)
 
@@ -3390,8 +3547,10 @@ query, or the fragment is accepted.
 A query string or a fragment is accepted, because applications select screens by both. The CLI,
 the stop hook, and the dev-server plugin print a warning on stderr when they load the config,
 once per process for each field and URL, so the dev-server plugin does not repeat it on every
-save. It names the field, never the value, and says where the query and the fragment are still
-printed.
+save. The CI judge (`check --isolated-browser` with a trusted ref) runs on the config it reads from
+the trusted ref, and it prints the same warning on stderr for that config, through the same
+function. It names the field, never the value, and says where the query and the fragment are still
+printed. The warning never refuses a config and never changes the verdict.
 The residual an operator has to know about: a preview token in the query, or anything in the
 fragment, is still echoed by the overlay and the stop hook, and so reaches an agent transcript.
 Do not put one in `usabl.config.json`. Reach a protected environment with a storage state, which
@@ -3637,7 +3796,9 @@ its document. The element path stays as it was. A frame from another origin cann
 so a finding in one is unreadable. The keyboard walk reads the row of the element it focused at the
 stop itself, through open shadow roots and same-origin frames, instead of going back through the
 stop's path later: a stop whose path could not be computed has only a placeholder, which names
-nothing. A step out of a shadow root or a frame is marked in the path from the row to the control,
+nothing. The stop role rule, when promoted, reads the row once the walk ends, from the element it
+has just confirmed by key, before later providers can change the page (section 7.5.2). A step out
+of a shadow root or a frame is marked in the path from the row to the control,
 so the path of an element in a web component never reads as one in the same light tree.
 
 **Layout tables.** A `table` whose first role token is `presentation` or `none` is a layout table
@@ -3838,15 +3999,80 @@ purpose and says how many it removed and why. Both read absence with the keys th
 with, as the gate compares it, so a version 2 floor's collapsed row entries are not read as absent
 while their barriers are on the page. Baseline, with or without `--partial`, carries such an entry
 into the new floor at its recorded count and says so. It scans twice, and an entry either scan
-could not confirm is carried; a carried identity is not recorded again or listed as intermittent. Two cases refuse instead, and write
+could not confirm is carried; a carried identity is not recorded again or listed as intermittent.
+That holds when the floor being replaced is version 3. Three cases refuse instead, and write
 nothing. If the floor being replaced is version 1 and a carried entry is a name or structural
 entry, its count is a placeholder the run cannot replace with a real one, and writing it into a
 current-version floor would present it as measured, so baseline exits 3, names the screens and rules, and
 gives the two ways forward: a `reachedWhen` signal and a re-run, or `usabl floor prune
---unconfirmed` and then baseline. If the floor being replaced exists and does not parse, baseline
+--unconfirmed` and then baseline. If the floor being replaced is version 1 or 2 and any entry would
+be carried, of any basis, baseline refuses the same way, with exit 3, the screens and rules, and the
+same two ways forward. Such a floor counted a control repeated in every table row as one identity,
+and the run did not see the accessibility barriers, so it cannot tell how many were in rows. A version 3 floor
+keys each row apart, so the same entry there accepts only accessibility barriers outside table rows: carried as
+written, a count of 2 for `pf-icon-button-name` that stood for two rows would accept two icon
+buttons outside any row that nobody recorded, and a new one would read as carried. This refusal is
+checked after the version 1 placeholder one, which names the more specific reason. If the floor being replaced exists and does not parse, baseline
 exits 4 before it scans, names the file and the reason without quoting it, and says to fix or
 delete it first, because replacing it would lose its debt. `usabl doctor` names every screen that
 holds floored debt and declares no `reachedWhen` signal.
+
+**A credential-like URL parameter name in an identity is refused when a baseline is written.**
+Screen ids and element keys keep URL queries as written, so floor keys match byte for byte; hashing
+the query would break every existing floor. The floor is a committed file, so `usabl baseline`
+(with or without `--partial`) refuses to write any entry, recorded or carried, whose `screenId`, or
+whose `elementKey` after its screen id and rule, holds a URL parameter whose name looks like a
+credential. The refusal is whole: no floor is written, and the exit code is 2, as for the other
+refusals the operator clears by changing an input.
+
+The message prints only three things for each identity: the field, the screen with everything from
+its first `?`, `#`, `;`, `&`, `=`, `%`, or backslash removed, and the words of the rule that
+matched, such as `"token"` (plus the rule, for an element key). It never prints the parameter name
+as written or any value, because a name with an escaped `=` or no `=` at all carries the value with
+it. The screen and the rule go through `scrub.ts`.
+
+Where a parameter name is read (`src/primitives/credential-query.ts`): after `?` and `&`, with or
+without a value after it; after `#` (the fragment, where the OAuth implicit flow puts
+`access_token`) and `;` (a path parameter such as `;jsessionid=`), only when `=` follows it, so a
+CSS id in a selector such as `input#session-timeout` is not read as one. Each identity is read as
+written, with selector backslashes removed, and after each pass of percent decoding, until the text
+stops changing or four passes are done. A value that is itself a URL is read the same way, because
+its own marks start new names in the same text, so `?next=%2Fcb%3Ftoken%3D...` matches.
+
+Two rules, one constant each, case-insensitive. **Screen ids** (`SCREEN_ID_KEY_RULE`), which a team
+writes in its own config: a name matches when, with every character other than a letter or digit
+removed, it contains `token`, `session`, `secret`, `password`, `passwd`, `apikey`, `signature`, or
+`credential` (`access_token`, `sessionid`, `api_key`), or when `key`, `sig`, `code`, `auth`, `sid`,
+or `jwt` is a whole word of it, with words split at any character other than a letter or digit and
+at a lower-to-upper case change (`key`, `apiKey`, `sort_key`, `promo_code`). `keyboard`, `zipcode`,
+and `design` do not match. A team that hits a false refusal renames its own screen id. **Element
+keys** (`ELEMENT_KEY_RULE`), which come from page markup through axe selectors: the long words only.
+axe puts an attribute into a selector only when its value is short, so a short word there mostly
+matches an ordinary link such as `?sort_key=name` or `?code=AB12`, while a long real token rarely
+fits. A refusal there would force a team to change its markup before it could write any baseline.
+
+What the message tells the person to do depends on the entry:
+- A screen id: give the screen an id with no URL parameters, and reach a protected screen with a
+  storage state. If the floor has entries under the old id, replace the old id with the new one
+  everywhere in `.usabl-evidence.json` in the same change. Renaming the id only in the config makes
+  the next baseline drop that screen's entries it cannot confirm were fixed, because the old id is no
+  longer scanned.
+- An element key this run recorded: fix that accessibility barrier, give the element an accessible
+  name or an id so its key no longer holds the URL, or stop the page from writing the credential.
+- An element key carried from the existing floor: the run did not see that element, so a change to
+  the page does not clear it. Either declare a `reachedWhen` signal for the screen, so the scan shows
+  the screen rendered: a gone accessibility barrier is then dropped as fixed, and one still there is
+  recorded by the run and needs the markup change above. Or delete that one entry from
+  `.usabl-evidence.json` by hand. Removing a floor entry makes the gate stricter, never weaker, and
+  no other entry changes. The floor is a guarded file, so a code owner reviews that change.
+  `usabl floor prune --unconfirmed` is not the way: it removes every unconfirmed entry on every
+  screen.
+
+The gate does not change: an existing floor that holds such a name is still read and compared as
+before, in every check run. The refusal applies only when a baseline writes a floor. So **a floor
+that already holds such a name blocks every later baseline until that entry is removed or
+renamed**, whenever the entry is seen again or carried. A credential already committed stays in the
+git history, so revoke it.
 
 **The blind spot, stated plainly.** A screen whose content fails to mount reads `verified` until it
 declares a signal. With floored debt on it, the run shows the notice and claims nothing fixed. With
@@ -5275,9 +5501,18 @@ end of a waiver it applied, or a change to a local file it binds.
 
 Scope and limits, stated plainly so the proof is not oversold:
 - The engine hash covers first-party engine code, not the `node_modules` dependency
-  bytes. Dependency identity is bound by version through `scannerVersions`, not by a
-  content hash; folding a lockfile content-hash into the fingerprint is a planned
-  follow-up.
+  bytes. Dependency identity is bound by version, not by a content hash: axe-core,
+  Playwright, and Chromium through `scannerVersions`, and the source parser,
+  `@babel/parser`, through the engine identity in `runnerVersion`. The parser reads route
+  files and import edges, so its output decides which screens a change touches, and
+  `package.json` pins it exactly, but an override or a hand install could still swap it. So
+  `runnerVersion` is `<package version>+<hash>`, where the hash joins the hash of the engine
+  files with the parser's version (`engineIdentityHash` in `src/deps/build.ts`). A receipt
+  made with one parser version does not match a run with another. When the parser's version
+  cannot be read, building the run fails, as it does when the engine files cannot be found,
+  so no receipt binds an engine it cannot name. Upgrading to the release that added the
+  parser version changes every engine identity once, so existing receipts stop matching
+  once. Folding a lockfile content-hash into the fingerprint is a planned follow-up.
 - The hash keys on relative paths normalized to `/`, so it is identical across
   operating systems. Mint and verify must use the same deployment shape: a receipt
   minted from a source run and one minted from the built package carry different engine
@@ -5363,8 +5598,11 @@ lines.
   as a reviewable working-tree diff, holding only what both scans found. It lists the rest as
   intermittent, by screen and rule, and says how to handle them (see Evidence floor). A floored
   entry either scan did not see and cannot confirm was fixed is carried into the new floor at its
-  recorded count, with or without `--partial`. It refuses when such an entry is a version 1
-  placeholder count (exit 3), and when the floor it would replace exists and does not parse
+  recorded count, with or without `--partial`. It refuses, writing nothing, when such an entry is
+  a version 1 placeholder count (exit 3); when such an entry comes from a version 1 or 2 floor,
+  whose count may stand for accessibility barriers in table rows (exit 3); when the floor it would
+  write holds a screen id or element key with a URL parameter whose name looks like a credential
+  (exit 2, see Evidence floor); and when the floor it would replace exists and does not parse
   (exit 4).
 - Floor prune: `usabl floor prune` re-arms the gate on cleanly scanned screens. It removes
   entries whose identity is gone, and lowers the recorded count on entries whose identity is
@@ -5430,6 +5668,11 @@ lines.
   and the real gate catch it, in `.usabl/sensitivity.json` (see section 25). It is measurement: it
   mints no verdict and no receipt. It exits 0 whenever it ran and wrote the file, 2 when a flag or
   the config is wrong, and 4 when it could not run.
+- Voice calibration: `usabl verify calibration [--transcripts <file> ...] [--json]` compares
+  usabl's voice transcript of a fixed corpus with screen reader captures and writes
+  `.usabl/calibration.json` (see section 26). It is measurement: it mints no verdict and no
+  receipt. It exits 0 when it wrote the report, 2 when a flag or a capture file is wrong, 3 when no
+  screen reader capture is available (nothing is measured or written), and 4 when it could not run.
 - CI: the workflow invokes `usabl check --ci --trusted-ref <base>`. On `check`, `--ci` is
   the CI-mode boolean and forces `--trusted-ref` (without it, `check --ci` refuses with
   exit 2). The same `--ci` token is the CI *install target* under `usabl install`; the two
@@ -6203,6 +6446,18 @@ the plugin also adds `usabl.config.json`, `usabl.routes.json`, `.usabl-evidence.
 dependency: usabl imports nothing from it, and `require('usabl/webpack')` from a CommonJS
 config needs Node.js 22.12 or later. rspack, Next.js, and other bundlers are not supported.
 
+A read of `/__usabl/result` can start an engine run: `?fresh=1` ("Check again") always does, and a
+plain read does when no result is cached. So on both hosts a read must also carry the header
+`x-usabl-overlay: 1`, which the overlay client sends, or it gets 403 and starts nothing. A
+same-origin GET sends no Origin header, so the Origin check alone let a GET from another site
+through when it had none: an image tag, a link, a form, or a no-cors fetch. None of those can add a
+header. A page on another site can add one only through a CORS request, and a CORS request always
+carries an Origin header, which the Origin check refuses. `Sec-Fetch-Site` was not chosen, because
+browsers send it only to secure or local origins, and a dev server on a plain http host name would
+lose the overlay. A read without the header is refused even with a matching Origin, so `curl` or a
+script must send the header to read the result. The client script and the webpack event stream start nothing and are served
+under the Host and Origin checks alone, as before.
+
 `usabl install --overlay` first works out which bundler the app uses. It counts a Vite config
 (`vite.config.*`) or a `package.json` script that runs the `vite` command as Vite, and a webpack
 config (`webpack.config.*` or `webpack.*.*` at the root, or a config a script names with
@@ -6309,7 +6564,35 @@ is byte for byte the draft a build from before the Enforce accessibility step na
 merge wrote, for any branch and either submodule form, decides the same verdict. Doctor reads it
 as this draft: wired when pinned, and drifted only for the placeholder or a missing submodule
 setting. The installer rewrites it to this draft, keeps its pin and branch, and says the earlier
-step named accessibility barriers on every result that is not a pass. The step that places
+step named accessibility barriers on every result that is not a pass. Every job in every
+workflow the installer writes has a time limit (`timeout-minutes`, written on the line after
+`runs-on`). Each job reads its limit from a repository variable when the variable starts with a
+digit from 1 to 9 and is a whole number from 1 to 360, and uses usabl's number otherwise, as
+`${{ fromJSON((startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '1') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '2') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '3') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '4') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '5') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '6') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '7') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '8') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '9')) && vars.USABL_SCAN_TIMEOUT_MINUTES > 0 && vars.USABL_SCAN_TIMEOUT_MINUTES <= 360 && !contains(vars.USABL_SCAN_TIMEOUT_MINUTES, '.') && !contains(vars.USABL_SCAN_TIMEOUT_MINUTES, 'e') && vars.USABL_SCAN_TIMEOUT_MINUTES || '60') }}`:
+`USABL_ENGINE_TIMEOUT_MINUTES` (15) for `usabl-engine` in all three workflows,
+`USABL_BUILD_TIMEOUT_MINUTES` (30) for `build-app`,
+`USABL_SCAN_TIMEOUT_MINUTES` (60) for `usabl-scan`, `USABL_POLICY_TIMEOUT_MINUTES` (10) for
+`usabl-policy`, `USABL_COMMENT_TIMEOUT_MINUTES` (5) for `gate-comment`,
+`USABL_REQUIRED_TIMEOUT_MINUTES` (5) for `usabl-required`, `USABL_HISTORY_SCAN_TIMEOUT_MINUTES`
+(90) for `history-scan`, which installs, starts, and scans the app in one job where the gate
+splits that work across two, and `USABL_HISTORY_APPEND_TIMEOUT_MINUTES` (10) for
+`history-append`. The value is only a job setting and never reaches a shell. GitHub cancels a job
+that hits its limit, and `usabl-required` runs on `always()` and takes nothing but the exact
+shape, so a job that ran out of time blocks. A history scan that runs out of time leaves
+`history-append` skipped, so no record is written. A team changes a limit by setting the
+variable, so the file stays usabl's own draft and later upgrades still apply. GitHub does not
+document what a job does with a limit that is not a positive whole number, and a skipped
+`usabl-required` would count as a passed check. So the expression passes the variable on only
+when it starts with a digit from 1 to 9 and is a whole number from 1 to 360. For an empty value,
+text, zero, a negative number, a sign, a leading zero, hex, octal, white space before the number,
+a fraction, an exponent, or a number above 360, the job uses the default. That holds by the rules
+GitHub documents and by the source of GitHub's open-source runner; it has not run on a real
+GitHub runner. White space after the number does not change the result: `10 ` gives 10.
+GitHub's documentation does not say whether a pull request from a fork sees repository
+variables; when a variable is not visible, the default applies. A team that edits a limit in
+the file instead gets a file the installer refuses and doctor reads as drifted. A workflow that is byte for byte usabl's draft from before the limits, for any branch and either
+submodule form, is read by doctor as this draft and rewritten by the installer with its pin and
+branch kept; so is each earlier draft above, which also had no limits. The step that places
 the engine at `../usabl` skips the unpack when that path is the checkout itself (a repository
 named usabl). It prints one line that also says an app installing usabl from `file:../usabl`
 cannot build there, and that renaming the repository fixes it.
@@ -6644,12 +6927,22 @@ the PatternFly probes open and close dialogs and menus, and each flow and voice 
 the page's surface runs its authored steps, clicks and key presses, on that page. A voice
 requirement also waits for the page to settle after each step (section 7.5).
 
+Time. After the keyboard walk, the stop role rule (section 7.5.2) can add up to about 10.3 seconds
+per screen: one 300 ms wait and at most 10000 ms of reads, on a page with many stops that have no
+useful role. Playwright gives each test 30 seconds by default, so a `checkPage` call on such a page
+can run past that and time out. A timeout is a failed test, never a pass. To give the check more
+time, raise the test's timeout: call `test.setTimeout(120_000)` in the test, or set `timeout` in
+`playwright.config.ts`.
+
 Only deterministic drafts decide the page verdict, as in the gate: a deterministic `fail` is in
 `failures`, and a deterministic `unverified` is in `needsReview`. Any other draft, such as a voice
 requirement's preview finding, is listed in `advisory` and never counted. `advisory` and its
 summary line, `advisory: N preview finding(s), shown for review and never counted in the
 verdict`, appear only when there is at least one such draft, so a page with only deterministic
-drafts gets the result it got before.
+drafts gets the result it got before. N counts the `fail` drafts only. When some advisory drafts
+are `unverified`, the line says so apart, as `advisory: N preview finding(s) and M preview
+check(s) usabl could not judge, shown for review and never counted in the verdict`, so a gap is
+never called a finding.
 
 The result's `notes` holds the provider notes for the page, such as design-system markup a
 rulepack did not read. They are disclosure only and do not change the verdict. A page that
@@ -7420,8 +7713,9 @@ design check. Its only bound is the node count: a tree with more than 20000 node
 each check that needs it is needs review with a reason that names the limit. An answer with no
 list of nodes is not read as a tree with no nodes: it is unreadable, and each check that needs it
 is needs review with a reason that says so. A read that never returns is bounded by nothing in
-usabl. In CI, the job's own time limit ends it (a workflow that `usabl install --ci` writes sets
-none, so GitHub's default applies), and the job is cancelled, so the required check is not green.
+usabl. In CI, the job's own time limit ends it (a workflow that `usabl install --ci` writes gives
+the judge 60 minutes and the history scan 90 minutes unless a repository variable sets another
+limit), and GitHub cancels the job, so the required check is not green.
 In the Stop hook, usabl's own deadline ends it before the agent's hook timeout, and the stop
 blocks once as out of time (section 11.2, Stop time). It never reads as a pass.
 Measured in Chromium,
@@ -7898,6 +8192,29 @@ not blocking).
 - Full loop (all affected, parallel, under 10 screens): under 30 seconds.
 - Per-screen cold: 1-4 seconds (dominated by the walk).
 - CI wall-clock: under 3 minutes with browser binary cached.
+- Scrubbing page text: time in proportion to its length on the input shapes measured, through
+  every exported function in `src/surfaces/scrub.ts` that takes page text, with no cut to a length.
+  This is measured on those shapes, not proven for every input. The dense 1 MB page in
+  `test/surfaces/scrub-redaction-time.test.ts` took 0.6 to 0.9 s through `scrubString` on
+  2026-12-09, on a shared eight-core machine under a load of 11 to 19. The test holds the growth
+  ratio and a 10 s limit for that page. The shapes and the functions are listed in the threat model,
+  Threat 9, "Credential-dense input".
+
+### Accessibility tree lookups
+
+`Page.axAt` finds the element for a selector with the browser's own document query, which
+reaches what `document.querySelector` reaches: the light DOM of the top document, never inside a
+shadow root or a frame. The query needs only the document node, so the lookup fetches that node
+and its direct children (depth 1, the smallest depth the protocol documents), again on every
+lookup, and keeps no node id between lookups. The browser discards node ids when a page replaces
+its document, so a kept id could name the wrong element.
+
+Until v0.3.0 each lookup fetched the whole document tree. On a large app that was about 45
+lookups and 16 percent of a 55 second screen. On a test page of 7,206 elements, 20 lookups
+each, a lookup received 1,683,595 bytes before and 137,637 bytes after. Bytes are counted, so
+machine load does not change them. On the same page a lookup took 205 ms before and 29 ms after,
+measured on a shared 8-core machine with a load average of about 11. The bytes left are the
+browser's events for the path to the match, which list the siblings of each node on that path.
 
 ---
 
@@ -8500,8 +8817,8 @@ saves or deletes data runs that many times. Both levels go into one file, kept a
 scanner versions a receipt binds, the catalog version and hash, the date (an input), each entry's
 outcome, rules, screen, and reason per level, the totals per outcome, and every rule of the
 deterministic checks (axe, PatternFly, RHDS, keyboard walk, docs) the catalog does not exercise,
-with the reason. A rule that only gives preview findings, such as `voicing/silent-change`, is not
-in that list. The same tree, versions, and pages give the same bytes
+with the reason. A rule that only gives preview findings, such as `voicing/silent-change` or
+`voicing/stop-no-role`, is not in that list. The same tree, versions, and pages give the same bytes
 apart from the date. It is scrubbed on the way out. The terminal summary says "caught N of M catalog
 defects" per level, where M counts the entries that were made and read, lists every outcome other
 than caught by name with what was expected, and reports a level where nothing could be made and read
@@ -8542,11 +8859,105 @@ the file. Preview rules are not listed.
 
 ## 26. Screen-reader validation
 
-**Validation reader (Orca on Fedora).** Orca is the validation-harness target.
-Because guidepup automates VoiceOver and NVDA only (not Orca), the harness cannot
-drive Orca programmatically. Instead, Orca's spoken output is captured via a
-speech-dispatcher log module or a manual transcription pass, then compared offline
-to the Virtual Screen Reader transcript.
+**Validation reader (Orca on Linux).** Orca is the first reference reader. guidepup
+automates VoiceOver and NVDA only, not Orca, so Orca is captured another way: Orca runs
+with no speech server and writes each utterance it sends to speech as a `SPEECH OUTPUT`
+line in its debug log, and the harness reads those lines as text. No audio is produced
+or recorded. This replaces the two options this section named before, a
+speech-dispatcher log module and a manual transcription pass: the debug log is what Orca
+sent to speech, needs no sound device, and was stable across runs in the Phase 0 spike.
+
+**The calibration harness (`usabl verify calibration`).** It lives in
+`src/measure/calibration/` and is measurement only: nothing on the run or gate path
+imports it, and a test proves that. What exists:
+
+- A fixed corpus of 22 small pages with their steps, in the code so the package ships
+  it. Each case names an obligation class and carries a label, written before any run,
+  saying whether the page should satisfy it. Every class has at least one page that
+  should fail: `focus-name`, `focus-role`, `heading-level`, `state`, `description`,
+  `live-polite`, `live-assertive`, `dialog-context`, and the rule classes
+  `silent-change` and `stop-role`. The corpus hash is in every report. The first 14
+  pages are the Phase 0 spike pages under the same ids. All but one are unchanged: page
+  f14 now shows "Open menu" beside its unnamed icon button, not tied to it, so its
+  focus-name case, which should fail, can fail (corpus version 2).
+- One capture source shape for every reader: the reader name and version, the
+  speech-dispatcher version or null, whether the words are usabl's, a real reader's, or
+  synthetic, the machine, and per step the utterances with their timing. Two sources
+  work today: usabl's own transcript, driven in Chromium by the voice requirement step
+  runner with the silent change rule watching; and recorded capture files given with
+  `--transcripts`. Every recorded file names the corpus it was made for, by version and
+  hash (`corpusVersion`, and `corpusHash`, the full SHA-256 as 64 lowercase hex
+  characters). A file that names another corpus is refused with exit 2, and the message
+  names both corpora. A file that names no corpus is refused with exit 2, and the
+  message names the current corpus only. A file whose hash is malformed, shorter than
+  64 characters included, is refused with exit 2, and the message says so without
+  repeating the value. Like the two-run
+  bound, this check rests on whoever made the file: it catches a capture taken on older
+  pages by mistake, not a forgery. A file with the current version and hash typed in is
+  scored, whatever pages it was captured on. The summary for recorded files says the
+  corpus check rests on whoever made them. A recorded file that claims a real reader
+  must name the reader
+  version, when it ran, the operating system, and the browser, and must carry a
+  speech-dispatcher field, which may be null when there was none. A synthetic file is
+  labeled so in the file and on every line of output. A capture file is read only when
+  it is a regular file of at most 5 MB, so a pipe or a device is refused at once.
+- The token comparison: both sides normalized with `normalizeToken`, phrases matched on
+  word boundaries, `checked`, `pressed`, and `expanded` not counted right after "not" or
+  "partially", and role words read through a fixed word list per reader (Orca's today; a
+  reader with no list is read literally and the report says so). Only the one word
+  before a state word is read, so "not yet checked" still counts as checked, and only
+  English is handled. Per class and per reader it counts, in cases,
+  both directions: the reader said it and usabl did not, and usabl said it and the
+  reader did not (the false green). A usabl gap or a missing reader step never counts
+  as agreement. For the rule classes, usabl's side is the rule's outcome. The JSON
+  field `directions` holds these counts in cases, with `both` and `neither` beside
+  them. A case counts under every category it had in any run, so a case that changed
+  between runs counts twice and the four can add up to more than the case total. The
+  summary prints each direction as a share of the case total, and the should-fail
+  cases decided as a count of their own. Four JSON fields count (case, run) pairs, not
+  cases: `labels.usablMatches`, `labels.readerMatches`, `usablGaps`, and
+  `readerMissing`. The summary prints none of them.
+- The report, `.usabl/calibration.json` and a plain summary: per class, the share of
+  cases that agree in every run, with a one-sided 95% lower bound computed from the
+  case count, not the run count. The bound treats cases as independent, although
+  several share a page (f05, f06, f07, f10) and the pages were chosen by hand; the
+  summary says so beside it. usabl runs the corpus twice. A live reader source runs it
+  twice too; recorded files give one run each, run 1 or run 2, so a third is refused,
+  never dropped. A file with the same content as another apart from its run number is
+  refused as a copy. Only an exact copy is caught: a copy with one field edited, such
+  as `capturedAt`, `environment.os`, or a timing, is read as a second run (the threat
+  model lists every field). usabl cannot see how a recorded file was made, so for recorded
+  files the two-run bound rests on whoever made them, and the summary says so. usabl's
+  side must be identical across runs, and at most one
+  case per class may change category between a reader's two runs (a case missing in
+  one run counts as changed); past that, the class gets no number.
+- A class gets a number only on complete, decided evidence: every case decided on both
+  sides in every run, at least one should-fail case among them, and no case where both
+  sides agree against the label in any run. Otherwise its status says why (`incomplete`,
+  `no-should-fail-case`, `agreement-against-label`, `not-repeatable`, `one-run`,
+  `no-reader-data`, or `no-usabl-data`), and the summary prints how many cases were not
+  decided and why, in cases: reader missing, usabl undecided, or no usabl data. It also
+  lists every case where both sides agreed against the label, with the run when it
+  was not every run. Only a real reader capture that passes all of
+  this gets a reference line, the text a promoted finding will name. A reference line
+  from recorded files says so and carries the first 12 characters of each file's
+  SHA-256. The command mints no verdict and no receipt.
+
+What does not exist yet:
+
+- Live Orca capture. On a machine with Orca, the harness still reports Orca as "not
+  implemented". It needs a private display, a session bus, and the accessibility bus;
+  on the development machine the session bus could not be started without the
+  `dbus-daemon` package. It is planned for a Linux CI runner.
+- NVDA and VoiceOver capture through guidepup on Windows and macOS runners, planned
+  after the v0.3.0 release. They plug into the same source shape with no change to the
+  report.
+- The `stop-role` rule. Its corpus cases are in place; until the rule lands, the report
+  says the class has no usabl data.
+- A measurement. The harness has not measured any screen reader. With no reader capture,
+  `usabl verify calibration` says so, writes nothing, claims no agreement, and exits 3.
+  The only Orca numbers are the Phase 0 spike's, taken outside the product, and no
+  obligation class is promoted.
 
 The in-run announcement preview is derived from the accessibility tree captured during
 the transcript, not from a real screen reader; its honesty class is "preview, not real
@@ -8556,7 +8967,8 @@ writes and emits preview evidence unless an obligation class is promoted (sectio
 usabl's own code, not the npm
 `@guidepup/virtual-screen-reader` package, which is not a dependency in v0.2.0. The
 engine is screen-reader-agnostic; the validation harness measures the virtual-SR
-transcript's fidelity to a real reader, not to one product.
+transcript's fidelity to a real reader, not to one product. That harness is described
+above; it has not measured a reader yet.
 
 If text-to-speech is used in a recording, label it "synthesized from the announcement
 transcript" and never imply it is live screen-reader output.
@@ -8596,7 +9008,7 @@ Credibility checks before publishing a recording:
 | Other assistants (Cursor, Copilot) | Seam: same CLI + hook/MCP adapter. Claude Code and Cursor ship today (section 11.7). |
 | Storybook addon | Later seam (section 11.8). |
 | How many PF rules | Eight, with a cut line (structural rules first). |
-| Validation reader | Orca on Fedora; spoken output is captured and compared offline to the Virtual Screen Reader transcript. |
+| Validation reader | Orca on Linux; its spoken output is read as text from its debug log and compared offline with usabl's transcript by `usabl verify calibration` (section 26). Live Orca capture is not built yet. |
 | Evidence labels | On every Draft from day 1. v0.2 = all deterministic. |
 | Design intake in scope | Schema + YAML normalize in v0.2. Figma/CSV ingest is a seam. |
 | Reports in scope | Generate the three artifacts, bound to receipt. |

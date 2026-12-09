@@ -25,7 +25,8 @@ import { makeHistoryGit } from "../history/git.js";
 import { makeFsGlob } from "./fs.js";
 import { readRegularText, type ReadRefusals } from "./regular-file.js";
 import { resolveStorageState, type EnvReader } from "./session.js";
-import { readScannerVersions } from "./scanner-versions.js";
+import { readDependencyVersion, readScannerVersions } from "./scanner-versions.js";
+import { UNREADABLE_SCANNER_VERSION } from "../evidence/receipt.js";
 
 const RUNNER_PACKAGE_PATHS = [
   // Built entries and chunks live in dist/.
@@ -68,7 +69,8 @@ export async function readPackageVersion(): Promise<string> {
 }
 
 /**
- * Deterministic digest over the engine's own files. `runnerVersion` embeds this digest,
+ * Deterministic digest over the engine's own files. `runnerVersion` embeds this digest, joined
+ * with the source parser's version by engineIdentityHash,
  * so a change to any shipped engine file moves the receipt fingerprint (ground-truth §10):
  * a receipt minted by one engine build cannot re-verify under a tampered or upgraded engine.
  * Pure and order-independent so trust never depends on directory-walk order.
@@ -124,6 +126,21 @@ export async function collectEngineFiles(
   return files;
 }
 
+// The dependencies whose version is part of the engine identity. They are in node_modules, so the
+// hash over usabl's own files does not cover them, and scannerVersions names only the scanners.
+// @babel/parser reads route files and import edges, so its output decides which screens a change
+// touches, and the source location the overlay shows.
+const ENGINE_DEPENDENCIES = ["@babel/parser"] as const;
+
+/**
+ * The engine identity: the hash of usabl's own files, joined with the version of each dependency
+ * in ENGINE_DEPENDENCIES, so a receipt made with one parser is not reused with another.
+ */
+export function engineIdentityHash(filesHash: string, dependencyVersions: Record<string, string>): string {
+  const versions = sortBy(Object.entries(dependencyVersions), ([name]) => name);
+  return canonicalHash([filesHash, versions]);
+}
+
 async function readEngineHash(): Promise<string> {
   const { root, extension } = resolveEngineScope();
   const files = await collectEngineFiles(root, extension);
@@ -131,7 +148,20 @@ async function readEngineHash(): Promise<string> {
     // Fail closed: a receipt that cannot bind the engine would be a false proof.
     throw new Error(`usabl engine files were not found under ${root}`);
   }
-  return hashEngineFiles(files);
+  const dependencyVersions: Record<string, string> = {};
+  for (const name of ENGINE_DEPENDENCIES) {
+    const version = readDependencyVersion(name);
+    if (version === UNREADABLE_SCANNER_VERSION) {
+      // Fail closed for the same reason: an identity that cannot name the parser would match a
+      // receipt made with any other parser.
+      throw new Error(
+        `usabl could not read the version of ${name}, which is part of the engine identity, so no run starts. ` +
+          'The package is missing or damaged: reinstall the dependencies (for example, npm ci) and run again.',
+      );
+    }
+    dependencyVersions[name] = version;
+  }
+  return engineIdentityHash(hashEngineFiles(files), dependencyVersions);
 }
 
 async function readRunnerVersion(): Promise<string> {
