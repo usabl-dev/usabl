@@ -3782,29 +3782,61 @@ exits 4 before it scans, names the file and the reason without quoting it, and s
 delete it first, because replacing it would lose its debt. `usabl doctor` names every screen that
 holds floored debt and declares no `reachedWhen` signal.
 
-**A credential-like URL query key in an identity is refused when a baseline is written.** Screen
-ids and element keys keep URL queries as written, so floor keys match byte for byte; hashing the
-query would break every existing floor. The floor is a committed file, so `usabl baseline`
+**A credential-like URL parameter name in an identity is refused when a baseline is written.**
+Screen ids and element keys keep URL queries as written, so floor keys match byte for byte; hashing
+the query would break every existing floor. The floor is a committed file, so `usabl baseline`
 (with or without `--partial`) refuses to write any entry, recorded or carried, whose `screenId`, or
-whose `elementKey` after its screen id and rule, holds a URL query with a key that looks like a
-credential. The refusal is whole: no floor is written, the exit code is 2, as for the other
-refusals the operator clears by changing an input, and the message names the field, the screen
-without its query, the rule for an element key, and the key in quotes, all through `scrub.ts`. It
-never prints a query value. It says what to do: give the screen an id with no query and reach a
-protected screen with a storage state, or, for an element key, fix that accessibility barrier or
-give the element an accessible name or an id so its key no longer holds the URL. The match rule
-(`src/primitives/credential-query.ts`) is case-insensitive and reads the key as written and
-percent-decoded. A key matches when it contains `token`, `session`, `secret`, `password`,
-`passwd`, `apikey`, `signature`, or `credential` anywhere (`access_token`, `sessionid`), or when
-`key`, `sig`, `code`, `auth`, `sid`, or `jwt` is a whole word of it, with words split at any
-character other than a letter or digit and at a lower-to-upper case change (`key`, `api_key`,
-`apiKey`, `auth.code`). The short words do not match inside a longer word, so `keyboard`,
-`zipcode`, and `design` are not refused. `code` and `key` are ordinary parameters in some
-applications; the refusal is the safe side, and the way out is the change above. A query starts at
-each `?` and ends at `#`, a quote, a closing bracket or parenthesis, white space, `|`, `>`, or a
-comma, so a query inside a selector such as `a[href$="x?token=1"]` is read to its closing quote.
-The gate does not change: an existing floor that holds such a key is still read and compared as
-before. The refusal applies only when a baseline writes a floor.
+whose `elementKey` after its screen id and rule, holds a URL parameter whose name looks like a
+credential. The refusal is whole: no floor is written, and the exit code is 2, as for the other
+refusals the operator clears by changing an input.
+
+The message prints only three things for each identity: the field, the screen with everything from
+its first `?`, `#`, `;`, `&`, `=`, `%`, or backslash removed, and the words of the rule that
+matched, such as `"token"` (plus the rule, for an element key). It never prints the parameter name
+as written or any value, because a name with an escaped `=` or no `=` at all carries the value with
+it. The screen and the rule go through `scrub.ts`.
+
+Where a parameter name is read (`src/primitives/credential-query.ts`): after `?` and `&`, with or
+without a value after it; after `#` (the fragment, where the OAuth implicit flow puts
+`access_token`) and `;` (a path parameter such as `;jsessionid=`), only when `=` follows it, so a
+CSS id in a selector such as `input#session-timeout` is not read as one. Each identity is read as
+written, with selector backslashes removed, and after each pass of percent decoding, until the text
+stops changing or four passes are done. A value that is itself a URL is read the same way, because
+its own marks start new names in the same text, so `?next=%2Fcb%3Ftoken%3D...` matches.
+
+Two rules, one constant each, case-insensitive. **Screen ids** (`SCREEN_ID_KEY_RULE`), which a team
+writes in its own config: a name matches when, with every character other than a letter or digit
+removed, it contains `token`, `session`, `secret`, `password`, `passwd`, `apikey`, `signature`, or
+`credential` (`access_token`, `sessionid`, `api_key`), or when `key`, `sig`, `code`, `auth`, `sid`,
+or `jwt` is a whole word of it, with words split at any character other than a letter or digit and
+at a lower-to-upper case change (`key`, `apiKey`, `sort_key`, `promo_code`). `keyboard`, `zipcode`,
+and `design` do not match. A team that hits a false refusal renames its own screen id. **Element
+keys** (`ELEMENT_KEY_RULE`), which come from page markup through axe selectors: the long words only.
+axe puts an attribute into a selector only when its value is short, so a short word there mostly
+matches an ordinary link such as `?sort_key=name` or `?code=AB12`, while a long real token rarely
+fits. A refusal there would force a team to change its markup before it could write any baseline.
+
+What the message tells the person to do depends on the entry:
+- A screen id: give the screen an id with no URL parameters, and reach a protected screen with a
+  storage state. If the floor has entries under the old id, replace the old id with the new one
+  everywhere in `.usabl-evidence.json` in the same change. Renaming the id only in the config makes
+  the next baseline drop that screen's entries it cannot confirm were fixed, because the old id is no
+  longer scanned.
+- An element key this run recorded: fix that accessibility barrier, give the element an accessible
+  name or an id so its key no longer holds the URL, or stop the page from writing the credential.
+- An element key carried from the existing floor: the run did not see that element, so a change to
+  the page does not clear it. Either declare a `reachedWhen` signal for the screen, so the scan shows
+  the screen rendered: a gone accessibility barrier is then dropped as fixed, and one still there is
+  recorded by the run and needs the markup change above. Or delete that one entry from
+  `.usabl-evidence.json` by hand. Removing a floor entry makes the gate stricter, never weaker, and
+  no other entry changes. `usabl floor prune --unconfirmed` is not the way: it removes every
+  unconfirmed entry on every screen.
+
+The gate does not change: an existing floor that holds such a name is still read and compared as
+before, in every check run. The refusal applies only when a baseline writes a floor. So **a floor
+that already holds such a name blocks every later baseline until that entry is removed or
+renamed**, whenever the entry is seen again or carried. A credential already committed stays in the
+git history, so revoke it.
 
 **The blind spot, stated plainly.** A screen whose content fails to mount reads `verified` until it
 declares a signal. With floored debt on it, the run shows the notice and claims nothing fixed. With
@@ -5330,8 +5362,11 @@ lines.
   as a reviewable working-tree diff, holding only what both scans found. It lists the rest as
   intermittent, by screen and rule, and says how to handle them (see Evidence floor). A floored
   entry either scan did not see and cannot confirm was fixed is carried into the new floor at its
-  recorded count, with or without `--partial`. It refuses when such an entry is a version 1
-  placeholder count (exit 3), and when the floor it would replace exists and does not parse
+  recorded count, with or without `--partial`. It refuses, writing nothing, when such an entry is
+  a version 1 placeholder count (exit 3); when such an entry comes from a version 1 or 2 floor,
+  whose count may stand for accessibility barriers in table rows (exit 3); when the floor it would
+  write holds a screen id or element key with a URL parameter whose name looks like a credential
+  (exit 2, see Evidence floor); and when the floor it would replace exists and does not parse
   (exit 4).
 - Floor prune: `usabl floor prune` re-arms the gate on cleanly scanned screens. It removes
   entries whose identity is gone, and lowers the recorded count on entries whose identity is

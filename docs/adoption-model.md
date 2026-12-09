@@ -88,9 +88,16 @@ each stage matters; this section is what a team actually types, in order.
    [Screens that show live data](#screens-that-show-live-data). It refuses when other
    guarded paths are dirty, when either scan crashed or had coverage gaps, or when nothing
    matched the interface globs. It also refuses, with exit 2, to write a screen id or element
-   key whose URL query has a key that looks like a credential, such as `token`, `session`,
-   `api_key`, or `code`. The message names the field and the key, never the value, and says
-   what to change.
+   key with a URL parameter whose name looks like a credential, such as `token`, `session`, or
+   `api_key` (and, in a screen id, `code` or `key`), in the query, the fragment, or a path
+   parameter. The message names the field, the screen without its URL parameters, and the
+   word that matched, never the value, and says what to change. A floor that already holds
+   such an identity blocks every later baseline until that entry is removed or renamed. For a
+   screen id, rename it in `usabl.config.json` and replace the old id in
+   `.usabl-evidence.json` in the same change, so its debt is kept. For an element key carried
+   from the old floor, declare `reachedWhen` for its screen, or delete that one entry from
+   `.usabl-evidence.json` by hand, which only makes the gate stricter. See
+   [the ground truth](ground-truth.md#evidence-floor).
 9. (human) Review and merge the floor as an `approval_required` accept. After it lands,
    carried debt does not gate. New, unwaived barriers above the floor still do, and so do
     unconfirmed coverage and later edits to the guarded policy files. When barriers are fixed,

@@ -1377,11 +1377,26 @@ comments.
 - Screen ids and element keys are an exception to that rule: they keep URL queries as written, so
   floor keys match byte for byte, and hashing the query would break every existing floor. The
   floor is a committed file, so `usabl baseline` refuses, writing nothing, to record an identity
-  whose URL query has a key that looks like a credential (`token`, `session`, `secret`, `api_key`,
-  `code`, `sig`, and the other words the ground truth lists). The message names the field and the
-  key and never the value. The gate does not change, so a floor that already holds such a key keeps
-  working; the refusal applies when a baseline is written. The residual: a credential under a key
-  with an ordinary name, such as `?q=...`, is still written into the floor.
+  with a URL parameter whose name looks like a credential (`token`, `session`, `secret`, `api_key`,
+  and, in a screen id only, `code`, `sig`, and the other short words the ground truth lists). It
+  reads the query, the fragment, and path parameters, after up to four passes of percent decoding,
+  and inside a value that is itself a URL. The message prints the field, the screen cut at its first
+  URL parameter mark, and the words of the rule that matched. It never prints a parameter name as
+  written or any value. The gate does not change, so a floor that already holds such a name keeps
+  working in a check run; the refusal applies when a baseline is written, so that floor blocks
+  every later baseline until the entry is removed or renamed.
+- What the baseline refusal still does not catch, so a credential in these places is still written
+  into the floor:
+  - a credential under a parameter with an ordinary name, such as `?q=...` or `?state=...`;
+  - a credential in the path itself, such as `/reset/<token>`, or in an accessible name that keys
+    an element;
+  - in an element key, a credential under a short name such as `?code=...` or `?sig=...`, which the
+    element key rule leaves alone so ordinary links do not block every baseline;
+  - a fragment or path parameter with no `=` after its name, such as `#<token>`;
+  - an identity encoded more than four times, or in a form other than percent escapes and
+    backslashes, such as a CSS hex escape (`\3F`) or base64.
+  A credential that is already in a committed floor or config stays in the git history; the refusal
+  does not remove it. Revoke it.
 
 **Status:** [x] Local-first; egress redaction and neutralization ship, with anchors matched
 through invisible characters and redaction on both sides of the strip. [ ] Telemetry decision
