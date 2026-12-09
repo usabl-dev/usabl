@@ -1583,24 +1583,74 @@ describe("publish workflow: the npm dist-tag", { timeout: 30_000 }, () => {
   // a version lower than one already published (lib/commands/publish.js in npm 11.21.3 skips it
   // when any config sets the tag). So the step stages nothing when any config sets the tag. The
   // real npm reads the config here.
-  const layers: Array<[string, (tag: string) => RunnerConfig]> = [
-    ["an NPM_CONFIG_TAG environment variable", (tag) => ({ env: { NPM_CONFIG_TAG: tag } })],
-    ["a lower case npm_config_tag environment variable", (tag) => ({ env: { npm_config_tag: tag } })],
-    ["a user config file", (tag) => ({ userConfig: `tag=${tag}\n` })],
-    ["a global config file", (tag) => ({ globalConfig: `tag=${tag}\n` })],
-    ["a project config file in the package folder", (tag) => ({ projectConfig: `tag=${tag}\n` })],
+  //
+  // The step refuses these settings too. registry and scope pick another host for the upload.
+  // offline, prefer-offline, cache-min, and cache can make npm's read of the published versions
+  // fail or come from a cache, and npm then skips its check against a lower version, while the
+  // upload, which npm never caches, still goes. A proxy carries every request and could drop
+  // the read alone. strict-ssl, ca, and cafile let a host that is not the registry answer for
+  // it. npm writes its logs into a cache folder, so the cache case gets a folder of its own.
+  const plantedCache = mkdtempSync(join(tmpdir(), "usabl-publish-cache-"));
+  const refusedSettings: Array<[string, string]> = [
+    ["registry", "https://registry.example.com/"],
+    ["scope", "@example"],
+    ["offline", "true"],
+    ["prefer-offline", "true"],
+    ["cache-min", "9999"],
+    ["cache", plantedCache],
+    ["proxy", "http://proxy.example.com:8080/"],
+    ["https-proxy", "http://proxy.example.com:8080/"],
+    ["strict-ssl", "false"],
+    ["ca", "PLACEHOLDER"],
+    ["cafile", join(plantedCache, "no-such-ca.pem")],
   ];
+  const layers: Array<[string, (key: string, value: string) => RunnerConfig]> = [
+    [
+      "an upper case NPM_CONFIG_ environment variable",
+      (key, value) => ({ env: { [`NPM_CONFIG_${key.toUpperCase().replaceAll("-", "_")}`]: value } }),
+    ],
+    [
+      "a lower case npm_config_ environment variable",
+      (key, value) => ({ env: { [`npm_config_${key.replaceAll("-", "_")}`]: value } }),
+    ],
+    ["a user config file", (key, value) => ({ userConfig: `${key}=${value}\n` })],
+    ["a global config file", (key, value) => ({ globalConfig: `${key}=${value}\n` })],
+    [
+      "a project config file in the package folder",
+      (key, value) => ({ projectConfig: `${key}=${value}\n` }),
+    ],
+  ];
+  const fileLayers = layers.filter(([where]) => !where.includes("environment"));
+  const userFile = (key: string, value: string): RunnerConfig => ({
+    userConfig: `${key}=${value}\n`,
+  });
   const runnerConfigs: Array<[string, RunnerConfig]> = [
     ...layers.flatMap(([where, make]) =>
       ["latest", "next", "crafted"].map((tag): [string, RunnerConfig] => [
         `tag "${tag}" in ${where}`,
-        make(tag),
+        make("tag", tag),
       ]),
     ),
     // npm skips an environment variable with an empty value, so only a file sets an empty tag.
-    ...layers
-      .filter(([where]) => !where.includes("environment"))
-      .map(([where, make]): [string, RunnerConfig] => [`tag "" in ${where}`, make("")]),
+    ...fileLayers.map(([where, make]): [string, RunnerConfig] => [
+      `tag "" in ${where}`,
+      make("tag", ""),
+    ]),
+    // force skips npm's version checks before it stages (lib/commands/publish.js lines 128 and
+    // 176 in npm 11.21.3), so a lower plain version would take latest.
+    ...layers.map(([where, make]): [string, RunnerConfig] => [
+      `force "true" in ${where}`,
+      make("force", "true"),
+    ]),
+    ...refusedSettings.map(([key, value]): [string, RunnerConfig] => [
+      `${key} in a user config file`,
+      userFile(key, value),
+    ]),
+    // npm also uses a proxy named in these environment variables, in any letter case.
+    ...["HTTPS_PROXY", "https_proxy", "HTTP_PROXY"].map((name): [string, RunnerConfig] => [
+      `the ${name} environment variable`,
+      { env: { [name]: "http://proxy.example.com:8080/" } },
+    ]),
     // With json set, npm config list prints every setting, the default tag among them, as JSON,
     // where a check for a tag line finds none. So the step asks for the text form.
     [
