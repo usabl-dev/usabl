@@ -96,7 +96,8 @@ each stage matters; this section is what a team actually types, in order.
    screen id, rename it in `usabl.config.json` and replace the old id in
    `.usabl-evidence.json` in the same change, so its debt is kept. For an element key carried
    from the old floor, declare `reachedWhen` for its screen, or delete that one entry from
-   `.usabl-evidence.json` by hand, which only makes the gate stricter. See
+   `.usabl-evidence.json` by hand, which only makes the gate stricter. The floor is a guarded
+   file, so a code owner reviews that change. See
    [the ground truth](ground-truth.md#evidence-floor).
 9. (human) Review and merge the floor as an `approval_required` accept. After it lands,
    carried debt does not gate. New, unwaived barriers above the floor still do, and so do

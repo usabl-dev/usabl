@@ -3829,8 +3829,9 @@ What the message tells the person to do depends on the entry:
   the screen rendered: a gone accessibility barrier is then dropped as fixed, and one still there is
   recorded by the run and needs the markup change above. Or delete that one entry from
   `.usabl-evidence.json` by hand. Removing a floor entry makes the gate stricter, never weaker, and
-  no other entry changes. `usabl floor prune --unconfirmed` is not the way: it removes every
-  unconfirmed entry on every screen.
+  no other entry changes. The floor is a guarded file, so a code owner reviews that change.
+  `usabl floor prune --unconfirmed` is not the way: it removes every unconfirmed entry on every
+  screen.
 
 The gate does not change: an existing floor that holds such a name is still read and compared as
 before, in every check run. The refusal applies only when a baseline writes a floor. So **a floor
