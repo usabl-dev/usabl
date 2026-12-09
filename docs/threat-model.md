@@ -3378,9 +3378,25 @@ get the judge split. The record it uploads goes through the same fetcher, so its
 directory, and the append job trusts the default-branch app with the accuracy of the counts. An inconsistent
 record can restore a previously lowered allowance. The committed floor sets the maximum.
 
+**Other CI systems.** `ci/usabl-gate.sh` runs the judge's steps in one CI step for a CI other
+than GitHub Actions. It holds less than the generated gate, and the CI gate guide says so. It
+keeps: policy read at the base commit only, with the base required to be on a trusted ref given as
+a full ref name or commit id; a full clone at the head with nothing changed; an engine and a
+result folder outside the checkout; `git` and `node` from outside the checkout; the build unpacked
+by `usabl extract-build` and served only on the trusted loopback origin; the isolated, sandboxed
+browser; the Result checked before it is read; and exit 4, never 0, for anything it cannot
+confirm. It does not hold: a code owner's approval of a guarded change (it exits 2 and cannot see
+approvals), any check of the branch rule or of who owns the pipeline file, job isolation (the
+team must build in a separate job with no secret and run no code from the change in the judging
+job), digests for the engine and the build that only their own jobs could set (the build digest is
+checked only when the team passes one), and a required aggregate that cannot be skipped. A change
+can edit the pipeline file that runs the script, exactly as on GitHub, so the verdict on such a
+change is not evidence; the protection is the team's own code owner review.
+
 **Status:** [x] The generated gates run the judge split, with no engine token, and forks run
 them. [ ] A live run on GitHub of the hostile cases and a fork pull request. [ ] An
-organization-level required workflow (human task H9).
+organization-level required workflow (human task H9). [ ] A run of `ci/usabl-gate.sh` on a hosted
+CI other than GitHub.
 
 ---
 

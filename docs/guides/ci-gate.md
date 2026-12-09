@@ -21,6 +21,8 @@ For a repository of rendered documentation, `npx usabl install --docs-ci` writes
 `.github/workflows/usabl-docs-gate.yml` the same way. It takes the default branch the same
 way too.
 
+For a CI other than GitHub Actions, see [Run the gate in another CI](#run-the-gate-in-another-ci).
+
 ## What it fills in for you
 
 **The engine pin.** Each workflow builds the usabl engine from the public
@@ -466,6 +468,521 @@ it from the working tree, also in CI, so a pull request's own Playwright test se
 pull request adds, and the gate still asks for approval. A listing that matched no region on a
 full walk is reported, so remove or correct it.
 
+## Run the gate in another CI
+
+The workflows above are for GitHub Actions. For any other CI, usabl has
+[`ci/usabl-gate.sh`](../../ci/usabl-gate.sh), a POSIX shell script. It runs the judge's checks
+in one CI step and ends with an exit code that any CI can read. It uses no feature of a CI
+vendor.
+
+Run the script from the usabl engine you build, at the commit you pin. The script is in the
+engine's own repository, so it always matches the engine it calls, and a change under review
+cannot edit it. When you move the pin, the script moves with it. If you copy the script into
+your repository instead, a change can edit it the same way it can edit your pipeline file. Then
+own it in your code owner rules, add it to `guardedPaths`, and copy it again from the new pin on
+each upgrade.
+
+### What your CI must give usabl
+
+Each input is a plain environment variable or an argument. An argument wins over the variable.
+
+| Input                    | Variable              | Argument         | What it is                                                                                                       |
+| ------------------------ | --------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Base commit              | `USABL_BASE`          | `--base`         | The full commit id the change is compared against, such as the tip of the target branch when the run started.  |
+| Head commit              | `USABL_HEAD`          | `--head`         | The full commit id under test. The checkout must be at this commit.                                              |
+| Trusted ref              | `USABL_TRUSTED_REF`   | `--trusted-ref`  | The protected target branch as your CI fetched it from the server, such as `refs/remotes/origin/main`.          |
+| Engine                   | `USABL_ENGINE`        | `--engine`       | The absolute path of a usabl engine folder built from a commit you pin, outside the checkout.                    |
+| Build                    | `USABL_BUILD_ARCHIVE` | `--build`        | The absolute path of a tar archive of the head's build output, made by a job that holds no secret.              |
+| Where to put the result  | `USABL_OUT`           | `--out`          | The absolute path of a new folder outside the checkout. The script makes it and refuses one that exists.         |
+| Build digest (optional)  | `USABL_BUILD_SHA256`  | `--build-sha256` | The sha256 of the build archive, as the build job computed it. When set, the archive must match it.              |
+
+What each input means for the judge:
+
+- **The checkout.** The script runs at the top of a full clone, not a shallow one, with the head
+  commit checked out and nothing changed in it: no edited file and no untracked file. Files git
+  ignores are fine. The clone must hold the base commit and the trusted ref. With submodules,
+  clone each one with full history, as the GitHub judge does. Node.js 22 and git 2.30 or later
+  must be on `PATH`, and neither may come from a folder inside the checkout.
+- **The base commit.** usabl reads `usabl.config.json`, the requirements, the evidence floor,
+  the waivers, and `appBaseUrl` at this commit, never from the head. The change is every file
+  that differs between the head and the commit the head shares with the base, which is what a
+  pull request shows. Write it as 40 or 64 lowercase hex characters.
+- **The trusted ref.** It tells the script which commits it may read policy from: the base must
+  be the commit the trusted ref names, or a commit before it on that branch. Write it as a full
+  ref name that starts with `refs/`, or as a full commit id. A short name such as `origin/main` is
+  refused, because git reads a tag or a local branch of that name first, and either could name
+  another commit.
+- **The engine.** Build it in a step that runs no code from the change, from a full commit id of
+  `usabl-dev/usabl` you trust, never a branch or a tag. It must sit outside the checkout, so
+  nothing the change commits, such as a `node_modules` folder, can be loaded by it.
+- **The build.** Build the head in a separate job or step that holds no secret and no write
+  token, and pack the build output with tar, the way `build-app` does. The script never runs the
+  build. It unpacks the archive with `usabl extract-build` and serves it with
+  `usabl serve-build` on the origin of `appBaseUrl` at the base commit.
+- **Where to put the result.** The script writes `usabl-result.json` (the Result) and
+  `usabl-comment.md` (the report a pull request comment would carry) into this folder, and prints
+  the report in the step's log. The report is the same text the comment carries, with page text
+  passed through usabl's scrubber. If your CI keeps files only from inside the workspace, copy
+  the two files there after the step.
+
+The script also needs Chromium installed for the engine's Playwright, and a runner that lets
+Chromium's sandbox start. The judge requires the sandbox. The script never uses `sudo`. If the
+sandbox cannot start, the run is not a pass.
+
+### Exit codes
+
+| Exit | What it means                                                                                                                                                   | For the CI step                 |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| 0    | Pass. The accessibility verdict is verified, or no UI file changed, and no guarded file changed.                                                                | Pass                            |
+| 1    | Regression. The change adds accessibility barriers.                                                                                                             | Block: the step fails           |
+| 2    | Accessibility passes, but a guarded file changed or the requirements could not be loaded, so a code owner must approve. The script cannot see that approval. | Block: the step fails           |
+| 3    | Not covered. usabl could not check or decide all of this change.                                                                                                | Block: the step fails           |
+| 4    | Could not run. An input is missing or wrong, the clone is shallow, a commit or the trusted ref is missing, the build or its server failed, or no valid Result. | Could not run: the step fails   |
+
+Any exit other than 0 must fail the step. A wrong guess is never a pass: when the script cannot
+find the base commit or the trusted ref, or cannot confirm the base is on the trusted ref, it
+exits 4. When accessibility fails and a guarded file changed too, it exits 1 or 3, never 2, so
+exit 2 always means accessibility passed. These are the exit codes `usabl check` uses, with one
+difference: `usabl check` exits 2 for a guarded change whatever the accessibility verdict is.
+
+### What the script does, in order
+
+Steps 5 to 10 are the steps of the GitHub judge, `usabl-scan`, in its order. Steps 1 to 4 check
+what a GitHub runner and the pull request event give the judge. Steps 11 and 12 stand in for the
+`gate-comment` and `usabl-required` jobs.
+
+1. It checks every input. A missing or malformed one exits 4 before anything else runs.
+2. It checks the checkout: the top of a full clone, at the head commit, with nothing changed,
+   with `git` and `node` from outside it.
+3. It checks the trusted ref names a commit, the base commit is in the clone, and the base is
+   that commit or a commit before it.
+4. It checks the engine and the folder for the result are outside the checkout, and makes that
+   folder.
+5. It checks the build archive against the digest you gave, if you gave one, and records the
+   digest of the archive it reads.
+6. It unpacks the build with `usabl extract-build` into a new folder.
+7. It serves the build with `usabl serve-build --trusted-ref <base>`, and waits up to 60 seconds
+   for the server.
+8. It runs `usabl check --ci --trusted-ref <base> --isolated-browser --json`.
+9. It stops the server.
+10. It checks the Result: its schema, an exit code that matches the process, the isolated
+    browser, and the build digest it scanned. Then it runs `usabl enforce accessibility` on it.
+11. It renders the report with `usabl comment`, using `usabl.config.json` at the base commit.
+12. It reads the policy part of the verdict and prints one line for each thing that blocks.
+
+### What the generic recipe loses
+
+The GitHub gate does some things a generic CI cannot. Each one below says what is lost and what
+to set up in your own CI to keep it.
+
+- **Approval of a guarded change.** On GitHub, `usabl-policy` passes a guarded change only after
+  a code owner who is not the author, and who has write access, approved the current head. The
+  script cannot read approvals, so it exits 2. If your forge can require a code owner's approval
+  for the guarded paths, you can let exit 2 through and rely on that approval. Never let exit 1,
+  3, or 4 through.
+- **The protection on the pipeline file.** Any change can edit the pipeline file that runs it, or
+  a copy of this script, and make the step pass on its own run. So the verdict on a change that
+  edits the pipeline file is not evidence. On GitHub, `usabl install --branch-rule` and
+  `usabl doctor` check the branch rule that stops such a change from merging. Here nothing checks
+  it. Own the pipeline file in your code owner rules, require a code owner's review and at least
+  one approval, drop approvals when new commits are pushed, make the usabl step required for every
+  change into the protected branch, and allow no one to skip it.
+- **The pull request comment.** The script writes `usabl-comment.md` and prints it. Posting it
+  on the change is up to you. A new run does not happen on an approval, as it does on GitHub: run
+  the pipeline again after the approval if your rules need a fresh result.
+- **A required check that cannot be skipped.** On GitHub, `usabl-required` always runs and checks
+  the result of every job. Here the step's exit code is the whole decision. Make sure your CI does
+  not count a skipped or cancelled step as passed.
+- **Job isolation and checked artifacts.** On GitHub, the build runs in its own machine with no
+  secret, no trusted job runs the change's code, and each job checks the engine and the build
+  against a digest that only the job that made them could set. Here the script checks that the
+  engine is outside the checkout, and checks the build's digest only when you pass one. So: build
+  in a separate job with no secret and no write token. Never run the change's code in the job
+  that runs the script: no install scripts, no build, no tests. Pass the build's sha256 to the
+  judge by a channel the build job cannot write, if your CI has one. Share no cache with a job
+  that runs the change's code.
+- **The engine pin.** On GitHub, `usabl install --ci` writes the pin and `usabl doctor` reports a
+  missing one. Here you write a full commit id into your pipeline by hand.
+- **The Chromium sandbox setting.** The GitHub judge turns off an Ubuntu setting that stops the
+  sandbox from starting. Here your runner must allow it.
+- **Time limits.** Each GitHub job has a time limit. Set one on the job that runs the script, and
+  make sure a step stopped at its limit counts as failed.
+- **Debt history.** The history workflow is GitHub only. Without a `usabl/history` branch, every
+  run says tracking is off.
+
+### An example in plain shell steps
+
+This example is plain shell. It names no CI and uses no CI feature. The words in angle brackets
+come from your CI: most CIs give a job the target branch and both commits as variables, so check
+the names in your CI's documentation. `$HOME` stands for any folder outside the checkout of your
+repository.
+
+The build job runs the change's code, so give it no secret. Pass the archive it makes to the
+judge job the way your CI passes files between jobs:
+
+```sh
+npm ci --ignore-scripts
+npm run build
+tar --create --exclude=./.usabl --file "<artifacts folder>/usabl-app-build.tar" --directory dist .
+```
+
+The judge job runs no code from the change. Build the engine first, outside the checkout:
+
+```sh
+git clone --quiet https://github.com/usabl-dev/usabl.git "$HOME/usabl-engine"
+git -C "$HOME/usabl-engine" checkout --quiet <a full commit id you trust>
+(cd "$HOME/usabl-engine" && npm ci && npm run build && npm prune --omit=dev)
+(cd "$HOME/usabl-engine" && node node_modules/playwright/cli.js install --with-deps chromium)
+```
+
+`--with-deps` installs system packages and needs root. If your runner has no root, use an image
+that already has Chromium's libraries, and drop `--with-deps`.
+
+Then, in a full clone of your repository at the head commit, fetch the target branch and run
+the script:
+
+```sh
+git fetch --no-tags origin "+refs/heads/<target branch>:refs/remotes/origin/<target branch>"
+USABL_BASE="<base commit id>" \
+USABL_HEAD="<head commit id>" \
+USABL_TRUSTED_REF="refs/remotes/origin/<target branch>" \
+USABL_ENGINE="$HOME/usabl-engine" \
+USABL_BUILD_ARCHIVE="<artifacts folder>/usabl-app-build.tar" \
+USABL_OUT="$HOME/usabl-out" \
+sh "$HOME/usabl-engine/ci/usabl-gate.sh"
+```
+
+The step fails unless the script exits 0. Keep `$HOME/usabl-out/usabl-comment.md` and
+`$HOME/usabl-out/usabl-result.json` as the job's files, the way your CI keeps them.
+
+### The script
+
+This is `ci/usabl-gate.sh`, as it is in the engine's repository.
+
+<!-- usabl-gate.sh begins -->
+
+```sh
+#!/bin/sh
+# The usabl gate for a CI other than GitHub Actions.
+#
+# It runs the checks of the GitHub judge, the usabl-scan job, in one CI step and in the same order,
+# and ends with one exit code:
+#   0  pass: the accessibility verdict is verified, or no UI file changed, and no guarded file changed
+#   1  block: a regression, the change adds accessibility barriers
+#   2  block: accessibility passes, but a guarded file changed or the requirements could not be
+#      loaded, so a code owner must approve. This script cannot see that approval.
+#   3  block: not covered, usabl could not check or decide all of this change
+#   4  could not run: nothing was judged
+# Any exit other than 0 must fail the step. A wrong guess is never a pass: when the script cannot
+# find or confirm an input, it exits 4. When accessibility fails and a guarded file changed too, it
+# exits 1 or 3, never 2, so exit 2 always means accessibility passed.
+#
+# Inputs. Each is a plain environment variable or an argument, and an argument wins.
+#   USABL_BASE           --base          The full commit id the change is compared against. usabl
+#                                        reads its config and policy at this commit, never the head.
+#   USABL_HEAD           --head          The full commit id under test. The checkout must be at it.
+#   USABL_TRUSTED_REF    --trusted-ref   The protected branch as the CI fetched it from the server,
+#                                        as a full ref name such as refs/remotes/origin/main, or a
+#                                        full commit id. The base must be on it.
+#   USABL_ENGINE         --engine        The absolute path of a usabl engine folder built from a
+#                                        commit you pin, outside the checkout.
+#   USABL_BUILD_ARCHIVE  --build         The absolute path of a tar archive of the head's build output.
+#   USABL_OUT            --out           The absolute path of a new folder, outside the checkout, for
+#                                        usabl-result.json and usabl-comment.md.
+#   USABL_BUILD_SHA256   --build-sha256  Optional. The sha256 the build job gave for the archive.
+#
+# Run it at the top of a full clone, at the head commit, with nothing changed. It runs no code from
+# the checkout. It prints no page text of its own: the report it prints is usabl's, scrubbed.
+# See "Run the gate in another CI" in docs/guides/ci-gate.md.
+
+set -u
+
+server_pid=
+
+# Stop the build server, if it runs. This runs on every exit, so no server is left behind.
+stop_server() {
+  if [ -n "$server_pid" ]; then
+    kill "$server_pid" 2>/dev/null || :
+    wait "$server_pid" 2>/dev/null || :
+    server_pid=
+  fi
+}
+trap stop_server EXIT
+trap 'exit 4' HUP INT TERM
+
+# Exit 4 with the reason. Nothing was judged, so the step must not pass.
+could_not_run() {
+  printf 'usabl gate: could not run (exit 4). Nothing was judged, so this blocks.\n  - %s.\n' "$1" >&2
+  exit 4
+}
+
+# A full commit id: exactly 40 or 64 lowercase hex characters. A shorter value can also be a branch
+# name, which git would read as that branch.
+is_commit_id() {
+  case $1 in
+    '' | *[!0123456789abcdef]*) return 1 ;;
+  esac
+  [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]
+}
+
+# True when the program $1 that PATH finds is in a folder outside $2. A program found in a folder
+# inside the checkout would be code the change chose.
+found_outside() {
+  found=$(command -v "$1" 2>/dev/null) || return 1
+  case $found in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  found_dir=$(cd "$(dirname "$found")" 2>/dev/null && pwd -P) || return 1
+  case $found_dir/ in
+    "$2"/*) return 1 ;;
+  esac
+  return 0
+}
+
+# 1. Read and check every input before anything runs.
+base=${USABL_BASE:-}
+head=${USABL_HEAD:-}
+trusted=${USABL_TRUSTED_REF:-}
+engine=${USABL_ENGINE:-}
+archive=${USABL_BUILD_ARCHIVE:-}
+out=${USABL_OUT:-}
+expected_digest=${USABL_BUILD_SHA256:-}
+
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --base | --head | --trusted-ref | --engine | --build | --out | --build-sha256)
+      if [ "$#" -lt 2 ]; then
+        could_not_run "the argument $1 needs a value"
+      fi
+      case $1 in
+        --base) base=$2 ;;
+        --head) head=$2 ;;
+        --trusted-ref) trusted=$2 ;;
+        --engine) engine=$2 ;;
+        --build) archive=$2 ;;
+        --out) out=$2 ;;
+        --build-sha256) expected_digest=$2 ;;
+      esac
+      shift 2
+      ;;
+    *)
+      could_not_run "it does not know the argument $1. It takes --base, --head, --trusted-ref, --engine, --build, --out, and --build-sha256"
+      ;;
+  esac
+done
+
+[ -n "$base" ] || could_not_run "the base commit is not set: give USABL_BASE or --base"
+[ -n "$head" ] || could_not_run "the head commit is not set: give USABL_HEAD or --head"
+[ -n "$trusted" ] || could_not_run "the trusted ref is not set: give USABL_TRUSTED_REF or --trusted-ref"
+[ -n "$engine" ] || could_not_run "the engine is not set: give USABL_ENGINE or --engine"
+[ -n "$archive" ] || could_not_run "the build archive is not set: give USABL_BUILD_ARCHIVE or --build"
+[ -n "$out" ] || could_not_run "the folder for the result is not set: give USABL_OUT or --out"
+
+is_commit_id "$base" || could_not_run "the base commit must be a full commit id, 40 or 64 lowercase hex characters"
+is_commit_id "$head" || could_not_run "the head commit must be a full commit id, 40 or 64 lowercase hex characters"
+
+# The trusted ref is a full commit id, or a full ref name. git reads a short name such as
+# origin/main as a tag or a local branch of that name first, and either could name another commit.
+if ! is_commit_id "$trusted"; then
+  case $trusted in
+    refs/*) ;;
+    *) could_not_run "the trusted ref must be a full ref name that starts with refs/, such as refs/remotes/origin/main, or a full commit id. git reads a short name as a tag or a local branch first" ;;
+  esac
+  case $trusted in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-]* | *..* | */ | *//* | */.* | *.lock)
+      could_not_run "the trusted ref must be a branch name of letters, digits, and . _ - / only"
+      ;;
+  esac
+fi
+
+for path_input in "$engine" "$archive" "$out"; do
+  case $path_input in
+    /*) ;;
+    *) could_not_run "the engine, the build archive, and the folder for the result must each be an absolute path" ;;
+  esac
+done
+
+if [ -n "$expected_digest" ]; then
+  case $expected_digest in
+    *[!0123456789abcdef]*) could_not_run "USABL_BUILD_SHA256 must be 64 lowercase hex characters" ;;
+  esac
+  [ "${#expected_digest}" -eq 64 ] || could_not_run "USABL_BUILD_SHA256 must be 64 lowercase hex characters"
+fi
+
+# 2. The checkout: the top of a full clone, at the head commit, with nothing changed, and git and
+# node from outside it.
+here=$(pwd -P) || could_not_run "it cannot read the folder it runs in"
+found_outside git "$here" || could_not_run "git must be on PATH, in a folder outside the checkout"
+found_outside node "$here" || could_not_run "node must be on PATH, in a folder outside the checkout"
+
+top=$(git rev-parse --show-toplevel 2>/dev/null) || could_not_run "the folder it runs in, $here, is not in a git checkout"
+[ "$top" = "$here" ] || could_not_run "run it at the top of the checkout, $top, not in $here"
+
+shallow=$(git rev-parse --is-shallow-repository 2>/dev/null) || could_not_run "git could not say whether this clone is shallow. usabl needs git 2.30 or later"
+[ "$shallow" = false ] || could_not_run "this clone is shallow, so usabl cannot read the history it compares. Clone with full history, or run git fetch --unshallow first"
+
+at=$(git rev-parse --verify --quiet --end-of-options 'HEAD^{commit}') || could_not_run "the checkout has no commit checked out"
+[ "$at" = "$head" ] || could_not_run "the checkout is at $at, not at the head commit $head"
+
+changes=$(git -c core.fsmonitor=false status --porcelain --untracked-files=all 2>/dev/null) ||
+  could_not_run "git could not list the changes in the checkout"
+[ -z "$changes" ] ||
+  could_not_run "the checkout has changes git does not ignore: an edited, staged, or untracked file. The judge reads the head commit as it is, so run it in a fresh clone and build the app elsewhere"
+
+# 3. The trusted ref names a commit, the base commit is in the clone, and the base is that commit
+# or a commit before it on that branch. usabl reads policy at the base, so a base the trusted
+# branch never held could carry policy no one approved.
+trusted_commit=$(git rev-parse --verify --quiet --end-of-options "$trusted^{commit}") ||
+  could_not_run "the trusted ref $trusted names no commit in this clone. Fetch the protected branch from the server first"
+git rev-parse --verify --quiet --end-of-options "$base^{commit}" > /dev/null ||
+  could_not_run "the base commit $base is not in this clone. Fetch it first"
+git merge-base --is-ancestor "$base" "$trusted_commit" 2>/dev/null ||
+  could_not_run "the base commit $base is not on the trusted ref $trusted: it is neither the commit the trusted ref names nor a commit before it, so the policy at it is not trusted"
+printf 'usabl gate: judging head %s against base %s, on the trusted ref %s\n' "$head" "$base" "$trusted"
+
+# 4. The engine is outside the checkout, so nothing the change commits, such as a node_modules
+# folder, is code the engine loads.
+engine_real=$(cd "$engine" 2>/dev/null && pwd -P) || could_not_run "the engine folder $engine does not exist"
+case $engine_real/ in
+  "$here"/*) could_not_run "the engine is inside the checkout, so the change could choose the code that judges it. Build the engine in a folder outside the checkout" ;;
+esac
+cli=$engine_real/dist/cli.js
+[ -f "$cli" ] || could_not_run "the engine folder $engine has no dist/cli.js. Build the engine with npm run build"
+
+# The folder for the result is outside the checkout too. Every file written inside it would read
+# as part of the change.
+out_parent=$(cd "$(dirname "$out")" 2>/dev/null && pwd -P) || could_not_run "the folder that would hold $out does not exist"
+case $out_parent/ in
+  "$here"/*) could_not_run "the folder for the result is inside the checkout, where every file usabl writes would read as part of the change. Give a folder outside it, and copy the result in afterwards if your CI keeps files only from there" ;;
+esac
+[ -f "$archive" ] || could_not_run "the build archive $archive is not a file"
+mkdir "$out" 2>/dev/null || could_not_run "could not make the folder for the result, $out. It must not exist yet, and the folder that holds it must"
+
+# 5. The build archive matches the digest the build job gave, when it gave one. The digest of the
+# archive this script reads is what the Result records, so the verdict names the bytes it judged.
+digest=$(cd "$out" && node -e '
+const hash = require("node:crypto").createHash("sha256");
+require("node:fs").createReadStream(process.argv[1])
+  .on("error", () => process.exit(1))
+  .on("data", (chunk) => hash.update(chunk))
+  .on("end", () => process.stdout.write(hash.digest("hex")));
+' "$archive") || could_not_run "could not read the build archive $archive"
+if [ -n "$expected_digest" ] && [ "$digest" != "$expected_digest" ]; then
+  could_not_run "the build archive does not match USABL_BUILD_SHA256, the digest the build job gave, so it may not be the build that job made"
+fi
+USABL_BUILD_DIGEST=$digest
+export USABL_BUILD_DIGEST
+
+# 6. Unpack the build: regular files and folders only, no absolute path, no .. part, into a new
+# folder, within usabl's size bounds.
+(cd "$out" && node "$cli" extract-build --archive "$archive" --into "$out/build") ||
+  could_not_run "usabl extract-build refused the build archive. Its reason is above"
+
+# 7. Serve the build on the origin of appBaseUrl in usabl.config.json at the base commit. The
+# server binds only a loopback host with an explicit port, so the change cannot move the judge to
+# a server of its own.
+node "$cli" serve-build --dir "$out/build" --trusted-ref "$base" > "$out/serve.log" 2>&1 &
+server_pid=$!
+tries=0
+until grep -q 'usabl: serving' "$out/serve.log" 2>/dev/null; do
+  if ! kill -0 "$server_pid" 2>/dev/null || [ "$tries" -ge 60 ]; then
+    cat "$out/serve.log" >&2
+    could_not_run "the build server did not start. Its log is above"
+  fi
+  tries=$((tries + 1))
+  sleep 1
+done
+
+# 8. The judge. The trusted ref is the base commit, so the change cannot rewrite the policy it is
+# judged by. The browser reaches only the trusted origins, with Chromium's sandbox on.
+code=0
+node "$cli" check --ci --trusted-ref "$base" --isolated-browser --json > "$out/usabl-result.json" || code=$?
+
+# 9. Stop the build server.
+stop_server
+
+# 10. Check the Result before anything reads it: the schema, an exit code that matches the process,
+# the isolated browser, and the build digest. Node builtins only, run outside the checkout.
+policy=$(cd "$out" && USABL_EXIT=$code USABL_RESULT="$out/usabl-result.json" node <<'NODE'
+const fs = require('node:fs');
+const refuse = (why) => {
+  process.stderr.write('usabl gate: the Result is not valid: ' + why + '\n');
+  process.exit(1);
+};
+let result;
+try {
+  result = JSON.parse(fs.readFileSync(process.env.USABL_RESULT, 'utf8'));
+} catch {
+  refuse('it is missing or is not JSON');
+}
+if (result === null || typeof result !== 'object') refuse('it is not a JSON object');
+const capturedExit = Number(process.env.USABL_EXIT);
+if (result.schemaVersion !== 'usabl.result.v1') refuse('it has an unsupported schema');
+if (!Number.isInteger(result.exitCode)) refuse('it has no integer exit code');
+if (!Number.isInteger(capturedExit) || result.exitCode !== capturedExit) refuse('its exit code does not match the exit code of usabl check');
+if (result.accessibilityExitCode === 2) refuse('its accessibilityExitCode is 2, which usabl never writes');
+const judge = result.judge;
+if (judge === null || typeof judge !== 'object' || judge.isolatedBrowser !== true) refuse('the Result does not record the isolated browser');
+if (judge.buildDigest !== process.env.USABL_BUILD_DIGEST) refuse('the Result does not record the digest of the build this script read');
+process.stdout.write(result.verdict === 'approval_required' ? 'hold' : 'clear');
+NODE
+) || could_not_run "the judge produced no valid Result, so there is no usabl report. The reason is above"
+
+enforce_exit=0
+(cd "$out" && node "$cli" enforce accessibility < "$out/usabl-result.json") || enforce_exit=$?
+
+# 11. The report a pull request comment would carry, with the noise budget from the config at the
+# base commit. A base with no config gets the default budget. Page text in it is scrubbed.
+git cat-file blob "$base:usabl.config.json" > "$out/base-usabl.config.json" 2>/dev/null || :
+(cd "$out" && node "$cli" comment --config "$out/base-usabl.config.json" < "$out/usabl-result.json" > "$out/usabl-comment.md") || :
+report=no
+if [ -s "$out/usabl-comment.md" ] && grep -q -F '<!-- usabl-report -->' "$out/usabl-comment.md"; then
+  report=yes
+  printf 'usabl report, also in %s:\n\n' "$out/usabl-comment.md"
+  cat "$out/usabl-comment.md"
+  printf '\n'
+fi
+
+# 12. Decide. Accessibility first, then the report, then policy, so exit 2 always means
+# accessibility passed.
+guarded_also() {
+  if [ "$policy" = hold ]; then
+    printf '  - a guarded file changed too, or the requirements could not be loaded, so a code owner must also approve this change\n'
+  fi
+}
+case $enforce_exit in
+  0)
+    [ "$report" = yes ] || could_not_run "the usabl report did not render. Its reason is above"
+    if [ "$policy" = hold ]; then
+      printf 'usabl gate: block (exit 2). Accessibility passes, but a code owner must approve this change.\n'
+      printf '  - a guarded file changed, or the requirements could not be loaded; the usabl report says which\n'
+      printf '  - this script cannot see approvals. Let exit 2 through only where your forge requires a code owner to approve this change\n'
+      exit 2
+    fi
+    printf 'usabl gate: pass. Accessibility and policy both pass for this head.\n'
+    exit 0
+    ;;
+  1)
+    printf 'usabl gate: block (exit 1). The accessibility verdict is fail.\n'
+    printf '  - this change adds accessibility barriers; the usabl report lists them\n'
+    guarded_also
+    exit 1
+    ;;
+  3)
+    printf 'usabl gate: block (exit 3). The accessibility verdict is fail.\n'
+    printf '  - usabl could not check or decide all of this change; the usabl report says what is left\n'
+    guarded_also
+    exit 3
+    ;;
+  *)
+    could_not_run "the usabl run reached no accessibility verdict; the usabl report says why"
+    ;;
+esac
+```
+
+<!-- usabl-gate.sh ends -->
+
 ## What has been proven
 
 The pin fill, the port read, the branch read, and the printed steps are covered by unit
@@ -481,3 +998,16 @@ watched on a runner, and `usabl-required` blocks on a failed job too. Reading a 
 repository variable, and the tests that turn away a value that is not a whole number from 1 to
 360, have not run on a runner either. The unit tests check them against the rules GitHub
 documents for expressions.
+
+`ci/usabl-gate.sh` is covered by tests that run it with `sh` on scratch git repositories, against
+an engine bundled from the source. They give exit 0 for a change with no UI file, from variables
+and from arguments, exit 2 for a guarded change, exit 3 for a UI file no screen covers, and exit 4
+for a base commit not in the clone, a trusted ref that names no commit, a shallow clone, a missing
+input, a checkout not at the head, a base not on the trusted ref, a short trusted ref name, a
+checkout with an untracked file, an engine inside the checkout (which never runs), a result folder
+inside the checkout or one that exists, a build that does not match its digest, and a Result that
+does not record the isolated browser. A real-browser test runs it on the self-gate screen for exit 0
+(verified) and on the same screen with a field's label taken away for exit 1 (a regression). The
+script passes shellcheck as POSIX sh, and a test checks that the copy in this guide is the file. It
+has not run on any hosted CI, GitHub's included. In the example above, the tests run the script
+call the way the last block does; the build job and the engine build have not been run as written.

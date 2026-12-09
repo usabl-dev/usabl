@@ -6845,6 +6845,30 @@ needs. GitHub cannot narrow that permission to one branch; a ruleset on `usabl/h
 team that cannot grant it leaves the file out and keeps the floor-only behavior, and every run
 says tracking is off. This repository's own workflows do not run it.
 
+**Other CI systems.** `ci/usabl-gate.sh` is the gate for a CI other than GitHub Actions: a POSIX
+shell script a team runs from the engine checkout at the commit it pins, so the script matches
+the engine and a change under review cannot edit it. It is not written by `usabl install`. It
+takes the base commit, the head commit, the trusted ref, the engine folder, the build archive,
+and a new folder for the result, each as a plain environment variable or an argument, and an
+optional sha256 for the archive. It runs the judge's steps in the judge's order: it unpacks the
+build with `usabl extract-build`, serves it with `usabl serve-build --trusted-ref <base>`, runs
+`usabl check --ci --trusted-ref <base> --isolated-browser --json`, checks the Result the way the
+judge's verdict step does, runs `usabl enforce accessibility`, and renders the report with
+`usabl comment`. It exits 0 on a pass, 1 on a regression, 2 when accessibility passes but the
+Result is `approval_required`, 3 on `not_covered`, and 4 when it could not run. A wrong guess is
+exit 4, never 0: an input that is missing or malformed, a shallow clone, a checkout that is not
+at the head or holds a change git does not ignore, a trusted ref that names no commit or is a
+short name git could read as a tag, a base commit missing from the clone or not on the trusted
+ref, an engine or a result folder inside the checkout, `git` or `node` found in a folder inside
+the checkout, a build that does not match the digest given, a server that did not start, and a
+Result that fails the checks all exit 4 before any verdict is read. Exit 2 is only ever given when
+accessibility passed, so a team that lets it through where its forge requires a code owner's
+approval never lets an accessibility failure through. The script cannot read approvals, so it
+has no equivalent of `usabl enforce policy`; the CI gate guide lists what else the generic recipe
+does not hold (the comment, the branch rule checks, job isolation and artifact digests, the
+installer's pin, the sandbox setting, the time limits, and the history workflow) and what a team
+sets up in its own CI for each.
+
 ### 11.5 Mid-task self-check (CLI; MCP optional)
 
 **What problem this solves.** The agent can verify its own work while context is warm,
