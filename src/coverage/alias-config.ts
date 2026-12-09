@@ -758,8 +758,9 @@ export function resolveAliasSpecifierEachWay(specifier: string, config: AliasCon
 export function isAliasLikeSpecifier(specifier: string): boolean {
   // Only the conventional alias prefixes. A scoped npm package such as @patternfly/react-core also
   // starts with '@' but is a bare package, not an alias, so it must be ignored, not disclosed as an
-  // unresolved alias. Non-conventional configured aliases stay unresolved (disclosed), which is the
-  // safe direction.
+  // unresolved alias. An import through any other alias, such as $lib/x or @app/x, is read as a
+  // package by the plan: it is not followed and not disclosed, even when a config maps it. A screen
+  // that reaches a changed file only through such an import can be left out of the plan.
   return specifier.startsWith('@/') || specifier.startsWith('~/');
 }
 

@@ -2705,35 +2705,58 @@ wildcard, such as `"@/theme": ["src/styles/theme.ts"]`, maps that one specifier,
 tsconfig entries it matches before a wildcard. A `tsconfig.json`, `tsconfig.app.json`, or
 `jsconfig.json`, and each config in its extends chain, is read as the compiler reads it: decoded
 as UTF-8, or as UTF-16 when it starts with a UTF-16 byte order mark (except a file reached
-through a symbolic link, which is decoded as UTF-8 only), and read as JSON with line
+through a symbolic link, and any file in a run where `usabl.routes.json` or `usabl.docs.json`
+differs from the trusted ref, as when a pull request adds a route, which are decoded as UTF-8
+only), and read as JSON with line
 comments, block comments, and trailing commas. A line comment ends at any line break TypeScript
 knows, U+2028 and U+2029 included. Every space TypeScript skips counts as a space, such as a
 no-break space, a form feed, or a byte order mark. Strings take TypeScript's escapes, such as
 `\x41`, and numbers take its forms, such as `0x1F` or `1_000`. An empty file, or one that holds
 only comments, reads as an empty object.
 
-A config chain that TypeScript would report an error for gives a `not-covered` gap that names the
-config, in a run that holds a changed UI file, so the run ends `not_covered`. That is a config that
-does not parse or whose root is not an object, and a config whose extends names a file that does
-not exist, comes back to a config already in its chain, is an empty string, or is not a string. A
-framework that writes its base config when it builds, such as SvelteKit or Nuxt, gives this gap
-in a run made before that step. usabl may have missed an alias in such a chain, so a screen that
-reaches a changed file only through it may not be in the plan, and when another screen reaches the
-same file, the plan would look complete. The gap is not narrowed to the imports that look
-affected, because an alias such as `@app/x` looks like a package name and its import is not
-disclosed at all. A run with no changed UI file checks every screen for a dependency change, so
-there the file is a discovery note.
+An error in a committed config that TypeScript also reports, and that the team can fix, gives a
+`not-covered` gap that names the config, in a run that holds a changed UI file, so the run ends
+`not_covered`. That is a config that does not parse or whose root is not an object, and an extends
+that comes back to a config already in its chain, is an empty string, is not a string, or names
+something usabl cannot open as a file: a link that loops, a link to a device, or a name with a
+NUL character. usabl may have missed an alias in such a chain, so a screen that reaches a changed
+file only through it may not be in the plan, and when another screen reaches the same file, the
+plan would look complete. The gap is not narrowed to the imports that look affected, because an
+alias such as `@app/x` looks like a package name and its import is not disclosed at all. The gap
+reason starts with what to fix. A run with no changed UI file checks every screen for a
+dependency change, so there the file is a discovery note.
 
-Some extends targets are not read, and they give no gap and no note. An extends that names a
-package, such as `@tsconfig/node20` or `@vue/tsconfig/tsconfig.dom.json`, resolves through
-`node_modules`, which usabl does not read yet, whether the package is installed or not. A path that
-leaves the repository is not read, and neither is a config past the tenth in one chain. usabl
-reads no aliases from a config it did not read. When no screen reaches a changed file, that file
-is an `unresolved` gap. When another screen reaches it, the import usabl could not resolve is not
-reported, so a screen that reaches the file only through such an alias can be left out of the
-plan while the run ends `verified`. An extension outside the list, such as `.web.tsx` added
-through `resolve.extensions`, is not disclosed either: it is never probed, so a sibling
-with that extension is not seen and the file usabl did find is attributed.
+When usabl cannot follow part of a chain for a reason the team cannot fix in a committed file, it
+does not guess and it does not block. A run that changes a UI file checks every screen, every
+route and every surface, as a dependency change does, and a discovery note names the config and
+what usabl did not follow. That is:
+
+- an extends target that does not exist. When a `.gitignore` names a folder above the target, the
+  note says a setup step, such as the framework's, usually writes it;
+- an extends that names a package, such as `@tsconfig/node20` or
+  `@vue/tsconfig/tsconfig.dom.json`, or any other name that does not start with `./` or `../`.
+  TypeScript reads it through `node_modules`, which usabl does not read, installed or not;
+- an extends that leads outside the repository, or a full path such as `/etc/tsconfig.json`;
+- a config past the tenth in one chain, and the extends names past the fiftieth in one chain.
+  The note names at most three things usabl did not follow in a config, and counts the rest.
+
+SvelteKit's `tsconfig.json` extends `./.svelte-kit/tsconfig.json`, and Nuxt's extends
+`./.nuxt/tsconfig.json`. The framework writes each one in its setup step, such as
+`svelte-kit sync` or `nuxt prepare`, and its `.gitignore` names the folder. The CI gate's judge
+reads the head as data and never runs that step, so in CI every pull request of such an app that
+changes a UI file checks every screen. A local run after the step has run plans only the screens
+the change reaches. Checking every screen leaves no screen out, so it cannot give a wrong pass. It
+costs scan time, and the note says so. A changed UI file that no screen reaches through an import
+usabl read is still an `unresolved` gap.
+
+Only an `@/` or `~/` import is followed through the path aliases in the plan, even when usabl read
+the config that sets them. An import through any other alias, such as SvelteKit's `$lib/x` or
+`@app/x`, is read as a package name: it is not followed and not disclosed. When no screen reaches
+a changed file, that file is an `unresolved` gap. When another screen reaches it, a screen that
+reaches the file only through such an alias can be left out of the plan while the run ends
+`verified`. An extension outside the list, such as `.web.tsx` added through
+`resolve.extensions`, is not disclosed either: it is never probed, so a sibling with that
+extension is not seen and the file usabl did find is attributed.
 
 ### Nothing to check vs not covered
 
