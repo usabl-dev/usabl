@@ -1032,27 +1032,49 @@ describe("publish workflow", () => {
     // Git and GitHub try a tag before a branch for a short name. A tag named main or
     // origin/main would then stand in for the branch, and an off-main commit would pass.
     const { workflow } = read();
-    const names: Array<[string, string]> = [];
+    const names: string[] = [];
     for (const { job, step } of allSteps(workflow)) {
-      const where = `${job}: ${step.name}`;
       const run = step.run ?? "";
-      for (const match of run.matchAll(/(?:^|[\s;&|(!])git\s[^\n]*/g)) {
-        for (const word of match[0].replace(/["']/g, " ").split(/\s+/)) {
-          names.push([where, word]);
-        }
-      }
-      for (const match of run.matchAll(/\/compare\/([^"\s]+)/g)) {
-        for (const side of (match[1] ?? "").split("...")) {
-          names.push([where, side]);
-        }
-      }
+      expect(shortMainNames(run), `${job}: ${step.name}`).toEqual([]);
+      names.push(...refNames(run));
     }
-    for (const [where, name] of names) {
-      expect(name, where).not.toMatch(
-        /^(main|origin\/main|heads\/main|remotes\/origin\/main)([\^~@].*)?$/,
-      );
-    }
-    expect(names.some(([, name]) => name === "refs/remotes/origin/main")).toBe(true);
-    expect(names.some(([, name]) => name === "refs/heads/main")).toBe(true);
+    expect(names).toContain("refs/remotes/origin/main");
+    expect(names).toContain("refs/heads/main");
+  });
+
+  // Each line names main by a short name that a tag could shadow. Shell punctuation right after
+  // the name must not hide it.
+  const shortForms: string[] = [
+    'if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then',
+    'git merge-base --is-ancestor "${GITHUB_SHA}" origin/main&&echo on main',
+    'on="$(git rev-parse origin/main)"',
+    'git diff --quiet main -- .github/workflows/publish.yml',
+    'git log -1 "origin/main"',
+    "git rev-parse 'heads/main^{commit}'",
+    'git merge-base --is-ancestor "${GITHUB_SHA}" origin/main|| exit 1',
+    'curl -o compare.json "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/compare/${commit}...main"',
+  ];
+
+  it.each(shortForms)("finds the short name for main in: %s", (line) => {
+    expect(shortMainNames(line)).not.toEqual([]);
   });
 });
+
+// The words of every git command in a run script, and both sides of every GitHub comparison.
+// Quotes and shell punctuation split words, so `origin/main;` reads as `origin/main`.
+function refNames(run: string): string[] {
+  const names: string[] = [];
+  for (const match of run.matchAll(/(?:^|[\s;&|(!])git\s[^\n]*/g)) {
+    names.push(...match[0].split(/["'\s;&|()<>]+/).filter(Boolean));
+  }
+  for (const match of run.matchAll(/\/compare\/([^"\s]+)/g)) {
+    names.push(...(match[1] ?? "").split("..."));
+  }
+  return names;
+}
+
+function shortMainNames(run: string): string[] {
+  return refNames(run).filter((name) =>
+    /^(main|origin\/main|heads\/main|remotes\/origin\/main)([\^~@].*)?$/.test(name),
+  );
+}
