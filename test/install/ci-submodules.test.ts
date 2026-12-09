@@ -151,14 +151,14 @@ function expectNote(result: InstallResult, checkouts = 'build-app, usabl-scan, h
 // a time limit; workflow-timeouts.test.ts holds the digests from before that change.
 const MAIN_DRAFT_DIGESTS = {
   main: {
-    gate: '4e04f7b212113f98d606a912a1e7c8a4a8e68607b0407d1c39beb8dfbf4de72d',
-    docs: '5099a40f34b40583e8f34d77f1c73dcaab4369eccef61b459c8ba31a3a70bd5b',
-    history: 'f42b245e957811bcd410aa52e895fa3b13a30e3057dbaa296a39856c88a72a1e',
+    gate: '5c43252d70b76e5b15ed8fd51abbbf7acda834b6021b4efc4afd3331b2d5bcf9',
+    docs: 'a2272c7102424dd864f7179600d36df2f7c96d7e26979fa2a5373b837cbb1d06',
+    history: 'bc2dee34fd912f6510bdeb2af02ec1f22251f9d084421603b60221393cca80e6',
   },
   trunk: {
-    gate: '411ca8ac802c7843d9193a1a973654eaf8b0710ee985fd01d854f7277d905ac8',
-    docs: '73138b0a68116670cfb66918eded61807195bacde09d11f1ed47e8674d06c81c',
-    history: '6a5f01f345453c9f7d9c066d9b663511f579eb232f8fb33af3b2a45bca560657',
+    gate: 'b5b5317ad97f13ca24c3e556088607611acf4649b4830dbdf5412eacd91ab8f3',
+    docs: 'e46e7fc7c14af50cc8f6889e279a8bcfe886e4845ba802475f322510d53c4a90',
+    history: '49252626a6f4cb6bcfe9fb09a2c19bd8fb6ead2060e3b2a06d9efc3cc2f5f45f',
   },
 } as const;
 

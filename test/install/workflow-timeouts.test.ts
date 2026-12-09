@@ -8,6 +8,9 @@
  * hold the property that matters: a job that ran out of time can never leave "usabl-required"
  * green or skipped.
  *
+ * Each limit is read from a repository variable, with usabl's number as the default, so a team
+ * changes a limit in its settings and the file stays usabl's own draft.
+ *
  * The draft from before the limits is usabl's own text. Install rewrites it to this draft and
  * keeps its pin, and doctor reads it as this draft. A file with a limit changed by hand is a file
  * a team edited: install refuses it and doctor reads it as drifted.
@@ -55,23 +58,60 @@ const GITMODULES = '[submodule "lib"]\n\tpath = lib\n\turl = https://github.com/
 // Each spawned case starts a real node process, which is slow on a busy machine.
 const SPAWN_TIMEOUT_MS = 60_000;
 
-// The limit on each job, in minutes. Generous on purpose: a limit that is too low cancels an
-// honest long scan and blocks merges on a large app.
+// The repository variable each job reads its limit from, and the default in minutes when the
+// variable is not set. Generous on purpose: a limit that is too low cancels an honest long scan
+// and blocks merges on a large app.
 const GATE_LIMITS = {
-  'usabl-engine': 15,
-  'build-app': 30,
-  'usabl-scan': 60,
-  'gate-comment': 5,
-  'usabl-policy': 10,
-  'usabl-required': 5,
+  'usabl-engine': { variable: 'USABL_ENGINE_TIMEOUT_MINUTES', minutes: 15 },
+  'build-app': { variable: 'USABL_BUILD_TIMEOUT_MINUTES', minutes: 30 },
+  'usabl-scan': { variable: 'USABL_SCAN_TIMEOUT_MINUTES', minutes: 60 },
+  'gate-comment': { variable: 'USABL_COMMENT_TIMEOUT_MINUTES', minutes: 5 },
+  'usabl-policy': { variable: 'USABL_POLICY_TIMEOUT_MINUTES', minutes: 10 },
+  'usabl-required': { variable: 'USABL_REQUIRED_TIMEOUT_MINUTES', minutes: 5 },
 };
 const HISTORY_LIMITS = {
-  'usabl-engine': 15,
+  'usabl-engine': { variable: 'USABL_ENGINE_TIMEOUT_MINUTES', minutes: 15 },
   // More than the judge: this one job installs the app and the browser, starts the server, and
   // scans, where the gate splits that work across build-app and usabl-scan.
-  'history-scan': 90,
-  'history-append': 10,
+  'history-scan': { variable: 'USABL_HISTORY_SCAN_TIMEOUT_MINUTES', minutes: 90 },
+  'history-append': { variable: 'USABL_HISTORY_APPEND_TIMEOUT_MINUTES', minutes: 10 },
 };
+
+// The one form a limit takes: the variable when it is a whole number from 1 to 360, or else the
+// default. GitHub reads an unset variable as an empty string, which fails the first test.
+const LIMIT_FORM =
+  /^\$\{\{ fromJSON\(vars\.([A-Z_]+) > 0 && vars\.\1 <= 360 && !contains\(vars\.\1, '\.'\) && !contains\(vars\.\1, 'e'\) && vars\.\1 \|\| '([0-9]+)'\) \}\}$/;
+
+function limitOf(value: unknown): { variable: string; minutes: number } | null {
+  const match = typeof value === 'string' ? LIMIT_FORM.exec(value) : null;
+  return match?.[1] === undefined || match[2] === undefined ? null : { variable: match[1], minutes: Number(match[2]) };
+}
+
+// The limit line as the generated file writes it.
+const limitLine = (variable: string, minutes: number): string =>
+  `    timeout-minutes: \${{ fromJSON(vars.${variable} > 0 && vars.${variable} <= 360 && !contains(vars.${variable}, '.') && !contains(vars.${variable}, 'e') && vars.${variable} || '${minutes}') }}`;
+
+// What the limit expression gives for a variable's text, by the rules GitHub documents. A string
+// compared with a number is read as a JSON number, an empty string as 0, and anything else as NaN,
+// and NaN makes every comparison false. contains is not case sensitive. a && b || c gives b when a
+// holds and b is truthy, and c otherwise. fromJSON then reads the chosen text as JSON.
+function limitFor(expression: string, text: string): number {
+  const form = limitOf(expression);
+  if (form === null) throw new Error(`not a limit expression: ${expression}`);
+  let asNumber = Number.NaN;
+  if (text === '') asNumber = 0;
+  else {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (typeof parsed === 'number') asNumber = parsed;
+    } catch {
+      asNumber = Number.NaN;
+    }
+  }
+  const lower = text.toLowerCase();
+  const holds = asNumber > 0 && asNumber <= 360 && !lower.includes('.') && !lower.includes('e');
+  return JSON.parse(holds ? text : String(form.minutes)) as number;
+}
 
 interface Step {
   name?: string;
@@ -100,7 +140,7 @@ interface Generated {
   draftFor: (branch: string, submodules?: boolean) => string;
   classify: (raw: string | null) => GateWorkflowState;
   install: Install;
-  limits: Record<string, number>;
+  limits: Record<string, { variable: string; minutes: number }>;
 }
 
 const WORKFLOWS: Generated[] = [
@@ -167,10 +207,39 @@ async function doctor(files: Record<string, string>, id: string): Promise<Surfac
 }
 
 describe('the time limit on every generated job', () => {
-  it.each(FORMS)('$name: every job has its limit', ({ workflow, branch, submodules }) => {
+  it.each(FORMS)('$name: every job reads its limit from its variable, with its default', ({ workflow, branch, submodules }) => {
     for (const draft of [workflow.draftFor(branch, submodules), pinEngineRef(workflow.draftFor(branch, submodules), SHA)]) {
-      const limits = Object.fromEntries(Object.entries(jobsOf(draft)).map(([id, job]) => [id, job['timeout-minutes']]));
+      const limits = Object.fromEntries(Object.entries(jobsOf(draft)).map(([id, job]) => [id, limitOf(job['timeout-minutes'])]));
       expect(limits).toEqual(workflow.limits);
+    }
+  });
+
+  it.each(FORMS)('$name: a limit variable is read only by a limit line, so its value never reaches a shell', ({ workflow, branch, submodules }) => {
+    const lines = workflow.draftFor(branch, submodules).split('\n');
+    const reads = lines.filter((line) => line.includes('_TIMEOUT_MINUTES'));
+    expect(reads).toHaveLength(Object.keys(workflow.limits).length);
+    for (const line of reads) {
+      expect(line.startsWith('    timeout-minutes: ')).toBe(true);
+      expect(limitOf(line.slice('    timeout-minutes: '.length))).not.toBeNull();
+    }
+    for (const { minutes } of Object.values(workflow.limits)) {
+      // A whole number of minutes, inside the six hours a GitHub-hosted runner allows a job.
+      expect(Number.isInteger(minutes) && minutes > 0 && minutes <= 360).toBe(true);
+    }
+  });
+
+  it.each(FORMS)('$name: a value that is not a whole number from 1 to 360 leaves the default', ({ workflow, branch, submodules }) => {
+    const jobs = jobsOf(workflow.draftFor(branch, submodules));
+    for (const [id, { minutes }] of Object.entries(workflow.limits)) {
+      const expression = jobs[id]?.['timeout-minutes'];
+      if (typeof expression !== 'string') throw new Error(`${id} has no limit expression`);
+      // Unset, empty, not a number, zero, negative, a fraction, an exponent, past six hours, and
+      // forms JSON does not allow: each one gives the default.
+      for (const text of ['', ' ', 'abc', '60m', '0', '-0', '-5', '1.5', '30.0', '15e1', '1E2', '361', '0x10', '007', 'true', 'null', '[30]']) {
+        expect(limitFor(expression, text), `${id} ${JSON.stringify(text)}`).toBe(minutes);
+      }
+      // A whole number from 1 to 360 is the limit.
+      for (const value of [1, 7, 120, 360]) expect(limitFor(expression, String(value)), `${id} ${value}`).toBe(value);
     }
   });
 });
@@ -309,13 +378,13 @@ describe('the draft from before the time limits', () => {
     expect(result.exitCode).toBe(0);
     expect(fs.store[workflow.path]).toBe(pinEngineRef(workflow.draftFor(branch, submodules), OTHER_SHA));
     expect(result.message).toContain(
-      `Rewrote ${workflow.path}. It held the unedited draft an earlier 0.3.0 build wrote. This draft sets a time limit on every job, so a run that hangs no longer holds its runner for hours. The engine pin ${OTHER_SHA} is kept.`,
+      `Rewrote ${workflow.path}. It held the unedited draft an earlier 0.3.0 build wrote. This draft sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours. The engine pin ${OTHER_SHA} is kept.`,
     );
   });
 
   it('is not recognized with only some of its limits taken out', async () => {
     const draft = pinEngineRef(gateWorkflowFor('main'), OTHER_SHA);
-    const partial = draft.replace('    timeout-minutes: 60\n', '');
+    const partial = draft.replace(`${limitLine('USABL_SCAN_TIMEOUT_MINUTES', 60)}\n`, '');
     expect(partial).not.toBe(draft);
     expect(classifyGateWorkflow(partial)).toBe('drifted');
     const fs = memoryFs({ ...APP, [USABL_GATE_WORKFLOW_PATH]: partial });
@@ -328,10 +397,11 @@ describe('the draft from before the time limits', () => {
 describe('a limit a team changed by hand', () => {
   it.each(WORKFLOWS)('$kind: install refuses the file and names the line, and doctor reads it as drifted', async (workflow) => {
     const draft = pinEngineRef(workflow.draftFor('main'), OTHER_SHA);
-    // 10 minutes is the limit on one job in each workflow: usabl-policy, or history-append.
-    const edited = draft.replace('    timeout-minutes: 10\n', '    timeout-minutes: 120\n');
+    // 10 minutes is the default on one job in each workflow: usabl-policy, or history-append.
+    const edited = draft.replace(" || '10') }}\n", " || '120') }}\n");
     expect(edited).not.toBe(draft);
-    const line = edited.split('\n').indexOf('    timeout-minutes: 120') + 1;
+    const line = edited.split('\n').findIndex((entry) => entry.endsWith(" || '120') }}")) + 1;
+    expect(line).toBeGreaterThan(0);
     expect(workflow.classify(edited)).toBe('drifted');
 
     const fs = memoryFs({ ...APP, [workflow.path]: edited });
@@ -349,10 +419,39 @@ describe('a limit a team changed by hand', () => {
   });
 });
 
+// An unreleased build of this change wrote each limit as a plain number, first with 60 minutes for
+// the history scan and then with 90. Neither was ever on main, so neither is usabl's own text: a
+// file in either form is refused like any edited file.
+describe('the plain number forms that were never released', () => {
+  const plainNumbers = (draft: string, historyScan: number): string =>
+    draft
+      .split('\n')
+      .map((line) => {
+        const limit = line.startsWith('    timeout-minutes: ') ? limitOf(line.slice('    timeout-minutes: '.length)) : null;
+        if (limit === null) return line;
+        return `    timeout-minutes: ${limit.variable === 'USABL_HISTORY_SCAN_TIMEOUT_MINUTES' ? historyScan : limit.minutes}`;
+      })
+      .join('\n');
+
+  it.each(WORKFLOWS)('$kind: are not recognized, and install refuses them', async (workflow) => {
+    for (const historyScan of [60, 90]) {
+      const plain = pinEngineRef(plainNumbers(workflow.draftFor('main'), historyScan), OTHER_SHA);
+      expect(plain).not.toContain('_TIMEOUT_MINUTES');
+      expect(plain).toContain('    timeout-minutes: 15\n');
+      expect(workflow.classify(plain)).toBe('drifted');
+      const fs = memoryFs({ ...APP, [workflow.path]: plain });
+      const result = await workflow.install(fs, FILLED, NO_GIT);
+      expect(result.exitCode).toBe(2);
+      expect(fs.store[workflow.path]).toBe(plain);
+    }
+  });
+});
+
 // Every draft older than the one just before the limits gets the limits too when install rewrites
 // it, so its message says so after the sentence it always had.
 describe('every rewrite of an older draft says it now sets a time limit', () => {
-  const LIMITS = 'This draft also sets a time limit on every job, so a run that hangs no longer holds its runner for hours.';
+  const LIMITS =
+    'This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.';
   const fixture = (name: string): string => readFileSync(new URL(`../../fixtures/install/earlier-0.3.0/${name}`, import.meta.url), 'utf8');
   const beforeLimits = (draft: string): string => earlierForm(draft, TIMEOUT_TEXT);
   const oldDownload = (draft: string): string => beforeLimits(draft).replaceAll('await out.writeFile(chunk);', 'await out.write(chunk);');

@@ -229,37 +229,56 @@ ${unpack}`;
 // The time limit, in minutes, on each kind of job usabl writes. Nothing in usabl bounds a browser
 // call that never returns, so without a limit a hung run holds its runner until GitHub ends the
 // job, which takes hours. The limits are generous on purpose: a limit that is too low cancels an
-// honest long scan and blocks the merge. GitHub ends a job that hits its limit as failed or
-// cancelled, never as a success. REQUIRED_GATE_SCRIPT takes only success (or skipped, for the fenced
+// honest long scan and blocks the merge. GitHub cancels a job that hits its limit, and a job that
+// fails instead is never a success either. REQUIRED_GATE_SCRIPT takes only success (or skipped, for the fenced
 // jobs on a review), so a job that ran out of time blocks. usabl-required runs on always(), so a
 // timed-out job before it never skips it, and if it runs out of time itself, its check is not a
 // success, which blocks too.
+//
+// Each limit is read from a repository variable, with this number as the default, so a team changes
+// a limit in its repository settings and the file stays usabl's own draft, which install can still
+// upgrade. GitHub allows the vars context in a job's timeout-minutes and reads an unset variable as
+// an empty string. GitHub does not document what a job does with a limit that is not a positive
+// whole number, and a skipped usabl-required would read as a pass. So the expression takes the
+// variable only when it is a whole number from 1 to 360 and the default otherwise: comparing text
+// with a number reads it as a JSON number, an empty string as 0, and anything else as NaN, which
+// fails every comparison, and the two contains tests turn away a fraction or an exponent. fromJSON
+// then turns the chosen text into a number. The value is only ever a job setting; it never reaches
+// a shell.
 export const JOB_TIMEOUT_MINUTES = {
-  engine: 15,
-  build: 30,
-  scan: 60,
-  policy: 10,
-  comment: 5,
-  required: 5,
+  engine: { variable: 'USABL_ENGINE_TIMEOUT_MINUTES', minutes: 15 },
+  build: { variable: 'USABL_BUILD_TIMEOUT_MINUTES', minutes: 30 },
+  scan: { variable: 'USABL_SCAN_TIMEOUT_MINUTES', minutes: 60 },
+  policy: { variable: 'USABL_POLICY_TIMEOUT_MINUTES', minutes: 10 },
+  comment: { variable: 'USABL_COMMENT_TIMEOUT_MINUTES', minutes: 5 },
+  required: { variable: 'USABL_REQUIRED_TIMEOUT_MINUTES', minutes: 5 },
   // More than the judge: this one job installs the app and the browser, starts the server, and
   // scans, where the gate splits that work across build-app and usabl-scan. At the judge's limit,
   // an app near it in the gate would never get a history record.
-  historyScan: 90,
-  historyAppend: 10,
+  historyScan: { variable: 'USABL_HISTORY_SCAN_TIMEOUT_MINUTES', minutes: 90 },
+  historyAppend: { variable: 'USABL_HISTORY_APPEND_TIMEOUT_MINUTES', minutes: 10 },
 } as const;
+
+/** One job's time limit: the repository variable that sets it, and the default in minutes. */
+export interface JobTimeout {
+  variable: string;
+  minutes: number;
+}
 
 const RUNS_ON = '    runs-on: ubuntu-latest';
 
 /** The runner line of a job and its time limit, as every workflow usabl writes sets them. */
-export function runsOnWithLimit(minutes: number): string {
-  return `${RUNS_ON}\n    timeout-minutes: ${minutes}`;
+export function runsOnWithLimit(limit: JobTimeout): string {
+  const value = `vars.${limit.variable}`;
+  const whole = `${value} > 0 && ${value} <= 360 && !contains(${value}, '.') && !contains(${value}, 'e')`;
+  return `${RUNS_ON}\n    timeout-minutes: \${{ fromJSON(${whole} && ${value} || '${limit.minutes}') }}`;
 }
 
 // What every workflow held before each job had a time limit: the runner line alone. Each limit is
 // written right after the runner line, so putting the line back alone undoes every limit, and a
 // file with only some limits taken out matches no draft.
-export const TIMEOUT_TEXT: EarlierText = [...new Set(Object.values(JOB_TIMEOUT_MINUTES))].map(
-  (minutes) => [`${runsOnWithLimit(minutes)}\n`, `${RUNS_ON}\n`] as const,
+export const TIMEOUT_TEXT: EarlierText = Object.values(JOB_TIMEOUT_MINUTES).map(
+  (limit) => [`${runsOnWithLimit(limit)}\n`, `${RUNS_ON}\n`] as const,
 );
 
 // The job that builds the pinned engine and hands it on as a digest-checked archive. The gates and
@@ -1448,10 +1467,11 @@ export async function applyWorkflowPlan(
     const previous = plan.replacesPrevious;
     // Every draft older than the one just before the limits set no limit either, so its message
     // says this draft adds them, after the sentence that names its own change.
-    const limits = ' This draft also sets a time limit on every job, so a run that hangs no longer holds its runner for hours.';
+    const limits =
+      ' This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.';
     const change =
       previous?.change === 'timeouts'
-        ? '. This draft sets a time limit on every job, so a run that hangs no longer holds its runner for hours.'
+        ? '. This draft sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.'
         : previous?.change === 'download'
           ? `. This draft writes each complete download chunk to disk.${limits}`
           : `${previousChange}${limits}`;
