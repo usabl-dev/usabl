@@ -4003,6 +4003,18 @@ deleted from one that was never fetched, so with no branch the pull request comm
 debt` say that, and `usabl check` prints a `debt tracking:` note that says it too, when the floor
 holds debt. CI reads the history ref it fetches.
 
+**A shallow clone.** A history branch exists and git reports the clone as shallow (`git rev-parse
+--is-shallow-repository`): tracking is off with its own cause, `shallow`, checked before the base
+is resolved. git cannot list every commit of main there, so usabl cannot tell which records apply.
+The run is not judged quietly with the committed floor, because that floor may still accept an
+accessibility barrier main confirmed fixed. When the change shows an accessibility barrier the
+committed floor accepts (a carried finding), the gate raises a not-covered gap on
+`.usabl-evidence.json` that says the clone is shallow and to fetch the full history with `git
+fetch --unshallow` or check out with `fetch-depth: 0`. A run with no carried finding is judged as
+it would be with the history, because the history can only lower the floor, and a lower floor only
+turns carried findings into new ones. With no history branch, a shallow clone is `no-history` as
+before, with no gap. The generated workflows check out with `fetch-depth: 0`.
+
 A branch that exists and cannot be read fails the run: no verdict, exit 4, and a summary that names
 the cause and says to run `git fsck` and fetch the history again. Before, it turned tracking off,
 which gave back every slot the history had closed, so an agent that overwrote one record object in
@@ -4041,13 +4053,10 @@ fixed identity intermittent, still gives the slot back. The history pin sees non
 the history head does not move or moves forward. During a session the accepted debt pin catches
 all three (see the accepted debt under the session pins): the count the floor accepts at an
 identity rises, and a later stop blocks as drift. Before the first stop, and in `usabl check`, they
-still turn a regression into a pass locally. A clone that git reports as shallow
-(`git rev-parse --is-shallow-repository`) turns tracking off for the run, with a message that
-says to fetch the full history, because git cannot list every commit of main there and usabl
-cannot tell which records apply. Off means the committed floor applies as written. A forged
-shallow file therefore no longer leaves tracking on over a cut walk, but it still drops every
-release the history made, so before the first stop it can still turn a regression at a released
-slot into a pass locally, and the run now says tracking is off. A forged history can still lower
+still turn a regression into a pass locally. A `.git/shallow` file is the exception: git then
+reports the clone as shallow, so the run has tracking off with cause `shallow`, and a change that
+shows an accessibility barrier the committed floor accepts is a coverage gap, not a pass (see A
+shallow clone, above). A forged history can still lower
 counts and block pull requests. Protecting the branch with a ruleset (no force push, no deletion,
 updates only from the default-branch job) is the hardening for that, and it is optional.
 
@@ -4082,11 +4091,14 @@ for byte.
 
 **Deadlines.** Two sources give an accepted identity a deadline, and the earlier one applies:
 - `debtPolicy.maxAgeDays` (a whole number from 1 to 36500): the first-seen date from the debt
-  history plus that many days. It needs the history workflow; without a history, no identity has
-  a first-seen date, so this source gives no deadline, and `usabl debt` says so.
+  history plus that many days. It needs the history workflow. An unknown age is never read as
+  "not overdue" (see Unknown age, below).
 - `due` on an evidence floor entry, written by `usabl baseline --due <date>`. The date is
-  `YYYY-MM-DD` (midnight UTC) or a full ISO-8601 UTC time. A plain `usabl baseline` keeps the due
-  date an identity already had. `due` is not part of the floor hash.
+  `YYYY-MM-DD` (midnight UTC) or a full ISO-8601 UTC time. A date in year 0000, a day that does
+  not exist, and a date that has already passed are refused with exit 2 before anything is
+  scanned: debt due in the past would block every pull request on its screens at once. A plain
+  `usabl baseline` keeps the due date an identity already had. `due` is not part of the floor
+  hash. With only due dates, no history is needed.
 
 With the policy on and neither set, nothing is overdue, and `usabl debt` and `usabl doctor` say
 so and how to set a deadline.
@@ -4103,10 +4115,31 @@ removes one, never lowers a floor, and never turns a gap into a pass. The policy
 same config the run uses, so in CI and under the guard it is the trusted config when a change
 edits it, and a change cannot turn the policy off for itself.
 
+**Unknown age.** With `maxAgeDays` set, the run also hands the gate the accepted identities whose
+first-seen date it does not have, with the real cause: tracking is off (no reader, no history
+branch, a floor before version 3, a base usabl cannot resolve, or a shallow clone), or tracking
+is on and no full scan of main in the history has seen that debt on its screen. Such debt on a
+screen the change touches, that the change does not fix, that no live waiver covers, and that is
+not already overdue by a due date, may be overdue. The gate raises one not-covered gap on
+`.usabl-evidence.json` that says the policy is on with `maxAgeDays`, that usabl could not tell
+how old that accepted debt is, why, what to do about the cause, and that fixing those
+accessibility barriers or waiving the rule also clears it. On a screen the change does not touch it gives
+nothing: that debt never blocks, and the tracking line already says why ages are missing. With
+only due dates, or with the policy off, nothing changes.
+
+**Waivers.** A live waiver over debt with a deadline or an unknown age keeps it from blocking. On
+a screen the change touches, the end of the earliest such waiver is a time the receipt binds (see
+`debtDueAt`), because when it ends a run would block or have a gap, even when the run did not see
+that debt.
+
 **What it shows.** `Result.overdueDebt` lists the blocking and the warning entries by screen and
 rule, with counts, due dates, ages, and the source of each deadline. It carries no element key
 and no page text. The pull request comment adds an "Overdue accessibility debt" section that
-frames each line as untrusted data, and the summary lists the same lines with the next step.
+frames each line as untrusted data, and the summary lists the same lines with the next step. The
+Stop hook lists each blocking line under its step, inside the untrusted frame and at most ten,
+and says that a person accepts the debt again with `usabl baseline --due`, `maxAgeDays`, or a
+waiver, each a reviewed change to a guarded file. The overlay lists the same lines and next step
+after the current screen's findings.
 
 **On main.** `usabl debt overdue` lists overdue debt on the trusted branch. It exits 0 when the
 policy is off or nothing is overdue, 1 when something is overdue, and 4 when the history cannot
@@ -5195,9 +5228,11 @@ Six bindings are compared on re-verification, plus the waiver end below:
   minted before this field existed has none; it verifies only when it counted no waived finding.
   The schema version stays 2, because that absent value is read safely.
 - `debtDueAt`: present only when the overdue debt policy was on for the run (section 9, The
-  overdue debt policy). It is the earliest deadline of accepted debt on a screen the run checked
-  that was not yet overdue, or null when there is none. Once the injected clock reaches it, the
-  gate would block that run, so `verifyReceipt` fails the receipt from that moment. With the
+  overdue debt policy). It is the earliest time still ahead at which accepted debt on a screen the
+  run checked would change the verdict, or null when there is none: a deadline not yet reached,
+  or the end of a live waiver that covers debt with a deadline or an unknown age, including debt
+  the run did not see. Once the injected clock reaches it, a run would block or have a gap, so
+  `verifyReceipt` fails the receipt from that moment. With the
   policy on, a receipt that has no `debtDueAt`, or one that is not an ISO-8601 UTC time, does not
   verify: it was minted with the policy off, so a stop runs a full check once. With the policy off
   the field is not read, so turning the policy on or off never makes an old receipt verify where
@@ -5351,12 +5386,17 @@ lines.
   entry either scan did not see and cannot confirm was fixed is carried into the new floor at its
   recorded count, with or without `--partial`. It refuses when such an entry is a version 1
   placeholder count (exit 3), and when the floor it would replace exists and does not parse
-  (exit 4). `--due <date>` gives every entry it writes that due date for the overdue debt policy
-  (section 9); a date it cannot read exits 2. Without `--due`, an entry keeps the due date it had.
+  (exit 4). `--due <date>` gives every entry it writes from its scans that due date for the
+  overdue debt policy (section 9). An entry it carries from the floor it replaces, because the
+  scans did not see it, keeps the due date it had, or none, and the report says how many entries
+  got the date and how many kept theirs. A date it cannot read, a date in year 0000, or a date
+  that has already passed exits 2 before anything is scanned. Without `--due`, an entry keeps the
+  due date it had.
 - Debt policy: `usabl debt policy [on|off]` prints the overdue debt policy, or sets
-  `debtPolicy.enforce` in `usabl.config.json` and keeps `maxAgeDays`. It rewrites the file as
-  two-space JSON and says to review the whole diff when that changed its layout. The config is a
-  guarded path, so the change goes through review like any policy edit.
+  `debtPolicy.enforce` in `usabl.config.json`, or the file `--config` names, and keeps
+  `maxAgeDays`. The message names the file it wrote. It rewrites the file as two-space JSON and
+  says to review the whole diff when that changed its layout. The config is a guarded path, so
+  the change goes through review like any policy edit.
 - Debt overdue: `usabl debt overdue` lists accessibility debt past its deadline on the trusted
   branch. Exit 0 when the policy is off or nothing is overdue, 1 when something is overdue, 4 when
   the history or the floor cannot be read. The history workflow's `overdue-debt` job runs it.
