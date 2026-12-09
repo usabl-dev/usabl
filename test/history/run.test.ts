@@ -194,3 +194,62 @@ describe('without a usable history', () => {
     expect(second).toEqual(first);
   });
 });
+
+describe('in a shallow clone', () => {
+  const SHALLOW_GAP = {
+    ref: '.usabl-evidence.json',
+    state: 'not-covered',
+    reason:
+      'This clone is shallow, so git cannot list every commit of main and usabl cannot tell which debt history ' +
+      'records apply. Those records say which fixes main confirmed, so this run cannot tell whether the accessibility ' +
+      'barriers it found that the evidence floor accepts are still accepted debt or new. Fetch the full history with ' +
+      'git fetch --unshallow, or check out with fetch-depth: 0, then run usabl again.',
+  };
+
+  function shallow(reader: HistoryReader): HistoryReader {
+    return { ...reader, isShallow: async () => true };
+  }
+
+  it('is a coverage gap, not a pass, when the change brings back an accessibility barrier main confirmed fixed', async () => {
+    // Main confirmed a fix at this identity, so a full clone blocks. A shallow clone cannot tell which
+    // records apply. Judging with the committed floor would accept the barrier again.
+    const drafts = [dialogAt(1), dialogAt(7)];
+    const full = await run(depsFor({ floor: FLOOR, drafts, history: historyOf(CONFIRMED).writer }), config);
+    const cut = await run(depsFor({ floor: FLOOR, drafts, history: shallow(historyOf(CONFIRMED).writer) }), config);
+
+    expect(full.verdict).toBe('regression');
+    expect(cut.verdict).toBe('not_covered');
+    expect(cut.exitCode).toBe(3);
+    expect(cut.receipt).toBeNull();
+    expect(cut.coverage.gaps).toEqual([SHALLOW_GAP]);
+    expect(cut.summary).toContain('1 gap(s)');
+    expect(cut.debt?.off).toEqual({ cause: 'shallow', detail: expect.stringContaining('shallow') });
+  });
+
+  it('is a coverage gap whatever the history holds, while the floor accepts what the change shows', async () => {
+    const cut = await run(depsFor({ floor: FLOOR, drafts: [dialogAt(1)], history: shallow(historyOf([]).writer) }), config);
+
+    expect(cut.verdict).toBe('not_covered');
+    expect(cut.coverage.gaps).toEqual([SHALLOW_GAP]);
+  });
+
+  it('gives no gap when the change shows nothing the floor accepts, because the history could only lower the floor', async () => {
+    const full = await run(depsFor({ floor: FLOOR, drafts: [], history: historyOf(CONFIRMED).writer }), config);
+    const cut = await run(depsFor({ floor: FLOOR, drafts: [], history: shallow(historyOf(CONFIRMED).writer) }), config);
+
+    expect(full.verdict).toBe('verified');
+    expect(cut.verdict).toBe('verified');
+    expect(cut.coverage.gaps).toEqual([]);
+  });
+
+  it("gives today's verdict, with no gap, when there is no history branch", async () => {
+    const drafts = [dialogAt(1), dialogAt(7)];
+    const none = makeFakeHistory({ refs: { HEAD: COMMIT_B }, main: { [COMMIT_B]: [] } }).writer;
+    const today = await run(depsFor({ floor: FLOOR, drafts }), config);
+    const result = await run(depsFor({ floor: FLOOR, drafts, history: shallow(none) }), config);
+
+    expect(decision(result)).toEqual(decision(today));
+    expect(result.verdict).toBe('verified');
+    expect(result.debt?.off?.cause).toBe('no-history');
+  });
+});

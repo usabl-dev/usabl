@@ -125,7 +125,7 @@ describe('reading the history at the tip of the trusted branch', { timeout: REAL
       await readHistory(makeHistoryGit({ cwd: repo }), ids.c),
       await readHistory(makeHistoryGit({ cwd: repo }), ids.d),
     ]) {
-      expect(read).toMatchObject({ kind: 'off', cause: 'no-base' });
+      expect(read).toMatchObject({ kind: 'off', cause: 'shallow' });
       expect(read.kind === 'off' ? read.detail : null).toContain('shallow');
     }
   });

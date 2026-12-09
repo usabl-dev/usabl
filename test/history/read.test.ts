@@ -48,8 +48,23 @@ describe('readHistory', () => {
 
     const read = await readHistory(reader, 'HEAD');
 
-    expect(read).toMatchObject({ kind: 'off', cause: 'no-base', head: 'h1' });
+    // Its own cause, so no surface says the base could not be resolved when it could.
+    expect(read).toMatchObject({ kind: 'off', cause: 'shallow', head: 'h1' });
     expect(read.kind === 'off' ? read.detail : null).toContain('shallow');
+  });
+
+  it('says shallow even when the base cannot be resolved in the shallow clone', async () => {
+    const store = makeFakeHistory({ refs: { 'origin/usabl/history': 'h1' }, commits: { h1: {} } });
+    const reader = { ...store.writer, isShallow: async () => true };
+
+    expect(await readHistory(reader, 'origin/main')).toMatchObject({ kind: 'off', cause: 'shallow', head: 'h1' });
+  });
+
+  it('is off with no history branch in a shallow clone, as in a full one', async () => {
+    const store = makeFakeHistory({ main: { [COMMIT_A]: [] }, refs: { HEAD: COMMIT_A } });
+    const reader = { ...store.writer, isShallow: async () => true };
+
+    expect(await readHistory(reader, 'HEAD')).toMatchObject({ kind: 'off', cause: 'no-history' });
   });
 
   it('reads a clone that is not shallow as before', async () => {

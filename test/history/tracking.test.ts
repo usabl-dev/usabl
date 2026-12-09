@@ -26,6 +26,23 @@ describe('loadDebtTracking', () => {
     expect(tracking.effectiveFloor).toBe(FLOOR);
   });
 
+  it('says the tip was not judged because the clone is shallow, not because the base was missing', async () => {
+    const store = makeFakeHistory({
+      refs: { 'origin/usabl/history': 'h1', HEAD: COMMIT_B },
+      main: { [COMMIT_B]: [COMMIT_A] },
+      commits: { h1: { '2026-10.jsonl': lines(run(1)) } },
+    });
+
+    const tracking = await loadDebtTracking({ ...store.writer, isShallow: async () => true }, FLOOR, 'HEAD', { mainTip: COMMIT_B });
+
+    expect(tracking.effectiveFloor).toBe(FLOOR);
+    expect(tracking.read).toMatchObject({ kind: 'off', cause: 'shallow' });
+    expect(tracking.mainTip).toEqual({
+      commit: COMMIT_B, judged: false, lowered: 0,
+      detail: 'this clone is shallow, so usabl could not tell which debt history records apply',
+    });
+  });
+
   it('does not track a floor from before row keys, and says why', async () => {
     const v2 = floorOf([DIALOG], 2);
     const store = makeFakeHistory({

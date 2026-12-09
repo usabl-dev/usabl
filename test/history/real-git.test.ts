@@ -139,4 +139,22 @@ describe('debt tracking through a real history branch', () => {
     expect(log).not.toContain(MARKER);
     expect(JSON.stringify(FLOOR)).toContain(MARKER);
   });
+
+  it('is a coverage gap, not a pass, in a clone where a .git/shallow file was written', async () => {
+    // A local agent can write .git/shallow. git then reports the clone as shallow and stops its walk
+    // of main at the cut, so the records of the confirmed fix no longer apply. The run must not fall
+    // back to the committed floor, which would accept the barrier the fix released.
+    const cut = join(root, 'pr-shallow');
+    await git(root, ['clone', '--quiet', origin, cut]);
+    const head = await git(cut, ['rev-parse', 'HEAD']);
+    await writeFile(join(cut, '.git/shallow'), `${head}\n`, 'utf8');
+    const drafts = [dialogAt(1), dialogAt(7), NAMED];
+
+    const result = await run(depsAt(cut, drafts, { headRef: head, writeTree: 'tree-pr' }), config, { trustedRef: 'origin/main' });
+
+    expect(result.verdict).toBe('not_covered');
+    expect(result.receipt).toBeNull();
+    expect(result.debt?.off?.cause).toBe('shallow');
+    expect(result.coverage.gaps.map((gap) => gap.reason).join('\n')).toContain('This clone is shallow');
+  });
 });
