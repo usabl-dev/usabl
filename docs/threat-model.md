@@ -3380,18 +3380,33 @@ record can restore a previously lowered allowance. The committed floor sets the 
 
 **Other CI systems.** `ci/usabl-gate.sh` runs the judge's steps in one CI step for a CI other
 than GitHub Actions. It holds less than the generated gate, and the CI gate guide says so. It
-keeps: policy read at the base commit only, with the base required to be on a trusted ref given as
-a full ref name or commit id; a full clone at the head with nothing changed; an engine and a
-result folder outside the checkout; `git` and `node` from outside the checkout; the build unpacked
-by `usabl extract-build` and served only on the trusted loopback origin; the isolated, sandboxed
-browser; the Result checked before it is read; and exit 4, never 0, for anything it cannot
-confirm. It does not hold: a code owner's approval of a guarded change (it exits 2 and cannot see
-approvals), any check of the branch rule or of who owns the pipeline file, job isolation (the
-team must build in a separate job with no secret and run no code from the change in the judging
-job), digests for the engine and the build that only their own jobs could set (the build digest is
+keeps: policy read at the base commit only, with the base required to be the commit a trusted ref
+names, given as a full commit id of the repository's hash length or as a full ref name that must
+exist with exactly that name, so a tag cannot stand in for it; a full clone at the head, not
+shallow or sparse, with no file marked skip-worktree or assume-unchanged and nothing changed or
+ignored, so the guarded files `usabl check` reads from the checkout are the head commit's; an
+engine and a result folder outside the checkout; every `PATH` entry absolute and outside the
+checkout and the result folder, checked with shell builtins before any program runs, so no
+program the change commits runs through `PATH` in the script, git, or usabl; node and git run by
+their real paths, node found from the root folder so a version manager shim picks nothing from
+the checkout; the script's own git calls with no settings from the home folder and no fsmonitor,
+hook, or fetch program; the build unpacked by `usabl extract-build` and served only on the trusted
+loopback origin; the isolated, sandboxed browser; the Result checked before it is read, with a
+policy answer of exactly hold or clear; and exit 4, never 0, for anything it cannot confirm. It
+does not hold: a code owner's approval of a guarded change (it exits 2 and cannot see approvals;
+the guide says when a team may let exit 2 through), any check of the branch rule or of who owns
+the pipeline file, the forge's choice of base (the CI passes it, and a commit id given as both
+the base and the trusted ref checks nothing), a policy check on the commits (it refuses a
+checkout that may not hold the head's files instead), job isolation (the judge must run on a
+fresh machine or container with a fresh home folder that no job running the change's code has
+used; separate jobs on a shared host are not enough, since a file left in the home folder, such
+as `~/.npmrc` or Playwright's browser folder, or a process left running, reaches the judge),
+digests for the engine and the build that only their own jobs could set (the build digest is
 checked only when the team passes one), and a required aggregate that cannot be skipped. A change
 can edit the pipeline file that runs the script, exactly as on GitHub, so the verdict on such a
-change is not evidence; the protection is the team's own code owner review.
+change is not evidence; the protection is the team's own code owner review. A shell that takes
+functions from the environment, such as bash, could run one in place of a command; the script
+clears the names it uses, and the guide says to run it with `sh`.
 
 **Status:** [x] The generated gates run the judge split, with no engine token, and forks run
 them. [ ] A live run on GitHub of the hostile cases and a fork pull request. [ ] An

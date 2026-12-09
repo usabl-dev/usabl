@@ -6855,19 +6855,34 @@ build with `usabl extract-build`, serves it with `usabl serve-build --trusted-re
 `usabl check --ci --trusted-ref <base> --isolated-browser --json`, checks the Result the way the
 judge's verdict step does, runs `usabl enforce accessibility`, and renders the report with
 `usabl comment`. It exits 0 on a pass, 1 on a regression, 2 when accessibility passes but the
-Result is `approval_required`, 3 on `not_covered`, and 4 when it could not run. A wrong guess is
-exit 4, never 0: an input that is missing or malformed, a shallow clone, a checkout that is not
-at the head or holds a change git does not ignore, a trusted ref that names no commit or is a
-short name git could read as a tag, a base commit missing from the clone or not on the trusted
-ref, an engine or a result folder inside the checkout, `git` or `node` found in a folder inside
-the checkout, a build that does not match the digest given, a server that did not start, and a
-Result that fails the checks all exit 4 before any verdict is read. Exit 2 is only ever given when
-accessibility passed, so a team that lets it through where its forge requires a code owner's
-approval never lets an accessibility failure through. The script cannot read approvals, so it
-has no equivalent of `usabl enforce policy`; the CI gate guide lists what else the generic recipe
-does not hold (the comment, the branch rule checks, job isolation and artifact digests, the
-installer's pin, the sandbox setting, the time limits, and the history workflow) and what a team
-sets up in its own CI for each.
+Result is `approval_required`, 3 on `not_covered`, and 4 when it could not run. The base must be
+the commit the trusted ref names, the target branch's tip, as on GitHub, where the change's
+author cannot choose the base; an older commit such as the merge base could miss a policy change
+made since. A trusted ref given as a name must be a ref of exactly that name
+(`git show-ref --verify`), because git reads a full ref name that does not exist as a tag of the
+same name. Before it runs any program, the script checks with shell builtins that every `PATH`
+entry is absolute and outside the checkout and the result folder, also through links, because
+git and usabl find programs through the same `PATH`. It then runs node and git by their real
+paths, asks node for its path from the root folder so a version manager shim picks nothing from
+the checkout, and runs its own git calls with no settings from the home folder and no fsmonitor,
+hook, or fetch program. `usabl check` reads guarded files from the checkout, while the GitHub
+policy check reads them from the commits, so the script judges only a checkout that holds exactly
+the head commit's files. A wrong guess is exit 4, never 0: an input that is missing or malformed,
+a commit id whose length is not the repository's hash length, a run outside the top of the
+checkout, a `PATH` entry that is empty, relative, or inside the checkout or the result folder, a
+shallow or sparse clone, a file marked skip-worktree or assume-unchanged, a checkout that is not
+at the head or holds a change or a file git ignores, a trusted ref that names no ref of that
+exact name, names no commit, or is a short name git could read as a tag, a base commit missing
+from the clone or not the commit the trusted ref names, an engine or a result folder inside the
+checkout, a build that does not match the digest given, an archive `usabl extract-build` refuses,
+a server that did not start, and a Result that fails the checks or gives no policy answer all
+exit 4 before any verdict is read. Exit 2 is only ever given when accessibility passed. The
+script cannot read approvals, so it has no equivalent of `usabl enforce policy`; the CI gate
+guide says when a team may let exit 2 through, and lists what else the generic recipe does not
+hold (the comment, the branch rule checks, the forge's choice of base, a policy check on the
+commits, job isolation on a fresh machine and artifact digests, the installer's pin, the sandbox
+setting, the time limits, and the history workflow) and what a team sets up in its own CI for
+each. `.github/CODEOWNERS` names an owner for the script.
 
 ### 11.5 Mid-task self-check (CLI; MCP optional)
 
