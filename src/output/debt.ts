@@ -80,8 +80,8 @@ export function trackingOffSentence(debt: DebtStatus): string | null {
 
 /**
  * One overdue debt line, without the screen id and the rule, which the caller prints as values
- * because a screen id can come from a route literal in the application: how many accessibility
- * barriers, how long they have been open, and when they were due and why.
+ * because a screen id can come from a route literal in the application: how many
+ * accessibility barriers, how long they have been open, and when they were due and why.
  */
 export function overdueFacts(entry: OverdueDebtEntry): string {
   const open = entry.ageDays === null ? '' : `, open ${days(entry.ageDays)}`;
@@ -100,6 +100,34 @@ export function overdueNextStep(entries: readonly OverdueDebtEntry[]): string {
   }
   steps.push('Or waive the rule on that screen with an expiry in a reviewed commit.');
   return steps.join(' ');
+}
+
+/**
+ * How overdue debt that blocks a change is accepted again, for a reader that must not do it
+ * itself, such as a coding agent at the Stop hook: each way is a reviewed change to a guarded
+ * file. The ways follow the sources the entries name, as overdueNextStep does.
+ */
+export function overdueAcceptAgain(entries: readonly OverdueDebtEntry[]): string {
+  const ways: string[] = [];
+  if (entries.some((entry) => entry.source === 'due-date')) {
+    ways.push('runs usabl baseline --due <later date> and merges the reviewed floor');
+  }
+  if (entries.some((entry) => entry.source === 'max-age')) {
+    ways.push('raises debtPolicy.maxAgeDays in usabl.config.json in a reviewed change');
+  }
+  ways.push('waives the rule on that screen with an expiry in a reviewed commit');
+  return (
+    `To accept it again instead of fixing it, a person ${ways.join(', or ')}. ` +
+    'Those are guarded files, so tell the user and do not edit them yourself.'
+  );
+}
+
+/**
+ * One overdue debt line with its screen and rule, in the form the terminal summary prints, for the
+ * overlay. The caller passes an entry from a scrubbed Result.
+ */
+export function overdueLine(entry: OverdueDebtEntry): string {
+  return `screen ${String(entry.screenId)}, rule ${String(entry.rule)}: ${overdueFacts(entry)}`;
 }
 
 /** The warning line for overdue debt on screens a change does not touch, or null when there is none. */

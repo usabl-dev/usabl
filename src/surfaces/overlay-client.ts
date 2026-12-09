@@ -136,6 +136,9 @@ export const overlayClientSource = `(() => {
   // Floored barriers the run did not see on a screen it cannot show rendered. The sentences come in
   // the payload, built from the text the terminal prints, so this file keeps no copy of them.
   const UNCONFIRMED_HEADING = 'Recorded accessibility barriers not seen';
+  // Overdue accessibility debt on a screen this run checked. The lines and the step come in the
+  // payload, built from the text the terminal prints, so this file keeps no copy of them.
+  const OVERDUE_HEADING = 'Overdue accessibility debt that blocks this run';
   // The same three lines the terminal prints, word for word, so the two surfaces cannot drift.
   // They state what was counted and offer both readings of it: usabl cannot tell a paid-down
   // barrier from a page rendering fewer rows today, so it names the command for one case and says
@@ -3074,6 +3077,24 @@ export const overlayClientSource = `(() => {
     return section;
   }
 
+  // The overdue debt policy blocks a run that touches a screen with overdue debt. Such a run can
+  // have no finding that blocks, so the debt is listed here, right after the current screen's
+  // findings, with what to do. Text only. Absent in the payload renders nothing.
+  function renderOverdueDebt(overdue) {
+    if (!overdue || !Array.isArray(overdue.lines) || overdue.lines.length === 0) {
+      return null;
+    }
+    const section = make('section', 'section');
+    section.appendChild(make('h3', '', OVERDUE_HEADING));
+    const list = make('ul', 'finding-list');
+    for (const line of overdue.lines) {
+      list.appendChild(make('li', '', String(line)));
+    }
+    section.appendChild(list);
+    section.appendChild(make('p', 'group-note', String(overdue.nextStep)));
+    return section;
+  }
+
   function renderGuardedPaths(paths) {
     if (!paths || !paths.length) {
       return null;
@@ -3345,6 +3366,8 @@ export const overlayClientSource = `(() => {
     // be read.
     const children = tamper ? [tamper] : [];
     children.push(renderCurrentScreen(payload, split));
+    const overdue = renderOverdueDebt(payload.overdueDebt);
+    if (overdue) children.push(overdue);
     const elsewhere = renderElsewhere(payload, split);
     if (elsewhere) children.push(elsewhere);
     const receipt = renderReceipt(payload.receipt);
