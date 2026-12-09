@@ -154,7 +154,10 @@ async function readEngineHash(): Promise<string> {
     if (version === UNREADABLE_SCANNER_VERSION) {
       // Fail closed for the same reason: an identity that cannot name the parser would match a
       // receipt made with any other parser.
-      throw new Error(`usabl could not read the version of ${name}, which is part of the engine identity`);
+      throw new Error(
+        `usabl could not read the version of ${name}, which is part of the engine identity, so no run starts. ` +
+          'The package is missing or damaged: reinstall the dependencies (for example, npm ci) and run again.',
+      );
     }
     dependencyVersions[name] = version;
   }
