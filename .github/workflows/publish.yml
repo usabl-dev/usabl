@@ -336,12 +336,25 @@ jobs:
 
       # A tarball file runs no lifecycle script. --ignore-scripts keeps it that way. The result
       # goes to a file outside the package folder, for the next step to read.
+      #
+      # npm 11 refuses to stage a prerelease version without --tag. So the step picks the npm
+      # dist-tag from the version in the tag name, which the build job and the manifest check
+      # above match to package.json. A version with a hyphen, such as 0.3.0-rc.1, is staged
+      # under next, so a release candidate is never what npm installs by default. Any other
+      # version is staged under latest. The two words are fixed here, and no input sets them.
       - name: Stage
         id: stage
         working-directory: ${{ runner.temp }}/usabl-package
         env:
           TARBALL: ${{ needs.build.outputs.tarball }}
-        run: npm stage publish "./${TARBALL}" --access public --provenance --ignore-scripts --json > "${RUNNER_TEMP}/stage-result.json"
+        run: |
+          if [[ "${GITHUB_REF_NAME#v}" == *-* ]]; then
+            dist_tag=next
+          else
+            dist_tag=latest
+          fi
+          echo "dist_tag=${dist_tag}" >> "$GITHUB_OUTPUT"
+          npm stage publish "./${TARBALL}" --tag "${dist_tag}" --access public --provenance --ignore-scripts --json > "${RUNNER_TEMP}/stage-result.json"
 
       # A trusted publisher token cannot read a staged package back (npm allows it to stage
       # only), so this step checks what npm reported for the upload. The approver checks the
@@ -390,6 +403,7 @@ jobs:
           EXPECTED_SHA256: ${{ needs.build.outputs.tarball_sha256 }}
           INTEGRITY: ${{ steps.readback.outputs.integrity }}
           STAGE_ID: ${{ steps.readback.outputs.stage_id }}
+          DIST_TAG: ${{ steps.stage.outputs.dist_tag }}
         run: |
           version="${GITHUB_REF_NAME#v}"
           summary="${GITHUB_STEP_SUMMARY}"
@@ -400,34 +414,36 @@ jobs:
           echo "- Tag: ${GITHUB_REF_NAME}" >> "${summary}"
           echo "- Commit: ${GITHUB_SHA}" >> "${summary}"
           echo "- Version: ${version}" >> "${summary}"
+          echo "- npm dist-tag: ${DIST_TAG}" >> "${summary}"
           echo "- Tarball sha256: ${EXPECTED_SHA256}" >> "${summary}"
           echo "- Tarball integrity: ${INTEGRITY}" >> "${summary}"
           echo "- Stage id: ${STAGE_ID}" >> "${summary}"
           echo "" >> "${summary}"
-          echo "This summary alone is not enough: a changed copy of this workflow controls what it says. Before you approve, run the release checklist in docs/guides/make-a-contribution.md from your own up-to-date clone of main. It uses only the stage id from this run." >> "${summary}"
+          echo "This summary alone is not enough: a changed copy of this workflow controls what it says. Before you approve, follow the release checklist in section 9 of docs/guides/make-a-contribution.md from your own up-to-date clone of main. It uses nothing from this run except the stage id and the sha256 digest." >> "${summary}"
           echo "" >> "${summary}"
-          echo "The commands below are part of that checklist. Run them on a machine you trust, signed in to npm, with npm 11.15.0 or later:" >> "${summary}"
+          echo "Run steps 1 to 4 and step 6 on a machine you trust, signed in to npm, with npm 11.15.0 or later. Step 5 is required until a rule limits who can create and move v* tags. Run it in a throwaway container or virtual machine that is not signed in to npm, because npm ci runs install scripts. The steps, in order:" >> "${summary}"
           echo "" >> "${summary}"
-          echo "1. Check that the commit above is on main and is the one you meant to release." >> "${summary}"
-          echo "2. Check that npm shows usabl version ${version} with the tag latest:" >> "${summary}"
+          echo "1. Fetch main and the tag by their full names, resolve the tag to a commit id once, and check that the commit is on main. Check that it is ${GITHUB_SHA}." >> "${summary}"
+          echo "2. Check that the workflow at that commit is the same file as on main." >> "${summary}"
+          echo "3. Check the staged package. It must show the package name usabl, version ${version}, and the tag ${DIST_TAG}:" >> "${summary}"
           echo "" >> "${summary}"
           echo "       npm stage view ${STAGE_ID}" >> "${summary}"
           echo "" >> "${summary}"
-          echo "3. In an empty folder, download the staged package and check its digest. The last line must end in OK:" >> "${summary}"
+          echo "4. Download the staged package into an empty folder and check its digest. The last line must end in OK:" >> "${summary}"
           echo "" >> "${summary}"
           echo "       npm stage download ${STAGE_ID}" >> "${summary}"
           echo "       echo \"${EXPECTED_SHA256}  usabl-${version}-${STAGE_ID}.tgz\" | sha256sum -c" >> "${summary}"
           echo "" >> "${summary}"
-          echo "4. Approve it. npm asks for your two-factor code:" >> "${summary}"
+          echo "5. Build the commit yourself and compare the package content with the staged download. The commands are in the checklist." >> "${summary}"
+          echo "6. Approve it, or reject it if any check failed. npm asks for your two-factor code:" >> "${summary}"
           echo "" >> "${summary}"
           echo "       npm stage approve ${STAGE_ID}" >> "${summary}"
+          echo "       npm stage reject ${STAGE_ID}" >> "${summary}"
           echo "" >> "${summary}"
-          echo "5. Check the live package and its provenance:" >> "${summary}"
+          echo "After approval, check the live package and its provenance:" >> "${summary}"
           echo "" >> "${summary}"
-          echo "       gh workflow run publish.yml --ref main -f version=${version} -f integrity=${INTEGRITY}" >> "${summary}"
-          echo "" >> "${summary}"
-          echo "If any check fails, do not approve. Reject it with npm stage reject ${STAGE_ID}." >> "${summary}"
-          echo "usabl ${version} is staged with id ${STAGE_ID} and integrity ${INTEGRITY}. The run summary lists the checks to make before approval."
+          echo "       gh workflow run publish.yml --ref refs/heads/main -f version=${version} -f integrity=${INTEGRITY}" >> "${summary}"
+          echo "usabl ${version} is staged under the npm dist-tag ${DIST_TAG} with id ${STAGE_ID} and integrity ${INTEGRITY}. The run summary lists the checks to make before approval."
 
       # A job that is cancelled or runs out of time can also stop after npm took the package.
       - name: Explain a failure after staging

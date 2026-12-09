@@ -791,7 +791,7 @@ describe("publish workflow", () => {
       /^npm --version$/,
       /^npm pack --ignore-scripts --pack-destination STR npm@\d+\.\d+\.\d+$/,
       /^npm install --global --ignore-scripts STR$/,
-      /^npm stage publish STR --access public --provenance --ignore-scripts --json$/,
+      /^npm stage publish STR --tag STR --access public --provenance --ignore-scripts --json$/,
     ];
     const found = stage.steps.flatMap((step) => commands(step.run ?? ""));
     expect(found.length).toBeGreaterThan(0);
@@ -872,7 +872,7 @@ describe("publish workflow", () => {
     expect(stageAt).toBeGreaterThan(stepIndex(stage, /npm install --global/));
     // The argument is the tarball file the build job packed, never a directory.
     expect(stageRun).toMatch(
-      /\bnpm stage publish "\.\/\$\{TARBALL\}" --access public --provenance --ignore-scripts --json\b/,
+      /\bnpm stage publish "\.\/\$\{TARBALL\}" --tag "\$\{dist_tag\}" --access public --provenance --ignore-scripts --json\b/,
     );
     expect(steps[stageAt]?.env?.TARBALL).toBe(
       "${{ needs.build.outputs.tarball }}",
@@ -898,25 +898,34 @@ describe("publish workflow", () => {
     );
     const summaryRun = summary?.run ?? "";
     expect(summary?.env?.STAGE_ID).toBe("${{ steps.readback.outputs.stage_id }}");
+    expect(summary?.env?.DIST_TAG).toBe("${{ steps.stage.outputs.dist_tag }}");
     for (const fact of [
       "GITHUB_REF_NAME",
       "GITHUB_SHA",
       "EXPECTED_SHA256",
       "INTEGRITY",
       "STAGE_ID",
+      "DIST_TAG",
       "npm stage view",
       "npm stage download",
       "| sha256sum -c",
       "npm 11.15.0 or later",
       "npm stage approve",
-      "gh workflow run publish.yml",
+      "npm stage reject",
+      // A tag named main must not stand in for the branch when the owner starts verify.
+      "gh workflow run publish.yml --ref refs/heads/main",
       // The summary comes from the run under review, so it points to the checklist the owner
       // runs from their own clone of main.
       "docs/guides/make-a-contribution.md",
       "This summary alone is not enough",
+      "except the stage id and the sha256 digest",
+      // The local build runs where no npm session exists, because npm ci runs install scripts.
+      "not signed in to npm",
     ]) {
       expect(summaryRun, fact).toContain(fact);
     }
+    // The tag is the one the stage step chose, never a fixed word.
+    expect(summaryRun).not.toMatch(/tag latest/);
     expect(summaryRun).not.toContain("`");
     // The digest is compared by sha256sum -c, not by eye.
     expect(summaryRun).not.toMatch(/sha256sum usabl-/);
@@ -1078,3 +1087,180 @@ function shortMainNames(run: string): string[] {
     /^(main|origin\/main|heads\/main|remotes\/origin\/main)([\^~@].*)?$/.test(name),
   );
 }
+
+const CHECKLIST = "docs/guides/make-a-contribution.md";
+const THREAT_MODEL = "docs/threat-model.md";
+
+// The release section of the checklist, from its heading to the list of what is not proven.
+function releaseSection(): string {
+  const text = readFileSync(CHECKLIST, "utf8");
+  const start = text.indexOf("## 9. Release a version");
+  const end = text.indexOf("### Not yet proven", start);
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+  return text.slice(start, end);
+}
+
+// A step's title is its first sentence, up to the first period or colon that ends a word.
+function title(text: string): string {
+  return text.split(/[.:](?:\s|$)/)[0]?.trim() ?? "";
+}
+
+// The numbered steps of the checklist. A step's text runs on in indented lines until a blank
+// line.
+function checklistSteps(): string[] {
+  const steps: string[] = [];
+  let current: string[] | null = null;
+  for (const line of releaseSection().split("\n")) {
+    const start = /^(\d+)\. (.*)$/.exec(line);
+    if (start) {
+      expect(Number(start[1])).toBe(steps.length + 1);
+      current = [start[2] ?? ""];
+      steps.push("");
+    } else if (current && /^ {3}\S/.test(line)) {
+      current.push(line.trim());
+    } else {
+      current = null;
+    }
+    if (current) steps[steps.length - 1] = title(current.join(" "));
+  }
+  return steps;
+}
+
+// The numbered steps the run summary prints.
+function summarySteps(): string[] {
+  const { workflow } = read();
+  const summary = workflow.jobs.stage.steps.find(
+    (step) => /GITHUB_STEP_SUMMARY/.test(step.run ?? "") && step.if === undefined,
+  );
+  const steps: string[] = [];
+  for (const match of (summary?.run ?? "").matchAll(/^\s*echo "(\d+)\. (.*)" >> "\$\{summary\}"$/gm)) {
+    expect(Number(match[1])).toBe(steps.length + 1);
+    steps.push(title(match[2] ?? ""));
+  }
+  return steps;
+}
+
+describe("publish workflow: the run summary follows the owner's checklist", () => {
+  it("lists the checklist's steps, in the same order", () => {
+    const checklist = checklistSteps();
+    expect(checklist.length).toBeGreaterThanOrEqual(6);
+    expect(summarySteps()).toEqual(checklist);
+  });
+
+  it("puts the workflow file check and the local build before approval", () => {
+    const steps = summarySteps();
+    const workflowFile = steps.findIndex((step) => /same file as on main/.test(step));
+    const localBuild = steps.findIndex((step) => /^Build the commit yourself/.test(step));
+    const approve = steps.findIndex((step) => /^Approve/.test(step));
+    expect(workflowFile).toBeGreaterThan(-1);
+    expect(localBuild).toBeGreaterThan(workflowFile);
+    expect(approve).toBe(steps.length - 1);
+  });
+
+  it("starts verify on refs/heads/main everywhere, never on a short name a tag could shadow", () => {
+    const sources: Array<[string, string]> = [
+      [PATH, readFileSync(PATH, "utf8")],
+      [CHECKLIST, readFileSync(CHECKLIST, "utf8")],
+      [THREAT_MODEL, readFileSync(THREAT_MODEL, "utf8")],
+    ];
+    for (const [path, text] of sources) {
+      for (const match of text.matchAll(/--ref[\s=]+([^\s`"']+)/g)) {
+        expect(match[1], path).toBe("refs/heads/main");
+      }
+    }
+    expect(readFileSync(CHECKLIST, "utf8")).toContain(
+      "gh workflow run publish.yml --ref refs/heads/main",
+    );
+  });
+
+  it("says in checklist step 3 which dist-tag a plain version and a release candidate get", () => {
+    const section = releaseSection();
+    const three = section.slice(section.indexOf("\n3. "), section.indexOf("\n4. "));
+    expect(three).toContain("`latest`");
+    expect(three).toContain("`next`");
+  });
+});
+
+// Runs the Stage step with a stand-in npm that records its arguments and prints an empty
+// result. The environment also holds values an attacker might hope the step reads.
+function runStageCommand(refName: string): { status: number | null; output: string; args: string[]; outputs: string } {
+  const { workflow } = read();
+  const step = workflow.jobs.stage.steps.find((item) => item.id === "stage");
+  const root = mkdtempSync(join(tmpdir(), "usabl-publish-stage-"));
+  const bin = join(root, "bin");
+  const folder = join(root, "package");
+  mkdirSync(bin);
+  mkdirSync(folder);
+  writeFileSync(
+    join(bin, "npm"),
+    `#!/bin/bash\nprintf '%s\\n' "$@" > "${join(root, "npm-args")}"\necho '{}'\n`,
+    { mode: 0o755 },
+  );
+  writeFileSync(join(root, "output"), "");
+  writeFileSync(join(root, "step.sh"), step?.run ?? "exit 1");
+  const result = spawnSync(
+    "bash",
+    ["--noprofile", "--norc", "-eo", "pipefail", join(root, "step.sh")],
+    {
+      cwd: folder,
+      encoding: "utf8",
+      env: {
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        TARBALL: "usabl-1.2.3.tgz",
+        GITHUB_REF_NAME: refName,
+        RUNNER_TEMP: root,
+        GITHUB_OUTPUT: join(root, "output"),
+        dist_tag: "crafted",
+        DIST_TAG: "crafted",
+        INPUT_TAG: "crafted",
+        TAG: "crafted",
+      },
+    },
+  );
+  let args: string[] = [];
+  try {
+    args = readFileSync(join(root, "npm-args"), "utf8").split("\n").filter(Boolean);
+  } catch {
+    args = [];
+  }
+  return {
+    status: result.status,
+    output: `${result.stdout}${result.stderr}`,
+    args,
+    outputs: readFileSync(join(root, "output"), "utf8"),
+  };
+}
+
+describe("publish workflow: the npm dist-tag", () => {
+  // npm 11 refuses to stage a prerelease version without --tag (lib/commands/publish.js in npm
+  // 11.21.3). A release candidate must not become the version npm installs by default.
+  const cases: Array<[string, string]> = [
+    ["v1.2.3", "latest"],
+    ["v0.3.0", "latest"],
+    ["v1.2.3-rc.1", "next"],
+    ["v0.3.0-beta", "next"],
+    ["v1.0.0-0", "next"],
+  ];
+
+  it.each(cases)("stages %s under %s", (refName, tag) => {
+    const result = runStageCommand(refName);
+    expect(result.status, result.output).toBe(0);
+    const at = result.args.indexOf("--tag");
+    expect(at, result.args.join(" ")).toBeGreaterThan(-1);
+    expect(result.args[at + 1]).toBe(tag);
+    expect(result.args.filter((arg) => arg === "--tag")).toHaveLength(1);
+    expect(result.outputs).toContain(`dist_tag=${tag}\n`);
+  });
+
+  it("takes the dist-tag from no input and no expression", () => {
+    const { workflow } = read();
+    const step = workflow.jobs.stage.steps.find((item) => item.id === "stage");
+    expect(Object.keys(step?.env ?? {})).toEqual(["TARBALL"]);
+    const run = step?.run ?? "";
+    // The only values the step ever gives the dist-tag are the two fixed words.
+    const assigned = [...run.matchAll(/\bdist_tag=(\S*)/g)].map((match) => match[1]);
+    expect(assigned.filter((value) => !value?.startsWith("$"))).toEqual(["next", "latest"]);
+    expect(run).not.toMatch(/inputs|INPUT_|github\.event/);
+  });
+});
