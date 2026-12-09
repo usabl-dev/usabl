@@ -13,10 +13,10 @@ const CORPUS: CorpusFixture[] = [
   { id: 'b', title: 'B', body: '', steps: [{ do: 'tab' }, { do: 'activate' }], cases: [] },
 ];
 
-function run(overrides: { undecided?: string[]; rule?: RuleOutcome } = {}): Capture {
+function run(overrides: { undecided?: string[]; rule?: RuleOutcome; words?: Record<string, string> } = {}): Capture {
   const step = (id: string, index: number, rules?: Partial<Record<'silent-change', RuleOutcome>>): CapturedStep => ({
     step: index,
-    utterances: [{ text: `${id} ${index}`, atMs: null }],
+    utterances: [{ text: overrides.words?.[`${id}:${index}`] ?? `${id} ${index}`, atMs: null }],
     windowEndMs: null,
     ...(rules === undefined ? {} : { rules }),
     ...((overrides.undecided ?? []).includes(`${id}:${index}`) ? { undecided: 'the page had not settled' } : {}),
@@ -54,6 +54,12 @@ describe('checkUsablRuns', () => {
     const check = checkUsablRuns(CORPUS, [run({ undecided: ['b:1'], rule: 'gap' }), run()]);
     expect(check.problems).toEqual([]);
     expect(check.undecided).toEqual(['b step 1: run 1 the page had not settled, run 2 decided']);
+  });
+
+  it('fails when a decided step gives different words in the two runs, and names it', () => {
+    const check = checkUsablRuns(CORPUS, [run(), run({ words: { 'a:0': 'a 0 changed' } })]);
+    expect(check.differingWords).toEqual(['a step 0: ["a 0"] then ["a 0 changed"]']);
+    expect(check.problems).toEqual(['a step 0: ["a 0"] then ["a 0 changed"]']);
   });
 
   it('compares a rule gap on a decided step instead of skipping it', () => {
