@@ -3773,8 +3773,8 @@ gives the two ways forward: a `reachedWhen` signal and a re-run, or `usabl floor
 --unconfirmed` and then baseline. If the floor being replaced is version 1 or 2 and any entry would
 be carried, of any basis, baseline refuses the same way, with exit 3, the screens and rules, and the
 same two ways forward. Such a floor counted a control repeated in every table row as one identity,
-and the run did not see the barriers, so it cannot tell how many were in rows. A version 3 floor
-keys each row apart, so the same entry there accepts only barriers outside table rows: carried as
+and the run did not see the accessibility barriers, so it cannot tell how many were in rows. A version 3 floor
+keys each row apart, so the same entry there accepts only accessibility barriers outside table rows: carried as
 written, a count of 2 for `pf-icon-button-name` that stood for two rows would accept two icon
 buttons outside any row that nobody recorded, and a new one would read as carried. This refusal is
 checked after the version 1 placeholder one, which names the more specific reason. If the floor being replaced exists and does not parse, baseline

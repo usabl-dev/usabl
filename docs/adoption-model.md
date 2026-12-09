@@ -151,7 +151,8 @@ that, and what to do.
   version 3 floor. `usabl baseline` itself does not refuse on that gap, or on the version 1 gap,
   because it is the command that clears them. It does refuse, with exit 3, when an entry of the
   old floor would be carried because the run could not confirm its screen rendered: that entry
-  may count barriers in table rows, and a version 3 floor would read it as barriers outside them.
+  may count accessibility barriers in table rows, and a version 3 floor would read it as
+  accessibility barriers outside them.
   Declare `reachedWhen` for that screen and run it again, or remove the entry on purpose with
   `usabl floor prune --unconfirmed` first. A waiver scoped to one element key of such a control names the old key; rewrite
   it with the new key from `usabl check --json`.

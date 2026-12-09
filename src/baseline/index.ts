@@ -341,10 +341,10 @@ function formatCredentialQueryRefusal(found: CredentialQueryKey[]): string {
 /**
  * Carried entries a version 3 floor cannot hold honestly because of their keys. A version 1 or 2
  * floor counted a control repeated in every table row as one identity, so a count, name, or
- * structural entry there can stand for barriers in table rows. A version 3 floor keys each such row
- * apart, so the same entry there accepts only barriers outside table rows. This run did not see the
- * barriers, so it cannot tell how many were in rows. Carried as written, the entry would accept that
- * many barriers outside table rows, which nobody recorded. A version 3 floor already keys rows apart,
+ * structural entry there can stand for accessibility barriers in table rows. A version 3 floor keys
+ * each such row apart, so the same entry there accepts only accessibility barriers outside table
+ * rows. This run did not see them, so it cannot tell how many were in rows. Carried as written, the
+ * entry would accept that many accessibility barriers outside table rows, which nobody recorded. A version 3 floor already keys rows apart,
  * so its entries carry as they are.
  */
 function legacyKeyCarry(previous: PreviousFloor, carried: FloorEntry[]): FloorEntry[] {
