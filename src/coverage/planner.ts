@@ -278,36 +278,60 @@ function aliasConflictNotes(graph: Awaited<ReturnType<typeof buildImportGraph>>,
   return notes.map(({ ref, reason }) => ({ ref, reason }));
 }
 
+// Why usabl could not read a tsconfig, what that means for its aliases, and what to do. A file
+// whose extends usabl could not follow was read, and the configs it names were not, or not in
+// full. TypeScript reports an error for each case that reaches here.
+function unreadableAliasConfigText(aliasConfig: AliasConfig, ref: string): { what: string; fix: string } {
+  const problems = aliasConfig.unfollowedExtends?.find((entry) => entry.ref === ref)?.problems ?? [];
+  if (problems.length === 0) {
+    return {
+      what: `usabl could not read ${ref}: TypeScript would report an error in it. So usabl read no path aliases from it`,
+      fix: `Fix the error in ${ref} and run usabl again.`,
+    };
+  }
+  return {
+    what:
+      `usabl could not follow the extends in ${ref}: ${problems.join('; ')}. TypeScript would report an error for it too. ` +
+      'So usabl may not have read every path alias the chain sets',
+    fix: `Fix the extends in ${ref}. If it names a file that a build step writes, run that step first. Then run usabl again.`,
+  };
+}
+
 // One gap per tsconfig usabl found but could not read, sorted by file, for a run that holds a
-// changed UI file. usabl read no aliases from it, so a screen that reaches a changed file only
-// through one of them is not in the plan, and when another screen reaches the same file nothing
-// else in the result would say so. Every changed UI file may be reached that way: an alias such as
-// @app/x looks like a package name, so its import is not even disclosed as unresolved. So the gap
-// is not narrowed to the imports that look affected.
+// changed UI file. usabl read no aliases from it, or not every alias its extends chain sets, so a
+// screen that reaches a changed file only through one of them is not in the plan, and when
+// another screen reaches the same file nothing else in the result would say so. Every changed UI
+// file may be reached that way: an alias such as @app/x looks like a package name, so its import
+// is not even disclosed as unresolved. So the gap is not narrowed to the imports that look
+// affected.
 function unreadableAliasConfigGaps(aliasConfig: AliasConfig): CoverageGap[] {
-  return (aliasConfig.unreadable ?? []).map((ref) => ({
-    ref,
-    state: 'not-covered',
-    reason:
-      `usabl could not read ${ref}: TypeScript would report an error in it. ` +
-      'So usabl read no path aliases from it, and an import through an alias it sets is not followed. ' +
-      'A screen that reaches a changed file only through such an import may be left out of the plan, ' +
-      'so this run cannot show that every screen the change reaches was checked. ' +
-      `Fix the error in ${ref} and run usabl again.`,
-  }));
+  return (aliasConfig.unreadable ?? []).map((ref) => {
+    const { what, fix } = unreadableAliasConfigText(aliasConfig, ref);
+    return {
+      ref,
+      state: 'not-covered',
+      reason:
+        `${what}, and an import through an alias usabl did not read is not followed. ` +
+        'A screen that reaches a changed file only through such an import may be left out of the plan, ' +
+        'so this run cannot show that every screen the change reaches was checked. ' +
+        fix,
+    };
+  });
 }
 
 // The same files as notes, for a run that holds no changed UI file. Such a run checks every screen
 // for a dependency change, so the aliases usabl did not read left no screen out.
 function unreadableAliasConfigNotes(aliasConfig: AliasConfig): DiscoveryNote[] {
-  return (aliasConfig.unreadable ?? []).map((ref) => ({
-    ref,
-    reason:
-      `usabl could not read ${ref}: TypeScript would report an error in it. ` +
-      'So usabl read no path aliases from it. This run checks every screen for a dependency change, ' +
-      'so no screen was left out because of it. A run that changes a UI file reports it as a gap. ' +
-      `Fix the error in ${ref} and run usabl again.`,
-  }));
+  return (aliasConfig.unreadable ?? []).map((ref) => {
+    const { what, fix } = unreadableAliasConfigText(aliasConfig, ref);
+    return {
+      ref,
+      reason:
+        `${what}. This run checks every screen for a dependency change, ` +
+        'so no screen was left out because of it. A run that changes a UI file reports it as a gap. ' +
+        fix,
+    };
+  });
 }
 
 interface RouteGraph {

@@ -24,9 +24,20 @@ export interface AliasConfig {
   // is resolved against `mappings` and against each of these, and when they disagree every file
   // found is followed. Absent when only one set of configs was read.
   otherSources?: AliasMapping[][];
-  // The tsconfig files that exist but do not parse, even with comments and trailing commas
-  // allowed, sorted. usabl read no aliases from them. Absent when every config it read parsed.
+  // The tsconfig files TypeScript would report an error for, sorted: one that does not parse, even
+  // with comments and trailing commas allowed, or whose root is not an object, and one whose
+  // extends usabl could not follow because TypeScript could not either. Absent when every config
+  // it read was read in full.
   unreadable?: string[];
+  // For each file in `unreadable` whose own text was read but whose extends could not be followed,
+  // why, one line for each problem, sorted by file. A file in `unreadable` not named here did not
+  // parse.
+  unfollowedExtends?: UnfollowedExtends[];
+}
+
+export interface UnfollowedExtends {
+  ref: string;
+  problems: string[];
 }
 
 const TSCONFIG_CANDIDATES = ['tsconfig.json', 'tsconfig.app.json'];
@@ -79,47 +90,173 @@ interface TsconfigLayer {
 // planted chain from making discovery read without end.
 const MAX_EXTENDS_DEPTH = 10;
 
+// What a chain read writes down: each config it read, so a base two parents extend is read once,
+// and each config TypeScript would report an error for, with why when the error is in its extends.
+// An empty list of problems means the file did not parse.
+interface ChainRead {
+  seen: Set<string>;
+  unreadable?: Map<string, string[]>;
+}
+
+function noteUnreadable(read: ChainRead, file: string, problem?: string): void {
+  if (read.unreadable === undefined) return;
+  const problems = read.unreadable.get(file) ?? [];
+  if (problem !== undefined) problems.push(problem);
+  read.unreadable.set(file, problems);
+}
+
+/**
+ * The text of a config, decoded as TypeScript decodes it. TypeScript reads a file that starts with
+ * a UTF-16 byte order mark as UTF-16, and the file reader decodes every file as UTF-8, which turns
+ * the mark into two replacement characters. Only then are the bytes read again and decoded as
+ * TypeScript does. A reader with no bytes to give, or a path that is a link, keeps the UTF-8 text.
+ */
+async function readConfigText(fs: FsGlob, file: string): Promise<string | null> {
+  const text = await fs.readFile(file);
+  if (text === null || !text.startsWith('\uFFFD\uFFFD') || fs.readBytes === undefined) return text;
+  const entry = await fs.readBytes(file);
+  if (entry?.kind !== 'file') return text;
+  return decodeUtf16(entry.bytes) ?? text;
+}
+
+// The text of bytes that start with a UTF-16 byte order mark, as TypeScript's sys.readFile decodes
+// them: big endian when the mark is FE FF, little endian when it is FF FE. Null for any other
+// bytes. A last odd byte is dropped, as TypeScript drops it.
+function decodeUtf16(bytes: Uint8Array): string | null {
+  const buffer = Buffer.from(bytes);
+  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+    const even = buffer.subarray(0, buffer.length & ~1);
+    return Buffer.from(even).swap16().toString('utf16le', 2);
+  }
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) return buffer.toString('utf16le', 2);
+  return null;
+}
+
+// Where an extends entry leads, found as TypeScript finds it. TypeScript turns each backslash into a
+// slash first. A path that starts with ./ or ../ is tried as written, then with .json added when it
+// does not end with .json already, and it is an error when neither is a file. An empty string is an
+// error. Any other name is a package, which TypeScript reads through node_modules and usabl does
+// not read. A path that leaves the repository is never read.
+type ExtendsTarget =
+  | { kind: 'file'; file: string; text: string }
+  | { kind: 'missing'; tried: string[] }
+  | { kind: 'empty' }
+  | { kind: 'not-read' };
+
+async function resolveExtends(fs: FsGlob, dir: string, entry: string): Promise<ExtendsTarget> {
+  const name = entry.replace(/\\/gu, '/');
+  if (name === '') return { kind: 'empty' };
+  if (!name.startsWith('./') && !name.startsWith('../')) return { kind: 'not-read' };
+  const joined = path.normalize(path.join(dir, name));
+  // The folder that holds the config is no file, and the name TypeScript tries next, the folder's
+  // own name with .json added, sits outside it.
+  if (joined === '.' || joined === '..' || joined.startsWith('../')) return { kind: 'not-read' };
+  const tried = joined.endsWith('.json') ? [joined] : [joined, `${joined}.json`];
+  for (const file of tried) {
+    const text = await readConfigText(fs, file);
+    if (text !== null) return { kind: 'file', file, text };
+  }
+  return { kind: 'missing', tried };
+}
+
+function isConfigObject(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) && !Array.isArray(value);
+}
+
 // The configs a tsconfig extends, nearest first, the way TypeScript merges them: the file's own
 // options win over what it extends, and in an extends list a later entry wins over an earlier one.
 // Only a relative path is followed. A package name such as @tsconfig/node20 resolves through
 // node_modules, which usabl does not read, and a path that leaves the repository is never read. A
-// config is read as JSON with comments and trailing commas, as the compiler reads it. A config
-// that cannot be read or parsed ends its branch of the chain: the paths it may hold are not read,
-// so an import through them stays unresolved and disclosed. One that exists but does not parse is
-// added to `unreadable`, so the run can say so.
-async function readTsconfigChain(
+// config is read as JSON with comments and trailing commas, and decoded, as the compiler reads it.
+// Each config TypeScript would report an error for is added to `unreadable`, so the run can say
+// so: one that does not parse or whose root is not an object, and one whose extends names a file
+// that does not exist, comes back to a config already in its chain, is empty, or is not a string.
+// A top-level config that does not exist is no error: most apps have no tsconfig.app.json.
+async function readTsconfigChain(fs: FsGlob, file: string, read: ChainRead): Promise<TsconfigLayer[]> {
+  const text = await readConfigText(fs, file);
+  if (text === null) return [];
+  return readTsconfigLayers(fs, file, text, read, [file]);
+}
+
+async function readTsconfigLayers(
   fs: FsGlob,
   file: string,
-  seen: Set<string>,
-  unreadable?: Set<string>,
+  text: string,
+  read: ChainRead,
+  // The configs from the top of the chain down to this one, this one last.
+  stack: readonly string[],
 ): Promise<TsconfigLayer[]> {
-  if (seen.has(file) || seen.size >= MAX_EXTENDS_DEPTH) return [];
-  seen.add(file);
-  const raw = await fs.readFile(file);
-  if (raw === null) return [];
-  const parsed = parseJsonWithComments(raw)?.value;
-  if (!isRecord(parsed)) {
-    unreadable?.add(file);
+  read.seen.add(file);
+  const parsed = parseJsonWithComments(text)?.value;
+  if (!isConfigObject(parsed)) {
+    noteUnreadable(read, file);
     return [];
   }
   const dir = path.dirname(file);
   const own = parsed['compilerOptions'];
-  const layers: TsconfigLayer[] = [{ dir, compilerOptions: isRecord(own) ? own : {} }];
+  const layers: TsconfigLayer[] = [{ dir, compilerOptions: isConfigObject(own) ? own : {} }];
+  if (!Object.hasOwn(parsed, 'extends')) return layers;
   const extendsRaw = parsed['extends'];
-  const parents = typeof extendsRaw === 'string' ? [extendsRaw] : Array.isArray(extendsRaw) ? extendsRaw : [];
+  if (typeof extendsRaw !== 'string' && !Array.isArray(extendsRaw)) {
+    noteUnreadable(read, file, 'its extends is not a string or a list of strings');
+    return layers;
+  }
+  const parents: unknown[] = typeof extendsRaw === 'string' ? [extendsRaw] : extendsRaw;
   for (const parent of [...parents].reverse()) {
-    if (typeof parent !== 'string' || !(parent.startsWith('./') || parent.startsWith('../'))) continue;
-    const joined = path.normalize(path.join(dir, parent));
-    if (joined === '..' || joined.startsWith('../')) continue;
-    layers.push(...(await readTsconfigChain(fs, joined.endsWith('.json') ? joined : `${joined}.json`, seen, unreadable)));
+    if (typeof parent !== 'string') {
+      noteUnreadable(read, file, 'its extends list holds a value that is not a string');
+      continue;
+    }
+    const target = await resolveExtends(fs, dir, parent);
+    if (target.kind === 'not-read') continue;
+    if (target.kind === 'empty') {
+      noteUnreadable(read, file, 'its extends names an empty string');
+      continue;
+    }
+    if (target.kind === 'missing') {
+      const [asWritten, withJson] = target.tried;
+      noteUnreadable(
+        read,
+        file,
+        withJson === undefined
+          ? `it extends ${asWritten}, and that file does not exist`
+          : `it extends ${asWritten}, and neither ${asWritten} nor ${withJson} exists`,
+      );
+      continue;
+    }
+    if (stack.includes(target.file)) {
+      noteUnreadable(read, file, `its extends chain comes back to ${target.file}, a config already in that chain`);
+      continue;
+    }
+    if (read.seen.has(target.file) || read.seen.size >= MAX_EXTENDS_DEPTH) continue;
+    layers.push(...(await readTsconfigLayers(fs, target.file, target.text, read, [...stack, target.file])));
   }
   return layers;
 }
 
+// TypeScript 5.5 and later replace ${configDir} at the start of a path option with the folder of
+// the config being compiled, also when a base config sets it. The check ignores case, and the
+// replacement does not, as in TypeScript, so ${CONFIGDIR}/src names a folder of that name.
+const CONFIG_DIR_TEMPLATE = '${configDir}';
+
+function startsWithConfigDir(value: string): boolean {
+  return value.slice(0, CONFIG_DIR_TEMPLATE.length).toLowerCase() === CONFIG_DIR_TEMPLATE.toLowerCase();
+}
+
+// A path a config sets, written relative to the repository root: from the folder of the config
+// that sets it, or, when it starts with ${configDir}, from the folder of the top config.
+function configPath(value: string, layerDir: string, configDir: string): string {
+  return startsWithConfigDir(value)
+    ? path.normalize(path.join(configDir, value.replace(CONFIG_DIR_TEMPLATE, './')))
+    : path.normalize(path.join(layerDir, value));
+}
+
 // The path aliases of a tsconfig chain. paths comes from the nearest config that sets it, whole,
 // since a child's paths replace its parent's. Its targets are read from the nearest baseUrl, which
-// is relative to the config that sets it, or, with no baseUrl, from the config that sets paths.
+// is relative to the config that sets it, or, with no baseUrl, from the config that sets paths. A
+// baseUrl or a target that starts with ${configDir} is read from the folder of the top config.
 function tsconfigPathMappings(chain: readonly TsconfigLayer[]): AliasMapping[] {
+  const configDir = chain[0]?.dir ?? '.';
   const pathsLayer = chain.find((layer) => isRecord(layer.compilerOptions['paths']));
   if (pathsLayer === undefined) return [];
   const paths = pathsLayer.compilerOptions['paths'] as Record<string, unknown>;
@@ -127,7 +264,12 @@ function tsconfigPathMappings(chain: readonly TsconfigLayer[]): AliasMapping[] {
   const baseDir =
     baseUrlLayer === undefined
       ? pathsLayer.dir
-      : path.normalize(path.join(baseUrlLayer.dir, baseUrlLayer.compilerOptions['baseUrl'] as string));
+      : configPath(baseUrlLayer.compilerOptions['baseUrl'] as string, baseUrlLayer.dir, configDir);
+  // A target that starts with ${configDir} is a full path to TypeScript, so baseUrl does not apply.
+  const targetOf = (target: string): string =>
+    startsWithConfigDir(target)
+      ? normalizeTarget(target.replace(CONFIG_DIR_TEMPLATE, './'), configDir, configDir)
+      : normalizeTarget(target, baseDir, pathsLayer.dir);
 
   const mappings: AliasMapping[] = [];
   for (const [pattern, targets] of Object.entries(paths)) {
@@ -142,7 +284,7 @@ function tsconfigPathMappings(chain: readonly TsconfigLayer[]): AliasMapping[] {
     if (!pattern.includes('*') && !first.includes('*')) {
       mappings.push({
         prefix: ensureTrailingSlashForPrefix(pattern),
-        target: trimTrailingSlashes(normalizeTarget(first, baseDir, pathsLayer.dir)),
+        target: trimTrailingSlashes(targetOf(first)),
         exact: true,
       });
       continue;
@@ -152,8 +294,7 @@ function tsconfigPathMappings(chain: readonly TsconfigLayer[]): AliasMapping[] {
       continue;
     }
     const prefix = ensureTrailingSlashForPrefix(pattern.slice(0, -2));
-    const targetBase = first.slice(0, -2);
-    const target = normalizeTarget(targetBase, baseDir, pathsLayer.dir);
+    const target = targetOf(first.slice(0, -2));
     mappings.push({
       prefix,
       target: target.endsWith('/') ? target : `${target}/`,
@@ -492,10 +633,10 @@ export async function aliasConfigDirs(fs: FsGlob, fromFile: string): Promise<{ t
   };
 }
 
-async function tsconfigMappingsIn(fs: FsGlob, dir: string, unreadable: Set<string>): Promise<AliasMapping[]> {
+async function tsconfigMappingsIn(fs: FsGlob, dir: string, unreadable: Map<string, string[]>): Promise<AliasMapping[]> {
   const mappings: AliasMapping[] = [];
   for (const candidate of TSCONFIG_CANDIDATES) {
-    mappings.push(...tsconfigPathMappings(await readTsconfigChain(fs, under(dir, candidate), new Set(), unreadable)));
+    mappings.push(...tsconfigPathMappings(await readTsconfigChain(fs, under(dir, candidate), { seen: new Set(), unreadable })));
   }
   return mappings;
 }
@@ -519,7 +660,7 @@ export async function loadAliasConfig(fs: FsGlob, dir = ''): Promise<AliasConfig
 }
 
 async function loadAliasConfigFrom(fs: FsGlob, tsconfigDir: string, viteDir: string): Promise<AliasConfig> {
-  const unreadable = new Set<string>();
+  const unreadable = new Map<string, string[]>();
   const tsconfigMappings = await tsconfigMappingsIn(fs, tsconfigDir, unreadable);
   const viteMappings = await viteMappingsIn(fs, viteDir);
   // No invented "~/ -> ./" default. A tilde import only resolves when the project actually
@@ -531,11 +672,33 @@ async function loadAliasConfigFrom(fs: FsGlob, tsconfigDir: string, viteDir: str
   };
 }
 
-// The unreadable field, sorted, or nothing when the list is empty, so an AliasConfig with every
-// config read has the same shape it always had.
-function withUnreadable(files: Iterable<string>): { unreadable?: string[] } {
-  const sorted = [...new Set(files)].sort();
-  return sorted.length === 0 ? {} : { unreadable: sorted };
+// The unreadable and unfollowedExtends fields, sorted, or nothing when no config was unreadable,
+// so an AliasConfig with every config read has the same shape it always had. The same file read
+// from two places gives the same problems, so each problem is kept once.
+function withUnreadable(
+  ...sources: Array<ReadonlyMap<string, readonly string[]> | Pick<AliasConfig, 'unreadable' | 'unfollowedExtends'>>
+): Pick<AliasConfig, 'unreadable' | 'unfollowedExtends'> {
+  const merged = new Map<string, Set<string>>();
+  const add = (file: string, problems: readonly string[]): void => {
+    const known = merged.get(file) ?? new Set<string>();
+    for (const problem of problems) known.add(problem);
+    merged.set(file, known);
+  };
+  for (const source of sources) {
+    if (source instanceof Map) {
+      for (const [file, problems] of source) add(file, problems);
+      continue;
+    }
+    const fields = source as Pick<AliasConfig, 'unreadable' | 'unfollowedExtends'>;
+    for (const file of fields.unreadable ?? []) add(file, []);
+    for (const { ref, problems } of fields.unfollowedExtends ?? []) add(ref, problems);
+  }
+  const files = [...merged.keys()].sort();
+  if (files.length === 0) return {};
+  const unfollowed = files
+    .filter((file) => (merged.get(file)?.size ?? 0) > 0)
+    .map((file) => ({ ref: file, problems: [...(merged.get(file) ?? [])].sort() }));
+  return { unreadable: files, ...(unfollowed.length === 0 ? {} : { unfollowedExtends: unfollowed }) };
 }
 
 /**
@@ -552,10 +715,10 @@ export async function loadBaseUrlDirs(fs: FsGlob, fromFile: string): Promise<str
   // read the same way.
   for (const dir of [...new Set([tsconfigDir, ''])]) {
     for (const candidate of [...TSCONFIG_CANDIDATES, 'jsconfig.json']) {
-      const chain = await readTsconfigChain(fs, under(dir, candidate), new Set());
+      const chain = await readTsconfigChain(fs, under(dir, candidate), { seen: new Set() });
       const layer = chain.find((entry) => typeof entry.compilerOptions['baseUrl'] === 'string');
       if (layer === undefined) continue;
-      const baseDir = trimTrailingSlashes(path.normalize(path.join(layer.dir, layer.compilerOptions['baseUrl'] as string)));
+      const baseDir = trimTrailingSlashes(configPath(layer.compilerOptions['baseUrl'] as string, layer.dir, chain[0]?.dir ?? '.'));
       if (baseDir === '..' || baseDir.startsWith('../') || baseDir.startsWith('/')) continue;
       found.add(baseDir === '' ? '.' : baseDir);
     }
@@ -576,7 +739,7 @@ export async function loadAppAliasConfig(fs: FsGlob, fromFile: string): Promise<
   const app = await loadAliasConfigFrom(fs, tsconfigDir, viteDir);
   if (tsconfigDir === '' && viteDir === '') return app;
   const root = await loadAliasConfig(fs);
-  const unreadable = withUnreadable([...(app.unreadable ?? []), ...(root.unreadable ?? [])]);
+  const unreadable = withUnreadable(app, root);
   if (!root.hasAliasConfig || JSON.stringify(root.mappings) === JSON.stringify(app.mappings)) return { ...app, ...unreadable };
   return { ...app, hasAliasConfig: true, otherSources: [root.mappings], ...unreadable };
 }
