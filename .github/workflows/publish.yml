@@ -1,18 +1,21 @@
-# Publish usabl to npm.
+# Stage usabl on npm for the owner's approval.
 #
 # npm trusts this workflow through OIDC (trusted publishing), so no npm token is stored anywhere.
-# Each release carries a provenance attestation that names this repository, the tag's commit,
-# and this workflow.
+# This workflow never publishes. It stages the package, and npm holds it out of public view
+# until a maintainer approves it on npm with two-factor sign-in. The trusted publisher on
+# npmjs.com must allow staging only, so npm rejects a direct publish from this workflow. Each
+# staged package carries a provenance attestation, signed while it is staged, that names this
+# repository, the tag's commit, and this workflow.
 #
-# Two jobs. `build` runs the repository's code: it installs, checks, builds, and packs. It holds
-# a read-only token and no publishing identity. `publish` holds the identity. It runs no
+# Three jobs. `build` runs the repository's code: it installs, checks, builds, and packs. It
+# holds a read-only token and no publishing identity. `stage` holds the identity. It runs no
 # repository code and no dev dependency code: it downloads the tarball `build` made, checks its
-# digest, and hands it to npm. Publishing a tarball file runs none of the package's lifecycle
-# scripts.
+# digest and its package.json, and hands the file to npm. Staging a tarball file runs none of
+# the package's lifecycle scripts. `verify` runs only by hand, after approval: it reads the live
+# package and its provenance from the registry and changes nothing.
 #
-# Only a pushed `v*` tag publishes. A manual run is always a dry run: it runs `build`, and
-# `publish` is skipped. The `npm` environment requires the owner's approval before `publish`
-# starts.
+# Only a pushed `v*` tag stages. A manual run with no input is a dry run of `build`. A manual
+# run with a version and an integrity runs `verify` only.
 
 name: publish
 
@@ -20,12 +23,25 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "After approval: the version to check on npm, for example 0.3.0. Leave empty for a dry run of the build."
+        type: string
+        required: false
+        default: ""
+      integrity:
+        description: "After approval: the tarball integrity (sha512) from the summary of the run that staged this version."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 jobs:
   build:
+    # A manual run with no input is a dry run of this job.
+    if: github.event_name == 'push' || inputs.version == ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -76,7 +92,7 @@ jobs:
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
 
-      # These two steps are what `prepublishOnly` runs. The publish job publishes a tarball file,
+      # These two steps are what `prepublishOnly` runs. The stage job stages a tarball file,
       # which runs no lifecycle script, so the checks run here.
       - name: Typecheck, test, build, and package smoke test
         run: npm run check
@@ -119,15 +135,17 @@ jobs:
           name: usabl-npm-package
           path: ${{ runner.temp }}/usabl-package/${{ steps.pack.outputs.tarball }}
           if-no-files-found: error
-          # Long enough to cover a wait for the environment approval, short otherwise.
+          # Long enough to re-run the stage job after a failure, short otherwise.
           retention-days: 7
 
-  publish:
+  stage:
     needs: build
     # A pushed version tag only. A manual run never reaches this job, whatever ref it names.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # The trusted publisher on npmjs.com names this environment, so a job without it gets no
+    # identity from npm. The approval is on npm, not here.
     environment: npm
     permissions:
       contents: read
@@ -151,18 +169,63 @@ jobs:
             exit 1
           fi
           if ! [[ "${EXPECTED_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "The build job gave no valid sha256 for the package, so nothing is published."
+            echo "The build job gave no valid sha256 for the package, so nothing is staged."
             exit 1
           fi
           if [ "$(find . -mindepth 1 | wc -l)" != "1" ] || [ ! -f "${TARBALL}" ]; then
-            echo "The downloaded artifact is not exactly ${TARBALL}, so nothing is published."
+            echo "The downloaded artifact is not exactly ${TARBALL}, so nothing is staged."
             exit 1
           fi
           actual="$(sha256sum "${TARBALL}" | cut -d' ' -f1)"
           if [ "${actual}" != "${EXPECTED_SHA256}" ]; then
-            echo "The downloaded package has sha256 ${actual}, not the ${EXPECTED_SHA256} the build made, so nothing is published."
+            echo "The downloaded package has sha256 ${actual}, not the ${EXPECTED_SHA256} the build made, so nothing is staged."
             exit 1
           fi
+
+      # npm reads the name, the version, and publishConfig from the tarball's own package.json,
+      # and publishConfig can change the registry or the tag. This step reads that file as data
+      # and runs nothing from the tarball.
+      - name: Package manifest matches the tag
+        working-directory: ${{ runner.temp }}/usabl-package
+        env:
+          TARBALL: ${{ needs.build.outputs.tarball }}
+        run: |
+          if [ "$(tar -tzf "${TARBALL}" | grep -c -v '^package/')" != "0" ]; then
+            echo "${TARBALL} holds files outside package/, so nothing is staged."
+            exit 1
+          fi
+          if [ "$(tar -tzf "${TARBALL}" | grep -c -x 'package/package.json')" != "1" ]; then
+            echo "${TARBALL} does not hold exactly one package/package.json, so nothing is staged."
+            exit 1
+          fi
+          manifest="$(tar -xzOf "${TARBALL}" package/package.json)"
+          node -e '
+            const [text, version] = process.argv.slice(1);
+            let manifest;
+            try {
+              manifest = JSON.parse(text);
+            } catch {
+              console.error("package/package.json is not valid JSON, so nothing is staged.");
+              process.exit(1);
+            }
+            if (manifest.name !== "usabl") {
+              console.error("package/package.json names " + JSON.stringify(manifest.name) + ", not usabl, so nothing is staged.");
+              process.exit(1);
+            }
+            if (manifest.version !== version) {
+              console.error("package/package.json has version " + JSON.stringify(manifest.version) + ", not " + version + " from the tag, so nothing is staged.");
+              process.exit(1);
+            }
+            const config = manifest.publishConfig;
+            if (config !== undefined) {
+              const plain = config !== null && typeof config === "object" && !Array.isArray(config);
+              const keys = plain ? Object.keys(config) : [];
+              if (!plain || keys.some((key) => key !== "access")) {
+                console.error("publishConfig in package/package.json may hold only access, and it holds " + JSON.stringify(keys) + ", so nothing is staged.");
+                process.exit(1);
+              }
+            }
+          ' "${manifest}" "${GITHUB_REF_NAME#v}"
 
       # No registry-url: with it, setup-node writes an .npmrc that reads a token from the
       # environment and sets a placeholder token. npm's default registry is registry.npmjs.org.
@@ -172,44 +235,236 @@ jobs:
           node-version: "22"
           package-manager-cache: false
 
-      # Trusted publishing needs npm 11.5.1 or later. Node 22 ships npm 10.
-      - name: Install npm for trusted publishing
+      # npm stage needs npm 11.15.0 or later and Node 22.14.0 or later. Node 22 ships npm 10.
+      # The npm tarball is checked against a fixed integrity before it is installed.
+      - name: Install npm for staged publishing
+        env:
+          NPM_INTEGRITY: sha512-5Cf+jE+XctbhH/zjOOqXC+ity7eec/Tkk4Ql38tf6w+1htp2wYPHmE4c1R1Es3DY227Ac14+SLrlYJwkBicbTg==
         run: |
-          npm install --global --ignore-scripts npm@11.21.3
+          mkdir "${RUNNER_TEMP}/npm-cli"
+          npm pack --ignore-scripts --pack-destination "${RUNNER_TEMP}/npm-cli" npm@11.21.3
+          actual="sha512-$(openssl dgst -sha512 -binary "${RUNNER_TEMP}/npm-cli/npm-11.21.3.tgz" | base64 -w0)"
+          if [ "${actual}" != "${NPM_INTEGRITY}" ]; then
+            echo "The npm 11.21.3 tarball has integrity ${actual}, not the pinned ${NPM_INTEGRITY}, so nothing is staged."
+            exit 1
+          fi
+          npm install --global --ignore-scripts "${RUNNER_TEMP}/npm-cli/npm-11.21.3.tgz"
           if [ "$(npm --version)" != "11.21.3" ]; then
-            echo "npm is $(npm --version), not 11.21.3, so nothing is published."
+            echo "npm is $(npm --version), not 11.21.3, so nothing is staged."
             exit 1
           fi
 
-      # A tarball file runs no lifecycle script. --ignore-scripts keeps it that way.
-      - name: Publish
+      # A tarball file runs no lifecycle script. --ignore-scripts keeps it that way. The result
+      # goes to a file outside the package folder, for the next step to read.
+      - name: Stage
+        id: stage
         working-directory: ${{ runner.temp }}/usabl-package
         env:
           TARBALL: ${{ needs.build.outputs.tarball }}
-        run: npm publish "./${TARBALL}" --access public --provenance --ignore-scripts
+        run: npm stage publish "./${TARBALL}" --access public --provenance --ignore-scripts --json > "${RUNNER_TEMP}/stage-result.json"
 
-      - name: Registry has the package that was built
+      # A trusted publisher token cannot read a staged package back (npm allows it to stage
+      # only), so this step checks what npm reported for the upload. The approver checks the
+      # staged copy itself before approving, and the verify run checks the live copy after.
+      - name: Staged package matches the build
+        id: readback
         working-directory: ${{ runner.temp }}/usabl-package
         env:
           TARBALL: ${{ needs.build.outputs.tarball }}
+        run: |
+          integrity="sha512-$(openssl dgst -sha512 -binary "${TARBALL}" | base64 -w0)"
+          if ! stage_id="$(node -e '
+            const fs = require("fs");
+            const [file, version, integrity] = process.argv.slice(1);
+            let result;
+            try {
+              result = JSON.parse(fs.readFileSync(file, "utf8"));
+            } catch {
+              console.error("npm printed no stage result that can be read.");
+              process.exit(1);
+            }
+            const entry = result && result.usabl;
+            if (!entry || entry.name !== "usabl" || entry.version !== version) {
+              console.error("npm reported a stage result for another package or version.");
+              process.exit(1);
+            }
+            if (entry.integrity !== integrity) {
+              console.error("npm reported integrity " + String(entry.integrity).slice(0, 100) + ", not " + integrity + " from the package that was built.");
+              process.exit(1);
+            }
+            const id = entry.stageId;
+            if (typeof id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+              console.error("npm reported no stage id.");
+              process.exit(1);
+            }
+            process.stdout.write(id);
+          ' "${RUNNER_TEMP}/stage-result.json" "${GITHUB_REF_NAME#v}" "${integrity}")"; then
+            echo "usabl ${GITHUB_REF_NAME#v} may now be staged on npm, but the stage result does not match the package that was built. Do not approve it."
+            exit 1
+          fi
+          echo "stage_id=${stage_id}" >> "$GITHUB_OUTPUT"
+          echo "integrity=${integrity}" >> "$GITHUB_OUTPUT"
+
+      - name: Tell the approver what to check
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.tarball_sha256 }}
+          INTEGRITY: ${{ steps.readback.outputs.integrity }}
+          STAGE_ID: ${{ steps.readback.outputs.stage_id }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          expected="sha512-$(openssl dgst -sha512 -binary "${TARBALL}" | base64 -w0)"
-          # The registry can take a few seconds to serve a new version.
-          for _ in 1 2 3 4 5 6; do
-            integrity="$(npm view "usabl@${version}" dist.integrity --prefer-online 2>/dev/null || true)"
-            provenance="$(npm view "usabl@${version}" dist.attestations.provenance.predicateType --prefer-online 2>/dev/null || true)"
-            if [ -n "${integrity}" ]; then
-              break
-            fi
-            sleep 10
-          done
-          if [ "${integrity}" != "${expected}" ]; then
-            echo "The registry reports integrity '${integrity}' for usabl@${version}, not ${expected} from the package that was built."
+          summary="${GITHUB_STEP_SUMMARY}"
+          echo "## usabl ${version} is staged on npm" >> "${summary}"
+          echo "" >> "${summary}"
+          echo "It is not public until a maintainer approves it on npm." >> "${summary}"
+          echo "" >> "${summary}"
+          echo "- Tag: ${GITHUB_REF_NAME}" >> "${summary}"
+          echo "- Commit: ${GITHUB_SHA}" >> "${summary}"
+          echo "- Version: ${version}" >> "${summary}"
+          echo "- Tarball sha256: ${EXPECTED_SHA256}" >> "${summary}"
+          echo "- Tarball integrity: ${INTEGRITY}" >> "${summary}"
+          echo "- Stage id: ${STAGE_ID}" >> "${summary}"
+          echo "" >> "${summary}"
+          echo "Before you approve, on a machine you trust, signed in to npm:" >> "${summary}"
+          echo "" >> "${summary}"
+          echo "1. Check that the commit above is the one you meant to release." >> "${summary}"
+          echo "2. Check that npm shows version ${version} with the tag latest:" >> "${summary}"
+          echo "" >> "${summary}"
+          echo "       npm stage view ${STAGE_ID}" >> "${summary}"
+          echo "" >> "${summary}"
+          echo "3. Download the staged package and compare its digest. The output must be ${EXPECTED_SHA256}:" >> "${summary}"
+          echo "" >> "${summary}"
+          echo "       npm stage download ${STAGE_ID}" >> "${summary}"
+          echo "       sha256sum usabl-${version}-${STAGE_ID}.tgz" >> "${summary}"
+          echo "" >> "${summary}"
+          echo "4. Approve it. npm asks for your two-factor code:" >> "${summary}"
+          echo "" >> "${summary}"
+          echo "       npm stage approve ${STAGE_ID}" >> "${summary}"
+          echo "" >> "${summary}"
+          echo "5. Check the live package and its provenance:" >> "${summary}"
+          echo "" >> "${summary}"
+          echo "       gh workflow run publish.yml --ref main -f version=${version} -f integrity=${INTEGRITY}" >> "${summary}"
+          echo "" >> "${summary}"
+          echo "If any check fails, do not approve. Reject it with npm stage reject ${STAGE_ID}." >> "${summary}"
+          echo "usabl ${version} is staged with id ${STAGE_ID} and integrity ${INTEGRITY}. The run summary lists the checks to make before approval."
+
+      - name: Explain a failure after staging
+        if: failure() && steps.stage.outcome != 'skipped'
+        run: |
+          message="This run failed at or after the staging step. A staged package for usabl ${GITHUB_REF_NAME#v} may exist on npm. It is not public. Do not approve it. On a machine you trust, find it with npm stage list usabl and remove it with npm stage reject, or reject it on npmjs.com. Then fix the cause and run the release again."
+          echo "${message}"
+          echo "${message}" >> "$GITHUB_STEP_SUMMARY"
+
+  verify:
+    # A manual run with a version checks the live registry and changes nothing.
+    if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      # The integrity input comes from the summary of the run that staged this version. A
+      # mistyped value matches nothing on the registry, so it fails this run and can never pass
+      # it. A value copied from the registry instead must still equal the digest that the
+      # staging run signed into the provenance attestation.
+      - name: Live package matches the staged build and its provenance
+        env:
+          VERSION: ${{ inputs.version }}
+          EXPECTED_INTEGRITY: ${{ inputs.integrity }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "The version input is not a version number such as 0.3.0."
             exit 1
           fi
-          if [ -z "${provenance}" ]; then
-            echo "usabl@${version} is published with the built package, but the registry shows no provenance attestation for it."
+          if ! [[ "${EXPECTED_INTEGRITY}" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]]; then
+            echo "The integrity input is not a sha512 integrity value. Copy it from the summary of the run that staged usabl ${VERSION}."
             exit 1
           fi
-          echo "usabl@${version} is on npm with integrity ${integrity} and provenance ${provenance}."
+          dir="${RUNNER_TEMP}/verify"
+          mkdir "${dir}"
+          if ! curl -fsS --retry 3 -o "${dir}/version.json" "https://registry.npmjs.org/usabl/${VERSION}"; then
+            echo "The registry does not serve usabl@${VERSION}. If it was approved a moment ago, run this check again in a few minutes."
+            exit 1
+          fi
+          if ! curl -fsS --retry 3 -o "${dir}/attestations.json" "https://registry.npmjs.org/-/npm/v1/attestations/usabl@${VERSION}"; then
+            echo "The registry serves no attestations for usabl@${VERSION}, so its provenance cannot be checked."
+            exit 1
+          fi
+          if ! curl -fsS --retry 3 -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" -o "${dir}/tag.json" "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/commits/tags/v${VERSION}"; then
+            echo "This repository has no tag v${VERSION}."
+            exit 1
+          fi
+          commit="$(node -e '
+            const fs = require("fs");
+            const sha = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).sha;
+            if (typeof sha !== "string" || !/^[0-9a-f]{40}$/.test(sha)) {
+              console.error("GitHub gave no commit for the tag.");
+              process.exit(1);
+            }
+            process.stdout.write(sha);
+          ' "${dir}/tag.json")"
+          if ! curl -fsS --retry 3 -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" -o "${dir}/compare.json" "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/compare/${commit}...main"; then
+            echo "GitHub could not compare commit ${commit} with main."
+            exit 1
+          fi
+          node -e '
+            const fs = require("fs");
+            const [dir, version, integrity, commit, repository] = process.argv.slice(1);
+            const read = (name) => JSON.parse(fs.readFileSync(dir + "/" + name, "utf8"));
+            const show = (value) => String(value).slice(0, 200);
+            const problems = [];
+
+            const live = read("version.json");
+            const liveIntegrity = live && live.dist && live.dist.integrity;
+            if (liveIntegrity !== integrity) {
+              problems.push("The registry serves integrity " + show(liveIntegrity) + " for usabl@" + version + ", not " + integrity + " from the staging run.");
+            }
+
+            const hex = Buffer.from(integrity.slice("sha512-".length), "base64").toString("hex");
+            const attestations = (read("attestations.json").attestations || []).filter(
+              (item) => item && item.predicateType === "https://slsa.dev/provenance/v1",
+            );
+            if (attestations.length !== 1) {
+              problems.push("The registry holds " + attestations.length + " provenance attestations for usabl@" + version + ", not exactly one.");
+            } else {
+              const envelope = attestations[0].bundle && attestations[0].bundle.dsseEnvelope;
+              const statement = JSON.parse(Buffer.from(String(envelope && envelope.payload), "base64").toString("utf8"));
+              const subject = Array.isArray(statement.subject) ? statement.subject : [];
+              const build = (statement.predicate && statement.predicate.buildDefinition) || {};
+              const workflow = (build.externalParameters && build.externalParameters.workflow) || {};
+              const sources = Array.isArray(build.resolvedDependencies) ? build.resolvedDependencies : [];
+              const source = sources[0] && sources[0].digest && sources[0].digest.gitCommit;
+              if (subject.length !== 1 || subject[0].name !== "pkg:npm/usabl@" + version || !subject[0].digest || subject[0].digest.sha512 !== hex) {
+                problems.push("The provenance attestation is not for usabl@" + version + " with the digest of the staged tarball.");
+              }
+              if (workflow.repository !== repository) {
+                problems.push("The provenance names repository " + show(workflow.repository) + ", not " + repository + ".");
+              }
+              if (workflow.path !== ".github/workflows/publish.yml") {
+                problems.push("The provenance names workflow " + show(workflow.path) + ", not .github/workflows/publish.yml.");
+              }
+              if (workflow.ref !== "refs/tags/v" + version) {
+                problems.push("The provenance names ref " + show(workflow.ref) + ", not refs/tags/v" + version + ".");
+              }
+              if (source !== commit) {
+                problems.push("The provenance names commit " + show(source) + ", not " + commit + ", the commit tag v" + version + " points at.");
+              }
+            }
+
+            const status = read("compare.json").status;
+            if (status !== "ahead" && status !== "identical") {
+              problems.push("Commit " + commit + " is not on main. GitHub compares it with main as " + show(status) + ", not ahead or identical.");
+            }
+
+            if (problems.length > 0) {
+              for (const problem of problems) console.error(problem);
+              process.exit(1);
+            }
+            console.log("usabl@" + version + " on npm has integrity " + integrity + ". Its provenance names " + repository + ", .github/workflows/publish.yml, tag v" + version + ", and commit " + commit + ", which is on main.");
+          ' "${dir}" "${VERSION}" "${EXPECTED_INTEGRITY}" "${commit}" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
