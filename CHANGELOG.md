@@ -494,9 +494,13 @@
   named the control one row up. A new accessibility barrier in one row could take the key of one
   the floor accepted in another row and read as carried, so the run read `verified`. The same
   page could also not be baselined: the moved selector named no element, so `usabl baseline`
-  refused. Gate effect: a finding that read as carried on a page that changed during the scan can
-  now block. Floor keys are unchanged for a page that holds still. A draft from a flow, a voice
-  contract, or a library provider that changes the page is still read after every provider.
+  refused. Every provider's drafts now have their rows read when it returns, so a later flow that
+  sorts the rows cannot move an earlier flow's finding. The dialog and menu probes read a
+  control's row before they click it, so a dialog that moves its row when it closes keeps its own
+  row. A promoted voice contract finding carries the row read at its stop, so a later step that
+  inserts a row cannot move it. Gate effect: a finding that read as carried on a page that changed
+  during the scan can now block. Floor keys are unchanged for a page that holds still. Still read
+  late: drafts from a library provider that clicks between its checks and carries no row.
 
 - When `usabl init` cannot read the dev server's port, it tells you to update both `appBaseUrl`
   and each generated `surfaces[].url` in `usabl.config.json`. The CI setup instructions also
