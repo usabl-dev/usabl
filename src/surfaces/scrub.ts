@@ -373,6 +373,15 @@ function quotedValues(word: string): ValueSearch {
 // backslash that opens another slash pair.
 const USERINFO_CHAR = String.raw`(?:[^\s/?#\\]|\\(?![/\\]))`;
 
+// Any run of USERINFO_CHAR, written so the pattern engine loops once per backslash rather than
+// once per character. A repeated group with a choice inside costs a stack entry per repetition,
+// and a run of millions of characters used to throw "Maximum call stack size exceeded".
+const USERINFO_RUN = String.raw`[^\s/?#\\]*(?:\\(?![/\\])[^\s/?#\\]*)*`;
+
+// A note on the patterns below. A counted repeat with no upper bound, such as {8,}, costs a stack
+// entry per character in the same way, so each is written as the fixed count followed by a plain
+// repeat, such as {8} then *, which matches the same text.
+
 /**
  * How to search for a pattern whose failed attempts can be skipped in bulk.
  *
@@ -419,7 +428,7 @@ const JWT_START = String.raw`\beyJ`;
 const JWT_RUN = '[A-Za-z0-9_-]*';
 
 const JWT_THREE_SEGMENTS = /\b(eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g;
-const JWT_TWO_SEGMENTS = /\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]*/g;
+const JWT_TWO_SEGMENTS = /\beyJ[A-Za-z0-9_-]{6}[A-Za-z0-9_-]*\.eyJ[A-Za-z0-9_-]*/g;
 
 /**
  * The value of a URL parameter whose name looks like a credential, such as orders?token%3DX,
@@ -451,7 +460,7 @@ const VALUE_PATTERNS: Array<ValuePattern | ValueSearch> = [
   // Authorization headers often carry bearer credentials that should never leave the raw Result.
   { pattern: /(authorization:\s*bearer\s+)\S+/gi, replacement: '$1[REDACTED]' },
   { pattern: /(authorization:\s*)\S+/gi, replacement: '$1[REDACTED]' },
-  { pattern: new RegExp(String.raw`(${keyToValue('token')})[A-Za-z0-9+/=_.-]{8,}(["']?)`, 'gi'), replacement: '$1[REDACTED]$2' },
+  { pattern: new RegExp(String.raw`(${keyToValue('token')})[A-Za-z0-9+/=_.-]{8}[A-Za-z0-9+/=_.-]*(["']?)`, 'gi'), replacement: '$1[REDACTED]$2' },
   { pattern: new RegExp(String.raw`(${keyToValue('password')})\S+(["']?)`, 'gi'), replacement: '$1[REDACTED]$2' },
   { pattern: new RegExp(String.raw`(${keyToValue('secret')})\S+(["']?)`, 'gi'), replacement: '$1[REDACTED]$2' },
   // The same keys with a quoted value. Where both readings match, the spans merge and the wider
@@ -467,7 +476,7 @@ const VALUE_PATTERNS: Array<ValuePattern | ValueSearch> = [
   // "alg", "typ", or "kid", at least as long as the shortest real header. Any other lone "eyJ"
   // run is ordinary base64 JSON, such as an application's state in a query string, and rewriting
   // it would change the screen urls and gap refs the overlay matches against the live location.
-  { pattern: /\beyJ(?:hbGci|0eXAi|raWQi)[A-Za-z0-9_-]{8,}/g, replacement: '[REDACTED]' },
+  { pattern: /\beyJ(?:hbGci|0eXAi|raWQi)[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*/g, replacement: '[REDACTED]' },
   // The userinfo of a URL, such as a proxy address with a user name and password in it. The match
   // starts at the two slashes and cannot cross a slash, so each address is read once. It runs to
   // the last @ before the host, because a password can itself contain an @. Each of the two
@@ -476,10 +485,10 @@ const VALUE_PATTERNS: Array<ValuePattern | ValueSearch> = [
   // inside the userinfo is part of it, as in a domain user name (http://CORP\jdoe:pass@proxy).
   // The userinfo stops before a backslash that starts another slash pair, so a long run of
   // backslashes is read once rather than once from every backslash in it.
-  { pattern: new RegExp(String.raw`((?:\\?[/\\]){2})${USERINFO_CHAR}+@`, 'g'), replacement: '$1[REDACTED]@' },
+  { pattern: new RegExp(String.raw`((?:\\?[/\\]){2})${USERINFO_CHAR}${USERINFO_RUN}@`, 'g'), replacement: '$1[REDACTED]@' },
   // GitHub tokens, classic and fine-grained. A token pasted into the wrong config key is repeated
   // back in the unknown-key message, so it has to be recognised by its shape alone.
-  { pattern: /gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}/g, replacement: '[REDACTED]' },
+  { pattern: /gh[pousr]_[A-Za-z0-9]{30}[A-Za-z0-9]*|github_pat_[A-Za-z0-9_]{30}[A-Za-z0-9_]*/g, replacement: '[REDACTED]' },
   { pattern: /(storage[sS]tate:?\s*)\S.*/g, replacement: '$1[REDACTED]' },
   // A URL parameter whose name looks like a credential, read the way the baseline credential key
   // check reads it. See CREDENTIAL_PARAMETERS.
@@ -491,7 +500,7 @@ const VALUE_PATTERNS: Array<ValuePattern | ValueSearch> = [
 // after two slashes or their escaped forms, so text without them cannot match and does not need a
 // second look.
 const ANCHOR_HINT = new RegExp(
-  String.raw`authorization|token|password|secret|storagestate|eyJ|gh[pousr]_|github_pat_|(?:\\?[/\\]){2}${USERINFO_CHAR}*@`,
+  String.raw`authorization|token|password|secret|storagestate|eyJ|gh[pousr]_|github_pat_|(?:\\?[/\\]){2}${USERINFO_RUN}@`,
   'i',
 );
 
@@ -653,6 +662,11 @@ function collectRedactionSpans(
 /**
  * The same matches a global search of the pattern finds, found without retrying a run that has
  * already failed. See SkipAfterMiss for why a miss covers the whole run.
+ *
+ * Every step moves forward by at least one character, and an empty match is not a match, so a
+ * start or a run edited to take nothing cannot make the search loop forever. The searches used here
+ * never match empty and their starts always take a character their runs take, so for them this
+ * changes nothing.
  */
 function collectSkippingMisses(
   reading: string,
@@ -669,15 +683,15 @@ function collectSkippingMisses(
 
     skip.attempt.lastIndex = candidate.index;
     const match = skip.attempt.exec(reading);
-    if (match !== null) {
+    if (match !== null && match[0].length > 0) {
       record(match);
       from = match.index + match[0].length;
       continue;
     }
 
     skip.run.lastIndex = candidate.index;
-    skip.run.exec(reading);
-    from = skip.run.lastIndex;
+    const run = skip.run.exec(reading);
+    from = Math.max(run === null ? candidate.index : skip.run.lastIndex, candidate.index + 1);
   }
   skip.start.lastIndex = 0;
   skip.attempt.lastIndex = 0;
@@ -711,9 +725,30 @@ function collectSkippingMisses(
  * already replaces that whole span. Text outside a redacted span keeps every character it had.
  */
 export function redactSecrets(text: string): string {
-  const found = findRedactions(text, false);
-  const cut = cutText(text, found.cuts);
-  return applyWidenings(cut.text, mapSpans(found.widenings, [cut.edits]), false);
+  return orUnchecked(() => {
+    const found = findRedactions(text, false);
+    const cut = cutText(text, found.cuts);
+    return applyWidenings(cut.text, mapSpans(found.widenings, [cut.edits]), false);
+  });
+}
+
+// What the scrub prints in place of a text it could not finish checking.
+const UNCHECKED_TEXT = '[REDACTED: usabl could not check this text for credentials, so none of it is shown]';
+
+/**
+ * The scrub's result, or a fixed note in place of the whole text when the pattern engine runs out
+ * of stack. The patterns are written so that no run of one shape does that, and a test holds the
+ * shapes that used to. Text built to defeat them anyway, such as millions of backslash pairs in a
+ * URL's sign-in details, is not printed at all: a scrub that cannot say what is in a text must not
+ * print it, and one that throws stops the command that called it.
+ */
+function orUnchecked(scrub: () => string): string {
+  try {
+    return scrub();
+  } catch (error) {
+    if (error instanceof RangeError) return UNCHECKED_TEXT;
+    throw error;
+  }
 }
 
 /** Whether any search could match in this reading: an anchor, or the hint of a search that has one. */
@@ -954,18 +989,20 @@ export function scrubString(text: string): string {
   // being split, though. It only ever covered the characters neutralize removes, and neutralize
   // deliberately keeps every invisible character that carries meaning, so removeFrameMarkers looks
   // through invisible characters itself and holds whatever runs before it.
-  const first = findRedactions(text, false);
-  const firstCut = cutText(text, first.cuts);
-  const stripped = neutralizeWithEdits(firstCut.text);
-  const second = findRedactions(stripped.text, true);
-  const secondCut = cutText(stripped.text, second.cuts);
-  const markerEdits: Edit[] = [];
-  const unmarked = removeFrameMarkersInto(secondCut.text, markerEdits);
-  const widenings = [
-    ...mapSpans(first.widenings, [firstCut.edits, stripped.edits, secondCut.edits, markerEdits]),
-    ...mapSpans(second.widenings, [secondCut.edits, markerEdits]),
-  ];
-  return applyWidenings(unmarked, widenings, true);
+  return orUnchecked(() => {
+    const first = findRedactions(text, false);
+    const firstCut = cutText(text, first.cuts);
+    const stripped = neutralizeWithEdits(firstCut.text);
+    const second = findRedactions(stripped.text, true);
+    const secondCut = cutText(stripped.text, second.cuts);
+    const markerEdits: Edit[] = [];
+    const unmarked = removeFrameMarkersInto(secondCut.text, markerEdits);
+    const widenings = [
+      ...mapSpans(first.widenings, [firstCut.edits, stripped.edits, secondCut.edits, markerEdits]),
+      ...mapSpans(second.widenings, [secondCut.edits, markerEdits]),
+    ];
+    return applyWidenings(unmarked, widenings, true);
+  });
 }
 
 // An absolute URL written in text: a scheme, "://", and everything up to white space or a quote.
@@ -1005,6 +1042,18 @@ export function stripUrlSecrets(text: string): string {
     copied = match.index + match[0].length;
   });
   return out + text.slice(copied);
+}
+
+/**
+ * The matches a search that skips a run after a miss finds in the text, as index and text, for any
+ * pattern, start, and run. Exported only so a test can check that the search always moves forward.
+ */
+export function matchesSkippingMisses(text: string, pattern: RegExp, start: string, run: string): Array<[number, string]> {
+  const found: Array<[number, string]> = [];
+  collectSkippingMisses(text, skipAfterMiss(pattern, start, run), (match) => {
+    found.push([match.index, match[0]]);
+  });
+  return found;
 }
 
 /**

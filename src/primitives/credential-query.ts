@@ -151,6 +151,21 @@ const VALUE_END = /[\s"'<>`]/;
 // The characters of a parameter name as written, without the percent sign that starts an escape.
 const PLAIN_NAME_CHAR = /[A-Za-z0-9_.+[\]-]/;
 
+/**
+ * Whether a piece that starts with a parameter mark names a credential under the rule. A piece with
+ * no percent sign and no backslash has one form, so its one name is read directly; that is what
+ * credentialKeyWords would find in it, without building its forms. Anything else goes through
+ * credentialKeyWords.
+ */
+function pieceMatches(piece: string, mark: number, rule: CredentialKeyRule): boolean {
+  if (piece.includes('%') || piece.includes('\\')) return credentialKeyWords(piece, rule).length > 0;
+  let end = mark;
+  while (end < piece.length && NAME_CHAR.test(piece[end] ?? '')) end += 1;
+  if (end === mark) return false;
+  if (!ANY_NAME_MARK.has(piece[0] ?? '') && piece[end] !== '=') return false;
+  return wordsMatching(piece.slice(mark, end), rule).length > 0;
+}
+
 /** Whether the parameter mark at `at` starts a query parameter: `?` or `&`, as written or escaped. */
 function inQuery(text: string, at: number): boolean {
   const mark = text[at];
@@ -197,7 +212,7 @@ export function credentialParameterValues(text: string, rule: CredentialKeyRule)
     const nameStart = at + mark;
     let end = nameStart;
     while (end < text.length && !VALUE_END.test(text[end] ?? '') && markLength(text, end) === 0) end += 1;
-    if (end > nameStart && credentialKeyWords(text.slice(at, end), rule).length > 0) {
+    if (end > nameStart && pieceMatches(text.slice(at, end), mark, rule)) {
       let valueStart = nameStart;
       while (valueStart < end && PLAIN_NAME_CHAR.test(text[valueStart] ?? '')) valueStart += 1;
       if (text[valueStart] === '=' || text[valueStart] === '/') valueStart += 1;
