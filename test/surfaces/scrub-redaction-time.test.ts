@@ -145,7 +145,8 @@ function growthRatio(
 const MAX_GROWTH_RATIO = 4;
 
 // The dense 1 MB page below took 0.6 to 0.9 s through scrubString under a load of 11 to 19 on eight
-// cores, and 1.2 to 1.9 s under a load of 34. Ten seconds is about five times the slowest of those.
+// cores, and 1.2 to 1.9 s under a load of 34. With the quoted value and URL parameter shapes added,
+// it took 0.8 to 1.8 s under a load of 27 to 30. Ten seconds is about five times the slowest.
 // The limit only catches a gross regression; the growth ratio is the real guard.
 const DENSE_PAGE_LIMIT_MS = 10_000;
 
