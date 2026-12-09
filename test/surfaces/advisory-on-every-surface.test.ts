@@ -235,6 +235,11 @@ describe('the shared advisory predicate', () => {
     // requirement, and a model's judgment. None of them is approved to block a run.
     const source = 'checks that are not approved to block a run';
     expect(ADVISORY_NOTE).toContain(`They come from ${source}.`);
+    // A Deque or Evinced violation is a definite rule failure, and a failing check in a requirement
+    // a person wrote is a real failure. What holds for every source is that usabl has not
+    // confirmed them.
+    expect(ADVISORY_NOTE.endsWith(' usabl has not confirmed them as accessibility barriers.')).toBe(true);
+    expect(ADVISORY_NOTE).not.toContain('not confirmed accessibility barriers');
     expect(advisoryAllowNotice(verifiedWithAdvisoryOnly(1), 'usabl check')[0]).toContain(`from ${source}.`);
     const note = overlayFunction('advisoryNote');
     expect(note({ hereAdvisory: [previewVoiceFinding()] })).toBe(
@@ -259,7 +264,7 @@ describe('the terminal summary lists advisory findings in their own group', () =
     expect(lines.slice(advisory + 1, advisory + 4)).toEqual([
       '    usabl does not block on these.',
       '    They come from checks that are not approved to block a run.',
-      '    They are not confirmed accessibility barriers.',
+      '    usabl has not confirmed them as accessibility barriers.',
     ]);
     // Its fix is offered, not asked for.
     expect(text).toContain('        possible fix: Announce the required words in the same window.');

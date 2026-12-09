@@ -216,7 +216,9 @@ export const ADVISORY_SOURCE = 'checks that are not approved to block a run';
 export const ADVISORY_NOTE_SENTENCES: readonly string[] = [
   'usabl does not block on these.',
   `They come from ${ADVISORY_SOURCE}.`,
-  'They are not confirmed accessibility barriers.',
+  // Some of them are definite failures: an optional engine's violation, or a failing check in a
+  // requirement a person wrote. What is true for every source is that usabl has not confirmed them.
+  'usabl has not confirmed them as accessibility barriers.',
 ];
 
 export const ADVISORY_NOTE = ADVISORY_NOTE_SENTENCES.join(' ');
