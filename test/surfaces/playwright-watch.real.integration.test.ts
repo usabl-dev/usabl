@@ -424,6 +424,12 @@ function outcomes(drafts: readonly Draft[]): string[] {
   return drafts.map((draft) => (draft.confidence === 'fail' ? 'finding' : String(draft.evidence.extra?.reason)));
 }
 
+// What a silent Save after a debounced filter gives. The filter changes the page 300 ms after the
+// last key, and the watch reads the page at rest 250 ms after it. When that read finishes before
+// the filter changes the page, the change had no input between two reads at rest, so the page also
+// gets its one unobserved change gap. Both are right; which one a run gives depends on its speed.
+const DEBOUNCED_OUTCOMES = [['finding'], ['finding', 'unobserved change']];
+
 describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the watch of a test\'s own actions in Chromium', { timeout: SCAN_WITH_WAIT_LIMIT_MS }, () => {
   let browser: Browser;
   let server: Server;
@@ -683,7 +689,7 @@ requirements:
       await pwPage.click('#save');
       await expect.poll(() => pwPage.textContent('#out')).toBe('Saved');
       const { drafts, records } = await judged(watch);
-      expect(outcomes(drafts)).toEqual(['finding']);
+      expect(DEBOUNCED_OUTCOMES).toContainEqual(outcomes(drafts));
       expect(observedActions(records)).toEqual({ actions: 1, judged: 1, gaps: 0 });
     });
   });
@@ -815,7 +821,7 @@ requirements:
       await pwPage.click('#save');
       await expect.poll(() => pwPage.textContent('#out')).toBe('Saved');
       const { drafts } = await judged(watch);
-      expect(outcomes(drafts)).toEqual(['finding']);
+      expect(DEBOUNCED_OUTCOMES).toContainEqual(outcomes(drafts));
     });
   });
 
