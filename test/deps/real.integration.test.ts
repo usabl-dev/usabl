@@ -424,6 +424,32 @@ function slowProbeDriver(real: BrowserDriver, selector: string): BrowserDriver {
   };
 }
 
+// The real driver, with the time each gotoReady call took. open() owns navigation, so that call is
+// the readiness wait alone, and a test can bound the wait rather than the whole scan around it.
+function readinessTimedDriver(real: BrowserDriver): { driver: BrowserDriver; waitsMs: number[] } {
+  const waitsMs: number[] = [];
+  return {
+    waitsMs,
+    driver: {
+      open: async (url: string): Promise<UsablPage> => {
+        const page = await real.open(url);
+        return {
+          ...page,
+          gotoReady: async (readyWhen) => {
+            const started = Date.now();
+            try {
+              return await page.gotoReady(readyWhen);
+            } finally {
+              waitsMs.push(Date.now() - started);
+            }
+          },
+        };
+      },
+      close: async () => undefined,
+    },
+  };
+}
+
 // Polls until the selector is in the page, for at most ten seconds.
 async function untilPresent(page: UsablPage, selector: string): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
@@ -1751,10 +1777,11 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
         reachedWhen: SurfaceConfig['reachedWhen'],
         signalTimeoutMs?: number,
         browser: BrowserDriver = driver,
-      ): Promise<{ stops: number; drafts: number; gaps: string[]; elapsedMs: number }> {
+      ): Promise<{ stops: number; drafts: number; gaps: string[]; readinessWaitsMs: number[] }> {
         const url = fixture.swapToSignInUrl;
+        const timed = readinessTimedDriver(browser);
         const runner = makeCheckRunner({
-          browser,
+          browser: timed.driver,
           providers: [alwaysFiringProvider('orders')],
           config: testConfig({
             appBaseUrl: fixture.url,
@@ -1766,15 +1793,13 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
           transcriptTabCap: 5,
           sessionConfigured: true,
         });
-        const started = Date.now();
         const scanned = await runner.scan({ id: 'orders', url });
-        const elapsedMs = Date.now() - started;
         const screen = markUnseenScreens([scanned]).screens[0];
         return {
           stops: scanned.stops.length,
           drafts: screen?.drafts.length ?? 0,
           gaps: (screen?.gaps ?? []).map((gap) => gap.reason),
-          elapsedMs,
+          readinessWaitsMs: timed.waitsMs,
         };
       }
 
@@ -1789,11 +1814,16 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
         expect(result.stops).toBe(0);
         expect(result.drafts).toBe(0);
         expect(result.gaps.some((reason) => reason.includes('table#orders') && reason.includes('3000'))).toBe(true);
-        // The page first settles at about 1.5 s, in its pause, so the cap ends the wait near
-        // 4.5 s even though the page mounts and swaps after that. Navigation and the landing read
-        // add the rest. The default readiness budget is far longer, so a wait that ran on past the
-        // cap would fail here.
-        expect(result.elapsedMs).toBeLessThan(7_000);
+        // This measures the readiness wait alone, the time inside gotoReady. Navigation and the
+        // landing read are not in it. The page first settles at about 1.5 s, in its pause, so the
+        // 3 s cap ends the wait near 4.5 s. The cap is counted from the first settled moment, so
+        // the wait ran at least 3 s. It ended before 15 s, so the cap the config set is what ended
+        // it: the 15 s default cap, counted from that same moment, could not end it sooner, and
+        // the 60 s readiness budget ends later still. The upper bound is wide so a slow runner
+        // cannot fail it. It does not prove the wait ended close to 4.5 s.
+        expect(result.readinessWaitsMs).toHaveLength(1);
+        expect(result.readinessWaitsMs[0]).toBeGreaterThanOrEqual(3_000);
+        expect(result.readinessWaitsMs[0]).toBeLessThan(15_000);
       }, SCAN_WITH_WAIT_LIMIT_MS);
 
       it('ends the wait at the signal cap when the table mounts while the probe runs', async () => {
