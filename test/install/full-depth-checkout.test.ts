@@ -52,9 +52,13 @@ function appCheckouts(steps: readonly Step[]): Step[] {
 
 const BASE_FETCH_STEP = 'Fetch the trusted base commit when absent';
 
+// The docs gate's judge runs check and reads the debt history the same way as the gate's, with the
+// same base fetch, so it is held to the same rule.
 const WORKFLOWS: Array<[string, string]> = [
   ['the gate workflow', gateWorkflowFor('main')],
   ['the gate workflow with submodules', gateWorkflowFor('main', true)],
+  ['the docs gate workflow', docsGateWorkflowFor('main')],
+  ['the docs gate workflow with submodules', docsGateWorkflowFor('main', true)],
   ['the history workflow', historyWorkflow('main')],
   ['the history workflow with submodules', historyWorkflow('main', true)],
 ];
@@ -88,9 +92,18 @@ describe('the generated workflows check out the full history where usabl reads t
 
   it('names the judge job and the history scan job among them', () => {
     const gate = Object.entries(jobsOf(gateWorkflowFor('main'))).filter(([, steps]) => readsHistory(steps)).map(([id]) => id);
+    const docs = Object.entries(jobsOf(docsGateWorkflowFor('main'))).filter(([, steps]) => readsHistory(steps)).map(([id]) => id);
     const history = Object.entries(jobsOf(historyWorkflow('main'))).filter(([, steps]) => readsHistory(steps)).map(([id]) => id);
     expect(gate).toContain('usabl-scan');
+    expect(docs).toContain('usabl-scan');
     expect(history.length).toBeGreaterThanOrEqual(2);
+  });
+
+  // The base fetch check above runs only on a step with that name, so each judge must have it.
+  it('finds the base fetch step in the judge of the gate and of the docs gate', () => {
+    for (const draft of [gateWorkflowFor('main'), docsGateWorkflowFor('main')]) {
+      expect(jobsOf(draft)['usabl-scan']?.map((step) => step.name)).toContain(BASE_FETCH_STEP);
+    }
   });
 });
 
