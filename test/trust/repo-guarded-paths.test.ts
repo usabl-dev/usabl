@@ -13,8 +13,21 @@ import { buildGuardedSet, checkGuard } from '../../src/trust/guard.js';
 
 const VERDICT_RULE_FILES = ['src/coverage/completeness.ts', 'src/surfaces/policy-enforce.ts'];
 
+// The gate for a CI other than GitHub Actions turns usabl's results into the exit code that passes
+// or blocks a change for every team that runs it, so CODEOWNERS names an owner for it.
+const OWNED_GATE_FILES = ['ci/usabl-gate.sh'];
+
 async function repoFile(path: string): Promise<string> {
   return readFile(new URL(`../../${path}`, import.meta.url), 'utf8');
+}
+
+// Whether a CODEOWNERS rule other than the default one names an owner for the path.
+function hasExplicitOwner(codeowners: string, path: string): boolean {
+  return codeowners.split('\n').some((line) => {
+    const [pattern = '', owner] = line.replace(/#.*$/, '').trim().split(/\s+/);
+    const compiled = compileCodeownersPattern(pattern);
+    return pattern !== '*' && owner !== undefined && compiled.ok && compiled.state(path) === 'match';
+  });
 }
 
 describe("this repository's verdict rule files", () => {
@@ -29,13 +42,7 @@ describe("this repository's verdict rule files", () => {
     });
 
     it(`gives ${path} an explicit owner rule in CODEOWNERS`, async () => {
-      const codeowners = await repoFile('.github/CODEOWNERS');
-      const owned = codeowners.split('\n').some((line) => {
-        const [pattern = '', owner] = line.replace(/#.*$/, '').trim().split(/\s+/);
-        const compiled = compileCodeownersPattern(pattern);
-        return pattern !== '*' && owner !== undefined && compiled.ok && compiled.state(path) === 'match';
-      });
-      expect(owned).toBe(true);
+      expect(hasExplicitOwner(await repoFile('.github/CODEOWNERS'), path)).toBe(true);
     });
   }
 
@@ -45,4 +52,12 @@ describe("this repository's verdict rule files", () => {
       expect(builtIn).not.toContain(path);
     }
   });
+});
+
+describe('the gate script for other CI systems', () => {
+  for (const path of OWNED_GATE_FILES) {
+    it(`gives ${path} an explicit owner rule in CODEOWNERS`, async () => {
+      expect(hasExplicitOwner(await repoFile('.github/CODEOWNERS'), path)).toBe(true);
+    });
+  }
 });
