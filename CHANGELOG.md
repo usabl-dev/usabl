@@ -360,6 +360,17 @@
 
 ### Changed
 
+- Advisory findings now show on every surface, in a group of their own named "Advisory
+  (non-gating)" with the same note everywhere: usabl does not block on these, they come from
+  checks still in preview, and they are not confirmed accessibility barriers. A preview voice
+  finding is the common case. `usabl check` lists them after the blocking and recorded groups,
+  at most 20 by name. The overlay gives them a third group and no longer files them under
+  "Recorded, not blocking". A blocked stop lists them after the accessibility barriers, and a
+  stop that is let through says how many there are and how to see them; in Claude Code the
+  person sees that line, in Cursor it is in the hook output log. The pull request comment adds
+  the note under its advisory heading. Gate effect: none. Advisory findings never block, and no
+  verdict, exit code, receipt, floor, or baseline changes. A voice finding whose class a team
+  promoted is deterministic and shows as blocking.
 - `usabl install --ci` and `usabl install --docs-ci` set up submodules in the CI checkouts usabl
   reads or builds from when the repository has a `.gitmodules` file at install time. The build
   checkout ("Checkout pull request head" in `build-app`) and the judge's head checkout ("Checkout
