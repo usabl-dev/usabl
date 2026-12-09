@@ -14,6 +14,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { Finding, Result } from '../../src/contracts/index.js';
+import { AGENT_MESSAGE_BUDGET, TEXT_CAPS } from '../../src/output/bounded-text.js';
 import {
   ADVISORY_HEADING,
   ADVISORY_NOTE,
@@ -77,6 +78,44 @@ function hookParts(message: string): { before: string[]; framed: string[]; after
   const start = lines.indexOf(UNTRUSTED_FRAME_START);
   const end = lines.indexOf(UNTRUSTED_FRAME_END);
   return { before: lines.slice(0, start), framed: lines.slice(start + 1, end), after: lines.slice(end + 1) };
+}
+
+/** A stop hook message with every advisory line and the shortening note taken out. */
+function withoutAdvisoryLines(message: string): string {
+  return message
+    .split('\n')
+    .filter(
+      (line) =>
+        !line.startsWith(`${ADVISORY_HEADING}: `) &&
+        !line.startsWith('- advisory ') &&
+        !line.startsWith('advisory ') &&
+        !line.includes(' advisory findings (') &&
+        !line.startsWith('[shortened to fit the message budget'),
+    )
+    .join('\n');
+}
+
+/** How many blocking groups of each kind the shortening note says were left out. */
+function blockingLeftOut(message: string): { barriers: string | null; checks: string | null } {
+  const note = message.split('\n').find((line) => line.startsWith('[shortened to fit the message budget')) ?? '';
+  return {
+    barriers: /(\d+) accessibility barrier\(s\)/.exec(note)?.[1] ?? null,
+    checks: /(\d+) undecided check\(s\)/.exec(note)?.[1] ?? null,
+  };
+}
+
+/**
+ * The blocking part of a block message is the same with the advisory findings as without them:
+ * the same blocking findings listed, the same ones left out, and every other line the same.
+ * Advisory text only ever takes room that is left.
+ */
+function expectSameBlockingList(blocking: Finding[], advisory: Finding[], config: unknown): void {
+  const alone = evaluateStopDecision(resultWith(blocking), { stopHookActive: false }, config as never);
+  const both = evaluateStopDecision(resultWith([...blocking, ...advisory]), { stopHookActive: false }, config as never);
+  expect(both.block).toBe(alone.block);
+  expect(withoutAdvisoryLines(both.message)).toBe(withoutAdvisoryLines(alone.message));
+  expect(blockingLeftOut(both.message)).toEqual(blockingLeftOut(alone.message));
+  expect(both.message.length).toBeLessThanOrEqual(AGENT_MESSAGE_BUDGET);
 }
 
 const verifiedOver: Partial<Result> = {
@@ -229,6 +268,77 @@ describe('the stop hook shows advisory findings and never blocks on them', () =>
     expect(before.filter((line) => line.startsWith('- advisory ')).length).toBeLessThan(5);
     expect(after.join('\n')).toMatch(/advisory finding group\(s\) left out/);
     expect(after.join('\n')).not.toMatch(/accessibility barrier\(s\)/);
+  });
+
+  it('lists the same blocking findings with advisory findings as without, for the input that once lost one', () => {
+    // Noise budget 100 and 21 blocking findings with a long fix: the message alone lists all 21
+    // and is not shortened. One preview finding must not push the last of them out.
+    const blocking = Array.from({ length: 21 }, (_, index) =>
+      finding({ rule: `rule-${index}`, elementKey: `b${index}`, fix: 'f'.repeat(574) }),
+    );
+    const config = { noiseBudget: { default: 100 } } as never;
+    const alone = evaluateStopDecision(resultWith(blocking), { stopHookActive: false }, config).message;
+    expect(alone).not.toContain('[shortened to fit');
+    expect(alone.split('\n').filter((line) => line.startsWith('- accessibility barrier '))).toHaveLength(21);
+    expectSameBlockingList(blocking, [previewVoiceFinding()], config);
+  });
+
+  it('lists the same blocking findings at the exact edge of the message budget, and one finding past it', () => {
+    const config = { noiseBudget: { default: 100 } } as never;
+    const blockingWith = (experienceLength: number, count = 21): Finding[] =>
+      Array.from({ length: count }, (_, index) =>
+        finding({
+          rule: `rule-${index}`,
+          elementKey: `b${index}`,
+          fix: 'f'.repeat(574),
+          ...(index === 0 ? { whatUserExperiences: 'e'.repeat(experienceLength) } : {}),
+        }),
+      );
+    const fits = (experienceLength: number): boolean =>
+      !evaluateStopDecision(resultWith(blockingWith(experienceLength)), { stopHookActive: false }, config).message.includes(
+        '[shortened to fit',
+      );
+    // The longest first experience that still fits whole: the blocking list just fits.
+    let low = 1;
+    let high: number = TEXT_CAPS.experience;
+    expect(fits(low)).toBe(true);
+    expect(fits(high)).toBe(false);
+    while (high - low > 1) {
+      const middle = Math.floor((low + high) / 2);
+      if (fits(middle)) low = middle;
+      else high = middle;
+    }
+    const edge = evaluateStopDecision(resultWith(blockingWith(low)), { stopHookActive: false }, config).message;
+    // Too close to the budget for even the shortening note, so nothing advisory has room.
+    expect(edge.length).toBeGreaterThan(AGENT_MESSAGE_BUDGET - 20);
+    const advisorySets = [
+      [previewVoiceFinding()],
+      Array.from({ length: 5 }, (_, index) =>
+        previewVoiceFinding({ rule: `intake:contract-${index}/missing-name`, elementKey: `a${index}` }),
+      ),
+    ];
+    for (const advisory of advisorySets) {
+      expectSameBlockingList(blockingWith(low), advisory, config);
+      expectSameBlockingList(blockingWith(low + 1), advisory, config);
+      expectSameBlockingList(blockingWith(low, 22), advisory, config);
+    }
+  });
+
+  it('lists the same blocking findings at the default noise budget, with every field over its cap', () => {
+    // At the default noise budget the blocking list always fits the message budget; the caps were
+    // sized so. The advisory groups, also over every cap, fill the room that is left.
+    const huge = 'x'.repeat(3000);
+    const blockingOf = (count: number): Finding[] =>
+      Array.from({ length: count }, (_, index) =>
+        finding({ rule: `rule-${index}-${huge}`, elementKey: `b${index}`, fix: huge, whatUserExperiences: huge }),
+      );
+    const advisory = Array.from({ length: 5 }, (_, index) =>
+      previewVoiceFinding({ rule: `intake:contract-${index}/${huge}`, elementKey: `a${index}`, whatUserExperiences: huge }),
+    );
+    for (const count of [1, 5, 6]) {
+      expectSameBlockingList(blockingOf(count), advisory, undefined);
+      expectSameBlockingList(blockingOf(count), advisory.slice(0, 1), undefined);
+    }
   });
 
   it('has an allow notice only when advisory findings exist, with the count and how to see them', () => {
