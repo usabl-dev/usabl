@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { CalibrationCase, CorpusFixture } from '../../../src/measure/calibration/corpus.js';
 import { compareCase, lowerBound95, phrasePresent, rolePresent } from '../../../src/measure/calibration/compare.js';
 import type { CapturedStep } from '../../../src/measure/calibration/source.js';
+import { normalizeToken, obligationSatisfied } from '../../../src/voicing/normalize.js';
 
 function fixtureWith(cases: CalibrationCase[]): CorpusFixture {
   return { id: 'fx', title: 'Fixture', body: '', steps: [{ do: 'tab' }], cases };
@@ -55,6 +56,34 @@ describe('phrasePresent', () => {
 
   it('normalizes the phrase the same way as the text', () => {
     expect(phrasePresent('3 new messages', '3 New Messages!')).toBe(true);
+  });
+
+  // Calibration read negation only before checked, pressed, and expanded, and the voice lane read
+  // only "not". So "Changes not saved" met "saved" here and not in the lane, and "partially checked"
+  // met "checked" in the lane and not here. Both now read the one list in the voicing normalizer, for
+  // every phrase.
+  it.each([
+    ['saved', 'Changes not saved', false],
+    ['saved', 'Partially saved', false],
+    ['checked', 'partially checked', false],
+    ['checked', "Box isn't checked", false],
+    ['checked', `Box isn${String.fromCodePoint(0x02bc)}t checked`, false],
+    ['saved', "Draft wasn't saved", false],
+    ['save', 'Cannot save', false],
+    ['checked', 'Box un-checked', false],
+    ['compliant', 'Non-compliant', false],
+    ['checked', 'Box pre-checked', true],
+    ['cannot save', 'Cannot save', true],
+    ['do not disturb', 'Do not disturb', true],
+    ['checked', 'box not yet checked', true],
+  ])('reads %j in %j the same way as the voice lane', (phrase, text, expected) => {
+    expect(phrasePresent(normalizeToken(text), phrase)).toBe(expected);
+    expect(obligationSatisfied([phrase], [{ text }])).toBe(expected);
+  });
+
+  it('finds a later use of a phrase after a negated one', () => {
+    expect(phrasePresent('not saved then saved', 'saved')).toBe(true);
+    expect(phrasePresent('not x x x', 'x x')).toBe(true);
   });
 
   it('never finds anything in empty text', () => {

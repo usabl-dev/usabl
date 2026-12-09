@@ -3,17 +3,16 @@
  * on agreement.
  *
  * Both sides are normalized with the voicing lane's own `normalizeToken`. A phrase is present only
- * on word boundaries, and a state word right after "not" or "partially" does not count, so
- * "checked" is not met by "not checked". usabl names roles the way Chromium does; a reader names them in its own words,
- * read through a fixed list per reader.
+ * on word boundaries, and a phrase negated by the voicing lane's own rule (`negatedAt`) does not
+ * count, so "checked" is not met by "not checked" and "saved" is not met by "Changes not saved".
+ * usabl names roles the way Chromium does; a reader names them in its own words, read through a
+ * fixed list per reader.
  *
  * Measurement only. Nothing on the run or gate path imports this module.
  */
-import { normalizeToken } from '../../voicing/normalize.js';
+import { negatedAt, normalizeToken } from '../../voicing/normalize.js';
 import type { CalibrationCase, CorpusFixture } from './corpus.js';
 import type { CapturedStep } from './source.js';
-
-const NEGATABLE: ReadonlySet<string> = new Set(['checked', 'pressed', 'expanded']);
 
 /**
  * Role words per reader, keyed by ARIA role. Orca's list is the one the Phase 0 spike fixed before
@@ -49,9 +48,15 @@ export function phrasePresent(normalizedText: string, phrase: string): boolean {
   }
   // Word boundaries by spaces, since normalized text holds only words and single spaces. This works
   // for every script, where \b would not.
-  // "not checked" and "partially checked" are not "checked". Only the one word right before is read.
-  const negation = NEGATABLE.has(wanted) ? '(?<!(?:^| )(?:not|partially) )' : '';
-  return new RegExp(`(?:^| )${negation}${escapeRegExp(wanted)}(?= |$)`, 'u').test(normalizedText);
+  const pattern = new RegExp(`(?<=^| )${escapeRegExp(wanted)}(?= |$)`, 'gu');
+  // Every match is tried, overlapping ones too, so a negated match cannot hide a later one that is not.
+  for (let match = pattern.exec(normalizedText); match !== null; match = pattern.exec(normalizedText)) {
+    if (!negatedAt(normalizedText, match.index)) {
+      return true;
+    }
+    pattern.lastIndex = match.index + 1;
+  }
+  return false;
 }
 
 /** Whether a role is spoken, in usabl's role names or in the reader's own words. */
