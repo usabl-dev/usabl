@@ -50,10 +50,14 @@ const NAME_CHAR = /[A-Za-z0-9_.+%[\]-]/;
 const ANY_NAME_MARK = new Set(['?', '&']);
 const NAME_WITH_VALUE_MARK = new Set(['#', ';']);
 
-const HEX = /^[0-9A-Fa-f]{2}$/;
+function isHexDigit(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+}
 
+// Whether a percent escape, `%` and two hex digits, starts at `at`. Read by character code, with no
+// slice, because the scrub asks this of every character in a run of escapes.
 function isEscapeAt(text: string, at: number): boolean {
-  return text[at] === '%' && HEX.test(text.slice(at + 1, at + 3));
+  return text.charCodeAt(at) === 37 && isHexDigit(text.charCodeAt(at + 1)) && isHexDigit(text.charCodeAt(at + 2));
 }
 
 // One pass of percent decoding that never throws. A run of escapes that is not valid UTF-8 is
@@ -121,11 +125,16 @@ function namesIn(form: string): string[] {
 
 function wordsMatching(name: string, rule: CredentialKeyRule): string[] {
   const compact = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const anywhere = rule.anywhere.filter((word) => compact.includes(word));
+  // The element key rule has no whole words, and the scrub reads page text with it, where a name
+  // can be a megabyte of escapes. Splitting such a name into words is most of the cost, so it is
+  // done only when a rule has whole words to look for.
+  if (rule.wholeWord.length === 0) return anywhere;
   const words = name
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .toLowerCase()
     .split(/[^a-z0-9]+/);
-  return [...rule.anywhere.filter((word) => compact.includes(word)), ...rule.wholeWord.filter((word) => words.includes(word))];
+  return [...anywhere, ...rule.wholeWord.filter((word) => words.includes(word))];
 }
 
 /** The words of the rule that a credential-like URL parameter name in the text matched, each once, sorted. */
