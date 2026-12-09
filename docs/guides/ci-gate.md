@@ -347,6 +347,7 @@ the source of GitHub's open-source runner. This has not run on a real GitHub run
 | `usabl-required`                          | gate and docs gate | `USABL_REQUIRED_TIMEOUT_MINUTES`       | 5                 |
 | `history-scan`                            | history            | `USABL_HISTORY_SCAN_TIMEOUT_MINUTES`   | 90                |
 | `history-append`                          | history            | `USABL_HISTORY_APPEND_TIMEOUT_MINUTES` | 10                |
+| `overdue-debt`                            | history            | `USABL_OVERDUE_DEBT_TIMEOUT_MINUTES`   | 10                |
 
 `history-scan` gets more than the judge because it installs the app, starts it, and scans in
 one job, where the gate splits that work between `build-app` and `usabl-scan`.
@@ -357,7 +358,9 @@ expects, so it blocks and names the job, for example
 `the usabl-scan job was cancelled on this pull_request event, and it must be success`. If
 `usabl-required` itself runs out of time, its check is not a success, which blocks too. When
 the judge runs out of time there may be no usabl comment; read the `usabl-scan` log. When
-`history-scan` runs out of time, `history-append` is skipped and no record is written.
+`history-scan` runs out of time, `history-append` is skipped and no record is written. When
+`overdue-debt` runs out of time, its check is cancelled and gives no overdue debt report; it
+never runs on a pull request, so it holds no merge.
 
 ### Change a limit
 

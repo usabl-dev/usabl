@@ -6533,8 +6533,8 @@ digit from 1 to 9 and is a whole number from 1 to 360, and uses usabl's number o
 `usabl-policy`, `USABL_COMMENT_TIMEOUT_MINUTES` (5) for `gate-comment`,
 `USABL_REQUIRED_TIMEOUT_MINUTES` (5) for `usabl-required`, `USABL_HISTORY_SCAN_TIMEOUT_MINUTES`
 (90) for `history-scan`, which installs, starts, and scans the app in one job where the gate
-splits that work across two, and `USABL_HISTORY_APPEND_TIMEOUT_MINUTES` (10) for
-`history-append`. The value is only a job setting and never reaches a shell. GitHub cancels a job
+splits that work across two, `USABL_HISTORY_APPEND_TIMEOUT_MINUTES` (10) for
+`history-append`, and `USABL_OVERDUE_DEBT_TIMEOUT_MINUTES` (10) for `overdue-debt`. The value is only a job setting and never reaches a shell. GitHub cancels a job
 that hits its limit, and `usabl-required` runs on `always()` and takes nothing but the exact
 shape, so a job that ran out of time blocks. A history scan that runs out of time leaves
 `history-append` skipped, so no record is written. A team changes a limit by setting the
