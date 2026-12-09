@@ -5,6 +5,7 @@
  */
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AxNode, Draft, ElementRef, ProviderContext } from '../../contracts/index.js';
+import { type CarriedRow, readDraftRowsNow, readElementRow, withCarriedRow } from '../row-scope.js';
 import { SEL } from './selectors.js';
 
 const FOCUS_SETTLE_TIMEOUT_MS = 2_500;
@@ -61,11 +62,25 @@ async function waitFor(predicate: () => Promise<boolean>, timeoutMs = FOCUS_SETT
   return false;
 }
 
+/**
+ * Carries the table row of the control the probe acted on onto each draft made for that control.
+ * The row is read before the click, because the click, the Escape after it, or the page's reaction
+ * to them can move the control's own row, and the control's path then names a control in another
+ * row. When the probe did not click, the page has not changed since the last control, so the row is
+ * read now. Every draft a probe makes for a control is about that control.
+ */
+async function carryRowsSince(ctx: ProviderContext, drafts: Draft[], first: number, row: CarriedRow | null): Promise<void> {
+  const made = drafts.slice(first);
+  drafts.splice(first, made.length, ...(row === null ? await readDraftRowsNow(ctx.page, made) : made.map((d) => withCarriedRow(d, row))));
+}
+
 export async function probeDialogs(ctx: ProviderContext): Promise<Draft[]> {
   const triggers = await ctx.page.queryAll(SEL.dialogTrigger);
   const drafts: Draft[] = [];
 
   for (const trigger of triggers) {
+    const first = drafts.length;
+    let row: CarriedRow | null = null;
     try {
       const triggerNode = await ctx.page.axAt(trigger.selector);
       // SEL.dialogTrigger has two arms and they mean different things when no dialog opens.
@@ -73,6 +88,7 @@ export async function probeDialogs(ctx: ProviderContext): Promise<Draft[]> {
       // A plain disclosure control is only a candidate for being a dialog trigger, so it
       // showing something that is not a dialog says nothing about the page and is not reported.
       const declaresDialog = (await ctx.page.getAttribute(trigger.selector, 'aria-haspopup')) === 'dialog';
+      row = await readElementRow(ctx.page, trigger.selector);
       await ctx.page.click(trigger.selector);
 
       const dialogAppeared = await waitFor(async () => (await ctx.page.queryAll(SEL.dialog)).length > 0);
@@ -158,6 +174,8 @@ export async function probeDialogs(ctx: ProviderContext): Promise<Draft[]> {
           'Verify the dialog opens and closes cleanly, then re-run.',
         ),
       );
+    } finally {
+      await carryRowsSince(ctx, drafts, first, row);
     }
   }
 
@@ -191,6 +209,8 @@ export async function probeMenus(ctx: ProviderContext): Promise<Draft[]> {
   const drafts: Draft[] = [];
 
   for (const toggle of toggles) {
+    const first = drafts.length;
+    let row: CarriedRow | null = null;
     try {
       const toggleNode = await ctx.page.axAt(toggle.selector);
       // A toggle whose menu is already open closes it on the click, so the click would show no new
@@ -235,6 +255,7 @@ export async function probeMenus(ctx: ProviderContext): Promise<Draft[]> {
           hiddenBefore.push(menu);
         }
       }
+      row = await readElementRow(ctx.page, toggle.selector);
       await ctx.page.click(toggle.selector);
 
       // A menu can mount a moment after the click, so wait for it the way the dialog probe waits
@@ -311,6 +332,8 @@ export async function probeMenus(ctx: ProviderContext): Promise<Draft[]> {
           'Verify the menu opens and closes cleanly, then re-run.',
         ),
       );
+    } finally {
+      await carryRowsSince(ctx, drafts, first, row);
     }
   }
 

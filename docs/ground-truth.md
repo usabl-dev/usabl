@@ -3697,8 +3697,8 @@ the operator say which happened.
 
 #### Row keys
 
-After the providers run, the check runner reads, on the same live page, the table row each
-finding's element sits in (`Page.rowContext`). The finding's selector must name exactly one element.
+usabl reads, on the live page, the table row each finding's element sits in (`Page.rowContext`).
+The finding's selector must name exactly one element.
 A selector the page cannot parse, one that matches no element (the element left the page after the
 scanner saw it), and one that matches more than one element are unreadable, and are handled like a
 row that cannot be told apart, below. Only an element that was found, outside every body row of a
@@ -3708,6 +3708,82 @@ blocks, so it gets no row key and no gap (section 7.7). A table is a `table` or 
 `table`, `grid`, or `treegrid`. Its rows are the `tr` and `role="row"` elements whose nearest table
 is that table, so a row of a nested table is never one of the outer table's rows. Header and footer
 rows (inside `thead` or `tfoot`, or holding a column header) are not body rows.
+
+**When the row is read.** On the page the check judged, before a later check, click, or step
+changes it. axe and the PatternFly rulepack name an element by its place among its siblings
+(`tr:nth-child(3) > td > button`). The PatternFly dialog probe clicks every disclosure control and
+can leave one open, a dialog can move its row when it closes, and a flow or a voice contract can
+sort, add, or delete rows. After that, the same selector can name the control one row up or down. A
+row read then would give a new accessibility barrier in one row the key of an accepted one in
+another, and the run would read as verified. So:
+
+- Every provider has the row of each of its drafts read as soon as it returns, before the next
+  provider runs. A draft that already carries a row keeps it.
+- The providers that declare no page change run first: axe, the RHDS rulepack, the docs rulepack,
+  the keyboard walk, the content and design requirement checks, and the optional engines. Not all
+  of them only read the page. The keyboard walk and the focus order check press Tab, and the target
+  size check scrolls. None of them clicks, but a page script that reacts to focus or to a scroll can
+  move rows. Each one's rows are read on the page as it left it, which is the page it judged.
+- The PatternFly rulepack reads the rows of each static check's drafts as soon as that check
+  returns, before the probes click. The dialog and menu probes read the row of each control before
+  they click it, and carry that row on every draft they make about that control. When a probe did
+  not click a control, the row of each draft about it is read by the draft's element path when
+  the drafts are made, before the next control. That happens for a menu toggle that already
+  reports aria-expanded as true, which the probe does not click. It also happens when a page call
+  before the row read throws, such as the read of the control's accessibility node or of one of
+  its attributes. The probe then makes a draft that says it could not check the control, and that
+  draft carries the row read then, or the reason that read failed.
+- The keyboard walk reads the row of the element it focused at the stop itself (below).
+- A voice contract reads a row at each stop, right after the stop is read. It reads the focus path
+  again, then reads the row of the element that path names. These are two page calls. A draft
+  about a stop carries that row only when the path read again is the path the stop recorded. When
+  the two paths differ, or the focus path cannot be read, the draft carries a failed read. When the
+  path no longer names exactly one element, the row read fails. Either way it is a failed read and
+  a gap, as below. A path names a place, not an element. So a page that moves rows between the stop
+  and the row read can give another row's key with no failure, and the run can then read as
+  carried (see Still read after the check). That happens when the path read again still matches:
+  the page rewrites rows in place without moving focus, focuses another control at the same place,
+  or moves rows between the two page calls. A draft about the whole contract (focus never reached
+  the target, or the tab path is too long) names no element in a row, and is read when the
+  contract returns.
+- A flow judges the page as its last step left it. Its drafts are read when it returns, before a
+  later flow or voice contract runs.
+- The optional Deque and Evinced engines give preview findings by default, and a preview draft is
+  not read at all. When a team promotes them (Deque's evidence class, or Evinced issue types),
+  their drafts gate and are read when the engine returns, like axe's, on the page the engine
+  judged. Deque names an element the way axe does. Evinced names it by its own selector, and a
+  selector usabl cannot use is a failed read.
+
+A draft read when its provider returns costs one page call, the same as one read per draft after
+every provider. A probe adds one page call for each control it clicks, whether or not it makes a
+draft about it. A voice contract adds two page calls per stop: the focus path and the row.
+
+A read that fails is carried as its reason, as below: the finding is unverified and the screen gets
+a not-covered gap. It is never read again later, and never guessed.
+
+**Still read after the check.** In these cases the row is read after the page may have moved its
+rows. The read can then name another row's control, and if the floor accepts the same rule in that
+row, a new accessibility barrier reads as carried and the run can read as verified:
+
+- A library provider that clicks or types between its checks and carries no row on its drafts. Its
+  drafts are read when it returns, after its own later actions. A draft whose `evidence.extra` is
+  not a record is read after every provider.
+- `makeVirtualSrProvider`, the exported voice contract provider, when its caller passes no
+  `stopRows`. Its drafts are then read when it returns, after the contract's later steps, so a
+  step that adds, removes, or sorts rows can give a draft another row's key. A scan always passes
+  `stopRows`.
+- A page script that adds, removes, or sorts rows between a check and its row read, for example on a
+  timer, on focus, or on scroll. The time between the two is now short: up to the end of that
+  provider's run, and only the reads after a stop for a voice contract, not the whole scan.
+- A voice contract stop whose place holds a control of another row by the time its row is read. The
+  row is read by the stop's path. After the stop's path is read, the path still matches when the
+  page rewrites rows in place without moving focus, or focuses another control at the same place.
+  It also matches when the page moves rows between the two page calls of the row read itself: the
+  page interface has no call that reads the focus path and the row at once. The draft then carries
+  another row's key with no failure.
+
+On a page that holds still, each read finds the same element by the same path as the read after
+every provider did, so the row key, and every floor entry written from it, is the same as before.
 
 **Shadow roots, frames, and focus stops.** The row is read on the tree the element is drawn in. The
 walk goes up from an element in a shadow root to its host, and up out of a same-origin frame to the
