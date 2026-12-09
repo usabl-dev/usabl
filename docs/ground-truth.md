@@ -2700,7 +2700,13 @@ from the nearest config that sets it, and its targets are read from the nearest 
 from the config that sets `paths` when no config sets one. An extends that names a package, such
 as `@tsconfig/node20`, is not read, because it resolves through `node_modules`. A `paths` entry
 with no wildcard, such as `"@/theme": ["src/styles/theme.ts"]`, maps that one specifier, and
-among the tsconfig entries it matches before a wildcard. An alias usabl does not read leaves its
+among the tsconfig entries it matches before a wildcard. A `tsconfig.json`, `tsconfig.app.json`,
+or `jsconfig.json`, and each config in its extends chain, is read as the compiler reads it: JSON
+with line comments, block comments, and trailing commas, and a byte order mark at the start. A
+config that still does not parse gives no aliases, and the run adds a discovery note that names
+the file, because a screen that reaches a changed file only through one of its aliases is not in
+the plan, and when another screen reaches the same file, nothing else in the result would say so.
+An alias usabl does not read leaves its
 import unresolved, which is disclosed, never a silent pass. One case is not disclosed: an extension outside
 the list, such as `.web.tsx` added through `resolve.extensions`, is never probed, so a sibling
 with that extension is not seen and the file usabl did find is attributed.
@@ -5249,6 +5255,17 @@ command table in `src/surfaces/cli-commands.ts`, and a flag the table does not l
 command is refused with exit 2 and a pointer to `usabl <command> --help`, instead of being
 ignored. An unknown command exits 2 and points to `usabl help`. There is no `--version`.
 
+A command that needs `usabl.config.json` and finds no file at the path it reads refuses with exit
+2, the code for a request that cannot be run as asked, and says to run `usabl init` or pass
+`--config`. The error comes from the one config loader, so every command whose config read
+escapes to the entry point gives it, among them `check` (with or without a command, and with
+`--self-check` or `--json`), `brief`, `baseline`, `floor prune`, `drift`, `docs`,
+`history record`, and `session`. `verify sensitivity --app`
+already refused that way. A config that is there but cannot be read or parsed, and every other
+error a command does not handle, still exits 4. Both codes are failures: no workflow, hook, or
+helper treats either as a pass. `doctor` reports a missing config as a missing surface and exits
+0, and `comment` falls back to the default noise budget, as before.
+
 A local `usabl check` that ends in `approval_required` also prints the next step: commit the
 guarded files (a code owner approves them on a pull request). When no UI file changed, it
 says no screen was scanned and that `usabl baseline`, after the commit, scans every mapped
@@ -6969,7 +6986,10 @@ another workspace package, is a `not-covered` gap and an unmapped file when it i
   repository root's, points into its folder.
 
 The source and alias checks run only for a package that leaves a changed package unreached by
-its declarations. The gap names the package and the fix: add the package's source to
+its declarations. For the root package, a reader that can list a folder lists the root's own
+files and each folder in it apart, and never enters `node_modules`, where an install keeps
+thousands of source files that were listed and then dropped. Like the glob it replaces, it enters
+no folder whose name starts with a dot and follows no link to a folder. The gap names the package and the fix: add the package's source to
 `uiFileGlobs` and list the file in the files of each surface that renders it. Test files and
 Markdown files are left out, as are files in the app's own package. Leaving Markdown out is an
 accepted miss: a package can ship Markdown the app renders, and a change to it reads as nothing
@@ -7011,6 +7031,19 @@ set `appBaseUrl` to the dev server's origin (protocol, host, and port). If the d
 surfaces, use that origin in each `surfaces[].url` and keep its route path.
 A port in another block, such as `preview.port`, or in a comment or a
 string, is never read as the dev server port.
+
+An app folder with no Vite config and a webpack config gets its port from `devServer.port` in that
+config, read the same way: the file is parsed, never run, and only a number literal counts. init
+reads the config whose name says dev, such as `webpack.dev.js`, then `webpack.config.*`, then the
+first by name. The exported config is `module.exports = ...` or `export default ...`: an object, a
+`const` that holds one, a function that returns one, or a webpack-merge `merge(...)` call whose
+last part is an object. A config that sets no port takes the webpack dev server default, port 8080
+over http, with a `Review:` note. A port set by code, a string port, a list of configs, or a merge
+whose last part is not an object takes that default too, and the note says usabl could not read
+the port. init does not read `devServer.https` or `devServer.server`, so the drafted origin is
+always http. `usabl install --ci` reads the same field with its own, wider rule (a string port, a
+module-level binding, or `process.env.NAME || <literal>`), so the two can name different ports for
+one config.
 
 **Drafts that would read as idle.** A config with empty `uiFileGlobs` treats no change as a UI
 change, so every run reads as nothing to check and no run can ever produce a verdict. `init`
