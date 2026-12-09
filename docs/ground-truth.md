@@ -6235,9 +6235,9 @@ as this draft: wired when pinned, and drifted only for the placeholder or a miss
 setting. The installer rewrites it to this draft, keeps its pin and branch, and says the earlier
 step named accessibility barriers on every result that is not a pass. Every job in every
 workflow the installer writes has a time limit (`timeout-minutes`, written on the line after
-`runs-on`). Each job reads its limit from a repository variable when the variable is a whole
-number from 1 to 360, and uses usabl's number otherwise, as
-`${{ fromJSON(vars.USABL_SCAN_TIMEOUT_MINUTES > 0 && vars.USABL_SCAN_TIMEOUT_MINUTES <= 360 && !contains(vars.USABL_SCAN_TIMEOUT_MINUTES, '.') && !contains(vars.USABL_SCAN_TIMEOUT_MINUTES, 'e') && vars.USABL_SCAN_TIMEOUT_MINUTES || '60') }}`:
+`runs-on`). Each job reads its limit from a repository variable when the variable starts with a
+digit from 1 to 9 and is a whole number from 1 to 360, and uses usabl's number otherwise, as
+`${{ fromJSON((startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '1') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '2') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '3') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '4') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '5') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '6') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '7') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '8') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '9')) && vars.USABL_SCAN_TIMEOUT_MINUTES > 0 && vars.USABL_SCAN_TIMEOUT_MINUTES <= 360 && !contains(vars.USABL_SCAN_TIMEOUT_MINUTES, '.') && !contains(vars.USABL_SCAN_TIMEOUT_MINUTES, 'e') && vars.USABL_SCAN_TIMEOUT_MINUTES || '60') }}`:
 `USABL_ENGINE_TIMEOUT_MINUTES` (15) for `usabl-engine` in all three workflows,
 `USABL_BUILD_TIMEOUT_MINUTES` (30) for `build-app`,
 `USABL_SCAN_TIMEOUT_MINUTES` (60) for `usabl-scan`, `USABL_POLICY_TIMEOUT_MINUTES` (10) for
@@ -6251,11 +6251,12 @@ shape, so a job that ran out of time blocks. A history scan that runs out of tim
 `history-append` skipped, so no record is written. A team changes a limit by setting the
 variable, so the file stays usabl's own draft and later upgrades still apply. GitHub does not
 document what a job does with a limit that is not a positive whole number, and a skipped
-`usabl-required` would count as a passed check. So an empty value, text, zero, a negative
-number, a fraction, an exponent, or a number above 360 never reaches GitHub: the job uses the
-default. The comparisons read the text as a JSON number and fail on anything else, as GitHub
-documents for expressions. A pull request from a fork may get no variables; it then uses the
-defaults. A team that edits a limit in the file instead gets a file the installer refuses and
+`usabl-required` would count as a passed check. So the expression passes the variable on only
+when it starts with a digit from 1 to 9 and is a whole number from 1 to 360. For an empty value,
+text, zero, a negative number, a sign, a leading zero, hex, octal, white space before the number,
+a fraction, an exponent, or a number above 360, the job uses the default. That holds by the rules
+GitHub documents and by the source of GitHub's open-source runner; it has not run on a real
+GitHub runner. A pull request from a fork may get no variables; it then uses the defaults. A team that edits a limit in the file instead gets a file the installer refuses and
 doctor reads as drifted. A workflow that is byte for byte usabl's draft from before the limits, for any branch and either
 submodule form, is read by doctor as this draft and rewritten by the installer with its pin and
 branch kept; so is each earlier draft above, which also had no limits. The step that places

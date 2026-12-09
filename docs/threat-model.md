@@ -1765,10 +1765,12 @@ blocking CI merge forever or holding the assistant in an infinite check loop.
   to the six hours GitHub allows a job on its own runners. A shorter one can only end a job
   sooner, which blocks. GitHub does not document what a job does with a limit that is not a
   positive whole number, and a skipped `usabl-required` would count as a passed check. So the
-  expression passes the variable on only when it is a whole number from 1 to 360, and the
-  default otherwise; a bad value never reaches GitHub. A workflow started from a fork gets no
-  secrets, and GitHub's documentation once said it gets no variables either; its current pages
-  do not say. Either way the value is the base repository's setting or the default, never
+  expression passes the variable on only when it starts with a digit from 1 to 9 and is a whole
+  number from 1 to 360, and the default otherwise. That holds by the rules GitHub documents and
+  by the source of GitHub's open-source runner; it has not run on a real GitHub runner. A
+  workflow started from a fork gets no secrets. GitHub's documentation does not say whether a
+  pull request from a fork sees repository variables; when a variable is not visible, the
+  default applies. Either way the value is the base repository's setting or the default, never
   something the pull request chose.
 - On a stop, the checks run in a worker thread and the deadline in the hook's own thread, and no
   working-tree read waits on a named pipe, so no input the agent writes can hold the stop past the

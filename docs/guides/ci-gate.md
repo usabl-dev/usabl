@@ -305,16 +305,18 @@ limit a hung run would hold its runner until GitHub ends the job, which takes ho
 are generous, because a limit that is too low cancels an honest long scan and blocks the merge.
 
 Each job reads its limit from a repository variable. The job uses the variable only when it
-is a whole number from 1 to 360. When the variable is not set, or holds anything else, the job
-uses usabl's default. The line for `usabl-scan` is:
+starts with a digit from 1 to 9 and is a whole number from 1 to 360. When the variable is not
+set, or holds anything else, the job uses usabl's default. The line for `usabl-scan` is:
 
 ```yaml
-timeout-minutes: ${{ fromJSON(vars.USABL_SCAN_TIMEOUT_MINUTES > 0 && vars.USABL_SCAN_TIMEOUT_MINUTES <= 360 && !contains(vars.USABL_SCAN_TIMEOUT_MINUTES, '.') && !contains(vars.USABL_SCAN_TIMEOUT_MINUTES, 'e') && vars.USABL_SCAN_TIMEOUT_MINUTES || '60') }}
+timeout-minutes: ${{ fromJSON((startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '1') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '2') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '3') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '4') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '5') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '6') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '7') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '8') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '9')) && vars.USABL_SCAN_TIMEOUT_MINUTES > 0 && vars.USABL_SCAN_TIMEOUT_MINUTES <= 360 && !contains(vars.USABL_SCAN_TIMEOUT_MINUTES, '.') && !contains(vars.USABL_SCAN_TIMEOUT_MINUTES, 'e') && vars.USABL_SCAN_TIMEOUT_MINUTES || '60') }}
 ```
 
 The tests on the value are there because GitHub does not document what a job does with a
 limit that is not a positive whole number. If such a value could make `usabl-required` skipped,
-GitHub would count its check as passed. So usabl never hands GitHub such a value.
+GitHub would count its check as passed. So the line passes a value on only when it starts with
+a digit from 1 to 9 and is a whole number from 1 to 360, by the rules GitHub documents and by
+the source of GitHub's open-source runner. This has not run on a real GitHub runner.
 
 | Job                                       | Workflow           | Variable                               | Default (minutes) |
 | ----------------------------------------- | ------------------ | -------------------------------------- | ----------------- |
@@ -361,15 +363,15 @@ cannot.
 Use a whole number from 1 to 360, written as plain digits. On a GitHub-hosted runner a job
 cannot run longer than 360 minutes (six hours), so a larger number would buy nothing. Any other
 value is ignored and the job uses the default: an empty value, text such as `2h`, zero, a
-negative number, a fraction such as `1.5`, a number written with an exponent such as `1e2`, or a
-number above 360. Nothing warns you when that happens. If a job still stops at the default
-after you set its variable, check the value.
+negative number, a number with a sign or a leading zero such as `+45` or `08`, hex such as
+`0x10`, a space before the number, a fraction such as `1.5`, a number written with an exponent
+such as `1e2`, or a number above 360. Nothing warns you when that happens. If a job still stops
+at the default after you set its variable, check the value.
 
-A pull request from a fork may not see your variables. GitHub's documentation once said that
-variables are not passed to a workflow that a pull request from a fork starts, and its current
-pages do not say either way. If they are not passed, the gate on a fork's pull request uses the
-defaults. A job that runs out of time blocks the merge, and a longer limit only costs runner
-time, so neither lets a pull request through. If you raised a limit because your app needs it,
+GitHub's documentation does not say whether a pull request from a fork sees repository
+variables. When a variable is not visible, the default applies. A job that runs out of time
+blocks the merge, and a longer limit only costs runner time, so neither lets a pull request
+through. If you raised a limit because your app needs it,
 a fork's pull request may stop at the default.
 
 If you edit a `timeout-minutes:` line in the file instead, the file is yours to keep up:
