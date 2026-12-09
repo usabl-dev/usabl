@@ -10,12 +10,17 @@
   each floor entry, whichever is earlier. Gate effect: a change that touches a screen with overdue
   debt is a regression, and every other change gets one warning line. Debt the change fixes, or
   that a live waiver covers, does not block. With the policy on and no deadline set, nothing is
-  overdue, and `usabl debt` and `usabl doctor` say so. The deadlines and the clock are gate
-  inputs; the receipt binds the next deadline as `debtDueAt` and stops verifying when it passes.
-  With the policy absent or off, every output is unchanged. `usabl debt overdue` lists overdue
-  debt on main, and the generated history workflow runs it in a new read-only `overdue-debt` job
-  as its own check. `usabl install --ci` still recognises every earlier history draft and adds
-  the job, keeping the engine pin. Tracking issues for overdue debt are not built.
+  overdue, and `usabl debt` and `usabl doctor` say so. With `maxAgeDays` set, accepted debt
+  whose age usabl cannot tell (no history, a shallow clone, or a screen main never fully
+  scanned) is a named coverage gap on a screen the change touches, never a pass. The deadlines
+  and the clock are gate inputs; the receipt binds the next deadline, or the end of a waiver
+  that covers such debt, as `debtDueAt` and stops verifying when it passes. With the policy
+  absent or off, every output is unchanged. The Stop hook and the overlay list the overdue debt
+  that blocks a change and say how a person accepts it again. `usabl baseline --due` refuses a
+  date that has already passed. `usabl debt overdue` lists overdue debt on main, and the
+  generated history workflow runs it in a new read-only `overdue-debt` job as its own check; do
+  not make that check required. `usabl install --ci` still recognises every earlier history
+  draft and adds the job, keeping the engine pin. Tracking issues for overdue debt are not built.
 - `usabl doctor` reports the git version, as `git (<version>; usabl needs 2.30 or later)`. usabl
   needs git 2.30 or later, because it runs `git rev-parse --end-of-options`, which git learned in
   2.30, so a ref that starts with a dash is never read as an option. An older git is reported as
@@ -503,10 +508,12 @@
 - Debt tracking counts a history record that was appended twice with the same content once. Gate
   effect: two copies of one clean scan no longer read as two scans that confirm a fix, so they do
   not release the slot early, which could pass a regression at that identity.
-- In a shallow clone, debt tracking is now off for the run, with a message that says to fetch the
-  full history (`git fetch --unshallow`, or `fetch-depth: 0` in CI), because git cannot list
-  every commit of main there. Gate effect: the committed floor applies as written, which can only
-  be stricter than applying a cut history.
+- In a shallow clone with a debt history branch, debt tracking is now off for the run with its
+  own cause, because git cannot list every commit of main there. Gate effect: a change that shows
+  an accessibility barrier the committed floor accepts is a coverage gap that says to fetch the
+  full history (`git fetch --unshallow`, or `fetch-depth: 0` in CI), because main may have
+  confirmed a fix there. Before, a shallow clone read part of the history, and a `.git/shallow`
+  file could cut it. With no history branch, nothing changes.
 - When `usabl init` cannot read the dev server's port, it tells you to update both `appBaseUrl`
   and each generated `surfaces[].url` in `usabl.config.json`. The CI setup instructions also
   tell you to keep each route path when changing the server address.
