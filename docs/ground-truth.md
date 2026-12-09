@@ -3762,12 +3762,20 @@ purpose and says how many it removed and why. Both read absence with the keys th
 with, as the gate compares it, so a version 2 floor's collapsed row entries are not read as absent
 while their barriers are on the page. Baseline, with or without `--partial`, carries such an entry
 into the new floor at its recorded count and says so. It scans twice, and an entry either scan
-could not confirm is carried; a carried identity is not recorded again or listed as intermittent. Two cases refuse instead, and write
+could not confirm is carried; a carried identity is not recorded again or listed as intermittent.
+That holds when the floor being replaced is version 3. Three cases refuse instead, and write
 nothing. If the floor being replaced is version 1 and a carried entry is a name or structural
 entry, its count is a placeholder the run cannot replace with a real one, and writing it into a
 current-version floor would present it as measured, so baseline exits 3, names the screens and rules, and
 gives the two ways forward: a `reachedWhen` signal and a re-run, or `usabl floor prune
---unconfirmed` and then baseline. If the floor being replaced exists and does not parse, baseline
+--unconfirmed` and then baseline. If the floor being replaced is version 1 or 2 and any entry would
+be carried, of any basis, baseline refuses the same way, with exit 3, the screens and rules, and the
+same two ways forward. Such a floor counted a control repeated in every table row as one identity,
+and the run did not see the barriers, so it cannot tell how many were in rows. A version 3 floor
+keys each row apart, so the same entry there accepts only barriers outside table rows: carried as
+written, a count of 2 for `pf-icon-button-name` that stood for two rows would accept two icon
+buttons outside any row that nobody recorded, and a new one would read as carried. This refusal is
+checked after the version 1 placeholder one, which names the more specific reason. If the floor being replaced exists and does not parse, baseline
 exits 4 before it scans, names the file and the reason without quoting it, and says to fix or
 delete it first, because replacing it would lose its debt. `usabl doctor` names every screen that
 holds floored debt and declares no `reachedWhen` signal.

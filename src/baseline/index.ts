@@ -338,6 +338,36 @@ function formatCredentialQueryRefusal(found: CredentialQueryKey[]): string {
   ].join('\n');
 }
 
+/**
+ * Carried entries a version 3 floor cannot hold honestly because of their keys. A version 1 or 2
+ * floor counted a control repeated in every table row as one identity, so a count, name, or
+ * structural entry there can stand for barriers in table rows. A version 3 floor keys each such row
+ * apart, so the same entry there accepts only barriers outside table rows. This run did not see the
+ * barriers, so it cannot tell how many were in rows. Carried as written, the entry would accept that
+ * many barriers outside table rows, which nobody recorded. A version 3 floor already keys rows apart,
+ * so its entries carry as they are.
+ */
+function legacyKeyCarry(previous: PreviousFloor, carried: FloorEntry[]): FloorEntry[] {
+  if (previous.kind !== 'floor' || identitySchemeFor(previous.floor) !== 'legacy') return [];
+  return carried;
+}
+
+function formatLegacyKeyRefusal(version: number, entries: FloorEntry[]): string {
+  const screens = groupByScreen(entries);
+  return [
+    'refused: no baseline floor was written.',
+    `${EVIDENCE_FLOOR_PATH} is version ${version}, and this run did not see these entries on screens it scanned cleanly, with nothing to show that part of the page rendered:`,
+    ...screens.map((screen) =>
+      `  - screen ${scrubString(screen.screenId)} (${[...screen.rules].sort().map((rule) => scrubString(rule)).join(', ')}): ` +
+      `${screen.entries} entr${screen.entries === 1 ? 'y' : 'ies'}`,
+    ),
+    `a version ${version} entry counts a control in every table row as one identity, so this run cannot tell how many of its accessibility barriers were in table rows.`,
+    'carried into a version 3 floor, it would accept that many accessibility barriers outside table rows, which nobody recorded.',
+    'either declare a reachedWhen signal for those screens, so the scan shows the screen rendered, and re-run usabl baseline,',
+    'or remove them on purpose with usabl floor prune --unconfirmed and then run usabl baseline.',
+  ].join('\n');
+}
+
 // The screen ids that were scanned and reported no gap of their own. This is the same notion the
 // gate and floor prune use for cleanlyScannedScreens: scanned and no gap.
 function cleanlyScannedScreenIds(result: Result): Set<string> {
@@ -646,6 +676,12 @@ export async function runBaseline(
   const placeholders = placeholderCarry(previous, carried);
   if (placeholders.length > 0) {
     return { exitCode: 3, wrote: false, message: formatPlaceholderRefusal(placeholders), entryCount: 0 };
+  }
+  // The same refusal, for the same reason, for any entry of an older floor: its count cannot be
+  // carried into the row keys of a version 3 floor without accepting debt nobody recorded.
+  const legacyKeys = legacyKeyCarry(previous, carried);
+  if (legacyKeys.length > 0 && previous.kind === 'floor') {
+    return { exitCode: 3, wrote: false, message: formatLegacyKeyRefusal(previous.floor.version, legacyKeys), entryCount: 0 };
   }
 
   // Coverage must be complete in both scans. A screen one scan could not reach is not one the

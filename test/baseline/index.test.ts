@@ -660,7 +660,9 @@ describe('runBaseline keeps floored barriers it cannot confirm were fixed', () =
     screenId: 'clusters', layer: 'axe', rule: 'aria-input-field-name',
     elementKey: 'clusters|aria-input-field-name|name:search', identityBasis: 'name', count: 2,
   };
-  const floorWith = (...entries: object[]): string => JSON.stringify({ version: 2, entries });
+  // Version 3, whose keys already tell table rows apart. An older floor's entry is refused instead;
+  // see test/baseline/migration.test.ts.
+  const floorWith = (...entries: object[]): string => JSON.stringify({ version: 3, entries });
 
   it('carries an unconfirmed entry forward at its recorded count and says so', async () => {
     const deps = makeFakeDeps({
@@ -784,7 +786,7 @@ describe('runBaseline refuses what it cannot carry honestly', () => {
     expect(writer.writes).toHaveLength(0);
   });
 
-  it('carries a version 1 count-basis entry, because its count was always real', async () => {
+  it('refuses a version 1 count-basis entry too: its count is real, but it counts across table rows', async () => {
     const deps = makeFakeDeps({
       ...withPolicyFiles({ '.usabl-evidence.json': v1Floor(v1Count) }),
       scans: { clusters: scanWith([draft()]) },
@@ -793,8 +795,11 @@ describe('runBaseline refuses what it cannot carry honestly', () => {
 
     const outcome = await runBaseline(deps, testConfig(), writer);
 
-    expect(outcome.exitCode).toBe(0);
-    expect(parseWrittenFloor(writer).entries).toContainEqual(v1Count);
+    expect(outcome.exitCode).toBe(3);
+    expect(writer.writes).toHaveLength(0);
+    expect(outcome.message).toContain('is version 1');
+    expect(outcome.message).toContain('screen clusters (button-name): 1 entry');
+    expect(outcome.message).toContain('outside table rows');
   });
 
   it('refuses, writing nothing, when the floor it would replace does not parse', async () => {
@@ -831,7 +836,7 @@ describe('runBaseline refuses what it cannot carry honestly', () => {
     const id = 'orders-token=SECRETPOISON';
     const entry = { screenId: id, layer: 'axe', rule: 'rule-token=SECRETPOISONRULE', elementKey: null, identityBasis: 'count', count: 1 };
     const deps = makeFakeDeps({
-      ...withPolicyFiles({ '.usabl-evidence.json': JSON.stringify({ version: 2, entries: [entry] }) }),
+      ...withPolicyFiles({ '.usabl-evidence.json': JSON.stringify({ version: 3, entries: [entry] }) }),
       scans: { [id]: scanFor(id, 'http://127.0.0.1:5173/orders', []) },
     });
     const config = testConfig({ surfaces: [{ id, url: 'http://127.0.0.1:5173/orders', files: ['fixtures/app/src/ClustersPage.tsx'] }] });
@@ -847,7 +852,7 @@ describe('runBaseline refuses what it cannot carry honestly', () => {
   it('reads an identity with only an advisory draft left the way the gate does', async () => {
     const entry = { screenId: 'clusters', layer: 'axe', rule: 'button-name', elementKey: null, identityBasis: 'count', count: 2 };
     const deps = makeFakeDeps({
-      ...withPolicyFiles({ '.usabl-evidence.json': JSON.stringify({ version: 2, entries: [entry] }) }),
+      ...withPolicyFiles({ '.usabl-evidence.json': JSON.stringify({ version: 3, entries: [entry] }) }),
       scans: { clusters: scanWith([draft({ rule: 'button-name', evidenceClass: 'preview', confidence: 'unverified' })]) },
     });
     const writer = new MemoryBaselineFs();

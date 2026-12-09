@@ -1406,6 +1406,12 @@ the tool errored, not because the page is accessible.
   deterministic failure, the failure outranks the gap and the verdict is `regression`. Both
   block, and the summary reports the gap count under either one, so incomplete proof is never
   presented as proof.
+- A baseline taken while a screen's content failed to mount carries that screen's floored entries
+  at their recorded counts, so a render failure never pays debt down. It does not carry an entry
+  from a version 1 or 2 floor into version 3: that entry may count accessibility barriers in table
+  rows, and version 3 would read it as accepting the same number outside table rows, which nobody
+  recorded. Baseline refuses with exit 3 and names the screens, the rules, and the two ways
+  forward instead.
 
 - A scan that reached the wrong page, such as a sign-in page served in place of a screen with
   a dead session, is a coverage gap, never a measurement of that screen. Three heuristics catch
