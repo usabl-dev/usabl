@@ -250,7 +250,12 @@ sha256=TARBALL_SHA256_FROM_THE_RUN_SUMMARY
    npm stage view "${stage_id}"
    ```
 
-   It must show the package name `usabl`, your version, and the tag `latest`.
+   It must show the package name `usabl` and your version. It must show the tag `latest` for
+   a plain version such as `0.3.0`, and the tag `next` for a release candidate such as
+   `0.3.0-rc.1`. The workflow picks the tag from the version: a version with a hyphen gets
+   `next`, any other gets `latest`. Because the workflow always names the tag, npm does not
+   run its own check that refuses `latest` for a version lower than one already published.
+   So if your version is lower than the current `latest`, reject it.
 
 4. Download the staged package into an empty folder and check its digest:
 
@@ -320,8 +325,12 @@ the live package, verifies its provenance signature, and checks that the signing
 names this repository, the workflow, the tag, and the tag's commit on main:
 
 ```bash
-gh workflow run publish.yml --ref main -f version="${version}" -f integrity=TARBALL_INTEGRITY_FROM_THE_RUN_SUMMARY
+gh workflow run publish.yml --ref refs/heads/main -f version="${version}" -f integrity=TARBALL_INTEGRITY_FROM_THE_RUN_SUMMARY
 ```
+
+The run uses the workflow file at the ref it starts on. So the command names main in full,
+`refs/heads/main`: a tag named `main` on another commit could hold a copy of the workflow whose
+`verify` only prints a pass. On the run's page, check that it ran on the branch `main`.
 
 ### Not yet proven
 
@@ -338,13 +347,17 @@ These can only be proven by a first real release:
   runs out of time.
 - Whether step 5 gives the same content on your machine as on the build runner.
 - How long a staged package waits before npm removes it.
+- Whether GitHub runs `verify` on the branch `main` when it is started with
+  `--ref refs/heads/main`.
 
 So the first release should be a release candidate, such as `0.3.0-rc.1`, under an npm
 dist-tag (the name `npm install` uses to pick a version) other than `latest`, such as `next`.
-Then these are proven before a release that users install by default. The workflow as it is
-stages every version under `latest`, and npm 11 refuses to stage a prerelease version without
-`--tag` (read in the npm 11.19.1 source, not run). So a release candidate needs a workflow
-change first. That change is the owner's decision.
+Then these are proven before a release that users install by default. npm 11 refuses to stage a
+prerelease version without `--tag` (read in `lib/commands/publish.js` of the pinned npm 11.21.3,
+not run). So the workflow always passes `--tag`: `next` for a version with a hyphen, such as
+`0.3.0-rc.1`, and `latest` for any other. It takes the tag from the version in the tag name,
+never from an input. Whether `npm install usabl` then still picks the last plain version, and not
+the release candidate, can only be checked on the registry.
 
 ## Reports and feedback
 

@@ -2832,8 +2832,12 @@ GitHub token can at worst stage a package that a person must still approve.
   message that names the cause and says how to find the file. The job then
   installs npm 11.21.3 from a tarball whose sha512 matches a fixed value. It stages the file
   with provenance and `--ignore-scripts`; staging a tarball file runs no lifecycle script. It
-  fails unless npm reports the staged integrity as the tarball's sha512, then writes the tag,
-  commit, version, sha256, sha512, stage id, and the check commands to the run summary.
+  always passes `--tag`, chosen in the step from the version in the tag name: `next` for a
+  version with a hyphen, such as `0.3.0-rc.1`, and `latest` for any other. The two words are
+  fixed in the step, and no input sets them. It fails unless npm reports the staged integrity
+  as the tarball's sha512, then writes the tag, commit, version, dist-tag, sha256, sha512, stage
+  id, and the release checklist's six steps, in the checklist's order, to the run summary. A
+  test fails if the summary's steps and the checklist's steps differ.
 - The file contains no direct publish command. A test pins that, the job conditions as exact
   strings, `--ignore-scripts` on every npm install, pack, publish, and stage except the build
   job's `npm ci`, no expression inside any `run` script, and an allowlist of the stage job's
@@ -2909,12 +2913,20 @@ npm 11.21.3 were not measured.
   `cancelled()`, and whether that is true after a timeout was not checked.
 - Whether the checklist's local build gives the same content on the owner's machine as on the
   build runner.
+- That GitHub starts a manual run from `--ref refs/heads/main` on the branch main. GitHub's
+  documentation says the ref can be a branch or tag name and does not mention a full ref name.
+  This was not run here. The checklist tells the owner to check the run's branch.
+- That a release candidate staged under `next` leaves `latest` where it was after approval.
+  On 2026-12-09 the registry had `latest` at `0.0.0`.
 
 Only a first real release can prove these. So the checklist says the first release should be a
 release candidate under an npm dist-tag other than `latest`, so these are proven before a
-release that users install by default. The workflow stages every version under `latest` today,
-and npm 11 refuses to stage a prerelease version without `--tag` (read in the npm 11.19.1
-source, not run), so that needs a workflow change first. That change is the owner's decision.
+release that users install by default. npm 11 refuses to stage a prerelease version without
+`--tag` (read in `lib/commands/publish.js` of the pinned npm 11.21.3, not run). The
+`npm stage publish` command is a subclass of that command. So the stage job passes `--tag next` for a release
+candidate. A limit: when `--tag` is given, npm skips its own check that refuses to tag a version
+lower than one already published as `latest`. So the stage job would tag a lower plain version
+`latest`, and the checklist tells the owner to reject that.
 
 **Settings someone must make. None of these is made yet:**
 
@@ -2935,9 +2947,12 @@ move the tag afterwards. Then the checklist's tag and workflow checks pass on th
 the digest in the summary is whatever that run wrote. The same person can also push a tag whose
 name is a branch's short name, such as `origin/main`, on the unmerged commit. Git tries a tag
 before a remote branch for a short name, so checks that name `origin/main` would read that
-commit as main and pass. The checklist names main and the tag by full ref names, and `verify`
-names main as `refs/heads/main`, so such a tag does not get past them. A moved tag still gets
-past them.
+commit as main and pass. A tag named `main` works the same way on a manual run: the run uses
+the workflow file at the ref it is started on, and GitHub's documentation does not say whether a
+branch or a tag wins when both have that name. The checklist names main and the tag by full ref
+names in its git commands, it starts `verify` with `--ref refs/heads/main`, and `verify` compares
+with `refs/heads/main`, so such a tag does not get past them. A test fails if the workflow, the
+checklist, or this file names any other `--ref`. A moved tag still gets past them.
 Before approval, only the local build in the checklist catches a moved tag, so that step is
 required until the tag rule exists. After approval, `verify` catches it, because the certificate
 names the commit the staging run really used, but by then the package is public. The `build` job
