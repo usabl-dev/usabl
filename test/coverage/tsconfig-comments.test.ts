@@ -1,0 +1,131 @@
+/**
+ * A tsconfig may hold comments and trailing commas, and most real ones hold a comment. usabl read
+ * it with JSON.parse, which refuses both, so it read no path aliases from it. A screen that reaches
+ * a changed file only through an alias then dropped out of the plan, and when another screen
+ * reached the same file by a relative import, the run said nothing about the screen it left out.
+ */
+import { describe, expect, it } from 'vitest';
+import { loadAliasConfig, loadAppAliasConfig, loadBaseUrlDirs } from '../../src/coverage/alias-config.js';
+import { computeCoverage } from '../../src/coverage/planner.js';
+import { makeFakeDeps } from '../../src/deps/fakes.js';
+import type { UsablConfig } from '../../src/contracts/index.js';
+
+const fsOf = (files: Record<string, string>) => makeFakeDeps({ files }).fs;
+
+const config: UsablConfig = {
+  appBaseUrl: 'http://localhost:3000',
+  uiFileGlobs: ['src/**/*.tsx'],
+  discovery: { routerFile: 'src/router.tsx', wideBlastGlobs: [] },
+  surfaces: [],
+  guardedPaths: ['usabl.config.json'],
+};
+
+// Home imports the card through the alias. Settings imports it by a relative path.
+const app = {
+  'usabl.routes.json': JSON.stringify({
+    routes: [
+      { screenId: 'home', url: '/home', entryFile: 'src/Home.tsx' },
+      { screenId: 'settings', url: '/settings', entryFile: 'src/Settings.tsx' },
+      { screenId: 'reports', url: '/reports', entryFile: 'src/Reports.tsx' },
+    ],
+  }),
+  'src/router.tsx': '',
+  'src/Home.tsx': `import { Card } from '@/components/Card';`,
+  'src/Settings.tsx': `import { Card } from './components/Card';`,
+  'src/Reports.tsx': `import { Chart } from '@/components/Chart';`,
+  'src/components/Card.tsx': `export const Card = 1;`,
+  'src/components/Chart.tsx': `export const Chart = 1;`,
+};
+
+const COMMENTED_TSCONFIG = `{
+  // Created by the app generator.
+  "compilerOptions": {
+    "baseUrl": ".",
+    /* Path aliases. */
+    "paths": {
+      "@/*": ["src/*"],
+    },
+  },
+}
+`;
+
+describe('a tsconfig with comments and trailing commas', () => {
+  it('keeps every screen that reaches a changed file through an alias in the plan', async () => {
+    const cov = await computeCoverage(fsOf({ ...app, 'tsconfig.json': COMMENTED_TSCONFIG }), config, ['src/components/Card.tsx']);
+    expect(cov.gaps).toEqual([]);
+    expect(cov.affected.map((screen) => screen.screenId).sort()).toEqual(['home', 'settings']);
+  });
+
+  it('maps a changed file that only an alias import reaches to its screen', async () => {
+    const cov = await computeCoverage(fsOf({ ...app, 'tsconfig.json': COMMENTED_TSCONFIG }), config, ['src/components/Chart.tsx']);
+    expect(cov.unresolvedFiles).toEqual([]);
+    expect(cov.affected.map((screen) => screen.screenId)).toEqual(['reports']);
+  });
+
+  it('reads the paths of a parent config with comments in an extends chain', async () => {
+    const fs = fsOf({
+      'tsconfig.base.json': `{ /* shared */ "compilerOptions": { "paths": { "@app/*": ["src/app/*",], }, }, }`,
+      'packages/web/tsconfig.json': `{\n  // the app\n  "extends": "../../tsconfig.base.json",\n}`,
+    });
+    const aliases = await loadAliasConfig(fs, 'packages/web');
+    expect(aliases.mappings).toEqual([{ prefix: '@app/', target: 'src/app/' }]);
+    expect(aliases.unreadable).toBeUndefined();
+  });
+
+  it('reads a baseUrl from a jsconfig with comments', async () => {
+    const fs = fsOf({
+      'src/router.tsx': '',
+      'jsconfig.json': `{\n  // Create React App reads this.\n  "compilerOptions": { "baseUrl": "src", },\n}`,
+    });
+    expect(await loadBaseUrlDirs(fs, 'src/router.tsx')).toEqual(['src']);
+  });
+
+  it('leaves alias keys and targets that hold comment marks alone', async () => {
+    const fs = fsOf({
+      'tsconfig.json': `{"note": "// not /* a comment */", "compilerOptions": {"paths": {"@app/*": ["src/app/*"], "#/*": ["src/a,}/*"],}}}`,
+    });
+    const aliases = await loadAliasConfig(fs);
+    expect(aliases.mappings).toEqual([
+      { prefix: '@app/', target: 'src/app/' },
+      { prefix: '#/', target: 'src/a,}/' },
+    ]);
+  });
+});
+
+describe('a tsconfig that is truly broken', () => {
+  const BROKEN = `{\n  "compilerOptions": {\n    "paths": { "@/*": ["src/*"] }\n  \n`;
+
+  it('is named as unreadable by the alias loader', async () => {
+    const aliases = await loadAppAliasConfig(fsOf({ ...app, 'tsconfig.json': BROKEN }), 'src/router.tsx');
+    expect(aliases.mappings).toEqual([]);
+    expect(aliases.unreadable).toEqual(['tsconfig.json']);
+  });
+
+  it('names a parent config in an extends chain that is broken', async () => {
+    const fs = fsOf({
+      'tsconfig.base.json': BROKEN,
+      'tsconfig.json': `{ "extends": "./tsconfig.base.json" }`,
+    });
+    expect((await loadAliasConfig(fs)).unreadable).toEqual(['tsconfig.base.json']);
+  });
+
+  it('gives the run a discovery note that names the file, so a screen left out is not left out in silence', async () => {
+    const cov = await computeCoverage(fsOf({ ...app, 'tsconfig.json': BROKEN }), config, ['src/components/Card.tsx']);
+    expect(cov.affected.map((screen) => screen.screenId)).toEqual(['settings']);
+    expect(cov.discoveryNotes).toHaveLength(1);
+    expect(cov.discoveryNotes?.[0]?.ref).toBe('tsconfig.json');
+    expect(cov.discoveryNotes?.[0]?.reason).toMatch(/could not read/u);
+    expect(cov.discoveryNotes?.[0]?.reason).toMatch(/not checked/u);
+  });
+
+  it('keeps a changed file that only an alias import reaches a gap', async () => {
+    const cov = await computeCoverage(fsOf({ ...app, 'tsconfig.json': BROKEN }), config, ['src/components/Chart.tsx']);
+    expect(cov.unresolvedFiles).toEqual(['src/components/Chart.tsx']);
+    expect(cov.affected).toEqual([]);
+  });
+
+  it('adds no note when every config parses', async () => {
+    const cov = await computeCoverage(fsOf({ ...app, 'tsconfig.json': COMMENTED_TSCONFIG }), config, ['src/components/Card.tsx']);
+    expect(cov.discoveryNotes).toBeUndefined();
+  });
+});
