@@ -1431,7 +1431,8 @@ the tool errored, not because the page is accessible.
   from a version 1 or 2 floor into version 3: that entry may count accessibility barriers in table
   rows, and version 3 would read it as accepting the same number outside table rows, which nobody
   recorded. Baseline refuses with exit 3 and names the screens, the rules, and the two ways
-  forward instead.
+  forward instead. It prints each screen cut at its first URL parameter mark, as the credential
+  key refusal does, because this refusal runs before that check.
 
 - A scan that reached the wrong page, such as a sign-in page served in place of a screen with
   a dead session, is a coverage gap, never a measurement of that screen. Three heuristics catch

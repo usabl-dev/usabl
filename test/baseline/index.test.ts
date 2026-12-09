@@ -1188,6 +1188,7 @@ describe('the credential key refusal gives advice that clears it', () => {
     expect(outcome.message).toContain('carried from the existing floor');
     expect(outcome.message).toContain('reachedWhen');
     expect(outcome.message).toContain('delete that one entry from .usabl-evidence.json');
+    expect(outcome.message).toContain('a code owner reviews that change');
     expect(outcome.message).not.toContain('Fix that accessibility barrier');
     expect(outcome.message).not.toContain('floor prune --unconfirmed');
     expect(outcome.message).not.toContain('SECRETPOISON');
@@ -1241,5 +1242,64 @@ describe('the credential key refusal gives advice that clears it', () => {
 
     expect(outcome.exitCode).toBe(0);
     expect(parseWrittenFloor(writer).entries).toEqual([renamed]);
+  });
+});
+
+/**
+ * An older floor can hold an entry under a screen id with a URL parameter, and this run may not see
+ * that entry. The refusal for a version 1 or version 2 floor runs before the credential key check,
+ * so it must not print the parameters either.
+ */
+describe('the older floor refusals never print a URL parameter value', () => {
+  async function baselineOverOldFloor(
+    version: 1 | 2,
+    ids: string[],
+  ): Promise<{ outcome: Awaited<ReturnType<typeof runBaseline>>; writer: MemoryBaselineFs }> {
+    const entries = ids.map((id) => ({
+      screenId: id, layer: 'axe', rule: 'aria-input-field-name',
+      elementKey: `${id}|aria-input-field-name|name:search`, identityBasis: 'name', count: 2,
+    }));
+    const deps = makeFakeDeps({
+      ...withPolicyFiles({ '.usabl-evidence.json': JSON.stringify({ version, entries }) }),
+      scans: Object.fromEntries(ids.map((id) => [id, scanFor(id, 'http://127.0.0.1:5173/orders', [])])),
+    });
+    const config = testConfig({
+      surfaces: ids.map((id) => ({ id, url: 'http://127.0.0.1:5173/orders', files: ['fixtures/app/src/ClustersPage.tsx'] })),
+    });
+    const writer = new MemoryBaselineFs();
+    return { outcome: await runBaseline(deps, config, writer), writer };
+  }
+
+  for (const version of [1, 2] as const) {
+    for (const id of ['orders?token%3DSECRETPOISON', 'app;jsessionid=SECRETPOISON', 'orders?api_key/SECRETPOISON']) {
+      it(`refuses a version ${version} floor with an entry under ${id} without printing the value`, async () => {
+        const { outcome, writer } = await baselineOverOldFloor(version, [id]);
+
+        expect(outcome.exitCode).toBe(3);
+        expect(outcome.message).toContain(`is version ${version}`);
+        expect(outcome.message).toContain('(aria-input-field-name): 1 entry');
+        expect(JSON.stringify(outcome)).not.toContain('SECRETPOISON');
+        expect(writer.writes).toHaveLength(0);
+      });
+    }
+  }
+
+  it('prints one line, with how many ids it stands for, when screen ids differ only in their parameters', async () => {
+    const { outcome } = await baselineOverOldFloor(2, ['orders?tab=open', 'orders?tab=closed']);
+
+    expect(outcome.exitCode).toBe(3);
+    expect(outcome.message).toContain(
+      '  - screen orders, 2 screen ids that differ only in their URL parameters (aria-input-field-name): 2 entries',
+    );
+    expect(outcome.message).toContain('each screen is shown without its URL parameters');
+    expect(outcome.message).not.toContain('tab=');
+  });
+
+  it('names a screen id that starts with a URL parameter without printing it', async () => {
+    const { outcome } = await baselineOverOldFloor(1, ['?token=SECRETPOISON']);
+
+    expect(outcome.exitCode).toBe(3);
+    expect(outcome.message).toContain('  - screen (the id starts with a URL parameter) (aria-input-field-name): 1 entry');
+    expect(JSON.stringify(outcome)).not.toContain('SECRETPOISON');
   });
 });

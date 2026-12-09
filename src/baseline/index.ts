@@ -249,15 +249,41 @@ function placeholderCarry(previous: PreviousFloor, carried: FloorEntry[]): Floor
   return carried.filter((entry) => entry.identityBasis !== 'count');
 }
 
+/**
+ * The lines of an older floor refusal: each screen without its URL parameters, its rules, and how
+ * many entries it holds. These refusals run before the credential key check, so a screen id here can
+ * still hold a token. Screen ids that differ only in their parameters share one line, which says how
+ * many ids it stands for, so the person still knows how many screens to look at.
+ */
+function unseenOldEntryLines(entries: FloorEntry[]): string[] {
+  const byShown = new Map<string, { ids: Set<string>; rules: Set<string>; entries: number }>();
+  for (const entry of entries) {
+    const shown = screenWithoutParameters(entry.screenId);
+    const line = byShown.get(shown) ?? { ids: new Set<string>(), rules: new Set<string>(), entries: 0 };
+    line.ids.add(entry.screenId);
+    line.rules.add(entry.rule);
+    line.entries += 1;
+    byShown.set(shown, line);
+  }
+  return [
+    'each screen is shown without its URL parameters, so no parameter value is printed. It is the start of a screen id in usabl.config.json:',
+    ...[...byShown.keys()].sort().map((shown) => {
+      const line = byShown.get(shown)!;
+      const screen = shown.length > 0 ? scrubString(shown) : '(the id starts with a URL parameter)';
+      const ids = line.ids.size > 1 ? `, ${line.ids.size} screen ids that differ only in their URL parameters` : '';
+      return (
+        `  - screen ${screen}${ids} (${[...line.rules].sort().map((rule) => scrubString(rule)).join(', ')}): ` +
+        `${line.entries} entr${line.entries === 1 ? 'y' : 'ies'}`
+      );
+    }),
+  ];
+}
+
 function formatPlaceholderRefusal(entries: FloorEntry[]): string {
-  const screens = groupByScreen(entries);
   return [
     'refused: no baseline floor was written.',
-    `${EVIDENCE_FLOOR_PATH} is version 1, and this run did not see these entries on screens it scanned cleanly, with nothing to show that part of the page rendered:`,
-    ...screens.map((screen) =>
-      `  - screen ${scrubString(screen.screenId)} (${[...screen.rules].sort().map((rule) => scrubString(rule)).join(', ')}): ` +
-      `${screen.entries} entr${screen.entries === 1 ? 'y' : 'ies'}`,
-    ),
+    `${EVIDENCE_FLOOR_PATH} is version 1, and this run did not see these entries on screens it scanned cleanly, with nothing to show that part of the page rendered.`,
+    ...unseenOldEntryLines(entries),
     'a version 1 name or structural entry records a placeholder count of 1, and a run that did not see these barriers cannot give them real counts.',
     'either declare a reachedWhen signal for those screens and re-run usabl baseline,',
     'or remove them on purpose with usabl floor prune --unconfirmed and then run usabl baseline.',
@@ -353,7 +379,7 @@ function formatCredentialKeyRefusal(found: CredentialKeyFound[]): string {
           'rendered: an accessibility barrier that is gone is then dropped as fixed, and one still there is recorded',
           'by this run, so its markup must change. Or, on that screen and rule, find the entry whose elementKey holds',
           `that word and delete that one entry from ${EVIDENCE_FLOOR_PATH} by hand. The floor then accepts less,`,
-          'so the gate is stricter, and no other entry changes.',
+          'so the gate is stricter, and no other entry changes. The floor is a guarded file, so a code owner reviews that change.',
         ]
       : []),
     'commit any change to usabl.config.json first, because baseline refuses while other guarded files are changed.',
@@ -376,14 +402,10 @@ function legacyKeyCarry(previous: PreviousFloor, carried: FloorEntry[]): FloorEn
 }
 
 function formatLegacyKeyRefusal(version: number, entries: FloorEntry[]): string {
-  const screens = groupByScreen(entries);
   return [
     'refused: no baseline floor was written.',
-    `${EVIDENCE_FLOOR_PATH} is version ${version}, and this run did not see these entries on screens it scanned cleanly, with nothing to show that part of the page rendered:`,
-    ...screens.map((screen) =>
-      `  - screen ${scrubString(screen.screenId)} (${[...screen.rules].sort().map((rule) => scrubString(rule)).join(', ')}): ` +
-      `${screen.entries} entr${screen.entries === 1 ? 'y' : 'ies'}`,
-    ),
+    `${EVIDENCE_FLOOR_PATH} is version ${version}, and this run did not see these entries on screens it scanned cleanly, with nothing to show that part of the page rendered.`,
+    ...unseenOldEntryLines(entries),
     `a version ${version} entry counts a control in every table row as one identity, so this run cannot tell how many of its accessibility barriers were in table rows.`,
     'carried into a version 3 floor, it would accept that many accessibility barriers outside table rows, which nobody recorded.',
     'either declare a reachedWhen signal for those screens, so the scan shows the screen rendered, and re-run usabl baseline,',
