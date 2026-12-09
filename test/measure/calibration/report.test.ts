@@ -340,6 +340,28 @@ describe('the measured path', () => {
     expect(line).toContain('a case 0');
   });
 
+  it('refuses a class where both sides agree against the label in one run only, and lists the case', () => {
+    // Run 1: both sides say "menu" on c, which should fail. Run 2: the reader does not.
+    const usabl = usablRun({ c: ['menu', 'button'] });
+    const report = build([usabl, usabl], [reader([testReaderRun({ ...AGREEING, c: ['menu push button'] }), testReaderRun(AGREEING)])]);
+    const name = focusName(report);
+    expect(name?.status).toBe('agreement-against-label');
+    expect(name?.labels.agreedAgainstLabel).toEqual(['c case 0 in run 1 only']);
+    expect(name?.reference).toBeNull();
+    const line = formatCalibrationSummary(report, '.usabl/calibration.json').split('\n').find((entry) => entry.includes('focus-name')) ?? '';
+    expect(line).toContain('both sides agreed against the label on c case 0 in run 1 only');
+  });
+
+  it('lists agreement against the label when the class has no number for another reason', () => {
+    // c: both sides say "menu" in both runs. a: the reader left it out, so the class is incomplete.
+    const usabl = usablRun({ c: ['menu', 'button'] });
+    const words = { b: AGREEING.b, c: ['menu push button'], d: AGREEING.d };
+    const report = build([usabl, usabl], [reader([testReaderRun(words), testReaderRun(words)])]);
+    expect(focusName(report)?.status).toBe('incomplete');
+    const line = formatCalibrationSummary(report, '.usabl/calibration.json').split('\n').find((entry) => entry.includes('focus-name')) ?? '';
+    expect(line).toContain('both sides agreed against the label on c case 0');
+  });
+
   it('refuses a class past the two-run bound', () => {
     const first = { ...AGREEING, b: ['push button'] };
     const second = { ...AGREEING, a: ['push button'] };

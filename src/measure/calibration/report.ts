@@ -5,7 +5,7 @@
  * It measures and decides nothing. It carries no verdict and no receipt, and no verdict path reads
  * it. A class gets a number only on complete, decided evidence: reader data and usabl data for
  * every case in every run, two runs within the stated bound, at least one should-fail case, and no
- * case where both sides agree against the label. A synthetic capture gets numbers that test the
+ * case where both sides agree against the label in any run. A synthetic capture gets numbers that test the
  * harness, labeled so on every line, and never a reference line. Only a real reader capture can
  * back a promotion.
  *
@@ -47,7 +47,7 @@ export type ClassStatus =
   | 'incomplete'
   // Every case was decided, but none of them is a page that should fail.
   | 'no-should-fail-case'
-  // Both sides agreed, in every run, on a verdict that contradicts the label.
+  // Both sides agreed, in at least one run, on a verdict that contradicts the label.
   | 'agreement-against-label';
 
 export interface Count {
@@ -65,7 +65,8 @@ export interface ClassResult {
     // How often each side's verdict matched the label written before any run.
     usablMatches: Count;
     readerMatches: Count;
-    // Cases where both sides agreed in every run on a verdict that contradicts the label.
+    // Cases where both sides agreed, in any run, on a verdict that contradicts the label. An entry
+    // names its runs when it did not happen in every run.
     agreedAgainstLabel: string[];
   };
   // Should-fail cases decided on both sides in every run.
@@ -225,9 +226,11 @@ function classResult(
     if (decided && !label) decidedShouldFail += 1;
     // A case changed when its category is not the same in every run. Missing in one run is a change.
     if (new Set(runs.map((comparison) => comparison.category)).size > 1) changedCases += 1;
-    const first = runs[0];
-    if (decided && runs.every(AGREES) && first !== undefined && first.usabl !== label) {
-      agreedAgainstLabel.push(`${fixture.id} case ${index}`);
+    // Both sides agreeing against the label in any run is listed, with the runs when not every run.
+    const againstRuns = runs.flatMap((comparison, run) => (AGREES(comparison) && comparison.usabl !== label ? [run + 1] : []));
+    if (againstRuns.length > 0) {
+      const which = againstRuns.length === runs.length ? '' : ` in run${againstRuns.length === 1 ? '' : 's'} ${againstRuns.join(' and ')} only`;
+      agreedAgainstLabel.push(`${fixture.id} case ${index}${which}`);
     }
   });
 
@@ -400,6 +403,9 @@ function classLine(result: ClassResult, synthetic: boolean): string {
     const parts = [`no number: ${noNumberReason(result)}`];
     if (result.status !== 'incomplete' && result.status !== 'no-reader-data' && result.undecidedCases > 0) {
       parts.push(`${plural(result.undecidedCases, 'case')} not decided in every run (reader missing ${result.readerMissing}, usabl undecided ${result.usablGaps})`);
+    }
+    if (result.status !== 'agreement-against-label' && result.labels.agreedAgainstLabel.length > 0) {
+      parts.push(`both sides agreed against the label on ${result.labels.agreedAgainstLabel.join(', ')}`);
     }
     return `${head}: ${parts.join('; ')}.`;
   }
