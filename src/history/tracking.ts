@@ -71,7 +71,7 @@ export async function loadDebtTracking(
   // Nothing at the tip lowered the floor: there was no history to read there, or none was asked.
   const unlowered = mainTip === undefined ? {} : { mainTip: { commit: mainTip, judged: true, lowered: 0, detail: null } };
   if (read.kind === 'off') {
-    const notJudged = mainTip === undefined ? undefined : TIP_NOT_JUDGED[read.cause];
+    const notJudged = mainTip === undefined ? undefined : tipNotJudged(read.cause, read.detail);
     const tip =
       mainTip === undefined || notJudged === undefined
         ? unlowered
@@ -111,6 +111,17 @@ const TIP_NOT_JUDGED: Partial<Record<DebtTrackingOff, string>> = {
   'no-base': 'usabl could not resolve the base commit for the debt history',
   shallow: 'this clone is shallow, so usabl could not tell which debt history records apply',
 };
+
+// A reader that cannot answer isShallow may be reading a full clone, where "this clone is shallow"
+// is false and git fetch --unshallow fails, so the detail names the reader, as the gap reason does.
+const TIP_READER_CANNOT_ANSWER =
+  `${READER_CANNOT_ANSWER} Without that, usabl could not tell which debt history records apply at the tip of ` +
+  `the trusted branch. ${GIVE_A_READER}`;
+
+function tipNotJudged(cause: DebtTrackingOff, detail: string | null): string | undefined {
+  if (cause === 'shallow' && detail === SHALLOW_UNKNOWN_DETAIL) return TIP_READER_CANNOT_ANSWER;
+  return TIP_NOT_JUDGED[cause];
+}
 
 /**
  * The coverage gap reason the gate gets when a debt history exists and this run could not apply it,

@@ -43,6 +43,29 @@ describe('loadDebtTracking', () => {
     });
   });
 
+  // A reader without isShallow may be reading a full clone, where "this clone is shallow" is not
+  // true and its advice fails, so the tip's detail names the reader, as the gap reason does.
+  it('says the tip was not judged because the reader cannot say whether the clone is shallow', async () => {
+    const store = makeFakeHistory({
+      refs: { 'origin/usabl/history': 'h1', HEAD: COMMIT_B },
+      main: { [COMMIT_B]: [COMMIT_A] },
+      commits: { h1: { '2026-10.jsonl': lines(run(1)) } },
+    });
+    const { isShallow: _isShallow, ...reader } = { ...store.writer, isShallow: async () => false };
+
+    const tracking = await loadDebtTracking(reader, FLOOR, 'HEAD', { mainTip: COMMIT_B });
+
+    expect(tracking.effectiveFloor).toBe(FLOOR);
+    expect(tracking.read).toMatchObject({ kind: 'off', cause: 'shallow' });
+    expect(tracking.mainTip).toEqual({
+      commit: COMMIT_B, judged: false, lowered: 0,
+      detail:
+        'usabl could not tell whether this clone is shallow, because the debt history reader it was given does not ' +
+        'answer isShallow. Without that, usabl could not tell which debt history records apply at the tip of the ' +
+        "trusted branch. Give run() a history reader that answers isShallow, such as the one usabl's command line uses.",
+    });
+  });
+
   it('does not track a floor from before row keys, and says why', async () => {
     const v2 = floorOf([DIALOG], 2);
     const store = makeFakeHistory({
