@@ -492,21 +492,35 @@
 
 ### Fixed
 
-- usabl reads a `tsconfig.json`, `tsconfig.app.json`, or `jsconfig.json` the way TypeScript
-  reads it, in every config of an `extends` chain: with comments and trailing commas, a line
+- usabl reads a `tsconfig.json`, `tsconfig.app.json`, or `jsconfig.json`, and each config of a
+  relative `extends` chain, the way TypeScript reads it: with comments and trailing commas, a line
   comment that ends at any line break (U+2028 and U+2029 included), every space TypeScript skips
   (a no-break space or a form feed, for example), TypeScript's string escapes such as `\x41`, its
-  number forms such as `0x1F`, and an empty or comment-only file as an empty object. Before, such
-  a file gave no path aliases, or a line comment hid the alias after it, so a screen that reached
-  a changed file only through an alias was left out of the plan, and when another screen reached
-  the same file, the run said nothing about it. Gate effect: such a run can now plan more
-  screens, never fewer.
-- A tsconfig that TypeScript would report an error in is now a `not-covered` gap that names it,
-  in any run that changes a UI file, so the run ends `not_covered`. Before, a screen that reached
-  a changed file only through its aliases could drop out of the plan, and the run could end
-  `verified` while that screen was never checked. A run that changes no UI file checks every
-  screen for a dependency change, so there the file is a discovery note. Gate effect: a run with
-  an unreadable tsconfig that was `verified` is now `not_covered`.
+  number forms such as `0x1F`, an empty or comment-only file as an empty object, and a file that
+  starts with a UTF-16 byte order mark as UTF-16. An extends is found as TypeScript finds it: as
+  written, then with `.json` added, with a backslash read as a slash. A `paths` target or a
+  `baseUrl` that starts with `${configDir}` is read from the folder of the config usabl started
+  from. Before, such a config gave no path aliases, or the wrong ones, or a line comment hid the
+  alias after it, so a screen that reached a changed file only through an alias was left out of
+  the plan, and when another screen reached the same file, the run said nothing about it. Gate
+  effect: such a run can now plan more screens. One case can plan others in their place: when an
+  extends names `./base` and both `base` and `base.json` exist, usabl now reads `base`, as
+  TypeScript does, where it read `base.json` before.
+- A tsconfig chain that TypeScript would report an error for is now a `not-covered` gap that names
+  the config, in any run that changes a UI file, so the run ends `not_covered`. That is a config
+  that does not parse or whose root is not an object, and an extends that names a file that does
+  not exist, comes back to a config already in its chain, is an empty string, or is not a string.
+  Before, a screen that reached a changed file only through an alias in such a chain could drop
+  out of the plan, and the run could end `verified` while that screen was never checked. A run
+  that changes no UI file checks every screen for a dependency change, so there the config is a
+  discovery note. Gate effect: such a run that was `verified` is now `not_covered`. A SvelteKit or
+  Nuxt app whose `tsconfig.json` extends a config the framework writes at build time is now
+  `not_covered` in a run made before that step. An extends that names a package, such as
+  `@tsconfig/node20`, is still not read, installed or not: usabl reads no aliases from it and
+  gives no gap or note, as before. The same holds for an extends that leaves the repository and a
+  config past the tenth in one chain.
+- The tsconfig reader no longer stops the run with an unhandled error on a number of some
+  millions of digits. It returns a value or null for any text.
 - `usabl check --help` and the docs said `--self-check` and the stop hook always exit 0. They now
   say self-check exits 0 for any result it reaches, 2 with no `usabl.config.json`, and 4 when
   another error stops it first, and that both exit 2 when the command line is refused.
