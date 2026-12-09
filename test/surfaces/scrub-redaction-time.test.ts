@@ -1,8 +1,8 @@
 /**
- * The time to scrub page text grows in proportion to its length, even when the text is dense with
- * credential-shaped strings or with near misses built to make a pattern read the same run again
- * and again. Page text is chosen by whoever controls the page, so a pattern whose cost grows with
- * the square of the text would let one page stall a scan.
+ * The time to scrub page text grows in proportion to its length on each shape below, even when the
+ * text is dense with credential-shaped strings or with near misses built to make a pattern or the
+ * URL search read the same run again and again. Page text is chosen by whoever controls the page,
+ * so a pattern whose cost grows with the square of the text would let one page stall a scan.
  *
  * Each check compares one long text with ten short pieces that add up to the same length. Text
  * scrubbed in proportion to its length takes about the same time either way, and text whose cost
@@ -13,7 +13,8 @@
  * Every credential-shaped value is low entropy and assembled at run time.
  */
 import { describe, expect, it } from 'vitest';
-import { scrubString } from '../../src/surfaces/scrub.js';
+import type { Result } from '../../src/contracts/index.js';
+import { scrubOutboundData, scrubPublishedResult, scrubString } from '../../src/surfaces/scrub.js';
 
 const POISON = 'SECRETPOISON';
 const ZWSP = String.fromCodePoint(0x200b);
@@ -54,6 +55,50 @@ const SHAPES: ReadonlyArray<readonly [string, (length: number) => string]> = [
   ['ordinary prose', (length) => repeatTo(['The button has no accessible name, and the heading order skips a level. '], length)],
 ];
 
+// The shapes for the search that finds a URL in text. A URL scheme can start after every dot or
+// hyphen in a run like a.a.a, and each start reads the rest of the run looking for a colon.
+const URL_SHAPES: ReadonlyArray<readonly [string, (length: number) => string]> = [
+  ['a URL scheme near miss run of dots', (length) => repeatTo(['a.'], length)],
+  ['a URL scheme near miss run of hyphens and plus signs', (length) => repeatTo(['A-b+'], length)],
+  ['a URL scheme near miss run that ends in a colon', (length) => repeatTo(['a.'], length, ':/')],
+  ['URLs with sign-in details and a query, back to back', (length) => repeatTo([`https://user:${POISON}@app.example/?q=${POISON} `], length)],
+];
+
+/** A Result that carries the text where page text reaches a published Result. */
+function resultCarrying(text: string): Result {
+  return {
+    schemaVersion: 'usabl.result.v1',
+    verdict: 'verified',
+    summary: text,
+    screens: [],
+    coverage: {
+      changedFiles: [],
+      affected: [],
+      unresolvedFiles: [],
+      gaps: [{ ref: 'home', state: 'not-covered', reason: text }],
+      nothingToCheck: false,
+    },
+    findings: [],
+    receipt: null,
+    dirtyGuardedPaths: [],
+    exitCode: 0,
+    accessibilityVerdict: null,
+    accessibilityExitCode: 0,
+    paidDownCount: 0,
+    floorHeadroom: [],
+    floorUnconfirmed: [],
+  };
+}
+
+// Every exported function that page text reaches, each with the shapes for the patterns it applies.
+// scrubString applies every credential pattern. The other two apply them too, through scrubString,
+// and add the URL search, so they get the URL shapes.
+const SCRUBS: ReadonlyArray<readonly [string, (text: string) => unknown, typeof SHAPES]> = [
+  ['scrubString', scrubString, SHAPES],
+  ['scrubOutboundData', (text) => scrubOutboundData({ reason: text }), URL_SHAPES],
+  ['scrubPublishedResult', (text) => scrubPublishedResult(resultCarrying(text)), URL_SHAPES],
+];
+
 // The dense page: every credential shape and near miss above, one after another.
 function densePage(length: number): string {
   const shapes = SHAPES.filter(([name]) => name !== 'ordinary prose');
@@ -71,32 +116,41 @@ function fastestMs(trials: number, run: () => void): number {
 }
 
 /** How many times longer one long text takes than ten short pieces of the same total length. */
-function growthRatio(build: (length: number) => string, shortLength: number, trials: number): number {
+function growthRatio(
+  build: (length: number) => string,
+  scrub: (text: string) => unknown,
+  shortLength: number,
+  trials: number,
+): number {
   const short = build(shortLength);
   const long = build(shortLength * 10);
   const tenShort = fastestMs(trials, () => {
-    for (let piece = 0; piece < 10; piece += 1) scrubString(short);
+    for (let piece = 0; piece < 10; piece += 1) scrub(short);
   });
-  const oneLong = fastestMs(trials, () => scrubString(long));
+  const oneLong = fastestMs(trials, () => scrub(long));
   return oneLong / tenShort;
 }
 
-// Linear scrubbing measures a ratio near 1 and the old JWT search measured near 10. Under a load
-// above 20 on eight cores the linear ratio was seen as high as 1.9, so 4 leaves room on both sides.
+// Linear scrubbing measures a ratio near 1. The old JWT search measured 11.2 and the old URL search
+// 10.5. Under a load above 20 on eight cores the linear ratio was seen as high as 1.9, so 4 leaves
+// room on both sides.
 const MAX_GROWTH_RATIO = 4;
 
-// A dense 1 MB page scrubbed in about 0.5 s on that loaded machine. Ten seconds is twenty times
-// that, so only a real regression reaches it, never a busy machine.
+// The dense 1 MB page below took 0.6 to 0.9 s through scrubString under a load of 11 to 19 on eight
+// cores, and 1.2 to 1.9 s under a load of 34. Ten seconds is about five times the slowest of those.
+// The limit only catches a gross regression; the growth ratio is the real guard.
 const DENSE_PAGE_LIMIT_MS = 10_000;
 
 // Generous on purpose: the limits above decide the outcome, never the test timeout.
 const TIME_BUDGET_MS = 120_000;
 
 describe('scrub time on credential-dense text', () => {
-  it('grows in proportion to the text for every shape', { timeout: TIME_BUDGET_MS }, () => {
-    scrubString(densePage(10_000));
-    for (const [name, build] of SHAPES) {
-      expect(growthRatio(build, 10_000, 5), name).toBeLessThan(MAX_GROWTH_RATIO);
+  it('grows in proportion to the text for every shape and every scrub page text reaches', { timeout: TIME_BUDGET_MS }, () => {
+    for (const [scrubName, scrub, shapes] of SCRUBS) {
+      scrub(densePage(10_000));
+      for (const [name, build] of shapes) {
+        expect(growthRatio(build, scrub, 10_000, 3), `${scrubName}: ${name}`).toBeLessThan(MAX_GROWTH_RATIO);
+      }
     }
   });
 
@@ -110,7 +164,7 @@ describe('scrub time on credential-dense text', () => {
     });
 
     expect(ms).toBeLessThan(DENSE_PAGE_LIMIT_MS);
-    expect(growthRatio(densePage, 100_000, 3)).toBeLessThan(MAX_GROWTH_RATIO);
+    expect(growthRatio(densePage, scrubString, 100_000, 3)).toBeLessThan(MAX_GROWTH_RATIO);
     // Fast is worth nothing if a value got through. Read past the invisible characters too.
     expect(scrubbed.split(ZWSP).join('')).not.toContain(POISON);
     expect(scrubbed).toContain('[REDACTED]');
