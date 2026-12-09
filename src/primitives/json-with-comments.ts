@@ -135,8 +135,48 @@ function readString(text: string, start: number): { value: string; end: number }
   return null;
 }
 
-// The text as plain JSON, or null when a string or a block comment never closes, or a string holds
-// an escape TypeScript reports.
+// The number forms TypeScript reads with no error: hex, octal, and binary, and a decimal that may
+// start or end with a dot, with single underscores between digits. A decimal with a leading zero,
+// such as 01, is an error to TypeScript, and so is a BigInt such as 1n.
+const DIGITS = String.raw`\d(?:_?\d)*`;
+const NUMBER_FORM = new RegExp(
+  '^(?:' +
+    [
+      '0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*',
+      '0[oO][0-7](?:_?[0-7])*',
+      '0[bB][01](?:_?[01])*',
+      String.raw`(?:0|[1-9](?:_?\d)*)(?:\.(?:${DIGITS})?)?(?:[eE][+-]?${DIGITS})?`,
+      String.raw`\.${DIGITS}(?:[eE][+-]?${DIGITS})?`,
+    ].join('|') +
+    ')$',
+  'u',
+);
+
+// The number that starts at `start`, as JSON: its text and where it ends. Null when TypeScript
+// reports an error for it. A number too large for a double is written as 1e999, which JSON.parse
+// reads as Infinity, the value TypeScript gives it.
+function readNumber(text: string, start: number): { json: string; end: number } | null {
+  const radix = /^0[xXoObB]$/u.test(text.slice(start, start + 2));
+  let end = start;
+  while (end < text.length) {
+    const char = text.charAt(end);
+    const sign = (char === '+' || char === '-') && !radix && /^[eE]$/u.test(text.charAt(end - 1));
+    if (!sign && !/^[\w.]$/u.test(char)) break;
+    end += 1;
+  }
+  const form = text.slice(start, end);
+  if (!NUMBER_FORM.test(form)) return null;
+  const value = Number(form.replace(/_/gu, ''));
+  return { json: Number.isFinite(value) ? String(value) : '1e999', end };
+}
+
+function startsNumber(text: string, at: number): boolean {
+  const char = text.charAt(at);
+  return /^\d$/u.test(char) || (char === '.' && /^\d$/u.test(text.charAt(at + 1)));
+}
+
+// The text as plain JSON, or null when a string or a block comment never closes, a string holds an
+// escape TypeScript reports, or a number has a form TypeScript reports.
 function toPlainJson(text: string): string | null {
   const out: string[] = [];
   // Where in `out` the last character that is not white space sits, and the one before it. A comma
@@ -149,6 +189,11 @@ function toPlainJson(text: string): string | null {
     last = out.length;
     out.push(chars);
   };
+  // A space keeps two values that a space or a comment stood between apart. After a minus sign it is
+  // left out, since TypeScript reads "- 1" as -1 and JSON.parse refuses the space.
+  const space = (): void => {
+    if (last === -1 || out[last] !== '-') out.push(' ');
+  };
   let index = 0;
   while (index < text.length) {
     const char = text.charAt(index);
@@ -159,16 +204,22 @@ function toPlainJson(text: string): string | null {
       index = read.end;
       continue;
     }
+    if (startsNumber(text, index)) {
+      const read = readNumber(text, index);
+      if (read === null) return null;
+      keep(read.json);
+      index = read.end;
+      continue;
+    }
     if (char === '/' && text.charAt(index + 1) === '/') {
-      // A space keeps two values the comment stood between apart.
-      out.push(' ');
+      space();
       index = lineCommentEnd(text, index + 2);
       continue;
     }
     if (char === '/' && text.charAt(index + 1) === '*') {
       const end = text.indexOf('*/', index + 2);
       if (end === -1) return null;
-      out.push(' ');
+      space();
       index = end + 2;
       continue;
     }
@@ -182,7 +233,7 @@ function toPlainJson(text: string): string | null {
       continue;
     }
     if (isSpace(char)) {
-      out.push(' ');
+      space();
     } else {
       keep(char);
     }
