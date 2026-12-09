@@ -200,6 +200,8 @@ describe('Nuxt 4: a root tsconfig.json that lists generated configs in reference
     expect(reason.slice(0, SHOWN)).toMatch(/git ignores \.nuxt/u);
     // Four configs are missing. The note names three and counts the rest.
     expect(reason).toMatch(/and 1 more/u);
+    // The cost of checking every screen shows before the cut, ahead of the long list.
+    expect(reason.slice(0, SHOWN)).toMatch(/Checking every screen takes more scan time\./u);
     expect(cov.affected.every((screen) => screen.reason?.includes('every screen') === true)).toBe(true);
   });
 
