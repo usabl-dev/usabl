@@ -526,31 +526,58 @@
   Khmer, and Myanmar are written without spaces, so where one of them meets a match it counts as
   before: "未削除" still meets "削除". Other scripts written without spaces, such as Javanese or
   Tai Tham, now match by whole words, so a phrase inside a longer run of one of them no longer
-  meets. Gate effect: for a promoted class, an obligation met only inside a longer word now fails
-  and blocks; for a preview class, it now shows a preview finding and the verdict does not change.
+  meets. Invisible format characters, such as the soft hyphen, the zero width space, and the bidi
+  marks, are removed before comparing, so "un" and a soft hyphen before "checked" no longer meets
+  "checked". Where a page uses a zero width space or a zero width non-joiner as a word break in a
+  script written with spaces, the words now join and a phrase there no longer meets. Gate effect:
+  for a promoted class, an obligation met only inside a longer word now fails and blocks; for a
+  preview class, it now shows a preview finding and the verdict does not change.
 
 - usabl says the states a screen reader says for a control: "checked", "not checked", or "mixed"
   for a checkbox, "on" or "off" for a switch, "pressed", "not pressed", or "mixed" for a toggle
   button, "collapsed" for a control that can expand and is closed, and "invalid" for a field the
   browser marks invalid. The browser gives checked, pressed, and invalid as text, so before this
-  none of them was said, not even for a checked box, and a switch would have said "checked" where
-  a reader says "on". "expanded" was already said. A false "selected" is still not said. These
-  are the keyboard walk's words, so every keyboard walk stop in the result, the announcements in
-  the pull request comment, and the announcement snippets in the docs output show them too; that
-  changes no finding and no verdict. Gate effect: for a promoted class, an obligation that names
-  one of the new words can now pass where it always failed; for a preview class, those preview
-  findings go away and the verdict does not change.
+  none of them was said, not even for a checked box. "expanded" was already said. A false
+  "selected" is still not said. Names often hold "on" and "off", as in "Turn on alerts", so a
+  required "on" or "off" alone is met only by a switch's state at the stop, never by the name or
+  live text. A library caller of `obligationSatisfied` must give each token its `kind` for a bare
+  "on" or "off" to be met. These are the keyboard walk's words, so every keyboard walk stop in the
+  result, the announcements in the pull request comment, and the announcement snippets in the docs
+  output show them too; that changes no finding and no verdict. Gate effect: for a promoted
+  class, an obligation that names one of the new words can now pass where it always failed, and
+  an obligation that is exactly "on" or "off" and was met only by a name or live text now fails
+  and blocks; for a preview class, the preview finding goes away or appears, and the verdict does
+  not change.
 
-- A required word said right after a negating word no longer counts. The negating words are
-  "not", "partially", "cannot", and a contraction of "not" such as "isn't", and a negating prefix
-  joined by a hyphen, "un-" or "non-", makes one word with the word after it. So "not checked",
-  "isn't checked", and "un-checked" do not meet "checked", "Cannot save" does not meet "save",
-  and "Non-compliant" does not meet "compliant", while "not checked" meets "not checked" and
-  "pre-checked" still meets "checked". A name that says "not" counts too: "Do not disturb" no
-  longer meets "disturb", so require "do not disturb". `usabl verify calibration` reads the same
-  rule for every phrase, where before it read only "not" and "partially" before checked,
-  pressed, and expanded. Gate effect: for a promoted class, such an obligation now fails and
-  blocks; for a preview class, it shows a preview finding and the verdict does not change.
+- A required word no longer counts when a negating word comes up to three words before it, in
+  the same announcement and the same clause. A clause ends at a period, comma, semicolon, colon,
+  question mark, or exclamation mark followed by a space, and reading also stops at "but". The
+  negating words are "not", "partially", "cannot", "no", "never", and "nothing", and a contraction
+  of "not" from a fixed list of stems, such as "isn't", "couldn't", or "won't". So "not checked"
+  and "isn't checked" do not meet "checked"; "Changes could not be saved", "No changes saved", and
+  "Never saved" do not meet "saved"; and "Cannot save" does not meet "save". A required "not
+  checked" still meets "not checked", and a checkbox named "Do not notify" still meets "checked",
+  since the name is another announcement. A negating word in a name or live text counts too, so
+  "Do not disturb" no longer meets "disturb"; require "do not disturb". The rule reads words, not
+  meaning, so "not only saved but synced" no longer meets "saved".
+
+- A negating prefix, "un-" or "non-", joined by a hyphen to the word after it makes one word with
+  it. So "un-checked" does not meet "checked" and "Non-compliant" does not meet "compliant", while
+  "pre-checked" still meets "checked". Only the hyphen, the Unicode hyphen, and the non-breaking
+  hyphen join. So "Non–compliant" written with an en dash no longer meets a required
+  "non-compliant", "UN-Habitat" no longer meets "UN Habitat", and "UN-1203" no longer meets "1203".
+  "un_saved", "un–checked" written with an en dash, and "Row de-selected" still meet the plain
+  word. `normalizeToken`, a library export, now gives other text for such input: "Non-compliant"
+  gives "noncompliant", and invisible format characters are removed. `usabl verify calibration`
+  reads the same negation rule as the voice lane for every phrase, where before it read only "not"
+  and "partially" before checked, pressed, and expanded. Gate effect for this entry and the one
+  before it: for a promoted class, such an obligation now fails and blocks; for a preview class, it
+  shows a preview finding and the verdict does not change.
+
+- A voice lane miss no longer says the required words were not present in the text it quotes. The
+  quote often held them, as in "Changes could not be saved" for a required "saved". The miss now
+  says at least one word was not met and gives the whole word, negation, and state rules. Gate
+  effect: none.
 
 - `usabl baseline` refuses, with exit 2 and no file written, to record a screen id or element key
   with a URL parameter whose name looks like a credential, such as `token`, `session`, or
