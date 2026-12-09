@@ -281,18 +281,24 @@ sha256=TARBALL_SHA256_FROM_THE_RUN_SUMMARY
    cd "$(mktemp -d)"
    git clone --quiet --no-checkout https://github.com/usabl-dev/usabl.git build
    cd build
-   git checkout --quiet --detach "${commit}"
+   git checkout --quiet --detach "${commit:?set commit first}"
    git rev-parse HEAD
    CI=true npm ci
    npm run build
    npm pack --ignore-scripts
-   cmp <(gzip -dc "usabl-${version}.tgz") <(gzip -dc "${staged}") && echo "same content as the staged package"
+   local_tgz="usabl-${version:?set version first}.tgz"
+   test -s "${local_tgz}" && test -s "${staged:?set staged first}" && ! test "${staged}" -ef "${local_tgz}" && gzip -t "${local_tgz}" "${staged}" && cmp <(gzip -dc "${local_tgz}") <(gzip -dc "${staged}") && echo "same content as the staged package"
    ```
 
    `git rev-parse HEAD` must print the commit id from step 1. `CI=true` skips the git hook
    setup, as on the CI runner. The last command compares the unzipped tar files, not the `.tgz`
    files. The gzip bytes can differ between tools while the content is the same: the same files
    packed under Node.js 22.22.2 and Node.js 24.15.0 gave the same tar and different gzip bytes.
+
+   The last command fails closed. It stops if `version` or `staged` is not set. It prints
+   nothing unless both files exist, are not empty, are not the same file, and are valid gzip.
+   Without those checks, two missing files unzip to two empty streams, and `cmp` calls them
+   the same.
 
    Which npm packs: the build job packs with the npm that ships with Node.js 22, which is npm 10.
    Use the same in the container. On one machine, npm 10.9.7, 11.12.1, and 11.19.1 packed the

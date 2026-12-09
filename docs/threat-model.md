@@ -2875,7 +2875,9 @@ shows the expected name and version, and that the downloaded staged package has 
 the summary, compared with `sha256sum -c`. A required step, until a rule limits who can create
 and move `v*` tags, builds that commit in a throwaway container or virtual machine that is not
 signed in to npm (`npm ci` runs dependency install scripts) and compares the unzipped tar with
-the staged download. It compares the tar, not the gzip file, because gzip bytes can differ
+the staged download. The compare fails closed: it reports a match only when both files exist,
+are not empty, are not the same file, and are valid gzip, because two missing files unzip to two
+empty streams that `cmp` calls the same. It compares the tar, not the gzip file, because gzip bytes can differ
 between tools for the same content: the same files packed under Node.js 22.22.2 and 24.15.0
 gave the same tar and different gzip bytes. That step works because the package build is
 reproducible: two clean clones of the same commit, each with its own `npm ci`, built and packed
