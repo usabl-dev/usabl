@@ -80,6 +80,40 @@ function hookParts(message: string): { before: string[]; framed: string[]; after
   return { before: lines.slice(0, start), framed: lines.slice(start + 1, end), after: lines.slice(end + 1) };
 }
 
+/** What the overlay client's partitionByScreen returns, as far as these tests read it. */
+interface OverlaySplit {
+  matched: boolean;
+  here: unknown[];
+  hereBlocking: unknown[];
+  hereRecorded: unknown[];
+  hereAdvisory: unknown[];
+  elsewhere: unknown[];
+  elsewhereAdvisoryTotal: number;
+}
+
+/**
+ * Runs the overlay client's own partitionByScreen outside a browser.
+ *
+ * Everything in the client before its start-up calls is a declaration, so the source up to the
+ * first of them runs with the two globals it reads at load, and then hands the function back.
+ * Nothing here copies the client's rule, so a change to its grouping shows up here.
+ */
+function overlayPartition(payload: unknown, path: string): OverlaySplit {
+  const opening = '(() => {';
+  const startUp = '\n  hookNavigation();';
+  expect(overlayClientSource.startsWith(opening)).toBe(true);
+  const end = overlayClientSource.indexOf(startUp);
+  expect(end).toBeGreaterThan(0);
+  const body = overlayClientSource.slice(opening.length, end);
+  const window = { fetch: () => undefined, location: { pathname: path, search: '', hash: '' } };
+  const Response = { prototype: { json: () => undefined } };
+  const load = new Function('window', 'Response', `${body}\n  return partitionByScreen;`) as (
+    window: unknown,
+    response: unknown,
+  ) => (payload: unknown, currentPath: string, currentLocation: string) => OverlaySplit;
+  return load(window, Response)(payload, path, path);
+}
+
 /** A stop hook message with every advisory line and the shortening note taken out. */
 function withoutAdvisoryLines(message: string): string {
   return message
@@ -480,18 +514,24 @@ describe('one Result with every kind of finding, on all four surfaces', () => {
     expect(hookLabelOf(message, RULES.blocking)).toBe('accessibility barrier');
     expect(hookLabelOf(message, RULES.recorded)).toBeNull();
 
-    // The overlay sorts by the two predicates it carries; its rows are checked in the browser test.
-    const overlayGroup = (one: Finding): string =>
-      isBlockingBarrier(one) ? 'blocking' : isAdvisoryFinding(one) ? 'advisory' : 'recorded';
-    const groups = Object.fromEntries(
-      projectOverlay(result).findings.map((one) => [one.rule, overlayGroup(one as Finding)]),
-    );
-    expect(groups).toEqual({
-      [RULES.preview]: 'advisory',
-      [RULES.promoted]: 'blocking',
-      [RULES.blocking]: 'blocking',
-      [RULES.recorded]: 'recorded',
-    });
+    // The overlay client's own grouping, run on the projection the browser receives. Its rows are
+    // checked in the browser test.
+    const here = overlayPartition(projectOverlay(result), '/clusters');
+    const rules = (list: unknown[]): string[] => list.map((one) => (one as Finding).rule).sort();
+    expect(here.matched).toBe(true);
+    expect(rules(here.hereBlocking)).toEqual([RULES.blocking, RULES.promoted].sort());
+    expect(rules(here.hereRecorded)).toEqual([RULES.recorded]);
+    expect(rules(here.hereAdvisory)).toEqual([RULES.preview]);
+    // Advisory findings come last in the list the rows are built from.
+    expect((here.here.at(-1) as Finding).rule).toBe(RULES.preview);
+
+    // From another screen, the same findings are counted, and the advisory one on its own.
+    const elsewhere = overlayPartition(projectOverlay(result), '/settings');
+    expect(elsewhere.matched).toBe(false);
+    expect(elsewhere.elsewhere).toEqual([
+      expect.objectContaining({ screenId: 'clusters', count: 4, blockingCount: 2, advisoryCount: 1 }),
+    ]);
+    expect(elsewhere.elsewhereAdvisoryTotal).toBe(1);
   });
 
   it('leaves the verdict, the exit code, and the receipt as the gate wrote them', () => {
