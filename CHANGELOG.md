@@ -10,11 +10,17 @@
   the engine folder, the build archive, and a new folder for the result, as plain environment
   variables or arguments. It runs the judge's steps in the judge's order and exits 0 on a pass, 1
   on a regression, 2 when accessibility passes but a guarded file changed, 3 when not covered, and
-  4 when it could not run. A missing base commit or trusted ref, a shallow clone, a short trusted
-  ref name, a checkout not at the head or with changes, and an engine or result folder inside the
-  checkout all exit 4, never 0. It cannot read approvals, post a comment, or check the branch
-  rule. The CI gate guide lists each protection the generic recipe loses and what to set up in
-  its place. Not yet run on a hosted CI. Gate effect: none for the GitHub workflows.
+  4 when it could not run. The base must be the commit the trusted ref names, never the merge
+  base, and a trusted ref name must be a ref of exactly that name, so a tag cannot stand in for
+  it. Before it runs any program, it checks that every `PATH` entry is absolute and outside the
+  checkout and the result folder; it then runs node and git by their real paths, and its own git
+  calls read no settings from the home folder. A missing base commit or trusted ref, a shallow or
+  sparse clone, a file marked skip-worktree or assume-unchanged, a short trusted ref name, a
+  checkout not at the head or with changes or ignored files, and an engine or result folder
+  inside the checkout all exit 4, never 0. It cannot read approvals, post a comment, or check the
+  branch rule. The CI gate guide lists each protection the generic recipe loses, says when a team
+  may let exit 2 through, and says the judge job needs a fresh machine. `.github/CODEOWNERS` names
+  an owner for the script. Not yet run on a hosted CI. Gate effect: none for the GitHub workflows.
 - `usabl verify calibration [--transcripts <file> ...] [--json]`: compares usabl's voice
   transcript of a fixed corpus of 22 pages with screen reader captures and writes
   `.usabl/calibration.json`, with agreement per obligation class and reader in both directions,
