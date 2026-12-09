@@ -192,6 +192,102 @@ Link the issue. Add screenshots only when they prove visible behavior.
 - No secrets in code, tests, fixtures, or output.
 - Docs updated when behavior or commands change.
 
+## 9. Release a version
+
+Only the maintainer releases. A pushed `v*` tag runs `.github/workflows/publish.yml`, which
+builds the package and stages it on npm. A staged package is not public until the maintainer
+approves it on npm with two-factor sign-in. The run summary lists the stage id and the package's
+sha256 digest.
+
+The summary alone is not enough. A changed copy of the workflow controls what the summary says.
+So run these checks before you approve, from your own up-to-date clone of main, on a machine you
+trust. They use nothing from the run except the stage id and the sha256 digest.
+[Threat 19](../threat-model.md#threat-19-a-release-that-npm-publishes-but-the-repository-did-not-make)
+explains why.
+
+You need npm 11.15.0 or later for `npm stage`. Check with `npm --version`. Sign in to npm with
+`npm login` if you are not signed in.
+
+Set three values first:
+
+```bash
+version=0.3.0                          # the version you mean to release
+stage_id=STAGE_ID_FROM_THE_RUN_SUMMARY
+sha256=TARBALL_SHA256_FROM_THE_RUN_SUMMARY
+```
+
+1. Check that the tag points at a commit on main:
+
+   ```bash
+   git fetch --force --tags origin
+   commit="$(git rev-parse "v${version}^{commit}")"
+   git merge-base --is-ancestor "${commit}" origin/main && echo "v${version} is ${commit}, on main"
+   git log -1 --format='%H %s' "${commit}"
+   ```
+
+   If the line that ends in "on main" is missing, reject. Check that the commit is the one you
+   meant to release.
+
+2. Check that the workflow at the tag is the same file as on main:
+
+   ```bash
+   git diff --quiet origin/main "v${version}" -- .github/workflows/publish.yml && echo "same workflow as main"
+   ```
+
+   If "same workflow as main" is missing, reject.
+
+3. Check the staged package:
+
+   ```bash
+   npm stage view "${stage_id}"
+   ```
+
+   It must show the package name `usabl`, your version, and the tag `latest`.
+
+4. Download the staged package into an empty folder and check its digest:
+
+   ```bash
+   work="$(mktemp -d)"
+   cd "${work}"
+   npm stage download "${stage_id}"
+   echo "${sha256}  usabl-${version}-${stage_id}.tgz" | sha256sum -c
+   ```
+
+   The last line must end in `OK`. If it says `FAILED` or the file is missing, reject.
+
+   4b. Optional, and the strongest check: build the tag's commit yourself and compare the bytes
+   with the staged download. This check needs nothing from the run. It works because the package
+   build is reproducible: two clean clones of one commit built the same bytes. Use Node.js 22,
+   the version the build job uses. `CI=true` skips the git hook setup, as on the CI runner.
+
+   ```bash
+   git clone --quiet --branch "v${version}" https://github.com/usabl-dev/usabl.git "${work}/build"
+   cd "${work}/build"
+   CI=true npm ci
+   npm run build
+   npm pack --ignore-scripts
+   cmp "usabl-${version}.tgz" "${work}/usabl-${version}-${stage_id}.tgz" && echo "same bytes as the staged package"
+   ```
+
+   If "same bytes as the staged package" is missing, do not approve until you know why. The
+   reproducible build was measured on one machine only, so a different Node.js or npm version
+   can also explain a difference.
+
+5. Approve it, or reject it if any check failed. npm asks for your two-factor code:
+
+   ```bash
+   npm stage approve "${stage_id}"
+   npm stage reject "${stage_id}"
+   ```
+
+After approval, run the verify check with the tarball integrity from the run summary. It checks
+the live package, verifies its provenance signature, and checks that the signing certificate
+names this repository, the workflow, the tag, and the tag's commit on main:
+
+```bash
+gh workflow run publish.yml --ref main -f version="${version}" -f integrity=TARBALL_INTEGRITY_FROM_THE_RUN_SUMMARY
+```
+
 ## Reports and feedback
 
 Reports are welcome from anyone, and they need no branch:

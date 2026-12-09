@@ -2814,9 +2814,15 @@ GitHub token can at worst stage a package that a person must still approve.
   sha256.
 - The `stage` job is the only job with `id-token: write`. It runs no repository code: no
   checkout, no `npm ci`, no `npm run`. Its inline programs read files as data and run nothing
-  from the tarball. It fails unless the downloaded tarball's sha256 equals the build's,
-  the tarball holds only files under `package/` and exactly one `package/package.json`, that file
-  names `usabl` at the tag's version, and its `publishConfig` holds nothing but `access`. It
+  from the tarball. It fails unless the downloaded tarball's sha256 equals the build's, and
+  the tarball holds only what `npm pack` writes: one gzip stream, plain ustar file entries, each
+  name in plain form under `package/` (no empty, `.`, or `..` segment, no backslash, no control
+  character, only printable ASCII), no name twice even by letter case, no link, folder, or
+  extended header, and nothing after the end of the archive. The check reads the raw tar headers
+  itself and refuses anything unusual instead of looking for the right `package.json`, because npm
+  must read the same file the check reads. Then there is exactly one `package/package.json`. That
+  file must name `usabl` at the tag's version, and its `publishConfig` must hold nothing but
+  `access`. It
   installs npm 11.21.3 from a tarball whose sha512 matches a fixed value. It stages the file
   with provenance and `--ignore-scripts`; staging a tarball file runs no lifecycle script. It
   fails unless npm reports the staged integrity as the tarball's sha512, then writes the tag,
@@ -2824,40 +2830,94 @@ GitHub token can at worst stage a package that a person must still approve.
 - The file contains no direct publish command. A test pins that, the job conditions as exact
   strings, `--ignore-scripts` on every npm install, pack, publish, and stage except the build
   job's `npm ci`, no expression inside any `run` script, and an allowlist of the stage job's
-  commands.
+  commands. The tests also run the manifest step on crafted tarballs and the `verify` program on
+  crafted certificates. They fail on `continue-on-error`, an `exit` other than `exit 1`, a
+  workflow or job `env`, a registry setting, an `.npmrc` write, or a write to `GITHUB_ENV`.
 - The `verify` run, after approval, fails unless the live integrity equals the value from the
-  staging run's summary, and the provenance attestation names this repository,
-  `.github/workflows/publish.yml`, the tag, and the commit the tag points at, which must be on
-  main.
+  staging run's summary, the provenance signature verifies, and the signing certificate names
+  this repository, `.github/workflows/publish.yml` at the tag, the commit the tag points at now, a
+  push trigger, and a GitHub-hosted runner. That commit must be on main, and the signed statement
+  must name the live digest. The signature, the certificate chain, and the transparency log entry
+  are checked with the Sigstore verifier that the pinned npm ships, taken from the same npm
+  tarball and checked against the same integrity. `npm audit signatures` uses that verifier too,
+  but it does not check which repository, workflow, or commit the certificate names.
+- Why the certificate and not the statement: the statement body, with its commit and workflow
+  fields, is written by the npm client in the staging run, so a changed copy of the workflow could
+  write any commit there. The certificate is issued by Sigstore's certificate authority (Fulcio)
+  from GitHub's identity token for the job. GitHub sets the repository, workflow ref, commit, and
+  trigger in that token, and the job's steps cannot change them. Fulcio's list of certificate
+  fields ([OID information](https://github.com/sigstore/fulcio/blob/main/docs/oid-info.md)) maps
+  each one to a token claim, and npm's provenance documentation says the certificate "contains
+  that build information". A public provenance attestation from another project, checked here,
+  carries those fields with the values its workflow run had. So `verify` ignores the statement's
+  commit and workflow fields.
 
 **What npm enforces:** the trusted publisher on npmjs.com allows staging only, so npm rejects a
 direct publish from this workflow, and only a maintainer with two-factor sign-in can approve a
 staged package. That approval is the release control. The provenance attestation is signed in
 the staging run, so it names the run that staged the bytes, not the person who approved them.
 
+**Before approval, the owner checks from their own clone.** The run summary comes from the run
+under review, and a changed copy of the workflow controls what it says. So the owner runs the
+[release checklist](guides/make-a-contribution.md#9-release-a-version) from their own up-to-date
+clone of main. It uses only the stage id and the sha256 digest from the run. It checks that the
+tag points at a commit on `origin/main`, that `.github/workflows/publish.yml` at the tag is the
+same file as on `origin/main`, that npm shows the expected name and version, and that the
+downloaded staged package has the digest in the summary, compared with `sha256sum -c`. An
+optional step builds the tag's commit locally and compares the bytes with the staged download.
+That works because the package build is reproducible: two clean clones of the same commit, each
+with its own `npm ci`, built and packed tarballs with the same sha256 on one machine. It was not
+measured across machines or Node.js versions.
+
+**Not confirmed about npm:**
+
+- That the provenance attestation is kept when a staged package is approved. npm's
+  documentation does not say so. What is known: npm 11.21.3 signs the attestation in the staging
+  run and sends it with the staged upload (its `libnpmpublish` source). A user report on npm's
+  issue tracker ([npm/cli issue 9405](https://github.com/npm/cli/issues/9405)) says that three
+  packages staged with `--provenance` and then approved carry attestations that verify. Those
+  packages are not named there, and this was not checked here. The `verify` run is what proves it
+  for each release, and it runs only after the package is public.
+- Whether a stage counts as the first use of a new trusted publisher. npm's documentation says a
+  new trusted publisher entry expires unless its first successful publish happens within two
+  days. It does not say whether a stage is that publish or only an approved one is.
+- npm's error text when it refuses a direct publish from this workflow.
+- How long a staged package waits before npm removes it.
+- Whether the registry checks the provenance statement against its certificate when it takes
+  the upload. `verify` does not rely on it.
+
 **Settings someone must make. None of these is made yet:**
 
 - On npmjs.com: the trusted publisher for `usabl`, with owner `usabl-dev`, repository `usabl`,
   workflow `publish.yml`, environment `npm`, and staging only (direct publish not allowed). Also
   set the package's publishing access to require two-factor sign-in and disallow tokens. A new
-  trusted publisher entry expires if no publish succeeds through it within two days, so make it
-  shortly before the first release tag.
+  trusted publisher entry expires unless its first successful publish happens within two days,
+  and it is not confirmed that a stage counts. So make it shortly before the first release tag,
+  and approve the first staged package within two days.
 - On GitHub: a tag ruleset on `refs/tags/v*` that lets only the owner create, update, or delete
   those tags, and the `npm` environment limited to `v*` tags by a deployment rule.
 
 **What stays open:** a `v*` tag pushed on a commit that is not on main runs that commit's copy of
 the workflow, and that copy may lack every check above. It can still only stage: the npm
-setting stops it from publishing, and the approver must reject it. The approver must check that
-the commit in the summary is the one meant for release, and compare the downloaded staged
-package's sha256 with the summary before approving. The `build` job runs dev dependency code, so
-a compromised dev dependency could change the package it packs; the stage job checks only that it
+setting stops it from publishing, and the approver must reject it. Without a rule that limits who
+can create and move `v*` tags, a person with write access can stage from an unmerged commit and
+move the tag afterwards. Then the checklist's tag and workflow checks pass on the moved tag, and
+the digest in the summary is whatever that run wrote. Before approval, only the optional local
+build in the checklist catches that. After approval, `verify` catches it, because the certificate
+names the commit the staging run really used, but by then the package is public. The `build` job
+runs dev dependency code, so a compromised dev dependency could change the package it packs. A
+local build installs the same versions from the lockfile, so it would not catch that. The stage
+job checks only that it
 got the bytes `build` made, not that they are right. Unlike the trusted jobs of the generated
 gate, the stage job unpacks the artifact with `actions/download-artifact`, then fails unless the
 folder holds only the expected tarball. That is accepted because the artifact comes from the same
 run. The owner is the only maintainer, so the approval is self-approval: it proves a person with
 the owner's npm two-factor device acted, not that a second person reviewed the release. The
 trusted publisher names the repository by owner and name, so renaming or transferring the
-repository needs it set again. The workflow has not run on a real runner yet.
+repository needs it set again. The workflow has not run on a real runner yet. The Sigstore check
+in `verify` has not run on a real usabl attestation: the tests give it a stand-in verifier, and
+the real verifier was run here only on another project's public attestation, with the older
+Sigstore library of a different npm.
 
 ---
 
