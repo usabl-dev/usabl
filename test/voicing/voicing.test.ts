@@ -91,6 +91,27 @@ describe('runVoicingTier', () => {
     expect(`${draft?.whatUserExperiences} ${draft?.why}`).toContain('Loading...');
   });
 
+  // The miss said the words "were not all present" in the text it quoted, while the quote held them:
+  // a negated word, or a word inside a longer one, does not count. A person who saw the word in the
+  // quote took the finding for a usabl bug.
+  it('does not say a word is absent when the quote holds it, and names the matching rule', () => {
+    const saved: InteractionContract = {
+      ...contract,
+      obligations: [{ class: 'save-announced', afterStep: 1, requiredTokens: ['saved'], mustAnnounce: false }],
+    };
+    const drafts = runVoicingTier(saved, [stopAt(1, '/save', [live('Changes could not be saved')])], 'screen-1');
+    const draft = drafts[0];
+
+    expect(drafts).toHaveLength(1);
+    const text = `${draft?.whatUserExperiences} ${draft?.why}`;
+    expect(text).toContain('Changes could not be saved');
+    expect(text).not.toContain('missing');
+    expect(text).not.toContain('not all present');
+    expect(draft?.why).toContain('whole words');
+    expect(draft?.why).toContain('negating word');
+    expect(draft?.why).toContain('docs/ground-truth.md section 7.5');
+  });
+
   it('keeps every voicing draft as preview and unverified', () => {
     const drafts = runVoicingTier(
       contract,
