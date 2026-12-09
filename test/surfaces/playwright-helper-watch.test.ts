@@ -186,7 +186,7 @@ describe('checkPage with a watch of the test\'s own actions', () => {
     expect(adopted.adoptions).toBe(0);
   });
 
-  it('refuses a watch an earlier checkPage call already reported, before it reads the project or touches the page', async () => {
+  it('refuses a watch already passed to an earlier checkPage call, before it reads the project or touches the page', async () => {
     adopted.page = scriptedPage([{ path: '#save', name: 'Save', role: 'button' }]);
     const page = pwPage();
     const root = await project();
@@ -198,7 +198,7 @@ describe('checkPage with a watch of the test\'s own actions', () => {
 
     // Reporting the same records again would count each action twice.
     await expect(checkPage(page, { screenId: 'clusters', projectRoot: root, tabCap: 10, watch })).rejects.toThrow(
-      /already reported by an earlier checkPage call/,
+      /already passed to an earlier checkPage call/,
     );
     expect(adopted.adoptions).toBe(adoptions);
   });
