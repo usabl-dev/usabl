@@ -3538,8 +3538,8 @@ the operator say which happened.
 
 #### Row keys
 
-After the providers run, the check runner reads, on the same live page, the table row each
-finding's element sits in (`Page.rowContext`). The finding's selector must name exactly one element.
+usabl reads, on the live page, the table row each finding's element sits in (`Page.rowContext`).
+The finding's selector must name exactly one element.
 A selector the page cannot parse, one that matches no element (the element left the page after the
 scanner saw it), and one that matches more than one element are unreadable, and are handled like a
 row that cannot be told apart, below. Only an element that was found, outside every body row of a
@@ -3549,6 +3549,37 @@ blocks, so it gets no row key and no gap (section 7.7). A table is a `table` or 
 `table`, `grid`, or `treegrid`. Its rows are the `tr` and `role="row"` elements whose nearest table
 is that table, so a row of a nested table is never one of the outer table's rows. Header and footer
 rows (inside `thead` or `tfoot`, or holding a column header) are not body rows.
+
+**When the row is read.** On the page the check judged, before anything changes it. axe and the
+PatternFly rulepack name an element by its place among its siblings (`tr:nth-child(3) > td > button`).
+The PatternFly dialog probe clicks every disclosure control and can leave one open, and a flow can
+sort, add, or delete rows. After that, the same selector can name the control one row up or down. A
+row read then would give a new accessibility barrier in one row the key of an accepted one in
+another, and the run would read as verified. So:
+
+- Every provider that only reads the page (axe, the RHDS rulepack, the docs rulepack, the content
+  and design requirement checks, and any library provider that declares no page change) has the row
+  of each of its drafts read as soon as it returns. Every provider before it only read the page too.
+- The PatternFly rulepack reads the rows of each static check's drafts as soon as that check
+  returns, before the probes click. The dialog and menu probes read the row of each draft they make
+  right after they act on that control, before they click the next one.
+- The keyboard walk reads the row of the element it focused at the stop itself (below).
+
+Each read is one page call per draft, the same count as one read per draft after every provider.
+A read that fails is carried as its reason, as below: the finding is unverified and the screen gets
+a not-covered gap. It is never read again later, and never guessed.
+
+A draft that carries no row is read after every provider, on the page as the last provider left
+it. That is a draft from a flow or a voice contract, and a draft from a library provider that
+changes the page and reads no row itself. Its row is right only if the page did not move its rows
+between the moment the draft was made and the end of the scan. A preview draft is not read at all.
+
+The probes read after their own click. A control whose own click moves it, for example a toggle
+that reorders the rows it sits in, is read where its selector points after the click: another
+control, or nothing, which is a gap.
+
+On a page that holds still, the read happens earlier but finds the same element, so the row key,
+and every floor entry written from it, is the same as before.
 
 **Shadow roots, frames, and focus stops.** The row is read on the tree the element is drawn in. The
 walk goes up from an element in a shadow root to its host, and up out of a same-origin frame to the
