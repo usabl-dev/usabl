@@ -913,6 +913,8 @@ describe("publish workflow", () => {
     ]);
     const npmForms = [
       /^npm --version$/,
+      // A read of the dist-tag npm's config gives. It sets nothing.
+      /^npm config get tag$/,
       /^npm pack --ignore-scripts --pack-destination STR npm@\d+\.\d+\.\d+$/,
       /^npm install --global --ignore-scripts STR$/,
       // Two exact forms: --tag next for a prerelease, and no --tag for a plain version.
@@ -1411,19 +1413,51 @@ describe("publish workflow: the run summary follows the owner's checklist", () =
   });
 });
 
+// The real npm on this machine. The stand-in below passes npm config commands to it.
+const REAL_NPM = spawnSync("bash", ["--noprofile", "--norc", "-c", "command -v npm"], {
+  encoding: "utf8",
+}).stdout.trim();
+
+// npm config the runner, not the workflow, could supply: environment variables, a user config
+// file in the home folder, and a global config file.
+type RunnerConfig = {
+  env?: Record<string, string>;
+  userConfig?: string;
+  globalConfig?: string;
+};
+
 // Runs the Stage step with a stand-in npm that records its arguments and prints an empty
-// result. The environment also holds values an attacker might hope the step reads.
-function runStageCommand(refName: string): { status: number | null; output: string; args: string[]; outputs: string } {
+// result. The stand-in passes npm config commands to the real npm, which reads its config from
+// a fresh home folder and global config file, holding only what the case plants. The
+// environment also holds values an attacker might hope the step reads.
+function runStageCommand(
+  refName: string,
+  config: RunnerConfig = {},
+): { status: number | null; output: string; args: string[]; outputs: string } {
   const { workflow } = read();
   const step = workflow.jobs.stage.steps.find((item) => item.id === "stage");
   const root = mkdtempSync(join(tmpdir(), "usabl-publish-stage-"));
   const bin = join(root, "bin");
   const folder = join(root, "package");
+  const home = join(root, "home");
   mkdirSync(bin);
   mkdirSync(folder);
+  mkdirSync(home);
+  if (config.userConfig !== undefined) {
+    writeFileSync(join(home, ".npmrc"), config.userConfig);
+  }
+  if (config.globalConfig !== undefined) {
+    writeFileSync(join(root, "global-npmrc"), config.globalConfig);
+  }
   writeFileSync(
     join(bin, "npm"),
-    `#!/bin/bash\nprintf '%s\\n' "$@" > "${join(root, "npm-args")}"\necho '{}'\n`,
+    [
+      "#!/bin/bash",
+      `if [ "$1" = config ]; then exec "${REAL_NPM}" "$@"; fi`,
+      `printf '%s\\n' "$@" > "${join(root, "npm-args")}"`,
+      "echo '{}'",
+      "",
+    ].join("\n"),
     { mode: 0o755 },
   );
   writeFileSync(join(root, "output"), "");
@@ -1436,6 +1470,10 @@ function runStageCommand(refName: string): { status: number | null; output: stri
       encoding: "utf8",
       env: {
         PATH: `${bin}:${process.env.PATH ?? ""}`,
+        HOME: home,
+        // GitHub-hosted runners set CI, and npm then makes no update check.
+        CI: "true",
+        NPM_CONFIG_GLOBALCONFIG: join(root, "global-npmrc"),
         TARBALL: "usabl-1.2.3.tgz",
         GITHUB_REF_NAME: refName,
         RUNNER_TEMP: root,
@@ -1444,6 +1482,7 @@ function runStageCommand(refName: string): { status: number | null; output: stri
         DIST_TAG: "crafted",
         INPUT_TAG: "crafted",
         TAG: "crafted",
+        ...config.env,
       },
     },
   );
@@ -1461,7 +1500,9 @@ function runStageCommand(refName: string): { status: number | null; output: stri
   };
 }
 
-describe("publish workflow: the npm dist-tag", () => {
+// Each Stage step run starts the real npm to read its config, which takes more than the default
+// five seconds on a busy machine.
+describe("publish workflow: the npm dist-tag", { timeout: 30_000 }, () => {
   // npm 11 refuses to stage a prerelease version without --tag (lib/commands/publish.js in npm
   // 11.21.3). A release candidate must not become the version npm installs by default. A plain
   // version gets no --tag: npm then applies latest itself, and refuses a version lower than the
@@ -1481,6 +1522,30 @@ describe("publish workflow: the npm dist-tag", () => {
     // The exact arguments: no --force, and --tag only for a prerelease.
     expect(result.args).toEqual(args);
     expect(result.outputs).toContain(`dist_tag=${tag}\n`);
+  });
+
+  // npm also reads config this workflow does not write: an environment variable, a user config
+  // file, or a global config file that the runner image could supply. Any of them can set the
+  // tag, and npm would then stage a plain version under it. So the step asks npm which tag its
+  // config gives and stages nothing unless it is latest. The real npm reads the config here.
+  const runnerConfigs: Array<[string, RunnerConfig]> = [
+    ["an NPM_CONFIG_TAG environment variable", { env: { NPM_CONFIG_TAG: "crafted" } }],
+    ["a lower case npm_config_tag environment variable", { env: { npm_config_tag: "crafted" } }],
+    ["a user config file", { userConfig: "tag=crafted\n" }],
+    ["a global config file", { globalConfig: "tag=crafted\n" }],
+    ["an empty tag in a user config file", { userConfig: "tag=\n" }],
+  ];
+
+  const configCases = runnerConfigs.flatMap(([label, config]) =>
+    ["v1.2.3", "v1.2.3-rc.1"].map((refName): [string, string, RunnerConfig] => [refName, label, config]),
+  );
+
+  it.each(configCases)("stages nothing for %s when %s sets the tag", (refName, _label, config) => {
+    expect(REAL_NPM).not.toBe("");
+    const result = runStageCommand(refName, config);
+    expect(result.status, result.output).toBe(1);
+    expect(result.args).toEqual([]);
+    expect(result.output).toMatch(/nothing is staged/);
   });
 
   it("passes no --force and no -f to any npm command", () => {

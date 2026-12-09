@@ -361,12 +361,22 @@ jobs:
       # Any explicit tag, even --tag latest, turns that check off, so none is passed here, and
       # nothing in this workflow sets a tag in npm's config. The manifest check above refuses
       # publishConfig.tag and a tag field, which would also set the tag.
+      #
+      # npm also reads config this workflow does not write: a global or user config file, or an
+      # environment variable, that the runner image may supply. Such config could set the tag,
+      # and npm would stage a plain version under it. So the step first asks npm which tag its
+      # config gives, and stages nothing unless it is latest, npm's default.
       - name: Stage
         id: stage
         working-directory: ${{ runner.temp }}/usabl-package
         env:
           TARBALL: ${{ needs.build.outputs.tarball }}
         run: |
+          config_tag="$(npm config get tag)"
+          if [ "${config_tag}" != "latest" ]; then
+            echo "On this runner, npm's config sets the dist-tag to \"${config_tag}\", not latest, so nothing is staged. This workflow sets no such config itself, so the runner image or its environment supplies the setting. Find and remove it, then run the release again."
+            exit 1
+          fi
           if [[ "${GITHUB_REF_NAME#v}" == *-* ]]; then
             dist_tag=next
             echo "dist_tag=${dist_tag}" >> "$GITHUB_OUTPUT"
