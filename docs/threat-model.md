@@ -2492,7 +2492,11 @@ So a loose main commit overwritten with the same bytes minus its parent line, an
 that marks a fixed identity intermittent, each still give a slot back before the first stop and in
 `usabl check`; during a session the accepted debt pin blocks them. A `.git/shallow` file no longer
 does: git then reports the clone as shallow, tracking is off with cause `shallow`, and a change that
-shows an accessibility barrier the committed floor accepts is a coverage gap, not a pass. What the pin cannot catch: a
+shows an accessibility barrier the committed floor accepts is a coverage gap, not a pass. That
+holds in the Stop hook and in `usabl check --trusted-ref` too. Both read the history through a
+reader that wraps the git one, and both wrappers once dropped `isShallow`, so each read the cut
+history as complete and verified the change with a receipt. Each wrapper now passes every reader
+method on, a test fails when one is not, and a reader that cannot answer is read as shallow. What the pin cannot catch: a
 change before the first stop of a session that leaves the history readable, since the first stop
 then pins the raised debt; `usabl check`, which keeps no pins; and pins an older usabl wrote, or a
 session whose first stop ended before its run (a stop that blocked on a scope gap, or the exit for a
@@ -2512,8 +2516,12 @@ merge main in, not to delete the pin, when the user switched to a branch that is
 clone git reports as shallow, with a history branch, turns tracking off with its own cause and
 does not fall back to the committed floor quietly: the gate raises a not-covered gap for any
 finding that floor accepts, so a forged shallow file gives a gap, not a pass, before the first stop
-and in `usabl check` too. A shallow CI checkout with a history branch gets the same gap; the
-generated workflows check out with `fetch-depth: 0`. Deleting the pin
+and in `usabl check` too, with or without `--trusted-ref`. A shallow CI checkout with a history
+branch gets the same gap; the generated workflows check out with `fetch-depth: 0`, and a test pins
+that. Two setups are newly blocked by this, until the full history is fetched: the Stop hook in a
+shallow clone, and a hand-written CI workflow that checks out with a short depth and fetches
+`usabl/history`. The gap tells each to run `git fetch --unshallow` or to check out with
+`fetch-depth: 0`. Deleting the pin
 file resets the baseline with no message, as for every pin. In a blobless partial clone the record blobs are not
 local and usabl never fetches, so a local run there fails until they are fetched. CI fetches the
 ref and checks every object it fetches, so it is not affected by any of these.
@@ -2544,7 +2552,9 @@ hook runs a full check. That time includes the end of a live waiver over debt on
 that the run did not see, so a receipt does not outlive the waiver that let it pass. Residual risk:
 a forged history that resets first-seen dates can delay a `maxAgeDays` deadline (this threat,
 above); a `due` date cannot be moved that way. `usabl debt overdue` on main checks only due dates
-when tracking is off, and says so; it decides no pull request. Tests: `test/gate/overdue.test.ts`,
+when tracking is off, and says so. With tracking on, debt on a screen no full scan of main has seen
+has no first-seen date, so `maxAgeDays` sets it no deadline there; the report says how many
+accessibility barriers that leaves unchecked. It decides no pull request. Tests: `test/gate/overdue.test.ts`,
 `test/history/run-policy.test.ts`, `test/gate/history-unapplied.test.ts`, and
 `test/intake/config-debt-policy.test.ts`.
 

@@ -301,6 +301,15 @@ a pass, and prints one line that says what holds the merge. Each line starts
 
 Only a regression has accessibility barriers. `usabl-required` blocks the merge in every case.
 
+**A shallow checkout.** The generated workflows check out with `fetch-depth: 0`, so usabl can
+walk every commit of your default branch. If you write your own workflow, or change the
+checkout, and it checks out with a short depth (`actions/checkout` uses depth 1 when you set
+none) while `usabl/history` is fetched, usabl cannot tell which debt history records apply. A
+change that shows an accessibility barrier the evidence floor accepts then ends as a coverage
+gap, "This clone is shallow", until the full history is there. Set `fetch-depth: 0` on the
+checkout, or run `git fetch --unshallow` before `usabl check`. The Stop hook in a shallow local
+clone gives the same gap, with the same fix.
+
 ## Settings you may need
 
 - `USABL_APP_BUILD_COMMAND` and `USABL_APP_BUILD_DIR`, repository variables, when your app
