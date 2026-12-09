@@ -19,6 +19,40 @@ describe('normalizeToken', () => {
   });
 });
 
+// Invisible format characters, written as code points so the test reads the same in any editor.
+const SOFT_HYPHEN = String.fromCodePoint(0xad);
+const ZERO_WIDTH_SPACE = String.fromCodePoint(0x200b);
+
+describe('normalizeToken removes invisible format characters', () => {
+  // A reader skips these characters, and a page cannot be seen to hold them. Each one became a space
+  // and split the word, so "un" and a soft hyphen before "checked" held the whole word "checked".
+  it.each([
+    ['soft hyphen', 0xad],
+    ['zero width space', 0x200b],
+    ['zero width non-joiner', 0x200c],
+    ['zero width joiner', 0x200d],
+    ['left-to-right mark', 0x200e],
+    ['right-to-left mark', 0x200f],
+    ['word joiner', 0x2060],
+    ['first strong isolate', 0x2068],
+    ['zero width no-break space', 0xfeff],
+    ['combining grapheme joiner', 0x34f],
+    ['variation selector 16', 0xfe0f],
+    ['Hangul filler', 0x3164],
+  ])('removes the %s inside a word', (_label, point) => {
+    expect(normalizeToken(`un${String.fromCodePoint(point)}checked`)).toBe('unchecked');
+  });
+
+  it('does not take un, a soft hyphen, and checked for a required "checked"', () => {
+    expect(obligationSatisfied(['checked'], [{ text: `Box un${SOFT_HYPHEN}checked` }])).toBe(false);
+    expect(obligationSatisfied(['checked'], [{ text: `Box un${ZERO_WIDTH_SPACE}checked` }])).toBe(false);
+  });
+
+  it('takes a word that a soft hyphen splits for the whole word', () => {
+    expect(obligationSatisfied(['gespeichert'], [{ text: `Ge${SOFT_HYPHEN}speichert` }])).toBe(true);
+  });
+});
+
 describe('matching words in any script', () => {
   it('keeps letters, digits, and marks in every script', () => {
     expect(normalizeToken('削除')).toBe('削除');

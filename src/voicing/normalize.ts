@@ -36,6 +36,13 @@ const NEGATING_PREFIX_HYPHEN = new RegExp(
   'gu',
 );
 
+// Characters a reader skips and a page cannot be seen to hold: the soft hyphen, the zero width
+// space and joiners, the word joiner, the bidi marks, the variation selectors, and the like. Each
+// one became a space and split the word, so "un" and a soft hyphen before "checked" held the whole
+// word "checked". Removing them only joins pieces into longer words, so it can add a miss, never a
+// pass.
+const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/gu;
+
 /**
  * Normalization is comparison-only. It removes punctuation variance so matching can
  * stay honest while later reporting still quotes the raw observed announcement text.
@@ -49,6 +56,7 @@ export function normalizeToken(raw: string | null): string {
   // compares as itself. An ASCII-only rule removed every non-Latin letter, a token such as 削除
   // compared as empty, and an empty token is found in every announcement.
   return raw
+    .replace(DEFAULT_IGNORABLE, '')
     .toLowerCase()
     .replace(NEGATING_PREFIX_HYPHEN, '$1')
     .replace(/[^\p{L}\p{N}\p{M}\s]+/gu, ' ')
