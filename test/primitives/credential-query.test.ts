@@ -16,7 +16,7 @@ describe('credentialKeyWords with the screen id rule', () => {
   });
 
   it('finds a short word that is one part of a longer key', () => {
-    expect(credentialKeyWords('orders?apiKey=SECRETPOISON', SCREEN_ID_KEY_RULE)).toEqual(['key']);
+    expect(credentialKeyWords('orders?apiKey=SECRETPOISON', SCREEN_ID_KEY_RULE)).toEqual(['apikey', 'key']);
     expect(credentialKeyWords('orders?auth.code=SECRETPOISON', SCREEN_ID_KEY_RULE)).toEqual(['auth', 'code']);
   });
 
