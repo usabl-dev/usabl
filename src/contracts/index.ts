@@ -727,6 +727,27 @@ export interface DocArtifact {
 // 'focus-too-deep': focus sits under more shadow roots and frames than the read follows.
 export type FocusUnreadable = 'closed-shadow-root' | 'frame-unreadable' | 'focus-too-deep';
 
+// What the keyboard walk reads about the focused element at one stop, beside its accessibility node.
+// Each axis is read on its own: an axis is set up to scroll when its computed overflow is auto or
+// scroll, and it scrolls when it is set up to scroll and its scroll size is larger than its client
+// size. No page text is read.
+export interface StopElementFacts {
+  // The focused element is an iframe or frame element itself, with nothing inside it focused.
+  frame: boolean;
+  // At least one axis scrolls.
+  scrolls: boolean;
+  // At least one axis is set up to scroll, whether or not it scrolls now.
+  scrollSetUp: boolean;
+}
+
+// The facts the keyboard walk reads at each stop in one call. `modals` is what
+// Page.activeModalDialogs gives. `element` is null when nothing has focus or the element read
+// failed.
+export interface StopFacts {
+  modals: string[];
+  element: StopElementFacts | null;
+}
+
 // Why a drain cannot say which announcements a screen reader heard.
 // 'closed-shadow-modal': a modal dialog is open inside a closed shadow root. The capture cannot see
 // it, so it cannot tell which regions it leaves out of the accessibility tree.
@@ -881,6 +902,12 @@ export type RowUnreadable =
 // matches in the document, and each one after it matches in the shadow root of the element the one
 // before it matched. The last element an entry names is the frame the next entry looks inside.
 export type ElementTarget = string | readonly (readonly string[])[];
+
+// What Page.axAtTarget read: the accessibility node of the one element a target names (null when
+// the node is missing or ignored) with the element's key, in the form activeElementKey gives, so a
+// caller can tell whether it is the element that had focus; or why no one element could be found,
+// in the words of RowUnreadable.
+export type TargetAxRead = { kind: 'node'; key: string; node: AxNode | null } | { kind: 'unreadable'; reason: RowUnreadable };
 
 // What Page.rowContext read about the table row an element sits in.
 //
@@ -1056,6 +1083,10 @@ export interface Page {
   // holds the content slotted into it, and it climbs out of same-origin frames. Empty when no such
   // dialog holds focus, and when nothing has focus.
   activeModalDialogs(): Promise<string[]>;
+  // The same modal dialog paths and the scroll and frame facts of the element that has focus, in
+  // one read in the read world, followed into open shadow roots and same-origin frames as the
+  // other focus reads are. The keyboard walk calls it once per stop. See StopFacts.
+  activeStopFacts(): Promise<StopFacts>;
   // The DOM backend node id of the element that has focus, followed into open shadow roots and
   // same-origin frames. Null when nothing has focus, and null when activeFocusUnreadable reports a
   // reason, because the element read then would be the host or the frame, not the control.
@@ -1079,6 +1110,11 @@ export interface Page {
   // node count only, with no timer and no sort state read. See DesignAxTreeRead.
   designAxTree(): Promise<DesignAxTreeRead>;
   axAt(selector: string): Promise<AxNode | null>;
+  // The accessibility node of the one element a target names, found part by part across same-origin
+  // frames and open shadow roots in the read world, so page script cannot answer for it. A part that
+  // matches no element, or more than one, and a frame whose document cannot be read, give the reason
+  // instead of a node, never a guess. It does not move focus. It throws when the page cannot be read.
+  axAtTarget(target: ElementTarget): Promise<TargetAxRead>;
   // The accessibility node of the first element innerSelector matches inside the open shadow root
   // of the first element hostSelector matches in the document. A web component's inner control,
   // such as the native button inside rh-button, is reachable only this way, because axAt reads the
@@ -1107,6 +1143,11 @@ export interface Page {
   // finds a barrier at a focus stop reads the row of the element it saw, not one a selector names
   // later.
   focusedRowContext(): Promise<RowContextRead>;
+  // The table row of the one element a target names, read only when that element has the given key
+  // (see activeElementKey). The element is found as axAtTarget finds it, and the row is read from
+  // that same element. When the target now names another element, the result is 'unreadable', never
+  // the row of that other element. It throws when the page cannot be read.
+  rowContextAtKey(target: ElementTarget, key: string): Promise<RowContextRead>;
   close(): Promise<void>;
   setViewport(width: number, height: number): Promise<void>;
   setZoom(percent: number): Promise<void>;

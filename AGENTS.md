@@ -52,7 +52,7 @@ Run these before you say a change is done:
 ```bash
 npm run check             # typecheck, unit tests, build, package smoke test
 npm run test:integration  # real Chromium; run when you touch scanning or readiness
-npm run test:sensitivity  # real Chromium; run when you touch src/measure/sensitivity or the checks
+npm run test:sensitivity  # real Chromium; run when you touch src/measure/sensitivity, src/measure/calibration, or the checks
 npm run docs:linkcheck    # when you touch docs
 npm run docs:a11y         # when you touch HTML under docs/
 npm run docs:badges       # when you touch the README or the version
@@ -61,8 +61,9 @@ npm run docs:badges       # when you touch the README or the version
 Report the real output, including counts. If a test times out, run it again and report
 both runs.
 
-`npm run test:sensitivity` runs the sensitivity catalog in real Chromium. CI runs it in the
-`sensitivity-chromium` job of `.github/workflows/usabl.yml`.
+`npm run test:sensitivity` runs the sensitivity catalog and usabl's side of the voice
+calibration corpus in real Chromium. CI runs it in the `sensitivity-chromium` job of
+`.github/workflows/usabl.yml`.
 
 ## Hard rules
 

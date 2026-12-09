@@ -4,6 +4,31 @@
 
 ### Added
 
+- `usabl verify calibration [--transcripts <file> ...] [--json]`: compares usabl's voice
+  transcript of a fixed corpus of 22 pages with screen reader captures and writes
+  `.usabl/calibration.json`, with agreement per obligation class and reader in both directions,
+  a lower bound from the case count, and a two-run bound. usabl's side runs in Chromium; reader
+  words come from recorded capture files. Live Orca capture, and NVDA and VoiceOver capture, are
+  not built yet, so no screen reader has been measured. With no capture the command says so,
+  writes nothing, and exits 3. A capture file must name the corpus version and full hash it was
+  made for, and must be run 1 or run 2; a file made for another corpus, or a copy of another file
+  apart from its run number, is refused with exit 2. A class gets a number only on complete,
+  decided evidence: every case decided on both sides in both runs, a should-fail case among them,
+  no case where both sides agree against the label in any run, and at most one case changed
+  between runs. Otherwise its status says why. Synthetic captures are labeled on every line, and
+  a reference line from recorded files carries the start of each file's hash. For recorded files
+  the summary says the corpus check and the two-run bound rest on whoever made them: they catch a
+  mistake, not a forgery. Measurement only: no verdict, no
+  receipt, and nothing is promoted. Gate effect: none.
+
+- The keyboard walk now checks that each Tab stop has a role a screen reader can say. A stop
+  whose role is `generic`, `none`, or `presentation`, such as a `div` with `tabindex="0"`, is a
+  `voicing/stop-no-role` finding; scroll containers and frames are left out, and a stop the check
+  cannot judge, such as an editable region with no role, is a gap. The check adds no wait between
+  presses of Tab: once the walk ends, it waits 300 ms and reads each failing stop again, and a role
+  that arrived by then is a gap, never a pass. Its findings are preview, so they never change a
+  verdict unless the trusted config lists `stop-role` in `promotedObligations`, and `checkPage`
+  lists them as advisory.
 - `usabl doctor` reports the git version, as `git (<version>; usabl needs 2.30 or later)`. usabl
   needs git 2.30 or later, because it runs `git rev-parse --end-of-options`, which git learned in
   2.30, so a ref that starts with a dash is never read as an option. An older git is reported as
@@ -97,11 +122,11 @@
   cover or clip anywhere else, at a corner or between the points, is not seen. The check measures
   the control alone, not a label that makes it larger, and a limit name it has no words for still
   asks for review. The tree read has no time limit, only the node limit, so no clock decides a
-  check; nothing in usabl bounds a read that never returns, and in CI the job's time limit cancels
-  it, which is never a pass. The design checks on one screen share one read, read again after a
-  focus order or target size check. Known limit: an element in a closed shadow root inside a
-  child frame is seen by neither count, so on a page with child frames a second match there can go
-  unseen. `checkPage` runs them too.
+  check; nothing in usabl bounds a read that never returns, and in CI the judge job's time limit
+  ends it, which is never a pass. The design checks on one screen share one read, read
+  again after a focus order or target size check. Known limit: an element in a closed shadow
+  root inside a child frame is seen by neither count, so on a page with child frames a second
+  match there can go unseen. `checkPage` runs them too.
 - `usabl debt ledger`, the ledger of how long accessibility barriers stay open. For every
   identity that was ever in the evidence floor on the trusted ref (default `HEAD`), it shows when
   it was first seen, its state, and its days open, from the floor file's first-parent history and
@@ -360,6 +385,10 @@
 
 ### Changed
 
+- Each accessibility tree lookup for a selector now fetches only the document node and its direct
+  children from the browser, not the whole document tree. On a test page of 7,206 elements the
+  data a lookup receives fell from 1.7 MB to 0.14 MB. On that one test page, on a loaded machine,
+  a lookup took about 205 ms before and 29 ms after. It finds the same element as before.
 - A command run with no `usabl.config.json` at the path it reads, such as `usabl check` before
   `usabl init`, now exits 2 (refused) instead of 4 (run failed). The message is the same: run
   `usabl init`, or pass `--config`. A config that is there but cannot be read or parsed still
@@ -492,6 +521,57 @@
 
 ### Fixed
 
+- A finding's table row is now read on the page the check judged, before the PatternFly probes or
+  a flow change the page. Before this, every row was read after the probes. A probe that opened a
+  row disclosure, which inserted a detail row, moved the rows below it, and axe's selector then
+  named the control one row up. A new accessibility barrier in one row could take the key of one
+  the floor accepted in another row and read as carried, so the run read `verified`. The same
+  page could also not be baselined: the moved selector named no element, so `usabl baseline`
+  refused. Every provider's drafts now have their rows read when it returns, so a later flow that
+  sorts the rows cannot move an earlier flow's finding. The dialog and menu probes read a
+  control's row before they click it, so a dialog that moves its row when it closes keeps its own
+  row. A promoted voice contract finding carries the row read at its stop, so a later step that
+  inserts a row cannot move it. Gate effect: a finding that read as carried on a page that changed
+  during the scan can now block. Floor keys are unchanged for a page that holds still. Still read
+  late: drafts from a library provider that clicks between its checks and carries no row.
+
+- `usabl baseline` refuses, with exit 2 and no file written, to record a screen id or element key
+  with a URL parameter whose name looks like a credential, such as `token`, `session`, or
+  `api_key`, in the query, the fragment, or a path parameter. A screen id is also refused for a
+  short word such as `code` or `key`; an element key, which comes from page markup, is not. The
+  message names the field, the screen without its URL parameters, and the word that matched,
+  never the key as written or its value, and says how to clear an entry carried from the old
+  floor. Gate effect: none. A floor that already holds such a key is read as before in a check
+  run, but it blocks every later baseline until that entry is removed or renamed.
+
+- The dev overlay starts no engine run for a request from another site. A read of
+  `/__usabl/result` must now carry the `x-usabl-overlay: 1` header, which the overlay client
+  sends. Before, an image tag or a link on another site could start a scan on each request. A
+  script or `curl` that reads the result must now send the header. Gate effect: none; the overlay
+  is advisory.
+
+- `usabl baseline` refuses, with exit 3, to carry an entry of a version 1 or 2 floor into a
+  version 3 floor when the run could not confirm the entry's screen rendered. Such an entry may
+  count accessibility barriers in table rows, and version 3 read it as accepting the same number
+  outside table rows. The message names the screens and rules and the two ways forward. It and
+  the version 1 placeholder refusal print each screen without its URL parameters, so a token in
+  a screen id is not printed. Gate effect: an accessibility barrier outside table rows that an old
+  carried entry used to accept is now never written as accepted.
+
+- The source parser's version is now part of the engine identity in `runnerVersion`, so a
+  receipt made with one parser version is not reused with another. Gate effect: existing receipts
+  stop matching once after the upgrade, and the next run checks again. A parser version usabl
+  cannot read stops the run, and the message says to reinstall the dependencies.
+
+- The CI judge now warns about a URL with a query string or a fragment in the config it reads
+  from the trusted ref, as the working-tree loader already did. The warning names the field,
+  never the value. Gate effect: none; a warning never changes the verdict.
+
+- A page with a long run of JWT-like text, such as `eyJa-eyJa-eyJa` with no dot, or a long run
+  like `a.a.a` with no `://`, no longer stalls a scan: scrubbing it took time that grew with the
+  square of its length, and now grows in proportion to it. Redaction and URL stripping output are
+  unchanged.
+
 - usabl reads a `tsconfig.json`, `tsconfig.app.json`, or `jsconfig.json`, and each config of a
   relative `extends` chain, the way TypeScript reads it: with comments and trailing commas, a line
   comment that ends at any line break (U+2028 and U+2029 included), every space TypeScript skips
@@ -583,6 +663,15 @@
   chain 1,500 folders deep under 5 entries, take 3 to 4 s locally and 1 to 1.4 s in CI.
 - CI downloads write every byte of each artifact. Running the installer again updates earlier
   generated workflows and keeps their engine pins.
+- Every job in the workflows `usabl install --ci` and `usabl install --docs-ci` write now has a
+  time limit, so a hung scan ends after 60 minutes in the gate or 90 in the history workflow
+  instead of holding a runner for hours. GitHub cancels a job that hits its limit, and
+  `usabl-required` blocks on it. Each limit comes from a repository variable, such as
+  `USABL_SCAN_TIMEOUT_MINUTES`, so a team changes a limit in its settings and keeps later
+  upgrades. A value that does not start with a digit from 1 to 9, or is not a whole number from 1
+  to 360, is ignored, and the job uses its default. Run the installer again to get the limits;
+  it keeps your engine pin, and "Time limits" in `docs/guides/ci-gate.md` lists each variable
+  and default.
 - The gate `usabl install --ci` and `usabl install --docs-ci` write says what holds the merge
   when the accessibility verdict is not a pass. Its "Enforce accessibility" step said
   `see the usabl comment for the accessibility barriers` for every such result, also when only a
