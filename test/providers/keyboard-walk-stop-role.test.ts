@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import type { AxNode, Draft, ElementTarget, Page, ProviderOutput, RowUnreadable, StopElementFacts, UsablConfig } from '../../src/contracts/index.js';
+import type {
+  AxNode,
+  Draft,
+  ElementTarget,
+  EvidenceFloor,
+  Page,
+  ProviderOutput,
+  RowContextRead,
+  RowUnreadable,
+  StopElementFacts,
+  UsablConfig,
+} from '../../src/contracts/index.js';
 import { makeFakePage } from '../../src/deps/fakes.js';
+import { gate } from '../../src/gate/index.js';
+import { computeIdentity } from '../../src/primitives/identity.js';
 import { makeCoreProviders } from '../../src/providers/core-stack.js';
 import { makeKeyboardWalkProvider, type KeyboardWalkProviderOptions } from '../../src/providers/keyboard-walk/index.js';
 import {
@@ -10,7 +23,7 @@ import {
   STOP_ROLE_RULE,
   walkPathTarget,
 } from '../../src/providers/keyboard-walk/stop-role.js';
-import { attachRowScopeToDrafts, ROW_READ_KEY, ROW_TARGET_KEY } from '../../src/providers/row-scope.js';
+import { attachRowScopeToDrafts, readFocusedRow, ROW_READ_KEY, ROW_TARGET_KEY } from '../../src/providers/row-scope.js';
 import { draftsOf, gapsOf, testConfig } from '../helpers.js';
 
 const SCREEN = { id: 'cards', url: 'http://127.0.0.1:5173/cards' };
@@ -129,6 +142,14 @@ function scriptedPage(
     },
     focusedRowContext: async () => {
       count('focusedRowContext');
+      return { kind: 'none' };
+    },
+    rowContext: async () => {
+      count('rowContext');
+      return { kind: 'none' };
+    },
+    rowContextAtKey: async () => {
+      count('rowContextAtKey');
       return { kind: 'none' };
     },
     drainAnnouncements: async () => {
@@ -478,17 +499,20 @@ describe('voicing/stop-no-role in the keyboard walk', () => {
       ['deterministic', 'fail'],
       ['deterministic', 'unverified'],
     ]);
-    // The row is read by row scope after the walk, by the stop's path, so a promoted rule adds no
-    // read between two presses of Tab and cannot cut the walk short.
+    // The row is read after the walk, from the element the read by path confirmed, so a promoted rule
+    // adds no read between two presses of Tab and cannot cut the walk short.
     expect(promoted.calls.get('focusedRowContext') ?? 0).toBe(0);
-    expect(callsBetweenTabs(promoted.log)).toEqual(callsBetweenTabs(preview.log));
-    // A path in the top document names the element itself. A path past a shadow root or a frame is
-    // handed to row scope as a target, and a stop with no path carries a row that could not be read.
+    expect(callsBetweenTabs(promoted.log).slice(0, -1)).toEqual(callsBetweenTabs(preview.log).slice(0, -1));
+    const afterWalk = promoted.log.slice(promoted.log.indexOf('sleep'));
+    expect(afterWalk).toEqual(['sleep', 'axAtTarget', 'rowContextAtKey', 'axAtTarget', 'rowContextAtKey']);
+    expect(promoted.log.lastIndexOf('tab')).toBeLessThan(promoted.log.indexOf('sleep'));
+    // Each draft carries its row, so row scope reads nothing by path. A stop confirmed after the walk
+    // carries the row read from its element. Any other stop carries why no row was read.
     const extras = ruleDrafts(output).map((draft) => [draft.evidence.extra?.[ROW_TARGET_KEY], draft.evidence.extra?.[ROW_READ_KEY]]);
     expect(extras).toEqual([
-      [undefined, undefined],
-      [undefined, undefined],
-      [[['x-panel', 'div:nth-child(1)']], undefined],
+      [undefined, { kind: 'none' }],
+      [undefined, { kind: 'unkeyed', reason: 'read-failed' }],
+      [undefined, { kind: 'none' }],
       [undefined, { kind: 'unkeyed', reason: 'element-missing' }],
     ]);
 
@@ -497,22 +521,187 @@ describe('voicing/stop-no-role in the keyboard walk', () => {
     expect(ruleDrafts(contractClass).map((draft) => draft.evidenceClass)).toEqual(['preview']);
   });
 
-  it('lets row scope read a promoted stop past a shadow root by its target', async () => {
+  it('makes the same calls and drafts as before when the class is not promoted: no row is read', async () => {
+    const stops = [
+      button('#save'),
+      generic('#card'),
+      generic('#late', { later: arrived }),
+      generic('#gone', { later: { unreadable: 'element-missing' } }),
+      { path: '#notes', node: { name: null, role: 'generic', states: { editable: 'richtext' } } },
+      generic('main > div:nth-child(6)', { later: { replaced: true } }),
+      generic(''),
+    ];
+    const scripted = scriptedPage(stops);
+
+    const output = await walk(scripted);
+
+    // After the walk: one wait, then one read by path for each stop that needs it, and nothing else.
+    expect(scripted.log.slice(scripted.log.indexOf('sleep'))).toEqual(['sleep', 'axAtTarget', 'axAtTarget', 'axAtTarget', 'axAtTarget']);
+    expect(scripted.targets).toEqual([[['#card']], [['#late']], [['#gone']], [['main > div:nth-child(6)']]]);
+    for (const name of ['rowContext', 'rowContextAtKey', 'focusedRowContext']) expect(scripted.calls.get(name) ?? 0, name).toBe(0);
+    expect(ruleDrafts(output).map((draft) => [draft.elementPath, draft.evidenceClass, draft.confidence, draft.evidence.extra])).toEqual([
+      ['#card', 'preview', 'fail', { stop: 2 }],
+      ['#late', 'preview', 'unverified', { stop: 3, reason: 'role arrived after focus' }],
+      ['#gone', 'preview', 'unverified', { stop: 4, reason: 'element not found' }],
+      ['#notes', 'preview', 'unverified', { stop: 5, reason: 'editable region, spoken role not measured' }],
+      ['main > div:nth-child(6)', 'preview', 'unverified', { stop: 6, reason: 'element changed' }],
+      ['tab-stop-6', 'preview', 'unverified', { stop: 7, reason: 'stop has no path' }],
+    ]);
+  });
+
+  it('reads the row of a promoted stop at its element after the walk, so a row a later provider moves cannot carry it', async () => {
+    // A cell of a keyed table, named by position. A later provider reorders the rows, and the same
+    // path then names the cell of another row, where the floor accepted the same accessibility barrier.
+    const cell = 'main > table > tbody > tr:nth-child(2) > td:nth-child(3) > div';
+    const rowOf = (key: string): RowContextRead => ({
+      kind: 'keyed',
+      table: '[["attr:id","hosts"]]',
+      source: 'attr:data-row-key',
+      key,
+      role: 'div',
+      path: 'td:nth-child(3) > div:nth-child(1)',
+      otherKeys: [key === 'host-a' ? 'host-b' : 'host-a'],
+      otherTables: [],
+    });
+    let reordered = false;
+    const scripted = scriptedPage([generic(cell)]);
+    const page = Object.assign(scripted.page, {
+      // By path: the row of whatever cell the path names now.
+      rowContext: async () => {
+        scripted.log.push('rowContext');
+        return rowOf(reordered ? 'host-b' : 'host-a');
+      },
+      // By key: the row of the element the walk reached, while it is still that element.
+      rowContextAtKey: async (_target: ElementTarget, key: string): Promise<RowContextRead> => {
+        scripted.log.push('rowContextAtKey');
+        return key === 'node-0' && !reordered ? rowOf('host-a') : { kind: 'unreadable', reason: 'element-missing' };
+      },
+    });
+
+    const output = await walk({ ...scripted, page }, {}, testConfig({ promotedObligations: [STOP_ROLE_CLASS] }));
+    // A later provider reorders the rows. Row scope runs after it.
+    reordered = true;
+    const scoped = await attachRowScopeToDrafts(page, SCREEN, ruleDrafts(output));
+
+    const scopeOf = async (key: string) => {
+      const read = await readFocusedRow(makeFakePage({ focusedRowContext: async () => rowOf(key) }));
+      if (read.kind !== 'scoped') throw new Error('expected a row scope');
+      return read.rowScope;
+    };
+    const [draft] = scoped.drafts;
+    if (draft === undefined) throw new Error('expected one draft');
+    // The floor accepted this accessibility barrier in row B only.
+    const acceptedInB: Draft = { ...draft, evidence: { ...draft.evidence, extra: { stop: 1, rowScope: await scopeOf('host-b') } } };
+    const identity = computeIdentity(acceptedInB);
+    const floor: EvidenceFloor = {
+      version: 3,
+      entries: [{ screenId: SCREEN.id, layer: 'voicing', rule: STOP_ROLE_RULE, elementKey: identity.elementKey, identityBasis: identity.identityBasis, count: 1 }],
+    };
+    const verdict = gate({
+      coverage: { changedFiles: ['src/Hosts.tsx'], affected: [{ screenId: SCREEN.id, url: SCREEN.url, provenance: 'manual' }], unresolvedFiles: [], gaps: scoped.gaps, nothingToCheck: false },
+      guardDivergedPaths: [],
+      waivers: [],
+      now: '2026-01-01T00:00:00.000Z',
+      cleanlyScannedScreens: new Set([SCREEN.id]),
+      floor,
+      drafts: scoped.drafts,
+    });
+
+    // The stop sits in row A, which the floor never accepted, so the finding is new and blocks.
+    expect(verdict.findings.filter((finding) => finding.rule === STOP_ROLE_RULE).map((finding) => finding.status)).toContain('new');
+    expect(verdict.accessibilityVerdict).toBe('regression');
+    expect(draft.evidence.extra).toEqual({ stop: 1, rowScope: await scopeOf('host-a') });
+    // The row was read once, at the element, before the rows moved, and never again by path.
+    expect(scripted.log.filter((entry) => entry === 'rowContextAtKey' || entry === 'rowContext')).toEqual(['rowContextAtKey']);
+    expect(scripted.log.indexOf('rowContextAtKey')).toBeGreaterThan(scripted.log.indexOf('axAtTarget'));
+  });
+
+  it('reads the row of a promoted stop past a shadow root by its target and key, and row scope reads nothing by path', async () => {
     const inShadow = 'x-panel' + SHADOW + 'div:nth-child(1)';
-    const output = await walk(scriptedPage([generic(inShadow)]), {}, testConfig({ promotedObligations: [STOP_ROLE_CLASS] }));
-    const read: unknown[] = [];
-    const page = makeFakePage({
-      rowContext: async (target) => {
-        read.push(target);
+    const scripted = scriptedPage([generic(inShadow), generic('#late', { later: arrived })]);
+    const asked: unknown[] = [];
+    const page = Object.assign(scripted.page, {
+      rowContextAtKey: async (target: ElementTarget, key: string): Promise<RowContextRead> => {
+        asked.push([target, key]);
+        return { kind: 'none' };
+      },
+    });
+    const output = await walk({ ...scripted, page }, {}, testConfig({ promotedObligations: [STOP_ROLE_CLASS] }));
+
+    const scoped = await attachRowScopeToDrafts(page, SCREEN, ruleDrafts(output));
+
+    // A role that arrived is still a gap, and it carries the row of its confirmed element too.
+    expect(asked).toEqual([
+      [[['x-panel', 'div:nth-child(1)']], 'node-0'],
+      [[['#late']], 'node-1'],
+    ]);
+    expect(scripted.calls.get('rowContext') ?? 0).toBe(0);
+    expect(scoped.gaps).toEqual([]);
+    expect(scoped.drafts.map((draft) => draft.evidence.extra)).toEqual([{ stop: 1 }, { stop: 2, reason: 'role arrived after focus' }]);
+  });
+
+  it('reports a promoted finding whose row could not be read at its element as a gap, never a finding with no row', async () => {
+    const stops = [generic('#throws'), generic('#moved'), generic('#twin-rows'), generic('#outside')];
+    const scripted = scriptedPage(stops);
+    const page = Object.assign(scripted.page, {
+      rowContextAtKey: async (target: ElementTarget): Promise<RowContextRead> => {
+        const selector = (target as string[][])[0]?.[0];
+        if (selector === '#throws') throw new Error('the browser could not read the table row of an element');
+        if (selector === '#moved') return { kind: 'unreadable', reason: 'element-missing' };
+        if (selector === '#twin-rows') return { kind: 'ambiguous', reason: 'row-key-duplicate' };
         return { kind: 'none' };
       },
     });
 
-    const scoped = await attachRowScopeToDrafts(page, SCREEN, ruleDrafts(output));
+    const output = await walk({ ...scripted, page }, {}, testConfig({ promotedObligations: [STOP_ROLE_CLASS] }));
 
-    expect(read).toEqual([[['x-panel', 'div:nth-child(1)']]]);
-    expect(scoped.gaps).toEqual([]);
-    expect(scoped.drafts[0]?.evidence.extra).toEqual({ stop: 1 });
+    expect(outcomes(output)).toEqual([
+      ['#throws', 'unverified', 'row not read'],
+      ['#moved', 'unverified', 'row not read'],
+      // A row that was read and cannot be told apart stays a finding. Row scope marks it unverified
+      // and discloses the rows as a gap.
+      ['#twin-rows', 'fail', null],
+      ['#outside', 'fail', null],
+    ]);
+    expect(ruleDrafts(output).map((draft) => draft.evidence.extra?.[ROW_READ_KEY])).toEqual([
+      { kind: 'unkeyed', reason: 'read-failed' },
+      { kind: 'unkeyed', reason: 'element-missing' },
+      { kind: 'unkeyed', reason: 'row-key-duplicate' },
+      { kind: 'none' },
+    ]);
+    expect(ruleDrafts(output)[0]?.why).toContain('could not read the table row');
+
+    const scoped = await attachRowScopeToDrafts(page, SCREEN, ruleDrafts(output));
+    expect(scoped.drafts.map((draft) => draft.confidence)).toEqual(['unverified', 'unverified', 'unverified', 'fail']);
+    expect(scoped.gaps).toHaveLength(1);
+    expect(scripted.calls.get('rowContext') ?? 0).toBe(0);
+  });
+
+  it('counts the row reads of a promoted rule in the same bound as the reads by path', async () => {
+    let time = 0;
+    const readMs = 500;
+    const scripted = scriptedPage(
+      Array.from({ length: 12 }, (_, i) => generic(`#card-${i}`)),
+      { advance: (ms) => (time += ms), readMs },
+    );
+    const page = Object.assign(scripted.page, {
+      rowContextAtKey: async (): Promise<RowContextRead> => {
+        time += readMs;
+        return { kind: 'none' };
+      },
+    });
+
+    const output = await walk({ ...scripted, page }, { now: () => time }, testConfig({ promotedObligations: [STOP_ROLE_CLASS] }));
+
+    // Each stop takes two reads of 500 ms, so ten fit in the bound. The rest are gaps that carry no row.
+    const inTime = STOP_ROLE_REREAD_BUDGET_MS / (2 * readMs);
+    const drafts = ruleDrafts(output);
+    expect(drafts.slice(0, inTime).map(reasonOf)).toEqual(Array.from({ length: inTime }, () => undefined));
+    expect(drafts.slice(inTime).map(reasonOf)).toEqual(['role not re-read', 'role not re-read']);
+    expect(drafts.slice(inTime).map((draft) => draft.evidence.extra?.[ROW_READ_KEY])).toEqual([
+      { kind: 'unkeyed', reason: 'read-failed' },
+      { kind: 'unkeyed', reason: 'read-failed' },
+    ]);
   });
 
   it('runs on every live scan through the core provider stack', async () => {

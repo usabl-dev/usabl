@@ -1700,6 +1700,8 @@ the reason in `evidence.extra.reason`:
   about the stop. A stop whose key could not be read is this gap too;
 - `stop has no path`: the walk could not compute a path for the stop, so it cannot be found again;
 - `role not re-read`: the 10000 ms for reads after the walk ran out before this stop;
+- `row not read`: only when the class is promoted. The element was confirmed after the walk, but
+  its table row could not be read from it, so the stop cannot be told apart from one in another row;
 - `editable region, spoken role not measured`: the node has the `editable` state, such as a
   `contenteditable` `div`, and no role. A screen reader usually speaks it as an edit field, and
   nothing here has measured that yet;
@@ -1763,12 +1765,19 @@ none in the failing direction. So this rule is unmeasured, and those numbers do 
 
 What it never does. It never blocks while its class is not promoted. It promotes through
 `promotedObligations` under its own class, `stop-role`, not the contract class `focus-role`,
-because the two are calibrated apart. Promoted, its findings and gaps are deterministic, and row
-scope (section 9) reads the row of each one after the walk, by the stop's path: the element path for
-a path in the top document, a target (`evidence.extra.rowTarget`) for a path past a shadow root or a
-frame, and a row that could not be read for a stop with no path. So a promoted rule adds no read
-between two presses of Tab either, and cannot cut the walk short. Preview drafts take no row read,
-as row scope reads none for them. Under a trusted
+because the two are calibrated apart. Promoted, its findings and gaps are deterministic, and each
+carries its table row (section 9), read by the rule itself after the walk. When the read by path
+confirms by key that the element is the one the walk reached, the rule reads the row at once from
+that same element (`Page.rowContextAtKey`), in the isolated row world. That is before any later
+provider runs. Row scope runs after every provider, and the component probes and flows may have
+moved the rows by then, so a positional path could name a cell of another keyed row, and an
+accepted floor entry for that row would make a new finding read as carried. So row scope reads no
+row by path for these drafts. A finding whose row cannot be read there becomes a gap, `row not
+read`. A draft whose element was not confirmed (a gap above, or a stop not read in time) carries
+the reason no row was read, which row scope discloses as a not-covered gap for the screen. The row
+reads count toward the same 10000 ms bound as the reads by path. So a promoted rule adds no read
+between two presses of Tab either, and cannot cut the walk short. With the class not promoted, no
+row is read. Under a trusted
 ref, `promotedObligations` comes from the trusted config. `checkPage` reads no policy, so there the
 rule is always preview and is listed as advisory. The rule drives no step of its own, never reads
 page text as instructions, and every string it shows passes through the scrubber.
@@ -3705,7 +3714,9 @@ its document. The element path stays as it was. A frame from another origin cann
 so a finding in one is unreadable. The keyboard walk reads the row of the element it focused at the
 stop itself, through open shadow roots and same-origin frames, instead of going back through the
 stop's path later: a stop whose path could not be computed has only a placeholder, which names
-nothing. A step out of a shadow root or a frame is marked in the path from the row to the control,
+nothing. The stop role rule, when promoted, reads the row once the walk ends, from the element it
+has just confirmed by key, before later providers can change the page (section 7.5.2). A step out
+of a shadow root or a frame is marked in the path from the row to the control,
 so the path of an element in a web component never reads as one in the same light tree.
 
 **Layout tables.** A `table` whose first role token is `presentation` or `none` is a layout table

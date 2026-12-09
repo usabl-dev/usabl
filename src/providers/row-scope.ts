@@ -34,6 +34,8 @@ import { slug } from '../primitives/slug.js';
  * selector names nothing, or the wrong element. ROW_READ_KEY holds a CarriedRow: a row the provider
  * read itself, at the element, while it had it. The keyboard walk reads the row of the element it
  * focused, because a stop's path can be missing or name another element by the time the walk ends.
+ * Its role check reads the row once the walk ends, from the element it has just confirmed by key,
+ * because later providers can change the page before this module runs.
  */
 export const ROW_TARGET_KEY = 'rowTarget';
 export const ROW_READ_KEY = 'rowRead';
@@ -148,6 +150,22 @@ export async function readFocusedRow(page: Page, hash: RowHash = sha256): Promis
   let read: RowRead;
   try {
     read = await page.focusedRowContext();
+  } catch {
+    read = { kind: 'read-failed' };
+  }
+  return carry(read, hash);
+}
+
+/**
+ * Reads the row of the element a target names, only while that element has the given key, and
+ * returns it hashed, for a provider to carry on its draft under ROW_READ_KEY. A provider that has
+ * confirmed an element after it lost focus reads its row this way, from that element, before later
+ * providers can change the page. A read that fails is carried as a reason, never as no row.
+ */
+export async function readRowAtKey(page: Page, target: ElementTarget, key: string, hash: RowHash = sha256): Promise<CarriedRow> {
+  let read: RowRead;
+  try {
+    read = await page.rowContextAtKey(target, key);
   } catch {
     read = { kind: 'read-failed' };
   }

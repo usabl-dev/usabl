@@ -2369,6 +2369,63 @@ async function rowContextFor(cdp: CDPSession, target: ElementTarget | null): Pro
   return (await callInWorld(cdp, ROW_WORLD, 'read the table row', READ_ROW_FUNCTION, [args])) as RowContextRead;
 }
 
+// The row read of the element it is called on. The focus read the row read takes is replaced by that
+// element, so the row is read from it and no selector is matched a second time.
+const READ_ROW_OF_ELEMENT_FUNCTION = `function (args) {
+  const element = this;
+  return (${READ_ROW_CONTEXT.toString()})(args, () => ({ element, unreadable: null }));
+}`;
+
+const ROW_NODE_GROUP = 'usabl-row-node';
+
+/**
+ * The table row of the one element a target names, when that element has the given key. See
+ * Page.rowContextAtKey. The element is found and its row read in the row world, so page script
+ * cannot answer for either.
+ */
+async function rowContextAtKey(cdp: CDPSession, target: ElementTarget, key: string): Promise<RowContextRead> {
+  const levels = typeof target === 'string' ? [[target]] : target.map((level) => [...level]);
+  const contextId = await isolatedWorldContextId(cdp, ROW_WORLD, 'read the table row of an element');
+  const failed = (detail: unknown, fallback: string): Error => {
+    const description = readString(getProp(getProp(detail, 'exception'), 'description'))?.split('\n')[0];
+    return new Error(`the browser could not read the table row of an element: ${description ?? readString(getProp(detail, 'text')) ?? fallback}`);
+  };
+  try {
+    const evaluated: unknown = await cdp.send('Runtime.evaluate', {
+      expression: `(${TARGET_ELEMENT_FUNCTION})(${JSON.stringify(levels)})`,
+      contextId,
+      objectGroup: ROW_NODE_GROUP,
+      includeCommandLineAPI: false,
+    });
+    const exception = getProp(evaluated, 'exceptionDetails');
+    if (exception !== undefined) throw failed(exception, 'unknown error');
+    const result = getProp(evaluated, 'result');
+    const reason = getProp(result, 'value');
+    if (typeof reason === 'string') {
+      if (!TARGET_UNREADABLE.has(reason)) throw failed(undefined, 'the read returned an unknown reason');
+      return { kind: 'unreadable', reason: reason as RowUnreadable };
+    }
+    const objectId = readString(getProp(result, 'objectId'));
+    if (objectId === null) throw failed(undefined, 'the read returned no element');
+    const described: unknown = await cdp.send('DOM.describeNode', { objectId });
+    const backendNodeId = readNumber(getProp(getProp(described, 'node'), 'backendNodeId'));
+    // Another element at the target is not the element the caller means, so its row is not read.
+    if (backendNodeId === null || `node-${backendNodeId}` !== key) return { kind: 'unreadable', reason: 'element-missing' };
+    const args: RowReadArgs = { target: null, limit: ROW_KEY_LIMIT, textLimit: ROW_CONTEXT_TEXT_LIMIT, nestingLimit: TABLE_NESTING_LIMIT };
+    const called: unknown = await cdp.send('Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: READ_ROW_OF_ELEMENT_FUNCTION,
+      arguments: [{ value: args }],
+      returnByValue: true,
+    });
+    const thrown = getProp(called, 'exceptionDetails');
+    if (thrown !== undefined) throw failed(thrown, 'unknown error');
+    return getProp(getProp(called, 'result'), 'value') as RowContextRead;
+  } finally {
+    await cdp.send('Runtime.releaseObjectGroup', { objectGroup: ROW_NODE_GROUP }).catch(() => undefined);
+  }
+}
+
 async function stablePathsForSelector(cdp: CDPSession, selector: string): Promise<string[]> {
   const paths = await callInWorld(cdp, PATH_WORLD, 'read element paths', PATHS_FOR_SELECTOR_FUNCTION, [selector]);
   if (!Array.isArray(paths)) {
@@ -3124,6 +3181,9 @@ function wrapPage(
     },
     async focusedRowContext(): Promise<RowContextRead> {
       return rowContextFor(cdp, null);
+    },
+    async rowContextAtKey(target: ElementTarget, key: string): Promise<RowContextRead> {
+      return rowContextAtKey(cdp, target, key);
     },
     async close(): Promise<void> {
       await context.close();

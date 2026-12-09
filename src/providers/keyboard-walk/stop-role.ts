@@ -12,10 +12,14 @@
  * Its drafts are preview unless a person promotes the stop-role class in the trusted config. A stop
  * it cannot judge is an unverified gap that names the reason, never a finding and never a pass. Its
  * evidence holds the stop number and the role only, never the name, a value, or nearby text.
+ *
+ * Promoted, each draft also carries its table row, read after the walk from the element the read by
+ * path confirmed by key, before any later provider can change the page. A draft whose element was
+ * not confirmed carries the reason no row was read, never a row read later by path.
  */
 import type { AxNode, Draft, ElementTarget, Fact, Page, StopElementFacts, TargetAxRead } from '../../contracts/index.js';
 import { scrubString } from '../../surfaces/scrub.js';
-import { ROW_READ_KEY, ROW_TARGET_KEY, type CarriedRow } from '../row-scope.js';
+import { readRowAtKey, ROW_READ_KEY, type CarriedRow } from '../row-scope.js';
 
 export const STOP_ROLE_RULE = 'voicing/stop-no-role';
 
@@ -48,6 +52,7 @@ export type StopRoleGap =
   | 'element changed'
   | 'stop has no path'
   | 'role not re-read'
+  | 'row not read'
   | 'editable region, spoken role not measured'
   | 'scroller without overflow'
   | 'scroll read failed';
@@ -86,6 +91,10 @@ const GAP_TEXT: Record<StopRoleGap, { why: string; fix: string }> = {
   'role not re-read': {
     why: `after the walk, usabl reads each stop with no role again, to see whether a role arrived late, and it spends at most ${STOP_ROLE_REREAD_BUDGET_MS} ms on those reads. That time ran out before this stop, so it was not checked for a role that arrives late`,
     fix: `${MANUAL_CHECK} Or fix the stops reported before this one, then check the screen again.`,
+  },
+  'row not read': {
+    why: 'after the walk, usabl found the element again, but could not read the table row it sits in. Without the row, usabl cannot tell this stop apart from a stop in another row',
+    fix: `Make the screen hold still once it has rendered, then check it again. ${MANUAL_CHECK}`,
   },
   'editable region, spoken role not measured': {
     why: 'the element is an editable region with no role. A screen reader usually speaks such a region as an edit field, and usabl has not measured what readers say there',
@@ -161,26 +170,57 @@ const UNREADABLE_GAP: Record<Extract<TargetAxRead, { kind: 'unreadable' }>['reas
   'selector-invalid': 'element not reachable',
 };
 
+// What the read after the walk found: the judgment, and the target and key of the element when the
+// read confirmed it is the element the walk reached. Only a confirmed element can have its row read.
+type AfterWalk = { judgment: Judgment; confirmed: { target: ElementTarget; key: string } | null };
+
 // The read of a recorded stop's element by its path, after the walk. The role it had at focus stays
 // the role the draft reports.
-async function afterWalk(page: Page, place: StopRolePlace, role: string): Promise<Judgment> {
+async function afterWalk(page: Page, place: StopRolePlace, role: string): Promise<AfterWalk> {
+  const gap = (reason: StopRoleGap): AfterWalk => ({ judgment: { kind: 'gap', reason, role }, confirmed: null });
   const target = walkPathTarget(place.focusPath);
-  if (target === null) return { kind: 'gap', reason: 'stop has no path', role };
+  if (target === null) return gap('stop has no path');
   let read: TargetAxRead;
   try {
     read = await page.axAtTarget(target);
   } catch {
-    return { kind: 'gap', reason: 'role read empty', role };
+    return gap('role read empty');
   }
-  if (read.kind === 'unreadable') return { kind: 'gap', reason: UNREADABLE_GAP[read.reason] ?? 'element not reachable', role };
+  if (read.kind === 'unreadable') return gap(UNREADABLE_GAP[read.reason] ?? 'element not reachable');
   // A path built from positions can name a new element once the page has changed. Its role says
   // nothing about the element the walk reached, so a key that does not match is a gap, not a guess.
-  if (place.key === null || read.key !== place.key) return { kind: 'gap', reason: 'element changed', role };
+  if (place.key === null || read.key !== place.key) return gap('element changed');
+  const confirmed = { target, key: place.key };
   const again = read.node;
-  if (again === null || again.role === null) return { kind: 'gap', reason: 'role read empty', role };
-  if (!NO_ROLE.has(again.role)) return { kind: 'gap', reason: 'role arrived after focus', role };
-  if (isEditable(again)) return { kind: 'gap', reason: 'editable region, spoken role not measured', role };
-  return { kind: 'finding', role };
+  const judged = (judgment: Judgment): AfterWalk => ({ judgment, confirmed });
+  if (again === null || again.role === null) return judged({ kind: 'gap', reason: 'role read empty', role });
+  if (!NO_ROLE.has(again.role)) return judged({ kind: 'gap', reason: 'role arrived after focus', role });
+  if (isEditable(again)) return judged({ kind: 'gap', reason: 'editable region, spoken role not measured', role });
+  return judged({ kind: 'finding', role });
+}
+
+// The row reads that found no row for the element, as against a row that was read and cannot be
+// told apart, which row scope discloses on its own.
+const ROW_NOT_READ: ReadonlySet<string> = new Set(['read-failed', 'element-missing', 'element-multiple', 'frame-unreadable', 'selector-invalid']);
+
+const rowNotRead = (row: CarriedRow): boolean => row.kind === 'unkeyed' && ROW_NOT_READ.has(row.reason);
+
+// The row a promoted draft carries when its element was not confirmed after the walk, so no row was
+// read from it. It names why, and row scope discloses it as a gap. It is never a row read by path.
+function unreadRow(judgment: Exclude<Judgment, { kind: 'pass' }>): CarriedRow {
+  if (judgment.kind === 'gap') {
+    switch (judgment.reason) {
+      case 'element not found':
+      case 'element changed':
+      case 'stop has no path':
+        return { kind: 'unkeyed', reason: 'element-missing' };
+      case 'element not unique':
+        return { kind: 'unkeyed', reason: 'element-multiple' };
+      default:
+        break;
+    }
+  }
+  return { kind: 'unkeyed', reason: 'read-failed' };
 }
 
 /** The walk's clock and wait, so tests can run the check without real time. */
@@ -200,29 +240,20 @@ export interface StopRoleCheck {
 }
 
 /**
- * The role check of one walk on one screen. Promoted, its drafts are deterministic, and row scope
- * reads the row of each one after the walk, by the stop's path, so the check adds no read inside the
- * walk and cannot cut it short.
+ * The role check of one walk on one screen. Promoted, its drafts are deterministic, and each carries
+ * the row read in finish from the element the read by path confirmed. Row scope reads nothing for
+ * them by path. The check adds no read inside the walk, so it cannot cut the walk short.
  */
 export function makeStopRoleCheck(screenId: string, promoted: boolean): StopRoleCheck {
   const recorded: Recorded[] = [];
 
   const evidenceClass = promoted ? 'deterministic' : 'preview';
 
-  // Where row scope finds the element of a promoted draft. A path in the top document is the draft's
-  // element path, which row scope reads by itself. A path past a shadow root or a frame is a target.
-  // A stop with no path carries a row that could not be read, never a quiet read of a placeholder.
-  const rowFields = (place: StopRolePlace): Record<string, unknown> => {
-    if (!promoted) return {};
-    const target = walkPathTarget(place.focusPath);
-    if (target === null) {
-      const missing: CarriedRow = { kind: 'unkeyed', reason: 'element-missing' };
-      return { [ROW_READ_KEY]: missing };
-    }
-    return target.length === 1 && target[0]?.length === 1 ? {} : { [ROW_TARGET_KEY]: target };
-  };
+  // The row a promoted draft carries: the one read from its confirmed element, or the reason none was.
+  const rowFields = (judgment: Exclude<Judgment, { kind: 'pass' }>, row: CarriedRow | null): Record<string, unknown> =>
+    promoted ? { [ROW_READ_KEY]: row ?? unreadRow(judgment) } : {};
 
-  const draftOf = (place: StopRolePlace, judgment: Exclude<Judgment, { kind: 'pass' }>): Draft => {
+  const draftOf = (place: StopRolePlace, judgment: Exclude<Judgment, { kind: 'pass' }>, row: CarriedRow | null): Draft => {
     // The role is one of the browser's own role words, but it reaches output, so it is scrubbed too.
     const role = judgment.role === null ? null : scrubString(judgment.role);
     const base = {
@@ -242,7 +273,7 @@ export function makeStopRoleCheck(screenId: string, promoted: boolean): StopRole
           'A screen reader user who tabs to this element hears no role, so they cannot tell what it is or what it does.',
         why: `Tab stop ${place.stop} has the role "${role ?? ''}" in the accessibility tree, which tells assistive technology nothing about what the element does.`,
         fix: FINDING_FIX,
-        evidence: { ...roleEvidence(role), extra: { stop: place.stop, ...rowFields(place) } },
+        evidence: { ...roleEvidence(role), extra: { stop: place.stop, ...rowFields(judgment, row) } },
         confidence: 'fail',
       };
     }
@@ -252,7 +283,7 @@ export function makeStopRoleCheck(screenId: string, promoted: boolean): StopRole
       whatUserExperiences: `Whether a screen reader user hears a role at Tab stop ${place.stop} is unknown.`,
       why: `usabl could not judge the stop: ${text.why}.`,
       fix: text.fix,
-      evidence: { ...roleEvidence(role), extra: { stop: place.stop, reason: judgment.reason, ...rowFields(place) } },
+      evidence: { ...roleEvidence(role), extra: { stop: place.stop, reason: judgment.reason, ...rowFields(judgment, row) } },
       confidence: 'unverified',
     };
   };
@@ -272,14 +303,25 @@ export function makeStopRoleCheck(screenId: string, promoted: boolean): StopRole
       const drafts: Draft[] = [];
       for (const entry of recorded) {
         let judgment: Judgment;
+        let row: CarriedRow | null = null;
         if (!('later' in entry)) {
           judgment = entry.judgment;
         } else if (clock.now() - started >= STOP_ROLE_REREAD_BUDGET_MS) {
           judgment = { kind: 'gap', reason: 'role not re-read', role: entry.later };
         } else {
-          judgment = await afterWalk(page, entry.place, entry.later);
+          const read = await afterWalk(page, entry.place, entry.later);
+          judgment = read.judgment;
+          // Promoted, the row is read now, from the element the key just confirmed. Row scope runs
+          // after every other provider, which may have moved the rows, so a path read then could
+          // name a cell of another row, and an accepted entry there would carry this one.
+          if (promoted && read.confirmed !== null) {
+            row = await readRowAtKey(page, read.confirmed.target, read.confirmed.key);
+            if (judgment.kind === 'finding' && rowNotRead(row)) {
+              judgment = { kind: 'gap', reason: 'row not read', role: judgment.role };
+            }
+          }
         }
-        if (judgment.kind !== 'pass') drafts.push(draftOf(entry.place, judgment));
+        if (judgment.kind !== 'pass') drafts.push(draftOf(entry.place, judgment, row));
       }
       return drafts;
     },

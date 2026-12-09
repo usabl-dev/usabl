@@ -8,7 +8,8 @@ import type { CoverageGap, Draft, Page, TranscriptStop } from '../../src/contrac
 import { adoptPage, makeRealBrowserDriver } from '../../src/deps/real.js';
 import { KEYBOARD_WALL_CLOCK_MS } from '../../src/providers/core-stack.js';
 import { makeKeyboardWalkProvider } from '../../src/providers/keyboard-walk/index.js';
-import { STOP_ROLE_RULE } from '../../src/providers/keyboard-walk/stop-role.js';
+import { STOP_ROLE_CLASS, STOP_ROLE_RULE } from '../../src/providers/keyboard-walk/stop-role.js';
+import { attachRowScopeToDrafts, readFocusedRow, ROW_READ_KEY } from '../../src/providers/row-scope.js';
 import { checkPage, summarizePageCheck } from '../../src/surfaces/playwright-helper.js';
 import { draftsOf, gapsOf, testConfig } from '../helpers.js';
 
@@ -94,6 +95,13 @@ const PAGES: Record<string, string> = {
   '/unreadable-focus': page(
     '<x-box tabindex="0" role="group" aria-label="Box"></x-box><button type="button">After</button>' +
       closedElement('x-box', '<button type="button">Alpha</button><button type="button">Beta</button>'),
+  ),
+  // A keyed table with a card that has no role in each row. Each card's path names its row by position.
+  '/keyed-rows': page(
+    '<table id="hosts"><caption>Hosts</caption><tbody>' +
+      '<tr data-row-key="host-a"><th scope="row">host-a</th><td><div tabindex="0">Card</div></td></tr>' +
+      '<tr data-row-key="host-b"><th scope="row">host-b</th><td><div tabindex="0">Card</div></td></tr>' +
+      '</tbody></table>',
   ),
   // Not in the spec's list: the elements whose role strings the ground truth records.
   '/roles': page(
@@ -361,6 +369,50 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('voicing/stop-no-role on 
       "new Promise((resolve) => { const frame = document.querySelector('iframe'); frame.addEventListener('load', resolve, { once: true }); frame.removeAttribute('srcdoc'); frame.src = 'data:text/html,<p>Elsewhere</p>'; })",
     );
     expect(ruleDrafts(walked).map((draft) => [draft.elementPath.split(FRAME_STEP)[1], ...outcome(draft)])).toEqual([['#card', 'unverified', 'element not reachable']]);
+  });
+
+  it('reads the row of a promoted stop from its element after the walk, so rows a later provider reorders cannot move it', async () => {
+    const context = await browser.newContext();
+    try {
+      const pwPage = await context.newPage();
+      await pwPage.goto(fixture.url('/keyed-rows'), { waitUntil: 'load' });
+      const adopted = await adoptPage(pwPage);
+      const provider = makeKeyboardWalkProvider({ tabCap: 100, wallClockMs: COMPARE_WALL_CLOCK_MS, now: STILL_CLOCK, stopRole: true });
+      const config = testConfig({ promotedObligations: [STOP_ROLE_CLASS] });
+      const drafts = ruleDrafts(walkedOf(await provider.run({ page: adopted, screen: SCREEN, config })));
+      expect(drafts.map((draft) => [draft.evidenceClass, ...outcome(draft)])).toEqual([
+        ['deterministic', 'fail', null],
+        ['deterministic', 'fail', null],
+      ]);
+
+      // A later provider puts row B before row A, so the path of each stop names the card of the other row.
+      await pwPage.evaluate("{ const body = document.querySelector('tbody'); const rows = body.querySelectorAll('tr'); body.insertBefore(rows[1], rows[0]); }");
+      const scoped = await attachRowScopeToDrafts(adopted, SCREEN, drafts);
+
+      const rowOf = async (key: string): Promise<Record<string, string>> => {
+        await pwPage.focus(`tr[data-row-key="${key}"] div`);
+        const read = await readFocusedRow(adopted);
+        if (read.kind !== 'scoped') throw new Error(`expected a row scope for ${key}`);
+        return read.rowScope;
+      };
+      const rowA = await rowOf('host-a');
+      const rowB = await rowOf('host-b');
+      expect(rowA).not.toEqual(rowB);
+      expect(scoped.gaps).toEqual([]);
+      expect(scoped.drafts.map((draft) => [draft.confidence, draft.evidence.extra?.['rowScope']])).toEqual([
+        ['fail', rowA],
+        ['fail', rowB],
+      ]);
+      // Read by path now, as row scope did before, the first stop would take row B's identity.
+      const withoutRow = drafts.map((draft) => {
+        const { [ROW_READ_KEY]: _row, ...extra } = draft.evidence.extra ?? {};
+        return { ...draft, evidence: { ...draft.evidence, extra } };
+      });
+      const byPath = await attachRowScopeToDrafts(adopted, SCREEN, withoutRow);
+      expect(byPath.drafts.map((draft) => draft.evidence.extra?.['rowScope'])).toEqual([rowB, rowA]);
+    } finally {
+      await context.close();
+    }
   });
 
   it('reports each of sixty cards with one wait, and the walk completes', async () => {

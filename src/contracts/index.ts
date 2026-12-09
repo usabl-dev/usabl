@@ -1141,6 +1141,11 @@ export interface Page {
   // finds a barrier at a focus stop reads the row of the element it saw, not one a selector names
   // later.
   focusedRowContext(): Promise<RowContextRead>;
+  // The table row of the one element a target names, read only when that element has the given key
+  // (see activeElementKey). The element is found as axAtTarget finds it, and the row is read from
+  // that same element. When the target now names another element, the result is 'unreadable', never
+  // the row of that other element. It throws when the page cannot be read.
+  rowContextAtKey(target: ElementTarget, key: string): Promise<RowContextRead>;
   close(): Promise<void>;
   setViewport(width: number, height: number): Promise<void>;
   setZoom(percent: number): Promise<void>;

@@ -138,6 +138,8 @@ export function makeFakePage(overrides: Partial<Page> = {}): Page {
     // No DOM, so no element sits in a keyed table row, and drafts key as they did before row keys.
     rowContext: async () => ({ kind: 'none' }),
     focusedRowContext: async () => ({ kind: 'none' }),
+    // A fake page has no DOM nodes, so no element has a key a row could be read by.
+    rowContextAtKey: async () => ({ kind: 'unreadable', reason: 'element-missing' }),
     close: async () => {},
     setViewport: async () => {},
     setZoom: async () => {},

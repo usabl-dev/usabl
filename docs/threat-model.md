@@ -2296,7 +2296,9 @@ outside every table as the control in an accepted row. Either way a new barrier 
 - Voicing lane: the stop role rule (`voicing/stop-no-role`) drives no step of its own. It reads the
   accessibility tree the browser computes over CDP at each keyboard walk stop, and its scroll facts
   in an isolated world. After the walk it finds each failing stop's element again by its path in
-  the same isolated world and reads its node over CDP, without moving focus. Its evidence holds only
+  the same isolated world and reads its node over CDP, without moving focus. When the class is
+  promoted, it reads the table row of each element it confirmed by key from that same element, in
+  the isolated row world, before later providers run. Its evidence holds only
   the stop number and the role, so page script cannot answer for it and a name or value does not
   reach output.
 
