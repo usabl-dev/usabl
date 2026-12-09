@@ -84,6 +84,30 @@ describe('usabl baseline --due', () => {
     expect(writer.floor().entries.map((entry) => entry['due'])).toEqual(['2027-06-01T00:00:00.000Z', '2027-06-01T00:00:00.000Z']);
   });
 
+  // A due date does not make a floor safe to commit. The floor with its due dates is checked for a
+  // credential-like URL parameter name before it is written, so --due is refused the same way, and
+  // the refusal prints no value and no due line.
+  it('still refuses an element key with a credential-like URL parameter name, and writes nothing', async () => {
+    const link: Draft = {
+      ...draft('Report'),
+      rule: 'link-name', role: 'link', elementName: null, evidence: {},
+      elementPath: 'main > a[href$="report?session=SECRETPOISON"]',
+    };
+    const files = { 'usabl.config.json': '{}', 'fixtures/app/src/ClustersPage.tsx': 'export {};\n' };
+    const deps = makeFakeDeps({ files, headContents: files, scans: { clusters: scanWith([link]) } });
+    const writer = new MemoryBaselineFs();
+
+    const outcome = await runBaseline(deps, testConfig(), writer, { due: '2027-03-01T00:00:00.000Z' });
+
+    expect(outcome.exitCode).toBe(2);
+    expect(outcome.wrote).toBe(false);
+    expect(writer.floor()).toBeNull();
+    expect(outcome.message).toContain('refused: no baseline floor was written.');
+    expect(outcome.message).toContain('"session"');
+    expect(outcome.message).not.toContain('SECRETPOISON');
+    expect(outcome.message).not.toContain('2027-03-01');
+  });
+
   it('leaves the due date of an entry it carries without seeing, and says which entries got the new date', async () => {
     // The scans do not see Close, and nothing shows its part of the page rendered, so the entry is
     // carried at its recorded count. This baseline did not accept that debt again, so --due leaves it.
