@@ -15,7 +15,7 @@ import { EMPTY_FLOOR, parseEvidenceFloor } from '../evidence/floor.js';
 import { identityKey } from '../primitives/identity.js';
 import { compareCodeUnits } from '../primitives/sortKey.js';
 import { trackingOffSentence } from '../output/debt.js';
-import { scrubString } from '../surfaces/scrub.js';
+import { printedIdentity, scrubString } from '../surfaces/scrub.js';
 import { debtStatusOf, loadDebtTracking, type DebtTracking } from './tracking.js';
 
 export type DebtTrend = 'falling' | 'rising' | 'steady' | 'no data';
@@ -99,7 +99,7 @@ export function formatDebtReport(report: DebtReport): string {
     for (const row of rows) {
       const seen = row.firstSeen === null ? 'first seen unknown' : `first seen ${row.firstSeen} (${plural(row.ageDays ?? 0, 'day', 'days')} ago)`;
       const note = row.intermittent > 0 ? `, ${row.intermittent} intermittent` : '';
-      lines.push(`- ${scrubString(row.screenId)}, ${scrubString(row.rule)}: ${plural(row.barriers, 'barrier', 'barriers')}, ${seen}, trend ${row.trend}${note}`);
+      lines.push(`- ${printedIdentity(row.screenId, 'screenId')}, ${scrubString(row.rule)}: ${plural(row.barriers, 'barrier', 'barriers')}, ${seen}, trend ${row.trend}${note}`);
     }
   }
   const off = trackingOffSentence(status);

@@ -35,6 +35,9 @@ export const TEXT_CAPS = {
   rule: 80,
   // A screen id comes from operator config and is a short slug.
   screenId: 80,
+  // An element key is a screen id, a rule, and a selector, a name, or a row. The overlay cuts a
+  // selector it shows at the same length.
+  elementKey: 400,
   // A layer name is one word.
   layer: 40,
   // A gap ref is a file path or a URL. A URL carrying a long query string is still named by

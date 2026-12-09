@@ -88,6 +88,18 @@ describe('usabl debt ledger', () => {
     expect(lines).toContain('"first baseline": seen at the first baseline; may be older.');
   });
 
+  it('cuts a long screen id and element key in the table, and keeps them whole in the JSON', async () => {
+    const longKey = `clusters|pf-focus-into-dialog|name:${'k'.repeat(10_000)}`;
+    const long: FloorEntry = { ...entryFor(dialogAt(1), 1), elementKey: longKey, identityBasis: 'name' };
+    const floor = floorOf([long]);
+    const outcome = await runLedger(fakeGit({ 0: floor, 20: floor }), historyWith(floor), 'main');
+
+    expect(outcome.exitCode).toBe(0);
+    expect(outcome.text).toContain('[shortened,');
+    expect(outcome.text).not.toContain('k'.repeat(500));
+    expect(JSON.parse(outcome.json).rows[0].elementKey).toBe(longKey);
+  });
+
   it('prints each label: exact days, at least, at most, and not known', async () => {
     const late = entryFor(dialogAt(1, { rule: 'aria-hidden-focus' }), 1);
     const unseen = entryFor(dialogAt(1, { rule: 'aria-required-attr' }), 1);

@@ -20,7 +20,7 @@ import { runWithFloorGaps } from '../run.js';
 import { EVIDENCE_FLOOR_PATH, parseEvidenceFloor } from '../evidence/floor.js';
 import { groupByScreen, isUnconfirmedAbsence, keptUnconfirmedLines, observeFloor } from '../floor/unconfirmed.js';
 import { boundField } from '../output/bounded-text.js';
-import { scrubOutboundData, scrubString } from '../surfaces/scrub.js';
+import { printedIdentity, scrubOutboundData, scrubString } from '../surfaces/scrub.js';
 import { checkGuard } from '../trust/guard.js';
 
 // Re-exported for the commands that already import it from here. It is defined with the parser.
@@ -292,7 +292,7 @@ function unseenOldEntryLines(entries: FloorEntry[]): string[] {
   let anyHidden = false;
   const lines = [...byShown.keys()].sort().map((shown) => {
     const line = byShown.get(shown)!;
-    const screen = shown.length > 0 ? scrubString(shown) : '(the id starts with a URL parameter)';
+    const screen = shownScreen(shown);
     const ids = line.ids.size > 1 ? `, ${line.ids.size} screen ids that differ only in their URL parameters` : '';
     const rules = [...line.rules].sort().map(shownRuleId);
     const printed = rules.filter((rule): rule is string => rule !== null);
@@ -343,6 +343,22 @@ function screenWithoutParameters(screenId: string): string {
   return at < 0 ? screenId : screenId.slice(0, at);
 }
 
+/** A screen id, already without its URL parameters where that was needed, as a line prints it. */
+function shownScreen(shown: string): string {
+  return shown.length > 0 ? printedIdentity(shown, 'screenId') : '(the id starts with a URL parameter)';
+}
+
+/**
+ * A screen id as every line in this file prints it, apart from the refusals above that always
+ * remove URL parameters: whole when none of its URL parameters has a credential-like name under
+ * the screen id rule, and without its URL parameters when one has; then scrubbed and cut to the
+ * screen id limit. The scrub alone reads only the long credential words, so a parameter such as
+ * ?code= would otherwise print its value.
+ */
+function printedScreen(screenId: string): string {
+  return shownScreen(credentialKeyWords(screenId, SCREEN_ID_KEY_RULE).length > 0 ? screenWithoutParameters(screenId) : screenId);
+}
+
 /**
  * Every identity field in the floor about to be written that holds a URL parameter whose name looks
  * like a credential. Screen ids and element keys keep URL queries so floor keys match byte for byte,
@@ -375,7 +391,7 @@ function formatCredentialKeyRefusal(found: CredentialKeyFound[]): string {
   let anyHidden = false;
   // Items are grouped by the real rule id, so two rule ids that are not shown print two lines.
   const lines = found.map((item) => {
-    const screen = item.screen.length > 0 ? scrubString(item.screen) : '(the id starts with a URL parameter)';
+    const screen = shownScreen(item.screen);
     const words = [...item.words].sort().map((word) => `"${word}"`).join(', ');
     if (item.place === 'screenId') return `  - screenId of screen ${screen}: ${words}`;
     const source = item.place === 'carriedElementKey' ? 'carried from the existing floor' : 'recorded by this run';
@@ -471,7 +487,11 @@ function formatStability(groups: IntermittentGroup[]): string[] {
   const total = intermittentTotal(groups);
   return [
     `scanned twice: ${total} barrier${total === 1 ? '' : 's'} came and went between the two scans (intermittent) and ${total === 1 ? 'was' : 'were'} not recorded:`,
-    ...groups.map((group) => `  - screen ${scrubString(group.screenId)}, rule ${scrubString(group.rule)}: ${group.count}`),
+    ...groups.map((group) => {
+      const rule = shownRuleId(group.rule);
+      return `  - screen ${printedScreen(group.screenId)}, ${rule === null ? HIDDEN_RULE_ID : `rule ${rule}`}: ${group.count}`;
+    }),
+    ...(groups.some((group) => shownRuleId(group.rule) === null) ? [HIDDEN_RULE_ID_REASON] : []),
     'an intermittent barrier is not on the floor, so it blocks as new on any later run where it appears.',
     'to handle one: fix it (a control repeated in every table row is usually one fix);',
     'or check the screen against fixed data, so it shows the same rows on every run;',
@@ -545,7 +565,9 @@ function coverageGapLines(gaps: readonly CoverageGap[]): string[] {
   if (gaps.length === 0) return [];
   const lines = ['Coverage gaps:'];
   for (const gap of gaps.slice(0, MAX_LISTED_GAPS)) {
-    const ref = boundField(scrubOutboundData(gap.ref), 'gapRef');
+    // A gap ref names a screen or a URL, so it loses a credential-like parameter the way a screen id does.
+    const shownRef = credentialKeyWords(gap.ref, SCREEN_ID_KEY_RULE).length > 0 ? screenWithoutParameters(gap.ref) : gap.ref;
+    const ref = boundField(scrubOutboundData(shownRef), 'gapRef');
     const reason = boundField(scrubOutboundData(gap.reason), 'gapReason');
     lines.push(`  - ${ref}: ${reason}`);
   }
@@ -606,11 +628,11 @@ function formatPartialReport(
     'draft only: review and merge this working-tree diff.',
     // Same correction as the full report: "extra findings" promises more than the floor delivers.
     'after merge, matching findings carry; a new identity, or more barriers at a recorded one, gates.',
-    `covered ${coveredScreens.length} cleanly scanned screen${coveredScreens.length === 1 ? '' : 's'}: ${coveredScreens.join(', ')}.`,
+    `covered ${coveredScreens.length} cleanly scanned screen${coveredScreens.length === 1 ? '' : 's'}: ${coveredScreens.map(printedScreen).join(', ')}.`,
   ];
   if (skippedScreens.length > 0) {
     lines.push(
-      `skipped ${skippedScreens.length} screen${skippedScreens.length === 1 ? '' : 's'} with coverage gaps: ${skippedScreens.join(', ')}.`,
+      `skipped ${skippedScreens.length} screen${skippedScreens.length === 1 ? '' : 's'} with coverage gaps: ${skippedScreens.map(printedScreen).join(', ')}.`,
     );
   }
   // A file no screen renders, as far as usabl can tell, is not in this floor at all.

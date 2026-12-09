@@ -5,6 +5,7 @@
  */
 import type { Result } from '../contracts/index.js';
 import { isJudgeDisclosure } from '../judge/disclosure.js';
+import { boundField } from '../output/bounded-text.js';
 import { credentialParameterValues, ELEMENT_KEY_RULE } from '../primitives/credential-query.js';
 import { neutralizeWithEdits } from '../primitives/neutralize.js';
 
@@ -1241,6 +1242,15 @@ function stripUrlsOutsideIdentity(value: unknown): unknown {
  */
 export function scrubPublishedResult(result: Result): Result {
   return stripUrlsOutsideIdentity(scrubResult(result)) as Result;
+}
+
+/**
+ * A screen id or an element key as a message prints it: scrubbed, then cut to its limit with the
+ * same note as any other long field. Only the printed copy is cut. The identity itself, as a floor
+ * key or in a Result's data, is never cut, so nothing that matches on it changes.
+ */
+export function printedIdentity(identity: string, field: 'screenId' | 'elementKey'): string {
+  return boundField(scrubString(identity), field);
 }
 
 /**

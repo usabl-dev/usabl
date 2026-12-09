@@ -15,7 +15,7 @@ import type { FloorEntry, RenderEvidence, ScreenScan } from '../contracts/index.
 import { deterministicCountsByIdentity, floorEntryAbsent, paydownConfirmed, renderEvidenceOf } from '../gate/index.js';
 import { identityKey, type IdentityScheme } from '../primitives/identity.js';
 import { sortBy } from '../primitives/sortKey.js';
-import { scrubString } from '../surfaces/scrub.js';
+import { printedIdentity, scrubString } from '../surfaces/scrub.js';
 
 /** Absent entries on one screen that the run cannot confirm were fixed. */
 export interface UnconfirmedOnScreen {
@@ -85,7 +85,7 @@ export function keptUnconfirmedLines(screens: readonly UnconfirmedOnScreen[]): s
     const are = screen.entries === 1 ? 'is' : 'are';
     return (
       `kept ${plural(screen.entries, 'floor entry', 'floor entries')} (${plural(screen.barriers, 'barrier', 'barriers')}) ` +
-      `on screen ${scrubString(screen.screenId)} (${[...screen.rules].sort().map((rule) => scrubString(rule)).join(', ')}) ` +
+      `on screen ${printedIdentity(screen.screenId, 'screenId')} (${[...screen.rules].sort().map((rule) => scrubString(rule)).join(', ')}) ` +
       `that this run did not see, because nothing shows that part of the page rendered, so ${they} ${are} not ` +
       `claimed fixed. If ${they} ${are} fixed, add a reachedWhen signal for this screen or run usabl floor prune --unconfirmed.`
     );
@@ -98,7 +98,7 @@ export function removedUnconfirmedLines(screens: readonly UnconfirmedOnScreen[])
     const one = screen.entries === 1;
     return (
       `${screen.entries} of them (${plural(screen.barriers, 'barrier', 'barriers')}) on screen ` +
-      `${scrubString(screen.screenId)} ${one ? 'was' : 'were'} removed because you passed --unconfirmed: ` +
+      `${printedIdentity(screen.screenId, 'screenId')} ${one ? 'was' : 'were'} removed because you passed --unconfirmed: ` +
       `this run did not see ${one ? 'it' : 'them'} and cannot show that part of the page rendered.`
     );
   });

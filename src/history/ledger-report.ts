@@ -11,6 +11,7 @@
  */
 import type { HistoryReader } from '../contracts/index.js';
 import { RefRefusedError } from '../deps/git.js';
+import { boundField } from '../output/bounded-text.js';
 import { scrubOutboundData, scrubString } from '../surfaces/scrub.js';
 import { buildLedger, LedgerInvariantError, type Ledger, type LedgerRow, type LedgerState, type LedgerStateTotals } from './ledger.js';
 import { LedgerLimitError, readLedgerSources, type LedgerGit, type LedgerReadOptions } from './ledger-git.js';
@@ -125,10 +126,11 @@ export function formatLedger(ledger: Ledger): string {
       stateCell(row),
       row.firstSeen.date.slice(0, 10),
       row.lastChange.date.slice(0, 10),
-      row.screenId,
+      // The ledger was scrubbed whole before it was formatted, so the identities are only cut here.
+      boundField(row.screenId, 'screenId'),
       row.rule,
       notesCell(row),
-      row.elementKey ?? '(counted, no element)',
+      row.elementKey === null ? '(counted, no element)' : boundField(row.elementKey, 'elementKey'),
     ]);
     lines.push(...table([header, ...body]));
   }
@@ -161,7 +163,7 @@ export function formatLedger(ledger: Ledger): string {
       const touched =
         rows.length === ledger.rows.length
           ? 'This touches every row.'
-          : `Rows: ${rows.map((row) => `${row.screenId}, ${row.rule}`).join('; ')}.`;
+          : `Rows: ${rows.map((row) => `${boundField(row.screenId, 'screenId')}, ${row.rule}`).join('; ')}.`;
       lines.push(`- ${detail} ${touched}`);
     }
   }
