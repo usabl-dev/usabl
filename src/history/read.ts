@@ -17,6 +17,9 @@
 import type { DebtTrackingOff, HistoryReader } from '../contracts/index.js';
 import { MissingCommitError, MissingObjectError, ObjectMismatchError } from '../deps/worktree.js';
 import { HistoryObjectError, HistoryRefusedError, isHistoryFile, parseHistoryFile, type HistoryRecord } from './record.js';
+import { SHALLOW_UNKNOWN_DETAIL } from './shallow-text.js';
+
+export { SHALLOW_UNKNOWN_DETAIL };
 
 /**
  * The records that apply at the tip of the trusted branch, read with the base's. `not-judged` when
@@ -34,10 +37,6 @@ export type HistoryRead =
 const SHALLOW_DETAIL =
   'this clone is shallow, so git cannot list every commit of main and usabl cannot tell which history records ' +
   'apply. Fetch the full history with git fetch --unshallow, or check out with fetch-depth: 0.';
-
-const SHALLOW_UNKNOWN_DETAIL =
-  'the history reader could not tell whether this clone is shallow, so usabl cannot tell which history records ' +
-  'apply. Read the history with a reader that answers isShallow, in a full clone.';
 
 export function off(cause: DebtTrackingOff, head: string | null, detail: string | null = null): HistoryRead {
   return { kind: 'off', cause, detail, head };

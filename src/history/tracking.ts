@@ -12,6 +12,7 @@ import { TRUNCATED_WALK_RULE } from '../gate/index.js';
 import { FLOOR_VERSION } from '../primitives/identity.js';
 import { stricterFloor } from '../trust/stricter-floor.js';
 import { off, readHistory, type HistoryRead } from './read.js';
+import { GIVE_A_READER, READER_CANNOT_ANSWER, SHALLOW_UNKNOWN_DETAIL } from './shallow-text.js';
 import { trackDebt, type TrackedIdentity } from './track.js';
 
 export interface DebtTracking {
@@ -124,6 +125,15 @@ const TIP_NOT_JUDGED: Partial<Record<DebtTrackingOff, string>> = {
  */
 export function historyUnappliedReason(read: HistoryRead): string | null {
   if (read.kind !== 'off' || read.cause !== 'shallow') return null;
+  // A reader that cannot answer isShallow may be reading a full clone, where git fetch --unshallow
+  // fails, so the reason names the reader and what a library caller passes instead.
+  if (read.detail === SHALLOW_UNKNOWN_DETAIL) {
+    return (
+      `${READER_CANNOT_ANSWER} Without that, usabl cannot tell which debt history records apply, so this run cannot ` +
+      'tell whether the accessibility barriers it found that the evidence floor accepts are still accepted debt or ' +
+      `new. ${GIVE_A_READER}`
+    );
+  }
   return (
     'This clone is shallow, so git cannot list every commit of main and usabl cannot tell which debt history ' +
     'records apply. Those records say which fixes main confirmed, so this run cannot tell whether the accessibility ' +

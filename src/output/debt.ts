@@ -17,6 +17,7 @@
  */
 import type { DebtStatus, DebtTrackingOff, OverdueDebt, OverdueDebtEntry } from '../contracts/index.js';
 import { ownEntry, wholeNumberText } from './carried.js';
+import { GIVE_A_READER, READER_CANNOT_ANSWER, SHALLOW_UNKNOWN_DETAIL } from '../history/shallow-text.js';
 
 function barriers(count: number): string {
   return `${wholeNumberText(count)} accessibility barrier${count === 1 ? '' : 's'}`;
@@ -75,6 +76,13 @@ const OFF_SENTENCES: Record<DebtTrackingOff, string> = {
  */
 export function trackingOffSentence(debt: DebtStatus): string | null {
   if (debt.tracking === 'on' || debt.floorBarriers === 0) return null;
+  // A reader with no isShallow may be reading a full clone, where git fetch --unshallow fails.
+  if (debt.off?.cause === 'shallow' && debt.off.detail === SHALLOW_UNKNOWN_DETAIL) {
+    return (
+      `Automatic debt tracking is off: ${READER_CANNOT_ANSWER} A change that shows an accessibility barrier the ` +
+      `evidence floor accepts is a coverage gap. ${GIVE_A_READER}`
+    );
+  }
   return ownEntry(OFF_SENTENCES, debt.off?.cause) ?? 'Automatic debt tracking is off.';
 }
 

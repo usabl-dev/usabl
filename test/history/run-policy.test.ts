@@ -319,6 +319,21 @@ describe('with maxAgeDays and accepted debt whose age usabl cannot tell', () => 
     });
   });
 
+  it('names the reader, not a shallow clone, when the reader cannot say whether the clone is shallow', async () => {
+    const { isShallow: _isShallow, ...unknown } = historyOf([SEEN]);
+    const result = await run(depsFor({ floor: floorOf([DIALOG]), drafts: [dialogAt(1)], history: unknown }), MAX_AGE);
+
+    expect(result.verdict).toBe('not_covered');
+    expect(result.receipt).toBeNull();
+    expect(ageGap(result)?.reason).toBe(
+      `${LEAD}usabl could not tell whether this clone is shallow, because the debt history reader it was given does ` +
+        'not answer isShallow. Without that, usabl cannot tell which debt history records apply, so it cannot tell how ' +
+        "old the accepted debt is. Give run() a history reader that answers isShallow, such as the one usabl's command " +
+        `line uses.${TAIL}`,
+    );
+    expect(result.coverage.gaps.map((gap) => gap.reason).join('\n')).not.toContain('This clone is shallow');
+  });
+
   it('is a coverage gap with no history branch, and says how to start one', async () => {
     const none = historyOf([], { refs: { HEAD: COMMIT_B } });
     const result = await run(depsFor({ floor: floorOf([DIALOG]), drafts: [dialogAt(1)], history: none }), MAX_AGE);

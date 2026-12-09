@@ -10,6 +10,8 @@ import { run } from '../../src/run.js';
 import { makeFakeDeps } from '../../src/deps/fakes.js';
 import { currentHistoryHead, verifyReceipt } from '../../src/evidence/receipt.js';
 import { serializeRecord, type HistoryRecord } from '../../src/history/record.js';
+import { SHALLOW_UNKNOWN_DETAIL } from '../../src/history/read.js';
+import { trackingOffSentence } from '../../src/output/debt.js';
 import type { Deps, Draft, EvidenceFloor, HistoryReader, Result, UsablConfig } from '../../src/contracts/index.js';
 import { COMMIT_A, COMMIT_B, dialogAt, entryFor, floorOf, fullScreen, makeFakeHistory, recordOf, scanOf } from './helpers.js';
 
@@ -226,7 +228,7 @@ describe('in a shallow clone', () => {
     expect(cut.debt?.off).toEqual({ cause: 'shallow', detail: expect.stringContaining('shallow') });
   });
 
-  it('is the same coverage gap, not a pass, when the reader cannot say whether the clone is shallow', async () => {
+  it('is a coverage gap, not a pass, when the reader cannot say whether the clone is shallow', async () => {
     // The walk of main stops at a cut, so the record at A drops out and one confirmation is not
     // enough to close the slot. Read as a full clone, the accessibility barrier main confirmed fixed
     // was carried.
@@ -241,8 +243,28 @@ describe('in a shallow clone', () => {
 
     expect(result.verdict).toBe('not_covered');
     expect(result.receipt).toBeNull();
-    expect(result.coverage.gaps).toEqual([SHALLOW_GAP]);
-    expect(result.debt?.off).toEqual({ cause: 'shallow', detail: expect.stringContaining('could not tell whether this clone is shallow') });
+    // The clone may be complete, so the gap names the reader, never "This clone is shallow", whose
+    // advice git refuses in a full clone.
+    expect(result.coverage.gaps).toEqual([
+      {
+        ref: '.usabl-evidence.json',
+        state: 'not-covered',
+        reason:
+          'usabl could not tell whether this clone is shallow, because the debt history reader it was given does not ' +
+          'answer isShallow. Without that, usabl cannot tell which debt history records apply, so this run cannot tell ' +
+          'whether the accessibility barriers it found that the evidence floor accepts are still accepted debt or new. ' +
+          "Give run() a history reader that answers isShallow, such as the one usabl's command line uses.",
+      },
+    ]);
+    expect(result.debt?.off).toEqual({ cause: 'shallow', detail: SHALLOW_UNKNOWN_DETAIL });
+    // The tracking line in the comment and in usabl debt names the reader too.
+    const line = result.debt === undefined ? null : trackingOffSentence(result.debt);
+    expect(line).toBe(
+      'Automatic debt tracking is off: usabl could not tell whether this clone is shallow, because the debt history ' +
+        'reader it was given does not answer isShallow. A change that shows an accessibility barrier the evidence ' +
+        "floor accepts is a coverage gap. Give run() a history reader that answers isShallow, such as the one usabl's " +
+        'command line uses.',
+    );
   });
 
   it('is a coverage gap whatever the history holds, while the floor accepts what the change shows', async () => {

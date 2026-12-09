@@ -16,6 +16,7 @@ import { assertIso8601Utc } from '../primitives/iso8601.js';
 import { identityKey } from '../primitives/identity.js';
 import { compareCodeUnits } from '../primitives/sortKey.js';
 import type { HistoryRead } from './read.js';
+import { GIVE_A_READER, READER_CANNOT_ANSWER, SHALLOW_UNKNOWN_DETAIL } from './shallow-text.js';
 import type { TrackedIdentity } from './track.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -121,8 +122,15 @@ const AGE_NOT_SEEN =
   'No full scan of main in the debt history has seen that accessibility debt on its screen, so it has no ' +
   'first-seen date. The history workflow records one the next time it scans main with that screen fully checked.';
 
+// A reader that cannot answer isShallow may be reading a full clone, where git fetch --unshallow
+// fails, so the reason names the reader and what a library caller passes instead.
+const AGE_UNKNOWN_READER =
+  `${READER_CANNOT_ANSWER} Without that, usabl cannot tell which debt history records apply, so it cannot tell ` +
+  `how old the accepted debt is. ${GIVE_A_READER}`;
+
 function ageUnknownReason(read: HistoryRead): string {
-  return read.kind === 'on' ? AGE_NOT_SEEN : AGE_UNKNOWN_OFF[read.cause];
+  if (read.kind === 'on') return AGE_NOT_SEEN;
+  return read.detail === SHALLOW_UNKNOWN_DETAIL ? AGE_UNKNOWN_READER : AGE_UNKNOWN_OFF[read.cause];
 }
 
 /**
