@@ -1296,6 +1296,10 @@ awareness.
   fix in its browser line.
 - Dependabot bumps require explicit maintainer review for policy impact.
 
+- The source parser, `@babel/parser`, reads route files and import edges, so its output decides
+  which screens a change touches. Its version is joined into the engine identity in
+  `runnerVersion`, so a receipt made with one parser version fails `verifyReceipt` under another.
+  A parser version usabl cannot read stops the run before it scans, with no receipt.
 - When an optional commercial engine is on, its installed package version is recorded in
   `scannerVersions.engines`, so a vendor upgrade, or an engine turned on or off, fails
   `verifyReceipt` the same way. usabl cannot pin a vendor package; the operator installs it.
@@ -1368,7 +1372,31 @@ comments.
   the userinfo, the query, and the fragment of every URL in the Result, as `checkPage` output
   already did. A preview token in a configured screen URL no longer reaches a pull request. The
   overlay and the stop hook keep the URL as written, because the overlay matches a gap to its
-  screen by the exact URL, and the config loader warns about that.
+  screen by the exact URL, and the config loader warns about that. The CI judge gives the same
+  warning for the config it reads from the trusted ref, which is the config it runs on in CI.
+- Screen ids and element keys are an exception to that rule: they keep URL queries as written, so
+  floor keys match byte for byte, and hashing the query would break every existing floor. The
+  floor is a committed file, so `usabl baseline` refuses, writing nothing, to record an identity
+  with a URL parameter whose name looks like a credential (`token`, `session`, `secret`, `api_key`,
+  and, in a screen id only, `code`, `sig`, and the other short words the ground truth lists). It
+  reads the query, the fragment, and path parameters, after up to four passes of percent decoding,
+  and inside a value that is itself a URL. The message prints the field, the screen cut at its first
+  URL parameter mark, and the words of the rule that matched. It never prints a parameter name as
+  written or any value. The gate does not change, so a floor that already holds such a name keeps
+  working in a check run; the refusal applies when a baseline is written, so that floor blocks
+  every later baseline until the entry is removed or renamed.
+- What the baseline refusal still does not catch, so a credential in these places is still written
+  into the floor:
+  - a credential under a parameter with an ordinary name, such as `?q=...` or `?state=...`;
+  - a credential in the path itself, such as `/reset/<token>`, or in an accessible name that keys
+    an element;
+  - in an element key, a credential under a short name such as `?code=...` or `?sig=...`, which the
+    element key rule leaves alone so ordinary links do not block every baseline;
+  - a fragment or path parameter with no `=` after its name, such as `#<token>`;
+  - an identity encoded more than four times, or in a form other than percent escapes and
+    backslashes, such as a CSS hex escape (`\3F`) or base64.
+  A credential that is already in a committed floor or config stays in the git history; the refusal
+  does not remove it. Revoke it.
 - Redaction and URL stripping take time in proportion to the length of the text on the shapes
   measured: a page dense with credential-shaped strings, and near misses built to make a pattern
   or the URL search reread the text. The dense 1 MB page in the time test took 0.6 to 0.9 s through
@@ -1403,6 +1431,13 @@ the tool errored, not because the page is accessible.
   deterministic failure, the failure outranks the gap and the verdict is `regression`. Both
   block, and the summary reports the gap count under either one, so incomplete proof is never
   presented as proof.
+- A baseline taken while a screen's content failed to mount carries that screen's floored entries
+  at their recorded counts, so a render failure never pays debt down. It does not carry an entry
+  from a version 1 or 2 floor into version 3: that entry may count accessibility barriers in table
+  rows, and version 3 would read it as accepting the same number outside table rows, which nobody
+  recorded. Baseline refuses with exit 3 and names the screens, the rules, and the two ways
+  forward instead. It prints each screen cut at its first URL parameter mark, as the credential
+  key refusal does, because this refusal runs before that check.
 
 - A scan that reached the wrong page, such as a sign-in page served in place of a screen with
   a dead session, is a coverage gap, never a measurement of that screen. Three heuristics catch
@@ -2272,6 +2307,18 @@ outside every table as the control in an accepted row. Either way a new barrier 
   `parentElement`, or `querySelectorAll` calls a row key and a table identity are read through.
   It reads same-origin frames from that world too, so a frame's own page script cannot change
   them there either.
+- A finding's table row is read on the page the check judged, before a probe or a flow changes it
+  (ground truth, Row keys, When the row is read). Before this, every row was read after the
+  PatternFly probes, and a probe that opened a row disclosure inserted a detail row. A selector
+  that names an element by its place then named the control one row up, and a new accessibility
+  barrier in one row read as the carried one of another. The same held for a page whose own script adds,
+  removes, or sorts rows during the scan: the window is now the time from the check to its row
+  read, not the whole scan. Every provider's drafts are read when it returns. The probes read a
+  control's row before they click it, and a voice contract reads the row at each stop. Still open:
+  a library provider that clicks between its checks and carries no row (this includes
+  `makeVirtualSrProvider` called with no `stopRows`), a page script that moves rows between a
+  check and its row read, and a voice contract stop whose place holds another control by the time
+  its row is read. In each, the row can be another row's and the run can read as carried.
 - The path function and the row read are sent with every query, so there is no installed helper
   to trust. The
   capture is started at document start on a page usabl opens and at adoption on a caller's page,
@@ -2432,7 +2479,13 @@ client and, for webpack, to the refresh event stream.
 (`src/surfaces/overlay-host.ts`), so the rules cannot differ between bundlers. A request must
 carry exactly one Host header that names a local host or the configured bind host on the server's
 own port, and any Origin must be a browser's exact serialization matching that origin. Anything
-else gets 403. The Result is scrubbed before it is projected, and a failed run's reason stays in
+else gets 403. A read of the result can start an engine run, so it must also carry the header
+`x-usabl-overlay: 1`, which the overlay client sends. A cross-site GET with no Origin header, from an
+image tag, a link, a form, or a no-cors fetch, cannot add a header, and a cross-site request that
+adds one is a CORS request, which always carries an Origin header and is refused. Such a GET used to
+start a scan on each request; its response was opaque to the other site, so nothing leaked, but the
+cost was a scan each time. It now gets 403 and starts nothing. The Result is scrubbed before it
+is projected, and a failed run's reason stays in
 the dev server log. The webpack event stream carries only the event name, never a result, path,
 or page text. Neither plugin puts anything in a production build. The webpack plugin does nothing
 outside development mode. The Vite plugin adds the overlay loader and source attributes only when
@@ -2440,7 +2493,8 @@ Vite resolves its config with the `serve` command: `vite build`, an SSR build, a
 `vite build --watch` run with `build`, and a tool that never resolves the config gets nothing. So
 a production bundle has no overlay loader, no endpoints, and no source attributes.
 
-**Tests:** `test/surfaces/vite-plugin.test.ts` (Host, Origin, duplicate Host, IPv6, live port),
+**Tests:** `test/surfaces/vite-plugin.test.ts` (Host, Origin, duplicate Host, IPv6, live port, a
+result read without the overlay header starts no run; the webpack test covers the same),
 `test/surfaces/vite-plugin-build.test.ts` (a real `vite build` carries no overlay loader, the dev
 server still serves it, and nothing is added before Vite resolves its config; this test does not
 check source attributes), `test/surfaces/webpack-plugin.test.ts` (foreign Host, foreign Origin, and
@@ -2927,6 +2981,58 @@ Figma's published file format, not against a real design file. The answer size c
 peak memory (above). A designer who can edit the file can still write a
 wrong name or level; that is why every requirement needs a person to approve it. The token is
 whatever scope the person gave it; usabl only reads files with it.
+
+---
+
+## Threat 19: A calibration number that claims more than was measured
+
+**Attack:** `usabl verify calibration` decides which voice classes a person may later promote to
+blocking. A number that looks like a screen reader measurement but is not one (words written by
+hand, an edited capture file, one lucky run, or both sides missing the same word) would let a class
+block pull requests on evidence that does not exist.
+
+**Controls:**
+
+- The harness is measurement only. It mints no verdict and no receipt. No module that run(), the
+  gate, a provider, the voicing lane, the stop hook, the CI judge, checkPage, or the library entry
+  imports reaches it, and the CLI loads it by a dynamic import inside the verify command. Its file,
+  `.usabl/calibration.json`, is named by the report module only. Promotion stays a line a person
+  commits to `promotedObligations`.
+- A capture file is untrusted input: checked against the corpus, size bounded, and its reader name
+  limited to a plain id, and it is read only when it is a regular file, so a pipe or a device cannot
+  block the command or fill memory. Every file must name the corpus version and hash it was made
+  for. A file that names another corpus, or none, is refused, so a capture taken on older pages by
+  mistake is not scored against changed pages. The check rests on whoever made the file: it
+  catches a mistake, not a forgery. A file with the current version and hash typed in is scored,
+  whatever pages it was captured on. A file that claims a real reader must name the reader version, when it ran, the
+  operating system, and the browser, and carry a speech-dispatcher field (null when there was
+  none). usabl's own side is never read from a file. Each file's SHA-256 is in the
+  report, and a reference line built on recorded files names them by the start of their hash.
+- Synthetic captures are labeled on every summary line and never get a reference line. A class gets
+  a number only when every case was decided on both sides in every run, a should-fail case was
+  decided, no case has both sides agreeing against the label in any run, and at most one case
+  changed between the two runs. A recorded file must be run 1 or run 2, so a third run is refused,
+  never dropped, and a file that is an exact copy of another apart from its run number is refused
+  (what an edited copy gets past is listed below). The bound
+  uses the case count, not the run count, and the summary says it treats cases as independent
+  although some share a page.
+- Report text and printed lines go through `scrubOutboundData` and `scrubString`. The report holds
+  verdicts and phrase labels from the corpus, not the reader's words.
+
+**Tests:** `test/measure/calibration/isolation.test.ts`, `report.test.ts`, `recorded.test.ts`,
+`command.test.ts`, `read-capture.test.ts`, `cli.test.ts`, `usabl-runs.test.ts`.
+
+**What stays open:** a capture file that lies about its basis cannot be detected; the hash lets a
+reviewer trace it to the run that wrote it. For recorded files the corpus check and the two-run
+bound rest on whoever made them, and the summary says so. The copy check catches only an exact
+copy. It compares every field the file reader keeps, in a fixed order of fixtures and steps. It
+leaves out `run`, `schemaVersion`, `corpusVersion`, `corpusHash`, and any field the file reader
+drops, such as `note`. A copy with any kept field edited is read as a second run, even
+when no word changed: `capturedAt`, `environment.os`, `environment.browser`,
+`environment.readerSettings`, `environment.loadAverage`, an utterance's `atMs`, a step's
+`windowEndMs`, or a fixture's `failed`. A copy with `reader.name`, `reader.version`, `basis`, or
+`speechDispatcher` edited is read as another reader with one run, which gets no number. Live Orca
+capture, the only source that would produce real reader data inside the product, is not built yet.
 
 ---
 

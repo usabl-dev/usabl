@@ -282,6 +282,23 @@ export function isRequestFromDevOrigin(req: IncomingRequest, server: DevServerOr
   return effectivePort(originPort, originScheme) === server.port;
 }
 
+// The request header the overlay client sends with every read of the result. A read of the result
+// can start an engine run: "Check again" always does, and a plain read does when nothing is cached.
+// A same-origin fetch sends no Origin header on a GET, so the Origin check alone let a GET from
+// another site through when it carried no Origin: an image tag, a link, a form, or a no-cors fetch.
+// None of those can add a header of its own. A page on another site can add one only through a CORS
+// request, and a CORS request always carries an Origin header, which isRequestFromDevOrigin refuses.
+// So this header is the proof the read came from the dev page, in every current browser, on plain
+// http hosts too, where Sec-Fetch-Site is not sent. A client that sends neither is refused.
+export const OVERLAY_REQUEST_HEADER = 'x-usabl-overlay';
+
+export function carriesOverlayRequestHeader(req: IncomingRequest): boolean {
+  if (countHeader(req.rawHeaders, OVERLAY_REQUEST_HEADER) > 1) {
+    return false;
+  }
+  return req.headers?.[OVERLAY_REQUEST_HEADER] === '1';
+}
+
 function portOfAddress(address: unknown): number | null {
   if (typeof address !== 'object' || address === null) {
     return null;
@@ -686,6 +703,13 @@ export function makeOverlayHost(opts: OverlayHostOptions): OverlayHost {
     }
     if (method === 'GET' && pathname === OVERLAY_RESULT_PATH) {
       if (rejectNonLocal(req, res)) {
+        return;
+      }
+      // Every read can start a run, so every read must prove it came from the dev page.
+      if (!carriesOverlayRequestHeader(req)) {
+        res.statusCode = 403;
+        res.setHeader('content-type', 'text/plain; charset=utf-8');
+        res.end('forbidden');
         return;
       }
       // fresh=1 is the panel's "Check again". It is the one user-driven way to re-run the engine

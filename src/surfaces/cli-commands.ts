@@ -282,20 +282,26 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
   },
   {
     name: 'verify',
-    usage: 'usabl verify sensitivity [--app] [--screen <id> ...] [--json]',
-    summary: 'Inject declared defects and record which ones the checks catch.',
+    usage: 'usabl verify sensitivity|calibration [options]',
+    summary: 'Measure checks: injected defects, or screen reader agreement.',
     flags: [
       {
         name: '--app',
-        help: 'Also run the catalog on the surfaces in usabl.config.json. Slow.',
+        help: 'sensitivity: also run the catalog on the configured surfaces. Slow.',
       },
       {
         name: '--screen',
         value: '<id> [<id> ...]',
         manyValues: true,
-        help: 'With --app: only these surface ids. Default: every surface.',
+        help: 'sensitivity, with --app: only these surface ids. Default: all.',
       },
-      { name: '--json', help: 'Print the attestation as JSON instead of a summary.' },
+      {
+        name: '--transcripts',
+        value: '<file> [<file> ...]',
+        manyValues: true,
+        help: 'calibration: recorded screen reader captures to compare.',
+      },
+      { name: '--json', help: 'Print the attestation or report as JSON, not a summary.' },
       CONFIG_FLAG,
     ],
   },

@@ -94,7 +94,8 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('webpack overlay on a liv
   });
 
   it('reports the barrier with its exact source line', async () => {
-    const response = await fetch(`${base}/__usabl/result`);
+    // The header the overlay client sends. The dev server starts no run without it.
+    const response = await fetch(`${base}/__usabl/result`, { headers: { 'x-usabl-overlay': '1' } });
     expect(response.status).toBe(200);
     const projected = (await response.json()) as { findings: ProjectedFinding[]; coverage: { gaps: unknown[] } };
     const finding = projected.findings.find((entry) => entry.rule === 'button-name');

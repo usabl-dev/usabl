@@ -35,6 +35,11 @@ const draft: Draft = {
   confidence: 'fail',
 };
 
+// The draft as runProviders returns it from a provider that only reads the page: the table row of
+// its element, read on the page the provider judged, rides on it. The fake page puts every element
+// outside any table row.
+const readDraft: Draft = { ...draft, evidence: { extra: { rowRead: { kind: 'none' } } } };
+
 const applicability: RuleApplicability = {
   screenId: SCREEN.id,
   layer: 'fake',
@@ -161,7 +166,7 @@ describe('runProviders', () => {
 
     expect(run).toHaveBeenCalledOnce();
     expect(run).toHaveBeenCalledWith(ctx);
-    expect(result.drafts).toEqual([draft]);
+    expect(result.drafts).toEqual([readDraft]);
     expect(result.gaps).toEqual([]);
     // A provider that returns a bare Draft[] reports nothing about applicability, and an
     // empty list is the honest reading of that: it did not say, so nothing is claimed.
@@ -179,7 +184,7 @@ describe('runProviders', () => {
 
     const result = await runProviders([provider], ctx, ['live']);
 
-    expect(result.drafts).toEqual([draft]);
+    expect(result.drafts).toEqual([readDraft]);
     expect(result.applicability).toEqual([applicability]);
     expect(result.gaps).toEqual([]);
   });
@@ -198,7 +203,7 @@ describe('runProviders', () => {
 
     expect(result.notes).toEqual([note]);
     expect(result.gaps).toEqual([]);
-    expect(result.drafts).toEqual([draft]);
+    expect(result.drafts).toEqual([readDraft]);
   });
 
   it('reads notes that are not a list, and a bare Draft[], as no notes', async () => {
@@ -226,7 +231,7 @@ describe('runProviders', () => {
     const result = await runProviders([provider], await makeContext(), ['live']);
 
     expect(result.walk).toEqual(walk);
-    expect(result.drafts).toEqual([draft]);
+    expect(result.drafts).toEqual([readDraft]);
     expect(result.gaps).toEqual([]);
   });
 
@@ -276,7 +281,7 @@ describe('runProviders', () => {
 
     const result = await runProviders([provider], ctx, ['live']);
 
-    expect(result.drafts).toEqual([draft]);
+    expect(result.drafts).toEqual([readDraft]);
     expect(result.applicability).toEqual([]);
   });
 
@@ -296,7 +301,7 @@ describe('runProviders', () => {
     const result = await runProviders([provider], ctx, ['live']);
 
     expect(result.applicability).toEqual([]);
-    expect(result.drafts).toEqual([draft]);
+    expect(result.drafts).toEqual([readDraft]);
   });
 
   it('ignores a drafts field that is not an array', async () => {
@@ -352,7 +357,7 @@ describe('runProviders', () => {
 
     const result = await runProviders([provider], ctx, ['live']);
 
-    expect(result.drafts).toEqual([draft]);
+    expect(result.drafts).toEqual([readDraft]);
     expect(result.gaps).toEqual([
       { ref: 'provider:fake-live/check-x', state: 'not-covered', reason: 'check-x failed: boom' },
     ]);
@@ -370,7 +375,7 @@ describe('runProviders', () => {
 
     const result = await runProviders([provider], ctx, ['live']);
 
-    expect(result.drafts).toEqual([draft]);
+    expect(result.drafts).toEqual([readDraft]);
     expect(result.gaps).toEqual([]);
   });
 
@@ -399,7 +404,7 @@ describe('runProviders', () => {
 
     const result = await runProviders([scoped, thrower], ctx, ['live']);
 
-    expect(result.drafts).toEqual([draft]);
+    expect(result.drafts).toEqual([readDraft]);
     expect(result.gaps).toHaveLength(2);
     expect(result.gaps).toEqual(
       expect.arrayContaining([

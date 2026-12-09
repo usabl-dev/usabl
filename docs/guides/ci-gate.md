@@ -425,6 +425,10 @@ If you edit a `timeout-minutes:` line in the file instead, the file is yours to 
   job needs only `contents: read` and `actions: read`. A workflow from an earlier usabl that has
   no `overdue-debt` job is still recognised: `usabl install --ci` adds the job and keeps the
   engine pin.
+- A screen URL or `appBaseUrl` with a query string or a fragment in the committed
+  `usabl.config.json` gets a warning in the judge's log, which names the field and never the
+  value. The verdict does not change. If the query holds a token, remove it and reach the
+  screen with a storage state instead.
 
 ## When the keyboard walk is cut short
 

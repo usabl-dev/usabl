@@ -533,12 +533,56 @@ async function runHistory(opts: CliOptions): Promise<number> {
 }
 
 /**
- * `usabl verify sensitivity`. The measurement modules are loaded here and nowhere else in the CLI, by
- * a dynamic import, so no other command's code path can reach the mutation browser.
+ * `usabl verify sensitivity` and `usabl verify calibration`. The measurement modules are loaded here
+ * and nowhere else in the CLI, by a dynamic import, so no other command's code path can reach the
+ * mutation browser or the calibration harness.
  */
 async function runVerify(opts: CliOptions): Promise<number> {
-  if (opts.verifySubcommand !== 'sensitivity') {
-    process.stderr.write('usabl: verify has one subcommand: usabl verify sensitivity. Run "usabl verify --help".\n');
+  if (opts.verifySubcommand !== 'sensitivity' && opts.verifySubcommand !== 'calibration') {
+    process.stderr.write(
+      'usabl: verify has two subcommands: usabl verify sensitivity and usabl verify calibration. Run "usabl verify --help".\n',
+    );
+    return 2;
+  }
+  if (opts.verifySubcommand === 'calibration') {
+    if (opts.verifyApp || opts.screens !== null) {
+      process.stderr.write('usabl: --app and --screen belong to usabl verify sensitivity. Calibration always runs its own corpus.\n');
+      return 2;
+    }
+    const [{ runVerifyCalibration, readCaptureFile }, { makeUsablSource }, { plannedReaderSources }] = await Promise.all([
+      import('./measure/calibration/command.js'),
+      import('./measure/calibration/usabl-source.js'),
+      import('./measure/calibration/source.js'),
+    ]);
+    return runVerifyCalibration(
+      { transcripts: opts.transcripts, json: opts.json },
+      {
+        now: () => new Date().toISOString(),
+        engineVersion: async () => (await readCoreVersions()).runnerVersion,
+        readFile: readCaptureFile,
+        readerSources: plannedReaderSources,
+        usablSource: () => {
+          let versions: Promise<Awaited<ReturnType<typeof readCoreVersions>>> | null = null;
+          return {
+            id: 'usabl',
+            async capture(corpus, run) {
+              versions ??= readCoreVersions();
+              const { runnerVersion, scannerVersions } = await versions;
+              return makeUsablSource({ engineVersion: runnerVersion, browserVersion: scannerVersions.chromium }).capture(corpus, run);
+            },
+          };
+        },
+        writeReport: async (path, text) => {
+          await mkdir(dirname(path), { recursive: true });
+          await writeFile(path, text, 'utf8');
+        },
+        stdout: (text) => process.stdout.write(text),
+        stderr: (text) => process.stderr.write(text),
+      },
+    );
+  }
+  if (opts.transcripts !== null) {
+    process.stderr.write('usabl: --transcripts belongs to usabl verify calibration.\n');
     return 2;
   }
   const [{ runVerifySensitivity }, { runLevel1 }, { loadLevel2Requirements, runLevel2 }] = await Promise.all([

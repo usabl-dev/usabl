@@ -92,6 +92,9 @@ export interface CliOptions {
   verifyApp: boolean;
   // verify-only: the surface ids from `--screen <id> [<id> ...]`. Null when the flag was not given.
   screens: string[] | null;
+  // verify-calibration-only: recorded capture files from `--transcripts <file> [<file> ...]`. Null
+  // when the flag was not given.
+  transcripts: string[] | null;
 }
 
 // The value flags of serve-build, extract-build, and import. Those commands parse their own
@@ -185,6 +188,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
   let verifySubcommand: string | null = null;
   let verifyApp = false;
   let screens: string[] | null = null;
+  let transcripts: string[] | null = null;
   let commandIndex: number | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -359,6 +363,23 @@ export function parseCliArgs(argv: string[]): CliOptions {
       screens = [...(screens ?? []), ...values];
       continue;
     }
+    if (token === '--transcripts') {
+      // verify-calibration-only: every path up to the next flag is a recorded capture file.
+      const values: string[] = [];
+      while (index + 1 < argv.length) {
+        const value = argv[index + 1];
+        if (value === undefined || isFlag(value)) {
+          break;
+        }
+        values.push(value);
+        index += 1;
+      }
+      if (values.length === 0) {
+        throw new Error('--transcripts requires at least one file, such as --transcripts orca-run-1.json');
+      }
+      transcripts = [...(transcripts ?? []), ...values];
+      continue;
+    }
     if (token === '--app') {
       // init-only: draft the config for one app folder in a repository that holds several.
       const value = argv[index + 1];
@@ -472,6 +493,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     verifySubcommand,
     verifyApp,
     screens,
+    transcripts,
   };
 }
 

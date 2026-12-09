@@ -24,6 +24,23 @@
   check; do not make that check required. The job has a time limit like every other generated
   job: 10 minutes, set with the repository variable `USABL_OVERDUE_DEBT_TIMEOUT_MINUTES`. `usabl install --ci` still recognises every earlier history
   draft and adds the job, keeping the engine pin. Tracking issues for overdue debt are not built.
+- `usabl verify calibration [--transcripts <file> ...] [--json]`: compares usabl's voice
+  transcript of a fixed corpus of 22 pages with screen reader captures and writes
+  `.usabl/calibration.json`, with agreement per obligation class and reader in both directions,
+  a lower bound from the case count, and a two-run bound. usabl's side runs in Chromium; reader
+  words come from recorded capture files. Live Orca capture, and NVDA and VoiceOver capture, are
+  not built yet, so no screen reader has been measured. With no capture the command says so,
+  writes nothing, and exits 3. A capture file must name the corpus version and full hash it was
+  made for, and must be run 1 or run 2; a file made for another corpus, or a copy of another file
+  apart from its run number, is refused with exit 2. A class gets a number only on complete,
+  decided evidence: every case decided on both sides in both runs, a should-fail case among them,
+  no case where both sides agree against the label in any run, and at most one case changed
+  between runs. Otherwise its status says why. Synthetic captures are labeled on every line, and
+  a reference line from recorded files carries the start of each file's hash. For recorded files
+  the summary says the corpus check and the two-run bound rest on whoever made them: they catch a
+  mistake, not a forgery. Measurement only: no verdict, no
+  receipt, and nothing is promoted. Gate effect: none.
+
 - The keyboard walk now checks that each Tab stop has a role a screen reader can say. A stop
   whose role is `generic`, `none`, or `presentation`, such as a `div` with `tabindex="0"`, is a
   `voicing/stop-no-role` finding; scroll containers and frames are left out, and a stop the check
@@ -539,6 +556,52 @@
 - The generated judge fetches a base commit its clone lacks, as after a base branch is
   force-pushed, with its full history. It fetched that commit with depth 1, which made the full
   clone shallow. Run the installer again to get the change; it keeps your engine pin.
+- A finding's table row is now read on the page the check judged, before the PatternFly probes or
+  a flow change the page. Before this, every row was read after the probes. A probe that opened a
+  row disclosure, which inserted a detail row, moved the rows below it, and axe's selector then
+  named the control one row up. A new accessibility barrier in one row could take the key of one
+  the floor accepted in another row and read as carried, so the run read `verified`. The same
+  page could also not be baselined: the moved selector named no element, so `usabl baseline`
+  refused. Every provider's drafts now have their rows read when it returns, so a later flow that
+  sorts the rows cannot move an earlier flow's finding. The dialog and menu probes read a
+  control's row before they click it, so a dialog that moves its row when it closes keeps its own
+  row. A promoted voice contract finding carries the row read at its stop, so a later step that
+  inserts a row cannot move it. Gate effect: a finding that read as carried on a page that changed
+  during the scan can now block. Floor keys are unchanged for a page that holds still. Still read
+  late: drafts from a library provider that clicks between its checks and carries no row.
+
+- `usabl baseline` refuses, with exit 2 and no file written, to record a screen id or element key
+  with a URL parameter whose name looks like a credential, such as `token`, `session`, or
+  `api_key`, in the query, the fragment, or a path parameter. A screen id is also refused for a
+  short word such as `code` or `key`; an element key, which comes from page markup, is not. The
+  message names the field, the screen without its URL parameters, and the word that matched,
+  never the key as written or its value, and says how to clear an entry carried from the old
+  floor. Gate effect: none. A floor that already holds such a key is read as before in a check
+  run, but it blocks every later baseline until that entry is removed or renamed.
+
+- The dev overlay starts no engine run for a request from another site. A read of
+  `/__usabl/result` must now carry the `x-usabl-overlay: 1` header, which the overlay client
+  sends. Before, an image tag or a link on another site could start a scan on each request. A
+  script or `curl` that reads the result must now send the header. Gate effect: none; the overlay
+  is advisory.
+
+- `usabl baseline` refuses, with exit 3, to carry an entry of a version 1 or 2 floor into a
+  version 3 floor when the run could not confirm the entry's screen rendered. Such an entry may
+  count accessibility barriers in table rows, and version 3 read it as accepting the same number
+  outside table rows. The message names the screens and rules and the two ways forward. It and
+  the version 1 placeholder refusal print each screen without its URL parameters, so a token in
+  a screen id is not printed. Gate effect: an accessibility barrier outside table rows that an old
+  carried entry used to accept is now never written as accepted.
+
+- The source parser's version is now part of the engine identity in `runnerVersion`, so a
+  receipt made with one parser version is not reused with another. Gate effect: existing receipts
+  stop matching once after the upgrade, and the next run checks again. A parser version usabl
+  cannot read stops the run, and the message says to reinstall the dependencies.
+
+- The CI judge now warns about a URL with a query string or a fragment in the config it reads
+  from the trusted ref, as the working-tree loader already did. The warning names the field,
+  never the value. Gate effect: none; a warning never changes the verdict.
+
 - A page with a long run of JWT-like text, such as `eyJa-eyJa-eyJa` with no dot, or a long run
   like `a.a.a` with no `://`, no longer stalls a scan: scrubbing it took time that grew with the
   square of its length, and now grows in proportion to it. Redaction and URL stripping output are
