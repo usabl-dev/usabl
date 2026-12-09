@@ -3569,10 +3569,11 @@ another, and the run would read as verified. So:
   returns, before the probes click. The dialog and menu probes read the row of each control before
   they click it, and carry that row on every draft they make about that control. When a probe did
   not click a control, the row of each draft about it is read by the draft's element path when
-  the drafts are made, before the next control. That happens for a menu toggle whose menu is
-  already open. It also happens when a page call before the row read throws, such as the read of
-  the control's name or of one of its attributes. The probe then makes a draft that says it could
-  not check the control, and that draft carries the row read then, or the reason that read failed.
+  the drafts are made, before the next control. That happens for a menu toggle that already
+  reports aria-expanded as true, which the probe does not click. It also happens when a page call
+  before the row read throws, such as the read of the control's accessibility node or of one of
+  its attributes. The probe then makes a draft that says it could not check the control, and that
+  draft carries the row read then, or the reason that read failed.
 - The keyboard walk reads the row of the element it focused at the stop itself (below).
 - A voice contract reads a row at each stop, right after the stop is read. It reads the focus path
   again, then reads the row of the element that path names. These are two page calls. A draft
