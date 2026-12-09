@@ -2791,35 +2791,73 @@ whatever scope the person gave it; usabl only reads files with it.
 
 **Attack:** someone uses the publish workflow, `.github/workflows/publish.yml`, to put a version
 on npm that was not built from a commit on main: by a manual run, by a tag on another commit, by
-code that runs during the build, or by swapping the package between the build and the publish.
+an edited copy of the workflow, by code that runs during the build, or by swapping the package
+between the build and npm.
 
-**Controls:**
+**The approval is on npm.** The workflow never publishes. It stages the package with
+`npm stage publish`, and npm keeps a staged package out of public view until a maintainer
+approves it with two-factor sign-in, on npmjs.com or with `npm stage approve`. No workflow file,
+repository setting, or GitHub token can approve a staged package: npm does not accept the
+workflow's short-lived token for any stage command except staging. A tampered workflow or a stolen
+GitHub token can at worst stage a package that a person must still approve.
 
-- npm trusts the workflow through OIDC (trusted publishing). No npm token exists in the
-  repository or its secrets. The publishing identity is bound to this repository, this workflow
-  file, and the `npm` environment, as the trusted publisher on npmjs.com names them.
-- Only a pushed `v*` tag can reach the `publish` job. A manual run has no inputs and always stops
-  after the dry run.
+**What the workflow file enforces:**
+
+- No npm token exists in the repository or its secrets. npm trusts the workflow through OIDC
+  (trusted publishing).
+- Only a pushed `v*` tag reaches the `stage` job. A manual run with no input is a dry run of
+  `build`. A manual run with a version runs only `verify`, which changes nothing.
 - The `build` job runs the repository's code and dev dependencies with a read-only token and no
-  `id-token`. It fails unless the tag equals `v` plus the `package.json` version, the tagged commit
-  is on main, `npm run check` and the release build check pass, and `dist/build-info.json` names a
-  clean build of that commit. It packs the tarball and records its sha256 as a job output.
-- The `publish` job holds `id-token: write` and runs no repository code: no checkout, no `npm ci`,
-  no `npm run`. It downloads the tarball, fails unless its sha256 equals the build job's output,
-  and publishes the file with provenance. Publishing a tarball file runs none of the package's
-  lifecycle scripts. It then reads the version back from npm and fails unless the registry's
-  integrity matches the built tarball and a provenance attestation exists.
-- The `npm` environment needs the owner's approval before `publish` starts.
+  `id-token`. It fails unless the tag equals `v` plus the `package.json` version, the tagged
+  commit is on main, `npm run check` and the release build check pass, and
+  `dist/build-info.json` names a clean build of that commit. It packs the tarball and records its
+  sha256.
+- The `stage` job is the only job with `id-token: write`. It runs no repository code: no
+  checkout, no `npm ci`, no `npm run`. Its inline programs read files as data and run nothing
+  from the tarball. It fails unless the downloaded tarball's sha256 equals the build's,
+  the tarball holds only files under `package/` and exactly one `package/package.json`, that file
+  names `usabl` at the tag's version, and its `publishConfig` holds nothing but `access`. It
+  installs npm 11.21.3 from a tarball whose sha512 matches a fixed value. It stages the file
+  with provenance and `--ignore-scripts`; staging a tarball file runs no lifecycle script. It
+  fails unless npm reports the staged integrity as the tarball's sha512, then writes the tag,
+  commit, version, sha256, sha512, stage id, and the check commands to the run summary.
+- The file contains no direct publish command. A test pins that, the job conditions as exact
+  strings, `--ignore-scripts` on every npm install, pack, publish, and stage except the build
+  job's `npm ci`, no expression inside any `run` script, and an allowlist of the stage job's
+  commands.
+- The `verify` run, after approval, fails unless the live integrity equals the value from the
+  staging run's summary, and the provenance attestation names this repository,
+  `.github/workflows/publish.yml`, the tag, and the commit the tag points at, which must be on
+  main.
 
-**What stays open:** anyone who can push a `v*` tag can start the `build` job; the environment
-approval is the control on the publish. The approver must check that the tag names the intended
-commit. The `build` job runs dev dependency code, so a compromised dev dependency could change the
-package it packs; the publish job checks only that it got the bytes `build` made, not that they are
-right. Unlike the trusted jobs of the generated gate, the publish job unpacks the artifact with
-`actions/download-artifact`, then fails unless the folder holds only the expected tarball. That is
-accepted because the artifact comes from the same run, built from a commit on main. A pull request can edit this workflow, so every change to it is a guarded change the owner
-reviews. The trusted publisher on npmjs.com names the repository by owner and name, so renaming
-or transferring the repository needs the trusted publisher set again.
+**What npm enforces:** the trusted publisher on npmjs.com allows staging only, so npm rejects a
+direct publish from this workflow, and only a maintainer with two-factor sign-in can approve a
+staged package. That approval is the release control. The provenance attestation is signed in
+the staging run, so it names the run that staged the bytes, not the person who approved them.
+
+**Settings someone must make. None of these is made yet:**
+
+- On npmjs.com: the trusted publisher for `usabl`, with owner `usabl-dev`, repository `usabl`,
+  workflow `publish.yml`, environment `npm`, and staging only (direct publish not allowed). Also
+  set the package's publishing access to require two-factor sign-in and disallow tokens. A new
+  trusted publisher entry expires if no publish succeeds through it within two days, so make it
+  shortly before the first release tag.
+- On GitHub: a tag ruleset on `refs/tags/v*` that lets only the owner create, update, or delete
+  those tags, and the `npm` environment limited to `v*` tags by a deployment rule.
+
+**What stays open:** a `v*` tag pushed on a commit that is not on main runs that commit's copy of
+the workflow, and that copy may lack every check above. It can still only stage: the npm
+setting stops it from publishing, and the approver must reject it. The approver must check that
+the commit in the summary is the one meant for release, and compare the downloaded staged
+package's sha256 with the summary before approving. The `build` job runs dev dependency code, so
+a compromised dev dependency could change the package it packs; the stage job checks only that it
+got the bytes `build` made, not that they are right. Unlike the trusted jobs of the generated
+gate, the stage job unpacks the artifact with `actions/download-artifact`, then fails unless the
+folder holds only the expected tarball. That is accepted because the artifact comes from the same
+run. The owner is the only maintainer, so the approval is self-approval: it proves a person with
+the owner's npm two-factor device acted, not that a second person reviewed the release. The
+trusted publisher names the repository by owner and name, so renaming or transferring the
+repository needs it set again. The workflow has not run on a real runner yet.
 
 ---
 
