@@ -856,3 +856,118 @@ describe('runBaseline refuses what it cannot carry honestly', () => {
     expect(outcome.message).toContain('kept 1 floor entry (2 barriers) on screen clusters (button-name)');
   });
 });
+
+/**
+ * Screen ids and element keys keep URL queries, so floor keys match byte for byte. A floor is a
+ * committed file, so baseline refuses to write an identity whose URL query has a key that looks
+ * like a credential. The message names the field and the key and never the value.
+ */
+describe('runBaseline refuses an identity with a credential-like URL query key', () => {
+  const ordersScreen = 'orders?token=SECRETPOISON';
+  const ordersConfig = testConfig({
+    surfaces: [{ id: ordersScreen, url: 'http://127.0.0.1:5173/orders', files: ['fixtures/app/src/ClustersPage.tsx'] }],
+  });
+
+  it('refuses a screen id whose query has a credential-like key, writing nothing', async () => {
+    const deps = makeFakeDeps({
+      ...withPolicyFiles({}),
+      scans: { [ordersScreen]: scanFor(ordersScreen, 'http://127.0.0.1:5173/orders', [draft({ screenId: ordersScreen })]) },
+    });
+    const writer = new MemoryBaselineFs();
+
+    const outcome = await runBaseline(deps, ordersConfig, writer);
+
+    expect(outcome.exitCode).toBe(2);
+    expect(outcome.wrote).toBe(false);
+    expect(outcome.entryCount).toBe(0);
+    expect(writer.writes).toHaveLength(0);
+    expect(outcome.message).toContain('refused');
+    expect(outcome.message).toContain('screenId');
+    expect(outcome.message).toContain('"token"');
+    expect(outcome.message).toContain('usabl baseline');
+    expect(outcome.message).not.toContain('SECRETPOISON');
+  });
+
+  it('refuses an element key whose query has a credential-like key, writing nothing', async () => {
+    const link = draft({
+      rule: 'link-name',
+      role: 'link',
+      elementName: null,
+      evidence: {},
+      elementPath: 'main > a[href$="report?session=SECRETPOISON"]',
+    });
+    const deps = makeFakeDeps({ ...withPolicyFiles({}), scans: { clusters: scanWith([link]) } });
+    const writer = new MemoryBaselineFs();
+
+    const outcome = await runBaseline(deps, testConfig(), writer);
+
+    expect(outcome.exitCode).toBe(2);
+    expect(writer.writes).toHaveLength(0);
+    expect(outcome.message).toContain('elementKey');
+    expect(outcome.message).toContain('"session"');
+    expect(outcome.message).toContain('screen clusters');
+    expect(outcome.message).not.toContain('SECRETPOISON');
+  });
+
+  it('refuses a carried entry with such a key too, because the new floor would write it again', async () => {
+    const entry = { screenId: ordersScreen, layer: 'axe', rule: 'aria-input-field-name', elementKey: null, identityBasis: 'count', count: 1 };
+    const deps = makeFakeDeps({
+      ...withPolicyFiles({ '.usabl-evidence.json': JSON.stringify({ version: 3, entries: [entry] }) }),
+      scans: { [ordersScreen]: scanFor(ordersScreen, 'http://127.0.0.1:5173/orders', []) },
+    });
+    const writer = new MemoryBaselineFs();
+
+    const outcome = await runBaseline(deps, ordersConfig, writer);
+
+    expect(outcome.exitCode).toBe(2);
+    expect(writer.writes).toHaveLength(0);
+    expect(outcome.message).not.toContain('SECRETPOISON');
+  });
+
+  it('refuses in a partial baseline the same way', async () => {
+    const config = testConfig({
+      surfaces: [
+        { id: ordersScreen, url: 'http://127.0.0.1:5173/orders', files: ['fixtures/app/src/ClustersPage.tsx'] },
+        { id: 'reports', url: 'http://127.0.0.1:5173/reports', files: ['fixtures/app/src/ReportsPage.tsx'] },
+      ],
+    });
+    const files = {
+      'usabl.config.json': '{}',
+      'fixtures/app/src/ClustersPage.tsx': 'export {};\n',
+      'fixtures/app/src/ReportsPage.tsx': 'export {};\n',
+    };
+    const deps = makeFakeDeps({
+      files,
+      headContents: files,
+      scans: {
+        [ordersScreen]: scanFor(ordersScreen, 'http://127.0.0.1:5173/orders', [draft({ screenId: ordersScreen })]),
+        reports: scanFor('reports', 'http://127.0.0.1:5173/reports', [], [
+          { ref: 'reports', state: 'not-covered', reason: 'page rendered nothing under the session' },
+        ]),
+      },
+    });
+    const writer = new MemoryBaselineFs();
+
+    const outcome = await runBaseline(deps, config, writer, { partial: true });
+
+    expect(outcome.exitCode).toBe(2);
+    expect(writer.writes).toHaveLength(0);
+  });
+
+  it('still writes an identity whose query keys are ordinary parameters', async () => {
+    const screen = 'orders?view=table&page=2';
+    const deps = makeFakeDeps({
+      ...withPolicyFiles({}),
+      scans: { [screen]: scanFor(screen, 'http://127.0.0.1:5173/orders', [draft({ screenId: screen })]) },
+    });
+    const config = testConfig({
+      surfaces: [{ id: screen, url: 'http://127.0.0.1:5173/orders', files: ['fixtures/app/src/ClustersPage.tsx'] }],
+    });
+    const writer = new MemoryBaselineFs();
+
+    const outcome = await runBaseline(deps, config, writer);
+
+    expect(outcome.exitCode).toBe(0);
+    expect(parseWrittenFloor(writer).entries.map((e) => e['screenId'])).toEqual([screen]);
+  });
+});
