@@ -506,21 +506,29 @@
   effect: such a run can now plan more screens. One case can plan others in their place: when an
   extends names `./base` and both `base` and `base.json` exist, usabl now reads `base`, as
   TypeScript does, where it read `base.json` before.
-- A tsconfig chain that TypeScript would report an error for is now a `not-covered` gap that names
-  the config, in any run that changes a UI file, so the run ends `not_covered`. That is a config
-  that does not parse or whose root is not an object, and an extends that names a file that does
-  not exist, comes back to a config already in its chain, is an empty string, or is not a string.
+- An error in a committed tsconfig that TypeScript also reports is now a `not-covered` gap that
+  names the config, in any run that changes a UI file, so the run ends `not_covered`. That is a
+  config that does not parse or whose root is not an object, and an extends that comes back to a
+  config already in its chain, is an empty string, is not a string, or names something usabl
+  cannot open as a file, such as a link that loops. The gap reason starts with what to fix.
   Before, a screen that reached a changed file only through an alias in such a chain could drop
   out of the plan, and the run could end `verified` while that screen was never checked. A run
   that changes no UI file checks every screen for a dependency change, so there the config is a
-  discovery note. Gate effect: such a run that was `verified` is now `not_covered`. A SvelteKit or
-  Nuxt app whose `tsconfig.json` extends a config the framework writes at build time is now
-  `not_covered` in a run made before that step. An extends that names a package, such as
-  `@tsconfig/node20`, is still not read, installed or not: usabl reads no aliases from it and
-  gives no gap or note, as before. The same holds for an extends that leaves the repository and a
-  config past the tenth in one chain.
-- The tsconfig reader no longer stops the run with an unhandled error on a number of some
-  millions of digits. It returns a value or null for any text.
+  discovery note. Gate effect: such a run that was `verified` is now `not_covered`.
+- When usabl cannot follow a tsconfig extends for a reason no committed file can fix, a run that
+  changes a UI file now checks every screen, and a discovery note names the config and what usabl
+  did not follow. That is a target that does not exist, a package such as `@tsconfig/node20`
+  (installed or not), a path that leads outside the repository, a config past the tenth in one
+  chain, and the names past the fiftieth in one chain. When a `.gitignore` names the target's
+  folder, the note says a setup step, such as the framework's, usually writes it. Before, usabl
+  read no aliases from such a config and planned only the screens it traced, so a screen that
+  reached a changed file only through one of its aliases could be left out while the run ended
+  `verified`. Gate effect: the extends itself never blocks, but a run that checks every screen can
+  end `regression` for an accessibility barrier on a screen it did not check before, or
+  `not_covered` for a route in the router file that usabl cannot read, as a dependency change can.
+  A SvelteKit or Nuxt app extends a config the framework writes in its setup step, which the CI
+  gate never runs, so in CI every pull request of such an app that changes a UI file now checks
+  every screen, and takes longer.
 - `usabl check --help` and the docs said `--self-check` and the stop hook always exit 0. They now
   say self-check exits 0 for any result it reaches, 2 with no `usabl.config.json`, and 4 when
   another error stops it first, and that both exit 2 when the command line is refused.
