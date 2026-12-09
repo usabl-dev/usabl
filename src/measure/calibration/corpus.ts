@@ -10,8 +10,10 @@
  *
  * Changing a page, a step, or a label changes the corpus hash, and a version change goes with it.
  * It is a commit, never a runtime choice. A capture file names the version and hash it was made
- * for, and a file made for another corpus is refused: a capture taken before a page changed cannot
- * be scored against the changed page. The spike captures are not scored here.
+ * for, and a file that names another corpus, or none, is refused, so a capture taken on older
+ * pages by mistake is not scored. The check rests on whoever made the file: it catches a mistake,
+ * not a forgery. A file with the current version and hash typed in is scored, whatever pages it
+ * was captured on. The spike captures are not scored here.
  */
 import { createHash } from 'node:crypto';
 import type { Step } from '../../contracts/index.js';
