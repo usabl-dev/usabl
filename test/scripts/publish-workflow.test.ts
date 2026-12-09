@@ -126,6 +126,11 @@ function scan(
 // skipped. A [[ ]] test is one command: a | or && inside it belongs to the test, as part of a
 // regular expression or a logical operator, and runs nothing. A command substitution inside it
 // was already read out by scan.
+//
+// bash reads [[ as a test only where a command starts: at the start, after ; & | or a line
+// break, and after the keywords if, then, elif, else, do, while, until, and ! when those start
+// a command too. Anywhere else [[ is a plain word, so `echo ! [[ ; curl x ; echo ]]` runs curl.
+// The reader treats [[ as a test only in those places.
 function commands(run: string): string[] {
   const chunks: string[] = [];
   const [top] = scan(run, 0, false, chunks);
@@ -134,8 +139,9 @@ function commands(run: string): string[] {
   for (const chunk of chunks) {
     const bare = chunk
       .replace(/\s*\d?>>?&?\s*[^\s;|&]+/g, "")
-      .replace(/(?<=^|[\s;&|!])\[\[ [^\n]*? \]\]/g, (test) =>
-        test.replace(/[|&;]/g, " "),
+      .replace(
+        /(?<=(?:^|[;&|\n])(?:\s*(?:if|then|elif|else|do|while|until|!)(?=\s))*\s*)\[\[ [^\n]*? \]\]/g,
+        (test) => test.replace(/[|&;]/g, " "),
       );
     for (const piece of bare.split(/\n|;|&&|\|\||\|/)) {
       let words = piece.trim().split(/\s+/).filter(Boolean);
@@ -873,7 +879,58 @@ describe("publish workflow", () => {
       "[[ x ]]",
       "tee y",
     ]);
+    expect(commands("echo [[ ; curl evil.example ; echo ]]")).toEqual([
+      "echo [[",
+      "curl evil.example",
+      "echo ]]",
+    ]);
   });
+
+  // The stage job's allowlist. A new command fails the test below until someone adds it on
+  // purpose.
+  const stageAllowed = new Set([
+    "[",
+    "[[",
+    "base64",
+    "cut",
+    "done",
+    "echo",
+    "exit",
+    "fi",
+    "find",
+    "for",
+    "grep",
+    "mkdir",
+    "node",
+    "npm",
+    "openssl",
+    "sha256sum",
+    "wc",
+  ]);
+  const stageNpmForms = [
+    /^npm --version$/,
+    // A read of the dist-tag npm's config gives. It sets nothing.
+    /^npm config get tag$/,
+    /^npm pack --ignore-scripts --pack-destination STR npm@\d+\.\d+\.\d+$/,
+    /^npm install --global --ignore-scripts STR$/,
+    // Two exact forms: --tag next for a prerelease, and no --tag for a plain version.
+    /^npm stage publish STR --tag next --access public --provenance --ignore-scripts --json$/,
+    /^npm stage publish STR --access public --provenance --ignore-scripts --json$/,
+  ];
+
+  // The commands in these run scripts that the stage job's allowlist does not allow.
+  function notAllowed(runs: string[]): string[] {
+    return runs
+      .flatMap((run) => commands(run))
+      .filter((command) => {
+        const word = command.split(" ")[0] ?? "";
+        if (!stageAllowed.has(word)) return true;
+        if (word === "npm") return !stageNpmForms.some((form) => form.test(command));
+        // Inline code only. Never a file, so nothing from the tarball runs.
+        if (word === "node") return !/^node -e STR( |$)/.test(command);
+        return false;
+      });
+  }
 
   it("keeps repository code out of the stage job: an allowlist of commands", () => {
     const { workflow } = read();
@@ -891,55 +948,32 @@ describe("publish workflow", () => {
       "actions/setup-node",
     ]);
 
-    // A new command fails here until someone adds it on purpose.
-    const allowed = new Set([
-      "[",
-      "[[",
-      "base64",
-      "cut",
-      "done",
-      "echo",
-      "exit",
-      "fi",
-      "find",
-      "for",
-      "grep",
-      "mkdir",
-      "node",
-      "npm",
-      "openssl",
-      "sha256sum",
-      "wc",
-    ]);
-    const npmForms = [
-      /^npm --version$/,
-      // A read of the dist-tag npm's config gives. It sets nothing.
-      /^npm config get tag$/,
-      /^npm pack --ignore-scripts --pack-destination STR npm@\d+\.\d+\.\d+$/,
-      /^npm install --global --ignore-scripts STR$/,
-      // Two exact forms: --tag next for a prerelease, and no --tag for a plain version.
-      /^npm stage publish STR --tag next --access public --provenance --ignore-scripts --json$/,
-      /^npm stage publish STR --access public --provenance --ignore-scripts --json$/,
-    ];
-    const found = stage.steps.flatMap((step) => commands(step.run ?? ""));
-    expect(found.length).toBeGreaterThan(0);
-    for (const command of found) {
-      const word = command.split(" ")[0] ?? "";
-      expect(allowed.has(word), command).toBe(true);
-      if (word === "npm") {
-        expect(
-          npmForms.some((form) => form.test(command)),
-          command,
-        ).toBe(true);
-      }
-      if (word === "node") {
-        // Inline code only. Never a file, so nothing from the tarball runs.
-        expect(command, command).toMatch(/^node -e STR( |$)/);
-      }
-    }
-    const runText = stage.steps.map((step) => step.run ?? "").join("\n");
+    const runs = stage.steps.map((step) => step.run ?? "");
+    expect(runs.flatMap((run) => commands(run)).length).toBeGreaterThan(0);
+    expect(notAllowed(runs)).toEqual([]);
+    const runText = runs.join("\n");
     expect(runText).not.toMatch(/require\(\s*["'][./]/);
     expect(runText).not.toMatch(/\bimport\(/);
+  });
+
+  // bash reads [[ as a test only where a command starts. After another word it is a plain
+  // word, so each line below runs three commands, and the one in the middle must not hide
+  // inside a test that is not there.
+  const hiddenCommands = [
+    "echo [[ ; npm run build ; echo ]]",
+    "echo ! [[ ; npm run build ; echo ]]",
+    "echo if [[ ; npm run build ; echo ]]",
+    "echo then [[ ; npm run build ; echo ]]",
+    "echo a![[ ; npm run build ; echo ]]",
+  ];
+
+  it.each(hiddenCommands)("reads three commands, not one test, in: %s", (line) => {
+    const [first, , last] = line.split(" ; ");
+    expect(commands(line)).toEqual([first, "npm run build", last]);
+  });
+
+  it.each(hiddenCommands)("fails the stage job allowlist for: %s", (line) => {
+    expect(notAllowed([line])).toEqual(["npm run build"]);
   });
 
   it("checks the package, its manifest, and the pinned npm before it stages", () => {
