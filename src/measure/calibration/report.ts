@@ -74,8 +74,11 @@ export interface ClassResult {
   undecidedCases: number;
   usablGaps: number;
   readerMissing: number;
-  // Null unless status is measured or synthetic.
+  // Null unless status is measured or synthetic. Counts (case, run) pairs.
   directions: { both: number; readerOnly: number; usablOnly: number; neither: number } | null;
+  // Null unless status is measured or synthetic. Counts cases that were one-sided in any run, the
+  // same unit as decidedShouldFail, so the summary prints one unit.
+  oneSidedCases: { readerOnly: number; usablOnly: number } | null;
   verdictAgreement: Count | null;
   caseAgreement: (Count & { lowerBound95: number | null }) | null;
   // Null with fewer than two runs.
@@ -240,6 +243,7 @@ function classResult(
     usablGaps: flat.filter((comparison) => comparison.usabl === 'gap').length,
     readerMissing: flat.filter((comparison) => comparison.reader === 'missing').length,
     directions: null,
+    oneSidedCases: null,
     verdictAgreement: null,
     caseAgreement: null,
     repeatability: pairs >= 2 ? { runs: pairs, changedCases, bound: TWO_RUN_BOUND_CASES } : null,
@@ -272,10 +276,12 @@ function classResult(
   // independent samples, so the bound uses cases, not runs.
   const caseAgree = byCase.filter((runs) => runs.every(AGREES)).length;
   const caseAgreement = { agree: caseAgree, total: entries.length, lowerBound95: lowerBound95(caseAgree, entries.length) };
+  const casesWith = (category: AgreementCategory): number => byCase.filter((runs) => runs.some((comparison) => comparison.category === category)).length;
   return {
     ...base,
     status,
     directions,
+    oneSidedCases: { readerOnly: casesWith('reader-only'), usablOnly: casesWith('usabl-only') },
     verdictAgreement: { agree: directions.both + directions.neither, total: flat.length },
     caseAgreement,
     reference: status === 'measured' ? referenceLine(context.reader, caseAgreement, context) : null,
@@ -398,12 +404,12 @@ function classLine(result: ClassResult, synthetic: boolean): string {
     return `${head}: ${parts.join('; ')}.`;
   }
   const cases = result.caseAgreement;
-  const dirs = result.directions;
+  const oneSided = result.oneSidedCases;
   const prefix = synthetic ? 'synthetic, not a measurement: ' : '';
   const parts = [
     `${prefix}${cases?.agree ?? 0} of ${cases?.total ?? 0} cases agree in every run (lower bound ${pct(cases?.lowerBound95 ?? null)}, ${BOUND_CAVEAT})`,
-    `reader said it and usabl did not ${dirs?.readerOnly ?? 0}`,
-    `usabl said it and the reader did not ${dirs?.usablOnly ?? 0} (should-fail cases decided ${result.decidedShouldFail})`,
+    `reader said it and usabl did not in ${plural(oneSided?.readerOnly ?? 0, 'case')}`,
+    `usabl said it and the reader did not in ${plural(oneSided?.usablOnly ?? 0, 'case')} (should-fail cases decided ${result.decidedShouldFail})`,
   ];
   if (result.roleWords === 'literal') parts.push('role words read literally');
   return `${head}: ${parts.join('; ')}.`;

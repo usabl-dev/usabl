@@ -278,6 +278,18 @@ describe('the measured path', () => {
     expect(text).toContain('cases treated as independent');
   });
 
+  it('counts both one-sided directions in cases, the same unit as the should-fail count', () => {
+    // usabl speaks "menu" on c, a should-fail case, in both runs; the reader does not.
+    const usabl = usablRun({ c: ['menu', 'button'] });
+    const report = build([usabl, usabl], [reader([testReaderRun(AGREEING), testReaderRun(AGREEING)])]);
+    const name = focusName(report);
+    expect(name?.status).toBe('measured');
+    expect(name?.oneSidedCases).toEqual({ readerOnly: 0, usablOnly: 1 });
+    const line = formatCalibrationSummary(report, '.usabl/calibration.json').split('\n').find((entry) => entry.includes('focus-name')) ?? '';
+    expect(line).toContain('reader said it and usabl did not in 0 cases');
+    expect(line).toContain('usabl said it and the reader did not in 1 case (should-fail cases decided 1)');
+  });
+
   it('refuses a class whose reader left a case out', () => {
     const words = { a: AGREEING.a, b: AGREEING.b, d: AGREEING.d };
     const report = build([usablRun(), usablRun()], [reader([testReaderRun(words), testReaderRun(words)])]);
