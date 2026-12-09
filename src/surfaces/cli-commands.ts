@@ -171,6 +171,10 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
         value: '<git-ref>',
         help: 'Read the floor from this git ref. For ledger, default: HEAD.',
       },
+      {
+        ...CONFIG_FLAG,
+        help: 'Read and write the policy here. Default: usabl.config.json.',
+      },
     ],
   },
   {

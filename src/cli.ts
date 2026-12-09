@@ -107,7 +107,7 @@ import { makeHistoryGit } from './history/git.js';
 import { serializeRecord } from './history/record.js';
 import { recordMainScan } from './history/record-run.js';
 import { runDebt, runOverdue, type DebtPolicyInputs } from './history/report.js';
-import { dueDateFrom, policySentence, setDebtPolicy } from './history/policy.js';
+import { dueDateFrom, pastDueRefusal, policySentence, setDebtPolicy } from './history/policy.js';
 import { parseEvidenceFloor } from './evidence/floor.js';
 import { runServeBuild } from './judge/serve-build.js';
 import { runExtractBuild } from './judge/extract-build.js';
@@ -158,7 +158,8 @@ async function debtPolicyInputs(read: (path: string) => Promise<string | null>, 
 
 /**
  * `usabl debt policy` prints the overdue debt policy. `usabl debt policy on|off` writes its one line,
- * debtPolicy.enforce, in usabl.config.json, so nobody edits JSON by hand. It scans nothing.
+ * debtPolicy.enforce, in usabl.config.json or the file --config names, so nobody edits JSON by hand.
+ * It scans nothing.
  */
 async function runDebtPolicyCommand(configPath: string, action: 'on' | 'off' | undefined): Promise<number> {
   let raw: string | null;
@@ -183,7 +184,8 @@ async function runDebtPolicyCommand(configPath: string, action: 'on' | 'off' | u
     process.stdout.write(`${policySentence(config.debtPolicy, await dueDateCount())}\n`);
     return 0;
   }
-  const edit = setDebtPolicy(raw, action === 'on');
+  // The path as the person typed it, scrubbed, so the message names the file this command wrote.
+  const edit = setDebtPolicy(raw, action === 'on', scrubString(configPath));
   if (edit.kind === 'refused') {
     process.stderr.write(`usabl: ${scrubString(edit.message)}\n`);
     return 2;
@@ -796,6 +798,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     const due = opts.due === undefined ? undefined : dueDateFrom(opts.due);
     if (due === null) {
       process.stderr.write('usabl: --due must be a date such as 2027-03-01, or an ISO-8601 UTC timestamp such as 2027-03-01T00:00:00.000Z. Nothing was scanned or written.\n');
+      return 2;
+    }
+    const pastDue = due === undefined ? null : pastDueRefusal(due, new Date().toISOString());
+    if (pastDue !== null) {
+      process.stderr.write(`usabl: ${pastDue}\n`);
       return 2;
     }
     const config = await loadConfig(opts.configPath);

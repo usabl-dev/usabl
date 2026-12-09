@@ -517,11 +517,20 @@ function withDueDates(stable: StableFloor, previous: PreviousFloor, due: string 
   return { ...stable, entries };
 }
 
-// The line a report adds when --due set the date.
-function dueLine(due: string | undefined): string[] {
-  return due === undefined
-    ? []
-    : [`the debt this baseline accepted is due ${due}. With the overdue debt policy on, a pull request that touches its screen after that date is blocked.`];
+// The line a report adds when --due set the date. It says which entries got it: the ones written
+// from the scans. An entry carried from the floor being replaced keeps the due date it had, because
+// this baseline did not see that debt and so did not accept it again.
+function dueLine(due: string | undefined, written: number, carried: number): string[] {
+  if (due === undefined) return [];
+  const entries = (count: number): string => `${count} entr${count === 1 ? 'y' : 'ies'}`;
+  const kept =
+    carried === 0
+      ? ''
+      : ` The ${entries(carried)} carried from the floor it replaces keep${carried === 1 ? 's' : ''} the due date ${carried === 1 ? 'it' : 'they'} had, or none.`;
+  return [
+    `the ${entries(written)} this baseline wrote from its scans ${written === 1 ? 'is' : 'are'} due ${due}.${kept} With the ` +
+      'overdue debt policy on, a pull request that touches the screen of debt past its due date is blocked.',
+  ];
 }
 
 /** Adds the carried entries to a floor, keeping its sort order. */
@@ -646,7 +655,7 @@ export async function runBaseline(
           carried,
           unplacedFileLines([first.coverage, second.coverage]),
         ),
-        ...dueLine(opts.due),
+        ...dueLine(opts.due, stable.entries.length, carried.length),
       ].join('\n'),
     };
   }
@@ -658,6 +667,9 @@ export async function runBaseline(
     exitCode: 0,
     wrote: true,
     entryCount: floor.entries.length,
-    message: [formatSuccessReport(floor.entries.length, stable.intermittent, carried), ...dueLine(opts.due)].join('\n'),
+    message: [
+      formatSuccessReport(floor.entries.length, stable.intermittent, carried),
+      ...dueLine(opts.due, stable.entries.length, carried.length),
+    ].join('\n'),
   };
 }

@@ -128,16 +128,33 @@ function ageUnknownReason(read: HistoryRead): string {
 /**
  * A due date as `usabl baseline --due` takes it: a day (2027-03-01), read as the start of that day
  * in UTC, or a full ISO-8601 UTC timestamp. Null for anything else, including a day that does not
- * exist.
+ * exist, such as 2027-02-30, or a date in year 0000, which no calendar a person writes has.
  */
 export function dueDateFrom(text: string): string | null {
   const value = /^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00.000Z` : text;
+  if (value.startsWith('0000-')) return null;
   try {
     assertIso8601Utc(value, '--due');
     return value;
   } catch {
     return null;
   }
+}
+
+/**
+ * Why `usabl baseline --due` refuses a due date that has already passed, or null when it is still
+ * ahead of `now`. Debt due at or before now is overdue the moment the floor is merged, so with the
+ * policy on every pull request that touches those screens would be blocked at once. A typo in the
+ * year does that, so the date is refused rather than stored with a warning that is easy to miss.
+ * Both values are ISO-8601 UTC, so text order is time order, as the gate compares them.
+ */
+export function pastDueRefusal(due: string, now: string): string | null {
+  if (due > now) return null;
+  return (
+    `--due ${due.slice(0, 10)} has already passed (today is ${now.slice(0, 10)}). Debt due then is overdue as soon as ` +
+    'the floor is merged, so with the overdue debt policy on, every pull request that touches its screens would be ' +
+    'blocked. Give a date after today. Nothing was scanned or written.'
+  );
 }
 
 /** What the policy does, in one sentence, for `usabl debt policy`, `usabl debt`, and doctor. */
@@ -170,18 +187,19 @@ export type DebtPolicyEdit =
   | { kind: 'refused'; message: string };
 
 /**
- * usabl.config.json with debtPolicy.enforce set to `enforce`. Every other key, and maxAgeDays, is
- * kept. The file is read with the config parser first, so a config usabl cannot run with is refused
- * and nothing is written. The result is written in usabl's own format, two spaces, as `usabl init`
+ * The config with debtPolicy.enforce set to `enforce`. Every other key, and maxAgeDays, is kept.
+ * The file is read with the config parser first, so a config usabl cannot run with is refused and
+ * nothing is written. The result is written in usabl's own format, two spaces, as `usabl init`
  * writes it; when the file was in another format, the message says the whole diff needs a review.
+ * `path` is the file the caller reads and writes, as it should be printed, so the message names it.
  */
-export function setDebtPolicy(raw: string, enforce: boolean): DebtPolicyEdit {
+export function setDebtPolicy(raw: string, enforce: boolean, path = 'usabl.config.json'): DebtPolicyEdit {
   let current;
   try {
     current = parseUsablConfig(raw);
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
-    return { kind: 'refused', message: `usabl.config.json could not be read, so nothing was written. ${why}` };
+    return { kind: 'refused', message: `${path} could not be read, so nothing was written. ${why}` };
   }
   const word = enforce ? 'on' : 'off';
   if ((current.debtPolicy?.enforce ?? false) === enforce) {
@@ -193,14 +211,15 @@ export function setDebtPolicy(raw: string, enforce: boolean): DebtPolicyEdit {
   const text = `${JSON.stringify(root, null, 2)}\n`;
   const reformatted = `${JSON.stringify(JSON.parse(raw), null, 2)}\n` !== raw;
   const next = parseUsablConfig(text).debtPolicy;
+  const maxAge = next?.maxAgeDays;
   const lines = [
-    `Turned the overdue debt policy ${word} in usabl.config.json.`,
+    `Turned the overdue debt policy ${word} in ${path}.`,
     enforce
-      ? next?.maxAgeDays === undefined
+      ? maxAge === undefined
         ? 'Nothing is overdue until you set debtPolicy.maxAgeDays or run usabl baseline --due <date>. Then a pull request that touches a screen with overdue accessibility debt is blocked, and every other run gets a warning.'
-        : `Accessibility debt older than ${next.maxAgeDays} days, or past a due date on its floor entry, is overdue. A pull request that touches its screen is blocked, and every other run gets a warning.`
+        : `Accessibility debt older than ${maxAge} day${maxAge === 1 ? '' : 's'}, or past a due date on its floor entry, is overdue. A pull request that touches its screen is blocked, and every other run gets a warning.`
       : 'Overdue accessibility debt no longer blocks. usabl debt still shows its age.',
-    'usabl.config.json is a guarded file, so commit this change on its own for review.',
+    `The usabl config is a guarded file, so commit this change to ${path} on its own for review.`,
     ...(reformatted ? ['The file was not in the two-space format usabl writes, so review the whole diff before you commit it.'] : []),
   ];
   return { kind: 'changed', text, message: lines.join(' ') };
