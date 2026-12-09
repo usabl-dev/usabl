@@ -6235,15 +6235,28 @@ as this draft: wired when pinned, and drifted only for the placeholder or a miss
 setting. The installer rewrites it to this draft, keeps its pin and branch, and says the earlier
 step named accessibility barriers on every result that is not a pass. Every job in every
 workflow the installer writes has a time limit (`timeout-minutes`, written on the line after
-`runs-on`): 15 minutes for `usabl-engine`, 30 for `build-app`, 60 for `usabl-scan`, 90 for
-`history-scan` (which installs, starts, and scans the app in one job, where the gate splits
-that work across two), 10 for `usabl-policy` and `history-append`, and 5 for `gate-comment` and
-`usabl-required`. GitHub ends a job that hits its limit as failed or cancelled, never as a
-success, and `usabl-required` runs on `always()` and takes nothing but the exact shape, so a job
-that ran out of time blocks. A history scan that runs out of time leaves `history-append`
-skipped, so no record is written. The limits are the same for every repository; a team that
-changes one edits its file, which the installer then refuses and doctor reads as drifted. A
-workflow that is byte for byte usabl's draft from before the limits, for any branch and either
+`runs-on`). Each job reads its limit from a repository variable when the variable is a whole
+number from 1 to 360, and uses usabl's number otherwise, as
+`${{ fromJSON(vars.USABL_SCAN_TIMEOUT_MINUTES > 0 && vars.USABL_SCAN_TIMEOUT_MINUTES <= 360 && !contains(vars.USABL_SCAN_TIMEOUT_MINUTES, '.') && !contains(vars.USABL_SCAN_TIMEOUT_MINUTES, 'e') && vars.USABL_SCAN_TIMEOUT_MINUTES || '60') }}`:
+`USABL_ENGINE_TIMEOUT_MINUTES` (15) for `usabl-engine` in all three workflows,
+`USABL_BUILD_TIMEOUT_MINUTES` (30) for `build-app`,
+`USABL_SCAN_TIMEOUT_MINUTES` (60) for `usabl-scan`, `USABL_POLICY_TIMEOUT_MINUTES` (10) for
+`usabl-policy`, `USABL_COMMENT_TIMEOUT_MINUTES` (5) for `gate-comment`,
+`USABL_REQUIRED_TIMEOUT_MINUTES` (5) for `usabl-required`, `USABL_HISTORY_SCAN_TIMEOUT_MINUTES`
+(90) for `history-scan`, which installs, starts, and scans the app in one job where the gate
+splits that work across two, and `USABL_HISTORY_APPEND_TIMEOUT_MINUTES` (10) for
+`history-append`. The value is only a job setting and never reaches a shell. GitHub cancels a job
+that hits its limit, and `usabl-required` runs on `always()` and takes nothing but the exact
+shape, so a job that ran out of time blocks. A history scan that runs out of time leaves
+`history-append` skipped, so no record is written. A team changes a limit by setting the
+variable, so the file stays usabl's own draft and later upgrades still apply. GitHub does not
+document what a job does with a limit that is not a positive whole number, and a skipped
+`usabl-required` would count as a passed check. So an empty value, text, zero, a negative
+number, a fraction, an exponent, or a number above 360 never reaches GitHub: the job uses the
+default. The comparisons read the text as a JSON number and fail on anything else, as GitHub
+documents for expressions. A pull request from a fork may get no variables; it then uses the
+defaults. A team that edits a limit in the file instead gets a file the installer refuses and
+doctor reads as drifted. A workflow that is byte for byte usabl's draft from before the limits, for any branch and either
 submodule form, is read by doctor as this draft and rewritten by the installer with its pin and
 branch kept; so is each earlier draft above, which also had no limits. The step that places
 the engine at `../usabl` skips the unpack when that path is the checkout itself (a repository
@@ -7357,8 +7370,8 @@ each check that needs it is needs review with a reason that names the limit. An 
 list of nodes is not read as a tree with no nodes: it is unreadable, and each check that needs it
 is needs review with a reason that says so. A read that never returns is bounded by nothing in
 usabl. In CI, the job's own time limit ends it (a workflow that `usabl install --ci` writes gives
-the judge 60 minutes and the history scan 90 minutes), and the job ends failed or cancelled, so
-the required check is not green.
+the judge 60 minutes and the history scan 90 minutes unless a repository variable sets another
+limit), and GitHub cancels the job, so the required check is not green.
 In the Stop hook, usabl's own deadline ends it before the agent's hook timeout, and the stop
 blocks once as out of time (section 11.2, Stop time). It never reads as a pass.
 Measured in Chromium,
