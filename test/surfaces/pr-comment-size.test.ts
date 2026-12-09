@@ -347,8 +347,7 @@ describe('pull request comment size', () => {
     });
     const config = { noiseBudget: { default: 1000 } } as never;
     // Each tier, lowest priority first, with its items in the order the comment prints them.
-    // Advisory findings come first: they take only the room the rest of the comment leaves, so
-    // they never cost any other item its place.
+    // Advisory findings come first: they never gate, so they are the first items the cut reaches.
     const tiers: Array<{ name: string; items: string[] }> = [
       { name: 'advisory', items: ['`axe/adv-0`', '`axe/adv-1`'] },
       { name: 'announcement', items: ['#### `ann-0`', '#### `ann-1`'] },
@@ -427,10 +426,8 @@ describe('pull request comment size', () => {
         expect(lowest).not.toContain(marker);
       }
     }
-    // The note under the verdict counts the items cut from the rest of the comment. The advisory
-    // findings are not among them: they were never given room, so the note reads as it would
-    // without them.
-    expect(lowest).toContain('_This comment was shortened to stay under the size usabl posts, so 12 items are not shown. Each section says what it left out.');
+    // The note under the verdict counts every item left out, the 2 advisory findings included.
+    expect(lowest).toContain('_This comment was shortened to stay under the size usabl posts, so 14 items are not shown. Each section says what it left out.');
     expect(lowest).toContain('- 2 more gating findings not shown here, to keep this comment under the size usabl posts.');
     expect(lowest).toContain('- 2 more findings not shown here, to keep this comment under the size usabl posts.');
     expect(lowest).toContain('- 2 more notices not shown here');

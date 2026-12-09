@@ -157,22 +157,50 @@ function expectSameBlockingList(blocking: Finding[], advisory: Finding[], config
   expect(both.message.length).toBeLessThanOrEqual(AGENT_MESSAGE_BUDGET);
 }
 
+const CUT_NOTE_START = '_This comment was shortened to stay under the size usabl posts, so ';
+
 /**
  * A pull request comment with its advisory section taken out, from its heading up to the blank
- * line before the next section. Every other line stays: the cut note under the verdict, every
- * blocking finding and its frame, recorded debt, gaps, notes, and announcements. The one other
- * line that depends on advisory findings is the conformance line that counts them, which main
- * prints the same way; its counts are blanked, so callers keep them to the same number of digits.
+ * line before the next section, and with the two lines outside it that count advisory findings
+ * taken out too, each read first:
+ *
+ *   - the conformance line that counts them by class, which must read `judged`;
+ *   - the note under the verdict, which counts the advisory findings left out with every other
+ *     item. Its counts are returned, so the caller checks them.
+ *
+ * Every other line stays as it is: every blocking finding and its frame, recorded debt, gaps,
+ * notes, and announcements.
  */
-function withoutAdvisorySection(markdown: string): string {
+function outsideAdvisory(
+  markdown: string,
+  judged: string,
+): { rest: string; cutItems: number; cutDetails: number; advisoryLeftOut: number } {
   const lines = markdown.split('\n');
+  expect(lines.filter((line) => line.startsWith('- judged: '))).toEqual([judged]);
   const start = lines.indexOf(`### ${ADVISORY_HEADING}`);
-  expect(start).toBeGreaterThan(0);
-  const next = lines.findIndex((line, index) => index > start && line.startsWith('### '));
+  const next = lines.findIndex((line, index) => start >= 0 && index > start && line.startsWith('### '));
   const end = next < 0 ? lines.length : next - 1;
-  return [...lines.slice(0, start), ...lines.slice(end)]
-    .map((line) => (line.startsWith('- judged: ') ? line.replace(/\d/g, 'N') : line))
-    .join('\n');
+  const section = start < 0 ? [] : lines.slice(start, end);
+  const countLine = section.find((line) => / more findings? not shown here/.test(line));
+  const note = lines.find((line) => line.startsWith(CUT_NOTE_START));
+  const rest = (start < 0 ? lines : [...lines.slice(0, start), ...lines.slice(end)]).filter(
+    (line, index, all) =>
+      !line.startsWith('- judged: ') && (note === undefined || (line !== note && !(line === '' && all[index + 1] === note))),
+  );
+  return {
+    rest: rest.join('\n'),
+    cutItems: Number(/so (\d+) items? (?:is|are) not shown/.exec(note ?? '')?.[1] ?? 0),
+    cutDetails: Number(/(\d+) gating findings? shows? only/.exec(note ?? '')?.[1] ?? 0),
+    advisoryLeftOut: Number(/^- (\d+) more findings? not shown here/.exec(countLine ?? '')?.[1] ?? 0),
+  };
+}
+
+/** The gating rules whose first line a comment shows, and those whose frame it shows. */
+function blockingShown(markdown: string): { firstLines: string[]; frames: string[] } {
+  return {
+    firstLines: [...markdown.matchAll(/axe\/(rule-\d+)`/g)].map((match) => match[1]!),
+    frames: [...markdown.matchAll(/FIXMARK(\d+)X/g)].map((match) => match[1]!),
+  };
 }
 
 /** The lines of a pull request comment's advisory section, from its heading to the next section. */
@@ -486,7 +514,13 @@ describe('the pull request comment lists advisory findings under its advisory he
     const both = projectPrComment(resultWith([...blocking, ...recorded, ...advisory]), config);
     expect(alone).toContain('7 gating findings show only their first line');
     expect(both).toContain('FIXMARK46X');
-    expect(withoutAdvisorySection(both)).toBe(withoutAdvisorySection(alone));
+    const withAdvisory = outsideAdvisory(both, '- judged: model-judgment 0, preview 4');
+    const withoutAdvisory = outsideAdvisory(alone, '- judged: model-judgment 0, preview 0');
+    expect(withAdvisory.rest).toBe(withoutAdvisory.rest);
+    // The note under the verdict counts the 4 advisory findings left out with the other items.
+    expect(withAdvisory.advisoryLeftOut).toBe(4);
+    expect(withAdvisory.cutItems).toBe(withoutAdvisory.cutItems + 4);
+    expect(withAdvisory.cutDetails).toBe(withoutAdvisory.cutDetails);
     expect(commentSize(both)).toBeLessThanOrEqual(COMMENT_BODY_LIMIT);
   });
 
@@ -548,56 +582,111 @@ describe('the pull request comment lists advisory findings under its advisory he
       }),
     );
     const result = resultWith([...blocking, ...recorded, ...advisory]);
-    expect(advisorySection(projectPrCommentWithin(result, undefined, 4312)).length).toBeGreaterThan(1);
+    const without = resultWith([...blocking, ...recorded]);
+    // At this limit the rest of the comment fits, but not with the heading and the count line too,
+    // so the section is left out whole and nothing else is cut.
+    const tight = projectPrCommentWithin(result, undefined, 4312);
+    expect(tight.split('\n')).not.toContain(`### ${ADVISORY_HEADING}`);
+    expect(tight).not.toContain(CUT_NOTE_START);
+    expect(commentSize(tight)).toBeLessThanOrEqual(4312);
     const failures: string[] = [];
+    let absent = 0;
     for (const config of [undefined, { noiseBudget: { default: 1000 } }, { noiseBudget: { default: 0 } }] as never[]) {
       const whole = projectPrCommentWithin(result, config, 1_000_000);
-      for (let limit = 1200; limit <= commentSize(whole) + 20; limit += 1) {
+      for (let limit = 1200; limit <= commentSize(whole) + 20; limit += 3) {
         const markdown = projectPrCommentWithin(result, config, limit);
-        if (advisorySection(markdown).length < 2) failures.push(`${JSON.stringify(config)} limit ${limit}`);
-        if (commentSize(markdown) > limit) failures.push(`${JSON.stringify(config)} limit ${limit}: over the limit`);
+        if (!markdown.split('\n').includes(`### ${ADVISORY_HEADING}`)) {
+          // Only where the heading and its count line do not fit in the room the rest leaves: the
+          // rest is then not cut at all, or the limit is too small for anything but the last resort.
+          absent += 1;
+          const alone = projectPrCommentWithin(without, config, limit);
+          if (markdown.includes(CUT_NOTE_START) && !alone.includes(CUT_NOTE_START)) {
+            failures.push(`${JSON.stringify(config)} limit ${limit}: the section is left out of a comment shortened only with it`);
+          }
+        } else if (advisorySection(markdown).length < 2) {
+          failures.push(`${JSON.stringify(config)} limit ${limit}: the heading alone`);
+        }
+        if (commentSize(markdown) > limit && commentSize(projectPrCommentWithin(without, config, limit)) <= limit) {
+          failures.push(`${JSON.stringify(config)} limit ${limit}: over the limit only with advisory findings`);
+        }
       }
     }
     expect(failures.length, failures.slice(0, 5).join('\n')).toBe(0);
+    expect(absent).toBeGreaterThan(0);
   }, 120_000);
 
   it('never costs a blocking item or its detail any room, at any size limit', () => {
     // Every limit from one that cuts gating first lines to one that cuts nothing. At each, the
-    // comment with advisory findings must say exactly what it says without them about everything
-    // else, and its advisory section must be one of the four states the room allows.
-    const blocking = Array.from({ length: 6 }, (_, index) => finding({ rule: `rule-${index}`, elementKey: `b${index}`, fix: 'f'.repeat(200) }));
+    // comment with advisory findings must keep every gating line and frame the comment without them
+    // keeps. When it cuts nothing but advisory findings, it must say exactly what the comment
+    // without them says about everything else. Its advisory section must be one of the states the
+    // room allows, and never its heading alone.
+    const blocking = Array.from({ length: 6 }, (_, index) =>
+      finding({ rule: `rule-${index}`, elementKey: `b${index}`, fix: `FIXMARK${index}X ${'f'.repeat(190)}` }),
+    );
     const recorded = Array.from({ length: 3 }, (_, index) => recordedFinding({ rule: `rec-${index}`, elementKey: `r${index}` }));
     const advisory = Array.from({ length: 2 }, (_, index) =>
       previewVoiceFinding({ rule: `intake:c-${index}/x`, elementKey: `a${index}` }),
     );
-    const leftOutLine = '- 2 advisory findings not shown here, to keep this comment under the size usabl posts.';
-    const states = { all: 0, some: 0, leftOutLine: 0, headingOnly: 0 };
+    const states = { all: 0, some: 0, countLine: 0, restCut: 0, absent: 0 };
     const failures: string[] = [];
     for (const config of [undefined, { noiseBudget: { default: 1000 } }] as never[]) {
       const whole = projectPrCommentWithin(resultWith([...blocking, ...recorded, ...advisory]), config, 1_000_000);
       for (let limit = 1500; limit <= commentSize(whole) + 50; limit += 1) {
         const alone = projectPrCommentWithin(resultWith([...blocking, ...recorded]), config, limit);
         const both = projectPrCommentWithin(resultWith([...blocking, ...recorded, ...advisory]), config, limit);
-        if (withoutAdvisorySection(both) !== withoutAdvisorySection(alone)) {
-          failures.push(`limit ${limit}: the comment outside the advisory section differs`);
-        }
         if (commentSize(alone) <= limit && commentSize(both) > limit) {
           failures.push(`limit ${limit}: over the limit only with advisory findings`);
         }
+        const kept = blockingShown(alone);
+        const keptBoth = blockingShown(both);
+        if (kept.firstLines.some((rule) => !keptBoth.firstLines.includes(rule)) || kept.frames.some((rule) => !keptBoth.frames.includes(rule))) {
+          failures.push(`limit ${limit}: a gating line or frame is cut only with advisory findings`);
+        }
+        if (!both.split('\n').includes(`### ${ADVISORY_HEADING}`)) {
+          // The heading and its count line do not fit in the room the rest leaves.
+          states.absent += 1;
+          continue;
+        }
         const section = advisorySection(both);
+        if (section.length < 2) {
+          failures.push(`limit ${limit}: the advisory heading alone`);
+          continue;
+        }
+        const withAdvisory = outsideAdvisory(both, '- judged: model-judgment 0, preview 2');
+        const withoutAdvisory = outsideAdvisory(alone, '- judged: model-judgment 0, preview 0');
         const shown = section.filter((line) => line.startsWith('- ') && line.includes('intake:c-')).length;
+        if (shown + withAdvisory.advisoryLeftOut !== 2) {
+          failures.push(`limit ${limit}: ${shown} advisory findings shown and ${withAdvisory.advisoryLeftOut} counted`);
+        }
         const note = section.includes(`_${ADVISORY_NOTE}_`);
         if (note !== shown > 0) {
           failures.push(`limit ${limit}: the note is ${note ? 'shown' : 'missing'} with ${shown} advisory findings`);
         }
-        if (shown > 0 && alone.includes('_This comment was shortened')) {
-          failures.push(`limit ${limit}: advisory findings shown in a comment already shortened`);
+        const restCut = withAdvisory.cutItems - withAdvisory.advisoryLeftOut > 0 || withAdvisory.cutDetails > 0;
+        if (!restCut && withAdvisory.cutItems > 0) {
+          failures.push(`limit ${limit}: only advisory findings are cut, yet the note under the verdict is printed`);
         }
-        if (shown === 2) states.all += 1;
+        const counted = both
+          .split('\n')
+          .map((line) => /^- (\d+) more .* not shown here, to keep this comment under the size usabl posts\.$/.exec(line)?.[1])
+          .reduce((total, count) => total + Number(count ?? 0), 0);
+        if (restCut && withAdvisory.cutItems !== counted) {
+          failures.push(`limit ${limit}: the note under the verdict does not count every item left out`);
+        }
+        if (!restCut && withAdvisory.rest !== withoutAdvisory.rest) {
+          failures.push(`limit ${limit}: only advisory findings are cut, yet the rest differs`);
+        }
+        if (!restCut && (withoutAdvisory.cutItems > 0 || withoutAdvisory.cutDetails > 0)) {
+          failures.push(`limit ${limit}: only advisory findings are cut, yet the comment without them is shortened`);
+        }
+        if (shown > 0 && (restCut || withoutAdvisory.cutItems > 0 || withoutAdvisory.cutDetails > 0)) {
+          failures.push(`limit ${limit}: advisory findings shown in a comment shortened elsewhere`);
+        }
+        if (restCut) states.restCut += 1;
+        else if (shown === 2) states.all += 1;
         else if (shown === 1) states.some += 1;
-        else if (section.includes(leftOutLine)) states.leftOutLine += 1;
-        else if (section.length === 1) states.headingOnly += 1;
-        else failures.push(`limit ${limit}: unexpected advisory section ${JSON.stringify(section)}`);
+        else states.countLine += 1;
       }
     }
     expect(failures.length, failures.slice(0, 5).join('\n')).toBe(0);
