@@ -360,8 +360,9 @@ function buildBlockMessage(result: Result, ctx: HookContext, config?: UsablConfi
   // what a barrier prints outside the frame and what inside it.
   const barriers = barrierLines(view);
   // The advisory findings follow the blocking list under their own heading, bounded by the same
-  // noise budget, and a shortened message drops them first. They never change the decision, which
-  // the caller made from the verdict before this message was built.
+  // noise budget. The blocking message is fitted first, and the advisory findings get only the
+  // room that is left (see assembleBoundedMessage). They never change the decision, which the
+  // caller made from the verdict before this message was built.
   const advisory = advisoryLines(applyNoiseBudget(result.findings.filter(isAdvisoryFinding), budget, 'advisory findings'));
 
   const gapPieces = notEvaluatedPieces(result);

@@ -6000,7 +6000,8 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
   them (section 16); in Claude Code that line makes the allow a `systemMessage` the person sees.
   Not "no barriers": a verified run routinely carries barriers the floor recorded.
 - Advisory findings never block a stop. A block message lists them after the blocking list, in
-  their own labeled group, and a shortened message drops them first (section 16).
+  their own labeled group. The blocking message is fitted first, and the advisory findings get
+  only the room that is left (section 16).
 - `regression`: block.
 - `approval_required`: block.
 - The next step names the work that is there. A new check usabl could not decide is a
@@ -6189,9 +6190,11 @@ than code units, or fewer code units than characters, so the body is under 65,53
 Every carried value is cut to a fixed length, marked `[shortened, N characters omitted]`.
 Coverage gaps are named up to 20 per state, and one line counts the rest of each state, as the
 transcript names up to 20 stops per screen. When the body is still over the bound, whole items
-are cut, lowest priority first: announcements, disclosed notes, advisory findings, recorded
+are cut, lowest priority first: announcements, disclosed notes, recorded
 debt, notices for floored accessibility barriers not seen, gaps after the first of each state, the framed
-detail under a gating finding, and last a gating finding's first line. The marker, the verdict
+detail under a gating finding, and last a gating finding's first line. Advisory findings are not
+in this order. The comment is fitted without them, and they take only the room that is left
+(section 16). The marker, the verdict
 line, the approval line, the judge line, the receipt, the conformance counts, the debt lines,
 and the first coverage gap of each state are never cut, so every gap state the run had stays
 named. Each section that lost items says how
@@ -7774,8 +7777,11 @@ finding is shown in and nothing else: whether a finding blocks still comes from
 Every surface shows advisory findings in a group of their own, never beside the findings that
 block and never beside recorded debt, which the gate accepted after a check that can block. The
 group is named "Advisory (non-gating)" and carries the same note everywhere: "usabl does not block
-on these. They come from checks that are not approved to block a run. They are not confirmed
-accessibility barriers." The middle sentence is worded to be true for every source above.
+on these. They come from checks that are not approved to block a run. usabl has not confirmed
+them as accessibility barriers." The last two sentences are worded to be true for every source
+above. Some advisory findings are definite failures, such as a Deque or Evinced violation or a
+failing check in a requirement a person wrote, so the note never says they are not accessibility
+barriers. It says usabl has not confirmed them.
 A voice finding carries page text, so each surface seals it exactly as it seals any other finding.
 With no advisory finding in a Result, every surface prints what it printed before this group
 existed.
@@ -7787,8 +7793,14 @@ existed.
   screens, each screen with advisory findings has a chip that counts them, and the lead sentence
   on a verified run no longer calls them recorded.
 - **PR comment:** grouped under `### Advisory (non-gating)` below the gating sections, with the
-  note in italics under the heading when the section holds a finding. When the size bound cuts
-  items, advisory findings go before recorded debt.
+  note in italics under the heading when the section holds a finding. The comment is first
+  fitted to its size bound with the section as it reads with no advisory finding, so every other
+  line is exactly what it would be without them. Advisory findings then take only the room that
+  is left: all of them when they fit, else as many from the front as fit and a line that counts
+  the rest. The note goes with the last of them and is not counted as an item. A comment already
+  shortened shows none of them. When none fit, one line says how many were left out, if that
+  line fits; otherwise the section is its heading alone. The note under the verdict counts only
+  the items cut from the rest of the comment.
 - **CLI:** `advisory (non-gating): N finding(s)` after the blocking and recorded groups and the
   floor lines, then the note, one sentence per line, then each finding printed and bounded like
   any other, with its fix labelled `possible fix`. At most 20 are named; the rest are counted, and
@@ -7805,17 +7817,19 @@ existed.
   message already shortened shows none of them. When not even the note's mention of them fits,
   the message is the blocking message alone. Advisory findings alone never make the hook block
   and never ask the agent to keep working: the decision comes from the verdict, which they
-  cannot move. An allow after a run that reached a result carries one line after the decision
-  when the run had advisory findings, "Advisory (non-gating): usabl also reported N findings
-  from checks that are not approved to block a run. usabl does not block on these. Run usabl
-  check to see them." (with the check the stop names). That holds for the allow that follows
-  the verdict and for the continuation let through after accepted debt drift. In Claude Code it
-  reaches the person through `systemMessage`; the agent does not see it. In Cursor it goes to
-  the hook output log only, as every allow notice does, because Cursor's stop answer has no
-  field for the person and a `followup_message` would make the agent keep working. Other allows
-  carry no such line. A stored receipt allow scans nothing. The continuation let through after
-  a guard failure stops before the run, so there is no result to count. The fail-open allow
-  after a hook error does not carry it either.
+  cannot move. Two allows carry one line after the decision when the run had advisory findings:
+  the allow that follows the verdict, and the continuation let through after accepted debt
+  drift. The line reads "Advisory (non-gating): usabl also reported N findings from checks that
+  are not approved to block a run. usabl does not block on these. Run usabl check to see them."
+  (with the check the stop names). In Claude Code it reaches the person through
+  `systemMessage`; the agent does not see it. In Cursor it goes to the hook output log only, as
+  every allow notice does, because Cursor's stop answer has no field for the person and a
+  `followup_message` would make the agent keep working. Other allows carry no such line, even
+  after a run that reached a result. A stored receipt allow scans nothing. The continuation let
+  through after a guard failure stops before the run, so there is no result to count. The
+  fail-open allow after a hook error does not carry it, and that includes an error after the
+  run, such as a receipt that could not be written. When the stop refused to read a path because
+  it is not a regular file, that refusal replaces the allow and its notices.
 - **Gate:** explicitly excluded from verdict computation.
 
 ### Sketches
