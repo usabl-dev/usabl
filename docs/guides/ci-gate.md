@@ -287,6 +287,22 @@ to get the limits: the command rewrites the file to this draft, keeps its engine
 branch, and says it now sets a time limit on every job. Each earlier draft described above is
 rewritten with the limits too. A file you edited is refused, as before.
 
+The gates earlier 0.3.0 builds wrote also fetched a missing base commit with depth 1 in the
+judge. The base commit is missing after a force-push of the base branch. That fetch made the
+full clone shallow, so the run ended as the shallow clone gap, whose advice
+(`fetch-depth: 0`) was already in the file. `usabl doctor` reads that draft, unedited, as
+usabl's own, so it does not tell you the file is out of date. Run `usabl install --ci` (or
+`--docs-ci`) again: the command rewrites the gate to this draft, whose judge fetches that commit
+with its full history. It keeps the engine pin and the branch, and says the fetch changed. Each
+earlier draft described above gets the full fetch too. A file you edited is refused, as before.
+
+A gate from usabl 0.2.x also fetched the base branch with depth 1 when the clone lacked it. That
+gate is not a draft this version recognises: `usabl doctor` reports it as drifted, and `usabl
+install --ci` (or `--docs-ci`) refuses to change it and exits 2. Move the file aside and run the
+command again, so it writes this draft. The new draft takes the engine commit this usabl was
+built from, so check that the pin is the commit you chose, and review the change before you
+commit it.
+
 ## When the gate fails
 
 The "Enforce accessibility" step in the judge (`usabl-scan`) fails for every result that is not
@@ -320,7 +336,9 @@ If the base branch was force-pushed after the pull request event, the base commi
 branch, so the judge's full checkout does not hold it. The judge then fetches that one commit with
 its full history, so its clone stays complete. If that fetch fails, the judge job fails and
 `usabl-required` blocks; update the pull request from its base branch, or push to it, so the next
-run names a base commit on the branch.
+run names a base commit on the branch. A gate an earlier 0.3.0 build wrote fetched that commit
+with depth 1 instead; run `usabl install --ci` (or `--docs-ci`) again to get the full fetch (see
+"After an earlier 0.3.0 build").
 
 ## Time limits
 
@@ -423,8 +441,8 @@ If you edit a `timeout-minutes:` line in the file instead, the file is yours to 
 - The history workflow's `history-append` job needs `contents: write`. If you cannot grant
   it, leave `usabl-history.yml` out; every run then says tracking is off. The `overdue-debt`
   job needs only `contents: read` and `actions: read`. A workflow from an earlier usabl that has
-  no `overdue-debt` job is still recognised: `usabl install --ci` adds the job and keeps the
-  engine pin.
+  no `overdue-debt` job is still recognised: `usabl install --ci` adds the job, keeps the
+  engine pin, and says it added the job.
 - A screen URL or `appBaseUrl` with a query string or a fragment in the committed
   `usabl.config.json` gets a warning in the judge's log, which names the field and never the
   value. The verdict does not change. If the query holds a token, remove it and reach the
