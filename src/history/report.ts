@@ -66,7 +66,7 @@ function policyReport(tracking: DebtTracking, inputs: DebtPolicyInputs, now: str
   if (!policyOn(inputs.policy)) return undefined;
   const deadlines = debtDeadlines(inputs.policy, tracking.floor, tracking.identities) ?? [];
   const active = inputs.waivers.filter((waiver) => waiver.expires > now);
-  const overdue = overdueDebtOf({
+  const { overdue } = overdueDebtOf({
     entries: tracking.effectiveFloor.entries.filter((entry) => entry.count > 0 && entry.rule !== TRUNCATED_WALK_RULE),
     deadlines,
     now,

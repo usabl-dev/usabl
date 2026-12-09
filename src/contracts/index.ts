@@ -1550,6 +1550,19 @@ export interface DebtDeadline {
 }
 
 /**
+ * The accepted identities whose age the run could not tell, with the overdue debt policy on and
+ * maxAgeDays set: the debt history has no first-seen time for them, so maxAgeDays cannot give them
+ * a deadline. Built outside the gate, like DebtDeadline, and handed to it as input. The gate makes
+ * one on a screen the run checked a coverage gap, because that debt may be overdue. The element key
+ * names the identity only; it is never printed.
+ */
+export interface DebtAgeUnknown {
+  // Why the age is unknown and what to do, in usabl's own words. Never page text.
+  reason: string;
+  identities: Array<{ screenId: string; rule: string; elementKey: string | null }>;
+}
+
+/**
  * Overdue accessibility debt, by screen and rule. Screen ids and rule names only, never an element
  * key, because a key carries page text.
  */
@@ -1762,6 +1775,11 @@ export interface GateInput {
   // policy is off: the gate decides exactly as it does without this field. A deadline counts only
   // for an identity the floor holds, so it can add a block and never accept a barrier.
   debtDeadlines?: DebtDeadline[];
+  // Present only with the overdue debt policy on and maxAgeDays set, when some accepted identities
+  // have no first-seen time. Read only with debtDeadlines. Such an identity on a screen the run
+  // checked, not fixed and not waived, and not already overdue by a due date, is a coverage gap: it
+  // may be overdue, and a wrong guess is never a pass. On any other screen it is not mentioned.
+  debtAgeUnknown?: DebtAgeUnknown;
   // Present only when a debt history exists and this run could not tell which of its records apply,
   // as in a shallow clone: the gap reason, in usabl's own words. The floor the gate judges with is
   // then the committed floor, which may still accept an accessibility barrier main confirmed fixed.

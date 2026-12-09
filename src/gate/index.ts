@@ -18,7 +18,7 @@ import { computeIdentity, elementSlots, identityKey, identitySchemeFor, identity
 import { canonicalize } from '../primitives/canonical.js';
 import { EVIDENCE_FLOOR_PATH } from '../evidence/floor.js';
 import { checkGateInput } from './input.js';
-import { overdueBlockingClause, overdueDebtOf, overdueWarningClause } from './overdue.js';
+import { ageUnknownGap, overdueBlockingClause, overdueDebtOf, overdueWarningClause, type OverdueOutcome } from './overdue.js';
 import { InputRefusedError } from '../intake/input-refusal.js';
 
 const GATES = (c: Draft['evidenceClass']): boolean => c === 'deterministic';
@@ -84,7 +84,7 @@ function accessibilityOutcome(input: GateInput): {
   // overdue debt policy on it checked no screen, so every overdue barrier is a warning.
   if (input.coverage.nothingToCheck) {
     const idle = { verdict: null, findings: [], exitCode: 0 as const, floorGaps: [], floorHeadroom: [], floorUnconfirmed: [] };
-    const overdueDebt = overdueOf(input, [], new Set());
+    const overdueDebt = overdueOf(input, [], new Set())?.overdue;
     if (overdueDebt === undefined) return { ...idle, summary: 'nothing to check (no UI-touching files)' };
     const warning = overdueWarningClause(overdueDebt);
     return {
@@ -97,7 +97,10 @@ function accessibilityOutcome(input: GateInput): {
   const { findings, staleIdentities, unconfirmed } = differential(input);
   // The overdue debt policy, only when the run was handed deadlines. Without them nothing below
   // changes: no field, no clause, and the verdict is decided from the findings and coverage alone.
-  const overdueDebt = overdueOf(input, findings, new Set(input.coverage.affected.map((screen) => screen.screenId)));
+  const overdueOutcome = overdueOf(input, findings, new Set(input.coverage.affected.map((screen) => screen.screenId)));
+  const overdueDebt = overdueOutcome?.overdue;
+  // Accepted debt on a checked screen whose age is unknown may be overdue, so it is a gap.
+  const ageGap = ageUnknownGap(input.debtAgeUnknown?.reason, overdueOutcome?.ageUnknown);
 
   // A floor that predates barrier counting cannot be compared at all, so it is a coverage gap and
   // the run is not covered. Headroom is different and is deliberately not a gap: see floorHeadroom.
@@ -108,6 +111,7 @@ function accessibilityOutcome(input: GateInput): {
     ...rowKeyFloorGaps(input.floor, input.drafts),
     ...truncatedWalkFloorGaps(input.floor),
     ...unappliedHistoryGaps(input.debtHistoryUnapplied, findings),
+    ...(ageGap === null ? [] : [ageGap]),
   ];
   const floorUnconfirmed = unconfirmedByScreen(unconfirmed);
 
@@ -157,9 +161,10 @@ function accessibilityOutcome(input: GateInput): {
  * deadlines, which is how a run without the policy stays exactly as it was. Only entries that accept
  * debt count: a count above zero, and not a cut short walk, which the gate reads as a gap.
  */
-function overdueOf(input: GateInput, findings: readonly Finding[], checkedScreens: ReadonlySet<string>): OverdueDebt | undefined {
+function overdueOf(input: GateInput, findings: readonly Finding[], checkedScreens: ReadonlySet<string>): OverdueOutcome | undefined {
   if (input.debtDeadlines === undefined) return undefined;
   const active = input.waivers.filter((w) => w.expires > input.now);
+  const ageUnknown = input.debtAgeUnknown?.identities;
   return overdueDebtOf({
     entries: input.floor.entries.filter((entry) => entry.count > 0 && entry.rule !== TRUNCATED_WALK_RULE),
     deadlines: input.debtDeadlines,
@@ -169,6 +174,7 @@ function overdueOf(input: GateInput, findings: readonly Finding[], checkedScreen
     // The gate's own waiver rule, read on the floor entry, so an overdue barrier the run did not see
     // is matched the same way a finding would be.
     waived: (entry) => active.some((w) => waiverMatchesFinding(w, entry)),
+    ...(ageUnknown === undefined ? {} : { ageUnknown: new Set(ageUnknown.map((identity) => identityKey(identity))) }),
   });
 }
 

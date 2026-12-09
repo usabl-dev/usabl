@@ -10,11 +10,12 @@
  * This unit builds deadlines and edits text. It never decides whether anything is overdue: the gate
  * compares each deadline with its own clock (src/gate/overdue.ts), as it does a waiver's expiry.
  */
-import type { DebtDeadline, DebtPolicyConfig, EvidenceFloor } from '../contracts/index.js';
+import type { DebtAgeUnknown, DebtDeadline, DebtPolicyConfig, DebtTrackingOff, EvidenceFloor } from '../contracts/index.js';
 import { parseUsablConfig } from '../intake/config.js';
 import { assertIso8601Utc } from '../primitives/iso8601.js';
 import { identityKey } from '../primitives/identity.js';
 import { compareCodeUnits } from '../primitives/sortKey.js';
+import type { HistoryRead } from './read.js';
 import type { TrackedIdentity } from './track.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -29,9 +30,10 @@ export function policyOn(policy: DebtPolicyConfig | undefined): policy is DebtPo
  * without the policy exactly as it was: the gate is handed no deadlines at all.
  *
  * `floor` is the floor as committed, which holds the due dates. `identities` are the tracked
- * identities of the debt history, which hold when main first saw each barrier; with tracking off
- * there are none, and maxAgeDays sets no deadline. The gate uses a deadline only for an identity
- * the floor it judges with still holds.
+ * identities of the debt history, which hold when main first saw each accessibility barrier; with
+ * tracking off there are none, and maxAgeDays sets no deadline. Those identities are what
+ * debtAgeUnknown lists, so the gate never reads a missing age as "not overdue". The gate uses a
+ * deadline only for an identity the floor it judges with still holds.
  */
 export function debtDeadlines(
   policy: DebtPolicyConfig | undefined,
@@ -39,20 +41,14 @@ export function debtDeadlines(
   identities: readonly TrackedIdentity[],
 ): DebtDeadline[] | undefined {
   if (!policyOn(policy)) return undefined;
-  const firstSeen = new Map<string, string>();
-  for (const identity of identities) {
-    if (identity.firstSeen !== null) firstSeen.set(identityKey(identity.entry), identity.firstSeen);
-  }
+  const firstSeen = firstSeenTimes(identities);
   const deadlines: DebtDeadline[] = [];
   for (const entry of floor.entries) {
     const seen = firstSeen.get(identityKey(entry)) ?? null;
     const base = { screenId: entry.screenId, rule: entry.rule, elementKey: entry.elementKey, firstSeen: seen };
     if (entry.due !== undefined) deadlines.push({ ...base, due: entry.due, source: 'due-date' });
     if (policy.maxAgeDays !== undefined && seen !== null) {
-      const at = Date.parse(seen);
-      if (Number.isFinite(at)) {
-        deadlines.push({ ...base, due: new Date(at + policy.maxAgeDays * DAY_MS).toISOString(), source: 'max-age' });
-      }
+      deadlines.push({ ...base, due: new Date(Date.parse(seen) + policy.maxAgeDays * DAY_MS).toISOString(), source: 'max-age' });
     }
   }
   // A fixed order, so the same floor and history always hand the gate the same list.
@@ -60,6 +56,73 @@ export function debtDeadlines(
     (a, b) =>
       compareCodeUnits(identityKey(a), identityKey(b)) || compareCodeUnits(a.due, b.due) || compareCodeUnits(a.source, b.source),
   );
+}
+
+// When main first saw each identity, for the identities whose time reads as a time. An identity
+// left out has no known age.
+function firstSeenTimes(identities: readonly TrackedIdentity[]): Map<string, string> {
+  const firstSeen = new Map<string, string>();
+  for (const identity of identities) {
+    if (identity.firstSeen !== null && Number.isFinite(Date.parse(identity.firstSeen))) {
+      firstSeen.set(identityKey(identity.entry), identity.firstSeen);
+    }
+  }
+  return firstSeen;
+}
+
+/**
+ * The accepted identities whose age this run cannot tell, and why, or undefined when there are
+ * none or the age does not matter: the policy is off, or it sets no maxAgeDays. With only due dates
+ * no history is needed. The gate makes such an identity on a checked screen a coverage gap.
+ *
+ * `tracking` is the run's read of the debt history. With tracking off for any cause, no identity
+ * has an age. With tracking on, an identity has none when no full scan of main ever saw it.
+ */
+export function debtAgeUnknown(
+  policy: DebtPolicyConfig | undefined,
+  floor: EvidenceFloor,
+  tracking: { read: HistoryRead; identities: readonly TrackedIdentity[] },
+): DebtAgeUnknown | undefined {
+  if (!policyOn(policy) || policy.maxAgeDays === undefined) return undefined;
+  const firstSeen = firstSeenTimes(tracking.identities);
+  const identities = floor.entries
+    .filter((entry) => !firstSeen.has(identityKey(entry)))
+    .map((entry) => ({ screenId: entry.screenId, rule: entry.rule, elementKey: entry.elementKey }))
+    .sort((a, b) => compareCodeUnits(identityKey(a), identityKey(b)));
+  if (identities.length === 0) return undefined;
+  return { reason: ageUnknownReason(tracking.read), identities };
+}
+
+// Why the age is unknown, and what to do, for each way the history can be off. Each says the real
+// cause, because the fix differs: start the history, fetch it, or rewrite the floor.
+const AGE_UNKNOWN_OFF: Record<DebtTrackingOff, string> = {
+  'no-reader':
+    'This run was not given a debt history reader, and the age comes from the debt history. Run usabl from its ' +
+    'command line, which reads the usabl/history branch.',
+  'no-history':
+    'There is no usabl/history branch, and the age comes from the debt history, which records when main first saw ' +
+    'each accessibility barrier. Run usabl install --ci and merge the usabl-history workflow it writes, or fetch the ' +
+    'branch with git fetch origin usabl/history if it exists on the remote.',
+  unreadable:
+    'The usabl/history branch could not be read, and the age comes from it. Run usabl debt to see which record ' +
+    'failed, then fix or remove it.',
+  'old-floor':
+    'The evidence floor predates row keys, so the debt history cannot be matched to it. Run usabl baseline to write ' +
+    'a version 3 floor, then review and merge it.',
+  'no-base':
+    'usabl could not resolve the base commit, so it cannot tell which debt history records apply. Fetch the base ' +
+    'branch with its history (fetch-depth: 0) before the check.',
+  shallow:
+    'This clone is shallow, so usabl cannot tell which debt history records apply. Fetch the full history with git ' +
+    'fetch --unshallow, or check out with fetch-depth: 0, then run usabl again.',
+};
+
+const AGE_NOT_SEEN =
+  'No full scan of main in the debt history has seen that accessibility debt on its screen, so it has no ' +
+  'first-seen date. The history workflow records one the next time it scans main with that screen fully checked.';
+
+function ageUnknownReason(read: HistoryRead): string {
+  return read.kind === 'on' ? AGE_NOT_SEEN : AGE_UNKNOWN_OFF[read.cause];
 }
 
 /**

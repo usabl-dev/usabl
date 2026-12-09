@@ -48,7 +48,7 @@ import { overlayRequirementsFs } from './intake/overlay-fs.js';
 import { unknownSurfaceGapsForRun } from './intake/requirement-surfaces.js';
 import { checkGuard } from './trust/guard.js';
 import { debtStatusOf, historyUnappliedReason, loadDebtTracking } from './history/tracking.js';
-import { debtDeadlines } from './history/policy.js';
+import { debtAgeUnknown, debtDeadlines } from './history/policy.js';
 
 // Declared here rather than imported from baseline/, which imports run() and would cycle.
 const CONFIG_PATH = 'usabl.config.json';
@@ -188,6 +188,10 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
     // committed, and when main first saw each barrier. Undefined when the policy is off, and then the
     // gate is handed nothing new. See src/history/policy.ts and src/gate/overdue.ts.
     const debtDeadlinesForGate = debtDeadlines(scanConfig.debtPolicy, floor, debt.identities);
+    // With maxAgeDays set, the accepted identities whose age the history cannot give, and why. The
+    // gate makes one on a checked screen a gap, so an unknown age never reads as "not overdue".
+    // Undefined when the policy is off or sets no maxAgeDays.
+    const debtAgeUnknownForGate = debtAgeUnknown(scanConfig.debtPolicy, floor, debt);
     // A history that exists and could not be applied, as in a shallow clone, is a gap reason for the
     // gate, never a quiet fall back to the committed floor. Null when the history was read or there
     // is none, and then the gate is handed nothing new.
@@ -308,6 +312,7 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
       // content that never mounted. See GateInput.renderEvidence.
       renderEvidence: renderEvidenceOf(screens),
       ...(debtDeadlinesForGate === undefined ? {} : { debtDeadlines: debtDeadlinesForGate }),
+      ...(debtAgeUnknownForGate === undefined ? {} : { debtAgeUnknown: debtAgeUnknownForGate }),
       ...(historyUnapplied === null ? {} : { debtHistoryUnapplied: historyUnapplied }),
     });
 
