@@ -804,6 +804,9 @@ export interface AxTreeNode {
   busy: boolean;
   // The nodes its aria-controls names that the browser exposes, by backend node id.
   controls: number[];
+  // The nodes its aria-describedby names that the browser exposes, by backend node id. Present only
+  // when there is at least one.
+  describedBy?: number[];
   // The name may show the value of a slider, a select, or another control with a value, or it is
   // the text of an option inside one. A comparison reads it. Evidence never shows it.
   nameMayShowValue?: true;
