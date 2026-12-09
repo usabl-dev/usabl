@@ -842,10 +842,12 @@ describe("publish workflow", () => {
       for (const key of Object.keys(step.env ?? {})) {
         expect(key, where).not.toMatch(/^npm_config_|registry/i);
       }
-      // A write to GITHUB_ENV or GITHUB_PATH changes what later steps run with.
-      expect(step.run ?? "", where).not.toMatch(
-        /\.npmrc|npm\s+config|GITHUB_ENV|GITHUB_PATH/,
-      );
+      // A write to GITHUB_ENV or GITHUB_PATH changes what later steps run with. The one npm
+      // config command allowed is a read of the tag, which sets nothing.
+      expect(
+        (step.run ?? "").replaceAll("$(npm config get tag)", ""),
+        where,
+      ).not.toMatch(/\.npmrc|npm\s+config|GITHUB_ENV|GITHUB_PATH/);
     }
   });
 
