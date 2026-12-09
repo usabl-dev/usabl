@@ -7,8 +7,11 @@
 - The keyboard walk now checks that each Tab stop has a role a screen reader can say. A stop
   whose role is `generic`, `none`, or `presentation`, such as a `div` with `tabindex="0"`, is a
   `voicing/stop-no-role` finding; scroll containers and frames are left out, and a stop the check
-  cannot judge is a gap. Its findings are preview, so they never change a verdict unless the
-  trusted config lists `stop-role` in `promotedObligations`, and `checkPage` lists them as advisory.
+  cannot judge, such as an editable region with no role, is a gap. The check adds no wait between
+  presses of Tab: once the walk ends, it waits 300 ms and reads each failing stop again, and a role
+  that arrived by then is a gap, never a pass. Its findings are preview, so they never change a
+  verdict unless the trusted config lists `stop-role` in `promotedObligations`, and `checkPage`
+  lists them as advisory.
 - `usabl doctor` reports the git version, as `git (<version>; usabl needs 2.30 or later)`. usabl
   needs git 2.30 or later, because it runs `git rev-parse --end-of-options`, which git learned in
   2.30, so a ref that starts with a dash is never read as an option. An older git is reported as
