@@ -23,7 +23,8 @@
   yet. The generated history workflow runs it in a new read-only `overdue-debt` job as its own
   check; do not make that check required. The job has a time limit like every other generated
   job: 10 minutes, set with the repository variable `USABL_OVERDUE_DEBT_TIMEOUT_MINUTES`. `usabl install --ci` still recognises every earlier history
-  draft and adds the job, keeping the engine pin. Tracking issues for overdue debt are not built.
+  draft and adds the job, keeping the engine pin, and its message says it added the job, for the
+  oldest drafts too. Tracking issues for overdue debt are not built.
 - `usabl verify calibration [--transcripts <file> ...] [--json]`: compares usabl's voice
   transcript of a fixed corpus of 22 pages with screen reader captures and writes
   `.usabl/calibration.json`, with agreement per obligation class and reader in both directions,
@@ -547,7 +548,8 @@
   confirmed a fix there. Before, a shallow clone read part of the history, and a `.git/shallow`
   file could cut it. This holds on every path that reads the history: a plain `usabl check`, the
   CI judge (`usabl check --trusted-ref`), and the Stop hook. A history reader that cannot say
-  whether the clone is shallow is read as shallow, and the gap says so. A custom `HistoryReader`
+  whether the clone is shallow is read as shallow, and the gap says so, as does the reason in
+  `debt.mainTip.detail` when the tip of the trusted branch was not judged. A custom `HistoryReader`
   passed to `run()` must now answer `isShallow`; one that does not is read as shallow, even in a
   full clone. Newly blocked until the full history is
   fetched: the Stop hook in a shallow clone, and a hand-written CI workflow that checks out with
@@ -555,7 +557,10 @@
   generated workflows check out with `fetch-depth: 0`. With no history branch, nothing changes.
 - The generated judge fetches a base commit its clone lacks, as after a base branch is
   force-pushed, with its full history. It fetched that commit with depth 1, which made the full
-  clone shallow. Run the installer again to get the change; it keeps your engine pin.
+  clone shallow. `usabl doctor` does not flag the old fetch, so run `usabl install --ci` (or
+  `--docs-ci`) again to get the change; it keeps your engine pin and says the fetch changed, for
+  the oldest gate drafts too. A 0.2.x gate is refused as before: move it aside and run the
+  installer, as the CI gate guide says.
 - A finding's table row is now read on the page the check judged, before the PatternFly probes or
   a flow change the page. Before this, every row was read after the probes. A probe that opened a
   row disclosure, which inserted a detail row, moved the rows below it, and axe's selector then
