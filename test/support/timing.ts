@@ -15,11 +15,8 @@
  * If a real-process test ever needs a tighter budget on purpose, it says so at the test with
  * the reason, so the next person does not raise it blindly. The default is this shared value.
  *
- * The integration tests behind `USABL_INTEGRATION=1` (a real fixture server plus a browser
- * scan) do not run in the default suite and keep their own larger, deliberately chosen budgets,
- * because a full run() over a live app legitimately needs more headroom than a subprocess that
- * fails closed. That is the "tighter or looser on purpose, say so at the test" clause, not an
- * exception to the policy.
+ * Tests that launch Chromium use the limits below, one per kind of test. Some older files keep a
+ * larger limit of their own, chosen on purpose and named at the test.
  *
  * The number is deliberately far above the few seconds these operations take when idle. A
  * genuine hang then costs this long to surface, which is the right trade for a handful of
@@ -27,3 +24,32 @@
  * is that a green result is proof.
  */
 export const REAL_PROCESS_BUDGET_MS = 60_000;
+
+/*
+ * Time limits for tests that launch Chromium or wait out a real product timer.
+ *
+ * The rule: a limit is at least three times the longest time the test took on this machine
+ * during a full parallel run, rounded up to the limit for its kind. A runner three times slower
+ * then still passes, so a red means the product is wrong, not that the machine was busy.
+ *
+ * A test that would need more than 60 seconds by this rule does not get a larger limit here. A
+ * large limit would hide a slow product path. Such a test keeps the limit it has and is named
+ * for a later look.
+ *
+ * Use the constant for the kind of test, not a new number.
+ */
+
+/** A beforeAll or afterAll that launches or closes Chromium, or starts or stops the page server beside it. */
+export const BROWSER_HOOK_LIMIT_MS = 30_000;
+
+/** A test that opens one page in a launched browser and runs one scan or a few page reads. Measured at up to 10 seconds. */
+export const ONE_SCAN_LIMIT_MS = 30_000;
+
+/**
+ * A test that scans a page and also waits: for a readiness signal, for content that mounts late,
+ * for a readiness budget to run out, or for a second scan. Measured at up to 20 seconds.
+ */
+export const SCAN_WITH_WAIT_LIMIT_MS = 60_000;
+
+/** A test with no browser that waits out a real product timer of up to three seconds. */
+export const REAL_TIMER_WAIT_LIMIT_MS = 15_000;

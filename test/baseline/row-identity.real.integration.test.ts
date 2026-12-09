@@ -23,6 +23,7 @@ import { makeStepRunner } from '../../src/providers/keyboard-walk/steps.js';
 import { attachRowScopeToDrafts } from '../../src/providers/row-scope.js';
 import { run } from '../../src/run.js';
 import { checkPage } from '../../src/surfaces/playwright-helper.js';
+import { BROWSER_HOOK_LIMIT_MS } from '../support/timing.js';
 
 const BROKEN = '<button type="button"><svg aria-hidden="true" width="12" height="12"></svg></button>';
 const NAMED = '<button type="button" aria-label="Open actions">Actions</button>';
@@ -88,14 +89,15 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('row identity edge cases 
   let fixture: Fixture;
   const driver = makeRealBrowserDriver({ readyTimeoutMs: 20_000 });
 
+  // Hook limits follow the rule in test/support/timing.ts. The tests keep their own larger limits.
   beforeAll(async () => {
     fixture = await makeServer();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await driver.close();
     await fixture.close();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   function configFor(url: string, reachedSelector?: string): UsablConfig {
     return {

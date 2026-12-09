@@ -11,12 +11,17 @@
  * These cases run in real Chromium through adoptPage, the production Page driver, so the element
  * paths and the ancestor read are the ones a real scan uses.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { chromium, type Browser, type Page as PwPage } from 'playwright';
 import type { CoverageGap, Draft, Page, ProviderContext } from '../../src/contracts/index.js';
 import { adoptPage } from '../../src/deps/real.js';
 import { checkPfToastLiveRegion } from '../../src/providers/rulepack/pf-toast-live-region.js';
 import { testConfig } from '../helpers.js';
+import { BROWSER_HOOK_LIMIT_MS, ONE_SCAN_LIMIT_MS, SCAN_WITH_WAIT_LIMIT_MS } from '../support/timing.js';
+
+// Time limits follow the rule in test/support/timing.ts. Every test reads one page in a launched
+// Chromium, and every hook launches or closes one. The depth cap test is named at the test.
+vi.setConfig({ testTimeout: ONE_SCAN_LIMIT_MS, hookTimeout: BROWSER_HOOK_LIMIT_MS });
 
 let browser: Browser;
 
@@ -587,7 +592,8 @@ describe('pf-toast-live-region: a hostile or very deep page', () => {
       expect.objectContaining({ ref: 'provider:pf-rulepack/pf-toast-live-region', state: 'not-covered' }),
     ]);
     expect(result.gaps[0]?.reason).toContain('512');
-  }, 30_000);
+    // The 1,200 element page takes as long as a scan that waits, up to 16 seconds in a full run.
+  }, SCAN_WITH_WAIT_LIMIT_MS);
 });
 
 describe('pf-toast-live-region: an alert that vanishes', () => {

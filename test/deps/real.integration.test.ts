@@ -26,6 +26,7 @@ import { readPageImages } from '../../src/providers/page-images.js';
 import { markUnseenScreens } from '../../src/coverage/unseen.js';
 import { makeStepRunner } from '../../src/providers/keyboard-walk/steps.js';
 import { testConfig } from '../helpers.js';
+import { BROWSER_HOOK_LIMIT_MS, ONE_SCAN_LIMIT_MS, SCAN_WITH_WAIT_LIMIT_MS } from '../support/timing.js';
 import { probeChromiumSandbox } from '../../src/doctor/sandbox-probe.js';
 
 interface FixtureServer {
@@ -433,7 +434,9 @@ async function untilPresent(page: UsablPage, selector: string): Promise<void> {
   }
 }
 
-describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver integration', () => {
+// Time limits follow the rule in test/support/timing.ts. A test here opens one page and scans it
+// unless its own describe or its own limit says it also waits.
+describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver integration', { timeout: ONE_SCAN_LIMIT_MS }, () => {
   let fixture: FixtureServer;
   const driver = makeRealBrowserDriver();
   // Readiness waits for a declared signal until the readiness budget runs out, so a scan of a page
@@ -444,13 +447,13 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
 
   beforeAll(async () => {
     fixture = await makeFixtureServer();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await driver.close();
     await signalDriver.close();
     await fixture.close();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   describe('static image fixture', () => {
     let page: UsablPage;
@@ -466,11 +469,11 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
         '<button id="save">Save</button>' +
         '</main></body></html>';
       page = await driver.open(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
-    });
+    }, BROWSER_HOOK_LIMIT_MS);
 
     afterAll(async () => {
       await page?.close();
-    });
+    }, BROWSER_HOOK_LIMIT_MS);
 
     it('reads the images a page shows with the name and role the accessibility tree gives them', async () => {
       const read = await readPageImages(page);
@@ -885,10 +888,10 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     let browser: Browser;
     beforeAll(async () => {
       browser = await chromium.launch({ headless: true });
-    });
+    }, BROWSER_HOOK_LIMIT_MS);
     afterAll(async () => {
       await browser.close();
-    });
+    }, BROWSER_HOOK_LIMIT_MS);
 
     // An adopted page whose capture was then removed from the live world, which is what a document
     // the capture never reached looks like to the drain.
@@ -1115,7 +1118,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     expect(scan.reachedSelectorPresent).toBe(false);
     expect(scan.reachedWhenSelector).toBe('#never-rendered-marker');
     // Readiness waits the whole signal budget for a selector that never matches.
-  }, 30_000);
+  }, SCAN_WITH_WAIT_LIMIT_MS);
 
   it('reports the address the browser ended on after a real redirect, not the one requested', async () => {
     const page = await driver.open(fixture.gatedUrl);
@@ -1178,9 +1181,9 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     });
     const scan = await runner.scan({ id: 'forbidden-screen', url: fixture.forbiddenApiUrl });
     expect(scan.gaps).toEqual([]);
-    // Three real page opens and a scan, each carrying its own navigation and settle. The default
-    // per-test budget in this suite is not built for that, so this one states its own.
-  }, 30_000);
+    // Three real page opens and a scan, each carrying its own navigation and settle, so this one
+    // has the limit for a scan that also waits.
+  }, SCAN_WITH_WAIT_LIMIT_MS);
 
   it('refuses to measure a screen whose own data requests came back 401', async () => {
     const barrierOnEveryPage = alwaysFiringProvider('expired-session-screen');
@@ -1252,7 +1255,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     expect(scan?.gaps[0]?.reason).toContain('/moved-clean.html');
     expect(scan?.drafts).toEqual([]);
     expect(scan?.stops).toEqual([]);
-  }, 30_000);
+  }, ONE_SCAN_LIMIT_MS);
 
   it('does not cover a screen whose page moves to another origin at the same path when a control is focused', async () => {
     const url = `${fixture.url}origin-move.html`;
@@ -1273,7 +1276,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     expect(scan?.gaps[0]?.reason).toContain('left its screen');
     expect(scan?.gaps[0]?.reason).toContain('http://localhost:');
     expect(scan?.drafts).toEqual([]);
-  }, 30_000);
+  }, ONE_SCAN_LIMIT_MS);
 
   it('does not cover a screen whose page moves while the PatternFly rulepack runs', async () => {
     const url = `${fixture.url}pf-click-moves.html`;
@@ -1294,7 +1297,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     expect(scan?.gaps[0]?.reason).toContain('left its screen');
     expect(scan?.gaps[0]?.reason).toContain('/moved-clean.html');
     expect(scan?.drafts).toEqual([]);
-  }, 30_000);
+  }, ONE_SCAN_LIMIT_MS);
 
   it('still covers a screen with no reachedWhen whose tab panel sets the hash when focused', async () => {
     // A plain fragment is a place on the page, not a route, so the read after the checks lets it
@@ -1331,7 +1334,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     expect(scan?.gaps).toEqual([]);
     expect(scan?.drafts).toEqual([]);
     expect(scan?.stops.length).toBeGreaterThan(0);
-  }, 30_000);
+  }, ONE_SCAN_LIMIT_MS);
 
   it('catches a 401 that only arrives after readiness, during the walk', async () => {
     // The timing window, through a real Chromium and a real 401. Readiness needs four equal DOM
@@ -1379,7 +1382,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     expect(scan.drafts).toEqual([]);
     expect(scan.stops).toEqual([]);
     expect(scan.applicability).toEqual([]);
-  }, 30_000);
+  }, SCAN_WITH_WAIT_LIMIT_MS);
 
   it('does not report a tooltip its own walk opened as a barrier', async () => {
     // The false positive this closes. The walk focuses the control, the tooltip mounts outside any
@@ -1531,7 +1534,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     } finally {
       await page.close();
     }
-  });
+  }, SCAN_WITH_WAIT_LIMIT_MS);
 
   it('gives up on the readiness budget the config sets and names the DOM phase', async () => {
     // Three seconds proves the operator budget is what ran, because neither the old engine
@@ -1546,7 +1549,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     } finally {
       await impatient.close();
     }
-  });
+  }, SCAN_WITH_WAIT_LIMIT_MS);
 
   it('names the network phase when a request never returns', async () => {
     const impatient = makeRealBrowserDriver({ readyTimeoutMs: 3_000 });
@@ -1559,7 +1562,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     } finally {
       await impatient.close();
     }
-  });
+  }, SCAN_WITH_WAIT_LIMIT_MS);
 
   it('carries the config budget through buildDeps into a disclosed coverage gap', async () => {
     const deps = await buildDeps(testConfig({ readyTimeoutMs: 3_000 }));
@@ -1573,7 +1576,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     } finally {
       await deps.browser.close();
     }
-  });
+  }, SCAN_WITH_WAIT_LIMIT_MS);
 
   describe('a declared readiness signal, through a real browser', () => {
     // One helper for every case: a real Chromium scan of one address under a configured session,
@@ -1618,14 +1621,14 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
         expect(result.unseen).toBe(true);
         expect(result.drafts).toBe(0);
         expect(result.gaps.some((reason) => reason.includes('table#orders'))).toBe(true);
-      }, 30_000);
+      }, SCAN_WITH_WAIT_LIMIT_MS);
 
       it(`gaps ${name} when the screen declares a response`, async () => {
         const result = await scanWithSignal(urlOf(), { response: '/api/data/orders' });
         expect(result.unseen).toBe(true);
         expect(result.drafts).toBe(0);
         expect(result.gaps.some((reason) => reason.includes('/api/data/orders'))).toBe(true);
-      }, 30_000);
+      }, SCAN_WITH_WAIT_LIMIT_MS);
     }
 
     it('still scores a passkey sign-in page as the screen when no signal is declared', async () => {
@@ -1634,7 +1637,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
       expect(result.unseen).toBe(false);
       expect(result.gaps).toEqual([]);
       expect(result.drafts).toBe(1);
-    }, 30_000);
+    }, SCAN_WITH_WAIT_LIMIT_MS);
 
     it('measures the real screen when both parts of its signal hold', async () => {
       const result = await scanWithSignal(fixture.ordersUrl, {
@@ -1644,7 +1647,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
       expect(result.unseen).toBe(false);
       expect(result.gaps).toEqual([]);
       expect(result.drafts).toBe(1);
-    }, 30_000);
+    }, SCAN_WITH_WAIT_LIMIT_MS);
 
     it('measures a screen whose refused identity call was answered after a token refresh', async () => {
       const result = await scanWithSignal(fixture.ordersRecoveredUrl, {
@@ -1653,27 +1656,27 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
       });
       expect(result.gaps).toEqual([]);
       expect(result.drafts).toBe(1);
-    }, 30_000);
+    }, SCAN_WITH_WAIT_LIMIT_MS);
 
     it('gaps a screen whose data call was answered 200 with an HTML page', async () => {
       const result = await scanWithSignal(fixture.spaFallbackUrl, { response: '/spa/api/orders' });
       expect(result.unseen).toBe(true);
       expect(result.drafts).toBe(0);
       expect(result.gaps.some((reason) => reason.includes('/spa/api/orders'))).toBe(true);
-    }, 30_000);
+    }, SCAN_WITH_WAIT_LIMIT_MS);
 
     it('gaps a page whose only answer to the data path came from a request the walk caused', async () => {
       const result = await scanWithSignal(fixture.fetchOnFocusUrl, { response: '/api/data/orders' });
       expect(result.unseen).toBe(true);
       expect(result.drafts).toBe(0);
       expect(result.gaps.some((reason) => reason.includes('/api/data/orders'))).toBe(true);
-    }, 30_000);
+    }, SCAN_WITH_WAIT_LIMIT_MS);
 
     it('still gaps that screen on the refusal when it declares no signal', async () => {
       const result = await scanWithSignal(fixture.ordersRecoveredUrl, undefined);
       expect(result.drafts).toBe(0);
       expect(result.gaps.some((reason) => reason.includes('401'))).toBe(true);
-    }, 30_000);
+    }, SCAN_WITH_WAIT_LIMIT_MS);
   });
 
   describe('content that mounts after a frozen pause', () => {
@@ -1779,7 +1782,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
         const result = await scanSwap({ response: '/api/data/orders' });
         expect(result.gaps.length).toBeGreaterThan(0);
         expect(result.drafts).toBe(0);
-      }, 30_000);
+      }, SCAN_WITH_WAIT_LIMIT_MS);
 
       it('ends the wait at the signal cap, runs no walk, and names the selector and the cap', async () => {
         const result = await scanSwap('table#orders', 3_000);
@@ -1791,7 +1794,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
         // add the rest. The default readiness budget is far longer, so a wait that ran on past the
         // cap would fail here.
         expect(result.elapsedMs).toBeLessThan(7_000);
-      }, 30_000);
+      }, SCAN_WITH_WAIT_LIMIT_MS);
 
       it('ends the wait at the signal cap when the table mounts while the probe runs', async () => {
         // The run that made the test above flaky, made certain. The first probe is asked on the
@@ -1802,7 +1805,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
         expect(result.stops).toBe(0);
         expect(result.drafts).toBe(0);
         expect(result.gaps.some((reason) => reason.includes('table#orders') && reason.includes('3000'))).toBe(true);
-      }, 30_000);
+      }, SCAN_WITH_WAIT_LIMIT_MS);
     });
 
     for (const pauseMs of PAUSES_MS) {
@@ -1812,7 +1815,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
         expect(result.gapped).toBe(false);
         expect(result.walkSawContent).toBe(true);
         expect(result.checksSawContent).toBe(true);
-      }, 30_000);
+      }, SCAN_WITH_WAIT_LIMIT_MS);
 
       it(`never passes the shell after a ${pauseMs} ms pause when the screen declares only a response`, async () => {
         // A response does not extend the wait. A request sent after the walk began never counts,
@@ -1823,7 +1826,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
           expect(result.walkSawContent).toBe(true);
           expect(result.checksSawContent).toBe(true);
         }
-      }, 30_000);
+      }, SCAN_WITH_WAIT_LIMIT_MS);
     }
   });
 
@@ -1886,7 +1889,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     let floor: EvidenceFloor;
     beforeAll(async () => {
       floor = floorFrom(await scanOrders('broken', undefined));
-    }, 30_000);
+    }, SCAN_WITH_WAIT_LIMIT_MS);
 
     it('records the barriers a real axe scan finds in the table', () => {
       const rules = floor.entries.map((entry) => entry.rule);
@@ -1906,7 +1909,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
       expect(out.floorUnconfirmed).toHaveLength(1);
       expect(out.floorUnconfirmed[0]!.rules).toEqual([...new Set(floor.entries.map((e) => e.rule))].sort());
       expect(out.floorUnconfirmed[0]!.barriers).toBe(floor.entries.reduce((total, e) => total + e.count, 0));
-    }, 30_000);
+    }, SCAN_WITH_WAIT_LIMIT_MS);
 
     it('does not claim a genuinely fixed image barrier fixed with no signal, and gives the notice', async () => {
       // The image is not focusable and the fixed page raises no draft on it, so nothing in the run
@@ -1917,7 +1920,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
       expect(out.floorUnconfirmed.flatMap((u) => u.rules)).toContain('image-alt');
       expect(out.floorUnconfirmed.flatMap((u) => u.rules)).toContain('button-name');
       expect(out.summary).toContain('not seen, not claimed fixed');
-    }, 30_000);
+    }, SCAN_WITH_WAIT_LIMIT_MS);
 
     it('pays down every barrier on the fixed screen when its signal held', async () => {
       const out = gateOn(await scanOrders('ok', 'table#orders'), floor);
@@ -1926,7 +1929,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
         floor.entries.map((entry) => entry.rule).sort(),
       );
       expect(out.accessibilityVerdict).toBe('verified');
-    }, 30_000);
+    }, SCAN_WITH_WAIT_LIMIT_MS);
   });
 
   describe('a selector that mounts while the readiness probe runs', () => {
@@ -1953,7 +1956,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
       expect(pass.unseenScreenIds).toEqual([]);
       expect(screen?.gaps ?? []).toEqual([]);
       expect((screen?.drafts ?? []).map((draft) => draft.rule)).toContain('button-name');
-    }, 30_000);
+    }, SCAN_WITH_WAIT_LIMIT_MS);
   });
 
   // The focus and style reads must report what the browser holds, not what page script says.
@@ -2099,6 +2102,7 @@ async function scanBrowserCommandLines(): Promise<string[][]> {
 
 describe.skipIf(process.env.USABL_INTEGRATION !== '1' || process.platform !== 'linux')(
   'the scan browser on this machine',
+  { timeout: ONE_SCAN_LIMIT_MS },
   () => {
     it('runs with Chromium\'s sandbox and talks to usabl over a pipe, not a port', async () => {
       const driver = makeRealBrowserDriver();
@@ -2126,7 +2130,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1' || process.platform !== 'l
   },
 );
 
-describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the Chromium version a receipt binds', () => {
+describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the Chromium version a receipt binds', { timeout: ONE_SCAN_LIMIT_MS }, () => {
   it('is the version of the browser a run launches', async () => {
     // A run launches through launchScanBrowser: headless, with no channel, so Playwright starts its
     // headless shell. The version usabl binds must be that binary's version, not the full browser's.
