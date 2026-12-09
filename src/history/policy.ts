@@ -146,14 +146,15 @@ export function dueDateFrom(text: string): string | null {
  * ahead of `now`. Debt due at or before now is overdue the moment the floor is merged, so with the
  * policy on every pull request that touches those screens would be blocked at once. A typo in the
  * year does that, so the date is refused rather than stored with a warning that is easy to miss.
- * Both values are ISO-8601 UTC, so text order is time order, as the gate compares them.
+ * Both values are ISO-8601 UTC, so text order is time order, as the gate compares them. The message
+ * says UTC, because west of UTC in the evening, today's date in UTC is already tomorrow's.
  */
 export function pastDueRefusal(due: string, now: string): string | null {
   if (due > now) return null;
   return (
-    `--due ${due.slice(0, 10)} has already passed (today is ${now.slice(0, 10)}). Debt due then is overdue as soon as ` +
-    'the floor is merged, so with the overdue debt policy on, every pull request that touches its screens would be ' +
-    'blocked. Give a date after today. Nothing was scanned or written.'
+    `--due ${due.slice(0, 10)} has already passed (today is ${now.slice(0, 10)} in UTC). A date is read as midnight UTC. ` +
+    'Debt due then is overdue as soon as the floor is merged, so with the overdue debt policy on, every pull request ' +
+    'that touches its screens would be blocked. Give a date after today in UTC. Nothing was scanned or written.'
   );
 }
 

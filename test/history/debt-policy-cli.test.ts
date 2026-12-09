@@ -98,6 +98,9 @@ describe('usabl debt policy and usabl baseline --due on the command line', () =>
     expect(await main(['baseline', '--due', '2020-01-01'])).toBe(2);
     const message = stderr.join('');
     expect(message).toContain('--due 2020-01-01 has already passed');
+    // The date is compared in UTC, so west of UTC in the evening "today" is already tomorrow's date.
+    expect(message).toMatch(/\(today is \d{4}-\d{2}-\d{2} in UTC\)/u);
+    expect(message).toContain('midnight UTC');
     expect(message).toContain('every pull request that touches its screens would be blocked');
     expect(message).toContain('Nothing was scanned or written.');
     expect(await readdir(workspace)).toEqual([]);
