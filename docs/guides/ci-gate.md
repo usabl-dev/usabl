@@ -365,8 +365,9 @@ cannot run longer than 360 minutes (six hours), so a larger number would buy not
 value is ignored and the job uses the default: an empty value, text such as `2h`, zero, a
 negative number, a number with a sign or a leading zero such as `+45` or `08`, hex such as
 `0x10`, a space before the number, a fraction such as `1.5`, a number written with an exponent
-such as `1e2`, or a number above 360. Nothing warns you when that happens. If a job still stops
-at the default after you set its variable, check the value.
+such as `1e2`, or a number above 360. White space after the number does not matter: `10 ` gives
+10 minutes. Nothing warns you when a value is ignored. If a job still stops at the default
+after you set its variable, check the value.
 
 GitHub's documentation does not say whether a pull request from a fork sees repository
 variables. When a variable is not visible, the default applies. A job that runs out of time

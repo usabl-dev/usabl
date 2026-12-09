@@ -6256,8 +6256,10 @@ when it starts with a digit from 1 to 9 and is a whole number from 1 to 360. For
 text, zero, a negative number, a sign, a leading zero, hex, octal, white space before the number,
 a fraction, an exponent, or a number above 360, the job uses the default. That holds by the rules
 GitHub documents and by the source of GitHub's open-source runner; it has not run on a real
-GitHub runner. A pull request from a fork may get no variables; it then uses the defaults. A team that edits a limit in the file instead gets a file the installer refuses and
-doctor reads as drifted. A workflow that is byte for byte usabl's draft from before the limits, for any branch and either
+GitHub runner. White space after the number does not change the result: `10 ` gives 10.
+GitHub's documentation does not say whether a pull request from a fork sees repository
+variables; when a variable is not visible, the default applies. A team that edits a limit in
+the file instead gets a file the installer refuses and doctor reads as drifted. A workflow that is byte for byte usabl's draft from before the limits, for any branch and either
 submodule form, is read by doctor as this draft and rewritten by the installer with its pin and
 branch kept; so is each earlier draft above, which also had no limits. The step that places
 the engine at `../usabl` skips the unpack when that path is the checkout itself (a repository

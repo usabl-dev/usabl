@@ -536,8 +536,9 @@
   `usabl-required` blocks on it. Each limit comes from a repository variable, such as
   `USABL_SCAN_TIMEOUT_MINUTES`, so a team changes a limit in its settings and keeps later
   upgrades. A value that does not start with a digit from 1 to 9, or is not a whole number from 1
-  to 360, is ignored, and the job uses its default. Run the installer again to get the limits; it keeps your engine pin, and "Time
-  limits" in `docs/guides/ci-gate.md` lists each variable and default.
+  to 360, is ignored, and the job uses its default. Run the installer again to get the limits;
+  it keeps your engine pin, and "Time limits" in `docs/guides/ci-gate.md` lists each variable
+  and default.
 - The gate `usabl install --ci` and `usabl install --docs-ci` write says what holds the merge
   when the accessibility verdict is not a pass. Its "Enforce accessibility" step said
   `see the usabl comment for the accessibility barriers` for every such result, also when only a
