@@ -728,7 +728,7 @@ function renderFindingGroup(
 }
 
 // The advisory section. With findings in it, a note under the heading says in the words every
-// surface uses that usabl does not block on them and that they come from checks still in preview.
+// surface uses that usabl does not block on them and that no check behind them may block a run.
 // With none it is the plain "none" section it always was.
 function renderAdvisoryGroup(findings: Finding[]): CommentSection {
   const group = renderFindingGroup(ADVISORY_HEADING, findings, 'advisory');

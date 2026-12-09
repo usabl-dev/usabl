@@ -4074,11 +4074,11 @@ describe('known limits', { timeout: 60_000 }, () => {
 });
 
 /**
- * An advisory finding comes from a check still in preview. usabl never blocks on it and never
- * recorded it, so the panel lists it in a third group of its own, with the heading and note every
- * surface uses, and never under "Recorded, not blocking". A promoted voice finding is deterministic
- * and lists as blocking. The node tests in advisory-on-every-surface.test.ts render the same Result
- * on the other three surfaces.
+ * An advisory finding comes from a check that is not approved to block a run. usabl never blocks
+ * on it and never recorded it, so the panel lists it in a third group of its own, with the heading
+ * and note every surface uses, and never under "Recorded, not blocking". A promoted voice finding
+ * is deterministic and lists as blocking. The node tests in advisory-on-every-surface.test.ts
+ * render the same Result on the other three surfaces.
  */
 describe('advisory findings in the overlay', { timeout: 60_000 }, () => {
   async function headings(page: Page): Promise<string[]> {
@@ -4123,7 +4123,7 @@ describe('advisory findings in the overlay', { timeout: 60_000 }, () => {
     expect(
       await panel
         .getByText(
-          '1 finding on this screen comes from checks still in preview. usabl does not block on it. It is listed under Advisory (non-gating).',
+          '1 finding on this screen comes from checks that are not approved to block a run. usabl does not block on it. It is listed under Advisory (non-gating).',
           { exact: true },
         )
         .isVisible(),

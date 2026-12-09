@@ -5,7 +5,7 @@
  */
 import type { Result, UsablConfig } from '../contracts/index.js';
 import { assembleBoundedMessage, boundField } from '../output/bounded-text.js';
-import { ADVISORY_HEADING, isAdvisoryFinding, isBlockingBarrier } from '../output/disclosure.js';
+import { ADVISORY_HEADING, ADVISORY_SOURCE, isAdvisoryFinding, isBlockingBarrier } from '../output/disclosure.js';
 import { applyNoiseBudget, resolveNoiseBudgetDefault } from '../output/noise-budget.js';
 import { blockingCauses, describeVerdict, formatVerdictWord } from '../output/verdict-line.js';
 import {
@@ -409,7 +409,7 @@ export function advisoryAllowNotice(result: Result, check: CheckCommand): string
     return [];
   }
   return [
-    `${ADVISORY_HEADING}: usabl also reported ${count} finding${count === 1 ? '' : 's'} from checks still in preview. ` +
+    `${ADVISORY_HEADING}: usabl also reported ${count} finding${count === 1 ? '' : 's'} from ${ADVISORY_SOURCE}. ` +
       `usabl does not block on these. Run ${check} to see them.`,
   ];
 }

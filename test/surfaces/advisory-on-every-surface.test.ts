@@ -92,13 +92,13 @@ interface OverlaySplit {
 }
 
 /**
- * Runs the overlay client's own partitionByScreen outside a browser.
+ * One of the overlay client's own functions, loaded outside a browser.
  *
  * Everything in the client before its start-up calls is a declaration, so the source up to the
  * first of them runs with the two globals it reads at load, and then hands the function back.
- * Nothing here copies the client's rule, so a change to its grouping shows up here.
+ * Nothing here copies the client's rules, so a change to them shows up here.
  */
-function overlayPartition(payload: unknown, path: string): OverlaySplit {
+function overlayFunction(name: 'partitionByScreen' | 'advisoryNote', path = '/'): (...args: unknown[]) => unknown {
   const opening = '(() => {';
   const startUp = '\n  hookNavigation();';
   expect(overlayClientSource.startsWith(opening)).toBe(true);
@@ -107,11 +107,16 @@ function overlayPartition(payload: unknown, path: string): OverlaySplit {
   const body = overlayClientSource.slice(opening.length, end);
   const window = { fetch: () => undefined, location: { pathname: path, search: '', hash: '' } };
   const Response = { prototype: { json: () => undefined } };
-  const load = new Function('window', 'Response', `${body}\n  return partitionByScreen;`) as (
+  const load = new Function('window', 'Response', `${body}\n  return ${name};`) as (
     window: unknown,
     response: unknown,
-  ) => (payload: unknown, currentPath: string, currentLocation: string) => OverlaySplit;
-  return load(window, Response)(payload, path, path);
+  ) => (...args: unknown[]) => unknown;
+  return load(window, Response);
+}
+
+/** The overlay client's own partitionByScreen, run on a payload as the browser at `path` would. */
+function overlayPartition(payload: unknown, path: string): OverlaySplit {
+  return overlayFunction('partitionByScreen', path)(payload, path, path) as OverlaySplit;
 }
 
 /** A stop hook message with every advisory line and the shortening note taken out. */
@@ -193,6 +198,21 @@ describe('the shared advisory predicate', () => {
     expect(overlayClientSource).toContain(JSON.stringify(ADVISORY_HEADING));
     expect(overlayClientSource).toContain(JSON.stringify(ADVISORY_NOTE));
   });
+
+  it('says where advisory findings come from in the same words on every surface', () => {
+    // True for each source: an unpromoted voice class, an optional engine, an unapproved
+    // requirement, and a model's judgment. None of them is approved to block a run.
+    const source = 'checks that are not approved to block a run';
+    expect(ADVISORY_NOTE).toContain(`They come from ${source}.`);
+    expect(advisoryAllowNotice(verifiedWithAdvisoryOnly(1), 'usabl check')[0]).toContain(`from ${source}.`);
+    const note = overlayFunction('advisoryNote');
+    expect(note({ hereAdvisory: [previewVoiceFinding()] })).toBe(
+      `1 finding on this screen comes from ${source}. usabl does not block on it. It is listed under ${ADVISORY_HEADING}.`,
+    );
+    expect(note({ hereAdvisory: [previewVoiceFinding(), previewVoiceFinding()] })).toBe(
+      `2 findings on this screen come from ${source}. usabl does not block on them. They are listed under ${ADVISORY_HEADING}.`,
+    );
+  });
 });
 
 // ---- terminal ----
@@ -207,7 +227,7 @@ describe('the terminal summary lists advisory findings in their own group', () =
     expect(advisory).toBeGreaterThan(lines.findIndex((line) => line.startsWith('  blocking this run:')));
     expect(lines.slice(advisory + 1, advisory + 4)).toEqual([
       '    usabl does not block on these.',
-      '    They come from checks still in preview.',
+      '    They come from checks that are not approved to block a run.',
       '    They are not confirmed accessibility barriers.',
     ]);
     // Its fix is offered, not asked for.
@@ -378,10 +398,10 @@ describe('the stop hook shows advisory findings and never blocks on them', () =>
   it('has an allow notice only when advisory findings exist, with the count and how to see them', () => {
     expect(advisoryAllowNotice(resultWith([finding(), recordedFinding()]), 'usabl check')).toEqual([]);
     expect(advisoryAllowNotice(verifiedWithAdvisoryOnly(1), 'usabl check')).toEqual([
-      `${ADVISORY_HEADING}: usabl also reported 1 finding from checks still in preview. usabl does not block on these. Run usabl check to see them.`,
+      `${ADVISORY_HEADING}: usabl also reported 1 finding from checks that are not approved to block a run. usabl does not block on these. Run usabl check to see them.`,
     ]);
     expect(advisoryAllowNotice(verifiedWithAdvisoryOnly(3), 'usabl check --branch-scope')).toEqual([
-      `${ADVISORY_HEADING}: usabl also reported 3 findings from checks still in preview. usabl does not block on these. Run usabl check --branch-scope to see them.`,
+      `${ADVISORY_HEADING}: usabl also reported 3 findings from checks that are not approved to block a run. usabl does not block on these. Run usabl check --branch-scope to see them.`,
     ]);
   });
 });

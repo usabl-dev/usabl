@@ -298,7 +298,7 @@ describe('advisory findings on an allow', () => {
       status: 'new',
     }));
   const NOTICE =
-    'Advisory (non-gating): usabl also reported 2 findings from checks still in preview. usabl does not block on these. Run usabl check to see them.';
+    'Advisory (non-gating): usabl also reported 2 findings from checks that are not approved to block a run. usabl does not block on these. Run usabl check to see them.';
 
   it('a verified run with advisory findings is not blocked, and the person sees the count', async () => {
     const h = harness({ engine: result({ findings: advisory(2) }) });

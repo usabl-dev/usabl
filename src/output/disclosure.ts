@@ -182,11 +182,15 @@ export function isBlockingBarrier(finding: Finding): boolean {
 /**
  * Whether a finding is advisory: usabl shows it and never blocks on it.
  *
- * Preview and model-judgment findings are advisory. A voice lane finding is preview until a team
- * promotes its obligation class in trusted config, and findings from the optional engines are
- * preview too. Neither class has been measured well enough to block a run, so every surface lists
- * these in a group of their own, never beside the findings that block and never beside recorded
- * debt, which the gate accepted after a check that can block.
+ * Preview and model-judgment findings are advisory. These make preview findings: the voice lane,
+ * until a team promotes the obligation class in trusted config (src/voicing); the silent change
+ * rule, always (src/voicing/silent-change.ts); the optional engines, Deque and Evinced, whose
+ * findings are all preview in this release (src/providers/engines); and a requirement no person
+ * has approved yet, both its checks and the draft that says it could not be checked
+ * (src/intake/requirement-approval.ts). Nothing in usabl makes a model-judgment finding yet; one
+ * can only arrive in a Result document that usabl reads. None of these checks is approved to block
+ * a run, so every surface lists these in a group of their own, never beside the findings that
+ * block and never beside recorded debt, which the gate accepted after a check that can block.
  *
  * This decides which group an advisory finding is shown in, never whether anything blocks. That
  * stays with isBlockingBarrier, which returns false for every finding this returns true for. It
@@ -200,12 +204,18 @@ export function isAdvisoryFinding(finding: Finding): boolean {
 export const ADVISORY_HEADING = 'Advisory (non-gating)';
 
 /**
+ * Where every advisory finding comes from, in words true for each source above: a voice class no
+ * team promoted, an optional engine, a requirement not approved yet, or a model's judgment.
+ */
+export const ADVISORY_SOURCE = 'checks that are not approved to block a run';
+
+/**
  * What every surface says about that group, one sentence per entry, so the terminal can print one
  * per line inside 80 columns and every other surface joins them.
  */
 export const ADVISORY_NOTE_SENTENCES: readonly string[] = [
   'usabl does not block on these.',
-  'They come from checks still in preview.',
+  `They come from ${ADVISORY_SOURCE}.`,
   'They are not confirmed accessibility barriers.',
 ];
 

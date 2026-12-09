@@ -425,11 +425,12 @@ const ADVISORY_FIX_LABEL = 'possible fix';
  * The advisory findings, in a group of their own after the blocking and recorded groups and the
  * floor lines that belong to them.
  *
- * An advisory finding comes from a check still in preview, such as a voice lane obligation that no
- * team has promoted. usabl never blocks on one, so it is neither work nor recorded debt, and the
- * note under the heading says so in the words every surface uses. Each finding is printed and
- * bounded like any other, and at most MAX_LISTED_FILES are named, because an optional engine can
- * report hundreds. The rest are counted. Nothing here touches the verdict line or the exit code.
+ * An advisory finding comes from a check not approved to block a run, such as a voice lane
+ * obligation that no team has promoted. usabl never blocks on one, so it is neither work nor
+ * recorded debt, and the note under the heading says so in the words every surface uses. Each
+ * finding is printed and bounded like any other, and at most MAX_LISTED_FILES are named, because
+ * an optional engine can report hundreds. The rest are counted. Nothing here touches the verdict
+ * line or the exit code.
  */
 function renderAdvisory(result: Result): string[] {
   const advisory = result.findings.filter(isAdvisoryFinding);

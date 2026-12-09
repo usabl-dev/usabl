@@ -6,6 +6,7 @@
 import {
   ADVISORY_HEADING,
   ADVISORY_NOTE,
+  ADVISORY_SOURCE,
   formatBlockingSplit,
   isAdvisoryFinding,
   isBlockingBarrier,
@@ -65,9 +66,10 @@ export const overlayClientSource = `(() => {
   // blocks and was never recorded as debt, so it gets a group of its own. This only picks the group
   // a finding is shown in; isBlockingBarrier above still decides what blocks. It closes over nothing.
   const isAdvisoryFinding = ${isAdvisoryFinding.toString()};
-  // The heading and the note every surface uses for that group.
+  // The heading and the note every surface uses for that group, and where its findings come from.
   const ADVISORY_HEADING = ${JSON.stringify(ADVISORY_HEADING)};
   const ADVISORY_NOTE = ${JSON.stringify(ADVISORY_NOTE)};
+  const ADVISORY_SOURCE = ${JSON.stringify(ADVISORY_SOURCE)};
 
   // True when the run left something unexamined: a coverage gap or a changed file it could not map.
   // A payload without the lists counts as failed, so a missing field never reads as checked.
@@ -330,7 +332,8 @@ export const overlayClientSource = `(() => {
   // Within a screen the findings are split again, by whether the gate is not verified because of
   // them. hereBlocking is work. hereRecorded is what the gate already accepted: carried floor debt,
   // a waiver, and a finding the run proved gone, none of which stops this run. hereAdvisory is
-  // evidence from a check still in preview, which usabl never blocks on and never recorded.
+  // evidence from a check not approved to block a run, which usabl never blocks on and never
+  // recorded.
   // The three are kept apart from here down so no surface can put recorded debt where a barrier
   // belongs, and blocking findings always come first in "here" so the combined list can never lead
   // with something that is not blocking. On other screens advisory findings are counted on their
@@ -866,7 +869,7 @@ export const overlayClientSource = `(() => {
     if (split.hereRecorded.length > 0 || split.hereAdvisory.length > 0) {
       // Findings are listed here, but not one of them is why the run is blocked. Calling them
       // barriers would send the developer to fix accepted debt, which is the thing the evidence
-      // floor exists to stop, or to fix what a check still in preview only suggests.
+      // floor exists to stop, or to fix what a check not approved to block only suggests.
       const lead = split.elsewhereBlockingTotal > 0
         ? 'No accessibility barriers on this screen. Other screens have findings that block this run.'
         : 'No accessibility barriers on this screen, and usabl still reports ' + verdict.word.toLowerCase() + '.';
@@ -893,7 +896,7 @@ export const overlayClientSource = `(() => {
   function advisoryNote(split) {
     const one = split.hereAdvisory.length === 1;
     return countLabel(split.hereAdvisory.length, 'finding') + ' on this screen '
-      + (one ? 'comes' : 'come') + ' from checks still in preview. usabl does not block on '
+      + (one ? 'comes' : 'come') + ' from ' + ADVISORY_SOURCE + '. usabl does not block on '
       + (one ? 'it' : 'them') + '. ' + (one ? 'It is' : 'They are') + ' listed under '
       + ADVISORY_HEADING + '.';
   }
@@ -2844,7 +2847,8 @@ export const overlayClientSource = `(() => {
   // Listing them together under one heading that said "Issues" told a developer to go and fix debt
   // that blocks nothing, which is the opposite of what the evidence floor promises. The barriers
   // come first, always, so the work is never below the debt. An advisory finding is neither: it
-  // comes from a check still in preview, so it has a third list with its own heading and note.
+  // comes from a check not approved to block a run, so it has a third list with its own heading
+  // and note.
   function renderCurrentScreen(payload, split) {
     const section = make('section', 'section current-screen');
     const heading = make('div', 'section-heading');
