@@ -271,8 +271,11 @@ export interface FloorHeadroom {
  * - `unreadable`: the history branch exists and could not be read. `detail` says where and why.
  * - `old-floor`: the evidence floor predates row keys, so history records cannot be matched to it.
  * - `no-base`: the base commit could not be resolved, so usabl cannot tell which records apply.
+ * - `shallow`: the history branch exists and the clone is shallow, so git cannot list every commit
+ *   of main and usabl cannot tell which records apply. Unlike the others, the gate is told: a
+ *   finding the committed floor accepts is then a coverage gap (GateInput.debtHistoryUnapplied).
  */
-export type DebtTrackingOff = 'no-reader' | 'no-history' | 'unreadable' | 'old-floor' | 'no-base';
+export type DebtTrackingOff = 'no-reader' | 'no-history' | 'unreadable' | 'old-floor' | 'no-base' | 'shallow';
 
 /**
  * The accessibility debt a run worked against, for the pull request comment and `usabl debt`.
@@ -1759,6 +1762,13 @@ export interface GateInput {
   // policy is off: the gate decides exactly as it does without this field. A deadline counts only
   // for an identity the floor holds, so it can add a block and never accept a barrier.
   debtDeadlines?: DebtDeadline[];
+  // Present only when a debt history exists and this run could not tell which of its records apply,
+  // as in a shallow clone: the gap reason, in usabl's own words. The floor the gate judges with is
+  // then the committed floor, which may still accept an accessibility barrier main confirmed fixed.
+  // So every finding that floor accepts is in doubt, and the gate raises this as a coverage gap when
+  // there is one. A run with no such finding is judged as it would be with the history, because the
+  // history can only lower the floor. Absent means the history was read, or there is none.
+  debtHistoryUnapplied?: string;
 }
 // What one scanned screen showed of itself. See GateInput.renderEvidence.
 export interface RenderEvidence {

@@ -107,6 +107,7 @@ function accessibilityOutcome(input: GateInput): {
     ...staleFloorGaps(input.floor),
     ...rowKeyFloorGaps(input.floor, input.drafts),
     ...truncatedWalkFloorGaps(input.floor),
+    ...unappliedHistoryGaps(input.debtHistoryUnapplied, findings),
   ];
   const floorUnconfirmed = unconfirmedByScreen(unconfirmed);
 
@@ -246,6 +247,18 @@ function rowKeyFloorGaps(floor: EvidenceFloor, drafts: Draft[]): CoverageGap[] {
  * for one, and a library caller can still hand the gate such a draft.
  */
 export const TRUNCATED_WALK_RULE = 'keyboard-walk-truncated';
+
+/**
+ * The disclosure owed when a debt history exists and the run could not apply it, as in a shallow
+ * clone. The floor the gate judged with is then the committed floor, which may still accept an
+ * accessibility barrier main confirmed fixed. A finding it accepts (carried) could be new, so the
+ * run is not covered. Without one the verdict is the one the history would give, because the
+ * history can only lower the floor, which turns carried findings into new ones and nothing else.
+ */
+function unappliedHistoryGaps(reason: string | undefined, findings: readonly Finding[]): CoverageGap[] {
+  if (reason === undefined || !findings.some((finding) => finding.status === 'carried')) return [];
+  return [{ ref: EVIDENCE_FLOOR_PATH, state: 'not-covered', reason }];
+}
 
 /**
  * The disclosure owed when the floor holds an entry for a keyboard walk that was cut short.

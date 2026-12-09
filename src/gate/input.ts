@@ -26,6 +26,7 @@
  * - `debtDeadlines` is optional. When present it must be a list of deadlines whose times are
  *   ISO-8601 UTC, because the gate compares them with `now` as text, as it compares a waiver's
  *   expiry. Absent means the overdue debt policy is off.
+ * - `debtHistoryUnapplied` is optional. When present it must be a gap reason that is not empty.
  *
  * Reading once is the point of the copy. A getter that returned a checked value to the check and
  * a different value to the gate would otherwise put an unchecked value in the verdict.
@@ -73,6 +74,7 @@ export function checkGateInput(input: GateInput): GateInput {
   const rawScreens: unknown = input.cleanlyScannedScreens;
   const rawEvidence: unknown = input.renderEvidence;
   const rawDeadlines: unknown = input.debtDeadlines;
+  const rawUnapplied: unknown = input.debtHistoryUnapplied;
 
   const floor = parseEvidenceFloor(rawFloor, { source: SOURCE, path: 'floor' });
 
@@ -122,11 +124,24 @@ export function checkGateInput(input: GateInput): GateInput {
 
   const renderEvidence = rawEvidence === undefined ? undefined : checkRenderEvidence(rawEvidence);
   const debtDeadlines = rawDeadlines === undefined ? undefined : checkDebtDeadlines(rawDeadlines);
+  const debtHistoryUnapplied = rawUnapplied === undefined ? undefined : reasonText('debtHistoryUnapplied', rawUnapplied);
 
   const checked: GateInput = { coverage, guardDivergedPaths, drafts, floor, waivers, now: rawNow, cleanlyScannedScreens };
   if (renderEvidence !== undefined) checked.renderEvidence = renderEvidence;
   if (debtDeadlines !== undefined) checked.debtDeadlines = debtDeadlines;
+  if (debtHistoryUnapplied !== undefined) checked.debtHistoryUnapplied = debtHistoryUnapplied;
   return checked;
+}
+
+/**
+ * A gap reason handed in by the run. A gap must never have an empty reason, so an empty one is
+ * refused rather than read as no gap.
+ */
+function reasonText(field: string, value: unknown): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new InputRefusedError(field, `${SOURCE} ${field} must be a sentence that is not empty.`);
+  }
+  return value;
 }
 
 const DEADLINE_SOURCES: ReadonlySet<unknown> = new Set(['max-age', 'due-date']);

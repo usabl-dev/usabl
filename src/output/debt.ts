@@ -63,6 +63,10 @@ const OFF_SENTENCES: Record<DebtTrackingOff, string> = {
   'no-base':
     'Automatic debt tracking is off: usabl could not resolve the base commit, so it cannot tell which history records ' +
     'apply. Fetch the base branch with its history (fetch-depth: 0) before the check.',
+  shallow:
+    'Automatic debt tracking is off: this clone is shallow, so git cannot list every commit of main and usabl cannot ' +
+    'tell which history records apply. A change that shows an accessibility barrier the evidence floor accepts is a ' +
+    'coverage gap until you fetch the full history with git fetch --unshallow, or check out with fetch-depth: 0.',
 };
 
 /**

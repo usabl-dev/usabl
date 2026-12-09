@@ -47,7 +47,7 @@ import { loadRequirements } from './intake/load.js';
 import { overlayRequirementsFs } from './intake/overlay-fs.js';
 import { unknownSurfaceGapsForRun } from './intake/requirement-surfaces.js';
 import { checkGuard } from './trust/guard.js';
-import { debtStatusOf, loadDebtTracking } from './history/tracking.js';
+import { debtStatusOf, historyUnappliedReason, loadDebtTracking } from './history/tracking.js';
 import { debtDeadlines } from './history/policy.js';
 
 // Declared here rather than imported from baseline/, which imports run() and would cycle.
@@ -188,6 +188,10 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
     // committed, and when main first saw each barrier. Undefined when the policy is off, and then the
     // gate is handed nothing new. See src/history/policy.ts and src/gate/overdue.ts.
     const debtDeadlinesForGate = debtDeadlines(scanConfig.debtPolicy, floor, debt.identities);
+    // A history that exists and could not be applied, as in a shallow clone, is a gap reason for the
+    // gate, never a quiet fall back to the committed floor. Null when the history was read or there
+    // is none, and then the gate is handed nothing new.
+    const historyUnapplied = historyUnappliedReason(debt.read);
 
     // Malformed intake cannot self-grade. The harness stays closed until policy is valid.
     // Guarded-file edits still scan affected UI so mixed PRs keep accessibility findings.
@@ -304,6 +308,7 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
       // content that never mounted. See GateInput.renderEvidence.
       renderEvidence: renderEvidenceOf(screens),
       ...(debtDeadlinesForGate === undefined ? {} : { debtDeadlines: debtDeadlinesForGate }),
+      ...(historyUnapplied === null ? {} : { debtHistoryUnapplied: historyUnapplied }),
     });
 
     // The gate is the only unit that counts the evidence floor, so it is the only one that can see

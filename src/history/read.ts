@@ -60,6 +60,18 @@ export async function readHistory(reader: HistoryReader | undefined, baseRef: st
   }
   if (head === null) return off('no-history', null);
 
+  // A shallow clone cannot list every commit of main, so records on commits past its cut would not
+  // apply, and the run would still say tracking is on. Without them, two absences can release debt
+  // that an older record would have marked intermittent. So tracking is off, with its own cause. It
+  // is checked before the base, because a shallow clone can also lack the base. The run does not
+  // fall back to the committed floor quietly: the gate gets a gap for any finding that floor
+  // accepts (see historyUnappliedReason in tracking.ts). CI checks out with fetch-depth 0.
+  try {
+    if ((await reader.isShallow?.()) === true) return off('shallow', head, SHALLOW_DETAIL);
+  } catch (err) {
+    return off('unreadable', head, readFailure(err) ?? 'git could not tell whether this clone is shallow');
+  }
+
   let base: string | null;
   try {
     base = await reader.resolveCommit(baseRef);
@@ -67,15 +79,6 @@ export async function readHistory(reader: HistoryReader | undefined, baseRef: st
     base = null;
   }
   if (base === null) return off('no-base', head);
-  // A shallow clone cannot list every commit of main, so records on commits past its cut would not
-  // apply, and the run would still say tracking is on. Without them, two absences can release debt
-  // that an older record would have marked intermittent. Tracking is off instead, with the reason,
-  // which is the floor-only behavior of a run without history. CI checks out with fetch-depth 0.
-  try {
-    if ((await reader.isShallow?.()) === true) return off('no-base', head, SHALLOW_DETAIL);
-  } catch (err) {
-    return off('unreadable', head, readFailure(err) ?? 'git could not tell whether this clone is shallow');
-  }
 
   const records: HistoryRecord[] = [];
   try {

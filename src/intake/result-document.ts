@@ -523,7 +523,7 @@ function unconfirmed(value: unknown, field: string): FloorUnconfirmed {
   };
 }
 
-const TRACKING_OFF = ['no-reader', 'no-history', 'unreadable', 'old-floor', 'no-base'] as const;
+const TRACKING_OFF = ['no-reader', 'no-history', 'unreadable', 'old-floor', 'no-base', 'shallow'] as const;
 
 function debt(value: unknown, field: string): DebtStatus {
   const source = record(value, field);
