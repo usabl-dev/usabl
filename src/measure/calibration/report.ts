@@ -62,7 +62,8 @@ export interface ClassResult {
   labels: {
     shouldPass: number;
     shouldFail: number;
-    // How often each side's verdict matched the label written before any run.
+    // How often each side's verdict matched the label written before any run. Counts (case, run)
+    // pairs, not cases, and the summary prints neither.
     usablMatches: Count;
     readerMatches: Count;
     // Cases where both sides agreed, in any run, on a verdict that contradicts the label. An entry
@@ -79,12 +80,10 @@ export interface ClassResult {
   // The same causes counted in cases, as the summary prints them. A case counts under a cause when
   // it happened in any run. usablAbsent: the usabl rule for the case did not run.
   undecidedByCase: { readerMissing: number; usablUndecided: number; usablAbsent: number };
-  // Null unless status is measured or synthetic. Counts (case, run) pairs.
+  // Null unless status is measured or synthetic. Counts cases, the same unit as decidedShouldFail
+  // and caseAgreement. A case counts under every category it had in any run, so a case that
+  // changed between runs counts twice and the four can add up to more than the case total.
   directions: { both: number; readerOnly: number; usablOnly: number; neither: number } | null;
-  // Null unless status is measured or synthetic. Counts cases that were one-sided in any run, the
-  // same unit as decidedShouldFail, so the summary prints one unit.
-  oneSidedCases: { readerOnly: number; usablOnly: number } | null;
-  verdictAgreement: Count | null;
   caseAgreement: (Count & { lowerBound95: number | null }) | null;
   // Null with fewer than two runs.
   repeatability: { runs: number; changedCases: number; bound: number } | null;
@@ -255,8 +254,6 @@ function classResult(
       usablAbsent: byCase.filter((runs) => runs.some((comparison) => comparison.usabl === 'absent')).length,
     },
     directions: null,
-    oneSidedCases: null,
-    verdictAgreement: null,
     caseAgreement: null,
     repeatability: pairs >= 2 ? { runs: pairs, changedCases, bound: TWO_RUN_BOUND_CASES } : null,
     roleWords: roles ? (readerHasRoleWords(context.name) ? 'list' : 'literal') : null,
@@ -278,12 +275,6 @@ function classResult(
   }
 
   // From here every case was decided in every run.
-  const directions = {
-    both: flat.filter((comparison) => comparison.category === 'both').length,
-    readerOnly: flat.filter((comparison) => comparison.category === 'reader-only').length,
-    usablOnly: flat.filter((comparison) => comparison.category === 'usabl-only').length,
-    neither: flat.filter((comparison) => comparison.category === 'neither').length,
-  };
   // A case agrees only when it agreed in every run. Runs of a deterministic engine are not
   // independent samples, so the bound uses cases, not runs.
   const caseAgree = byCase.filter((runs) => runs.every(AGREES)).length;
@@ -292,9 +283,7 @@ function classResult(
   return {
     ...base,
     status,
-    directions,
-    oneSidedCases: { readerOnly: casesWith('reader-only'), usablOnly: casesWith('usabl-only') },
-    verdictAgreement: { agree: directions.both + directions.neither, total: flat.length },
+    directions: { both: casesWith('both'), readerOnly: casesWith('reader-only'), usablOnly: casesWith('usabl-only'), neither: casesWith('neither') },
     caseAgreement,
     reference: status === 'measured' ? referenceLine(context.reader, caseAgreement, context) : null,
   };
@@ -427,12 +416,15 @@ function classLine(result: ClassResult, synthetic: boolean): string {
     return `${head}: ${parts.join('; ')}.`;
   }
   const cases = result.caseAgreement;
-  const oneSided = result.oneSidedCases;
+  const total = cases?.total ?? 0;
+  const directions = result.directions;
   const prefix = synthetic ? 'synthetic, not a measurement: ' : '';
+  // Every count on this line is in cases, and each share names its own total.
   const parts = [
-    `${prefix}${cases?.agree ?? 0} of ${cases?.total ?? 0} cases agree in every run (lower bound ${pct(cases?.lowerBound95 ?? null)}, ${BOUND_CAVEAT})`,
-    `reader said it and usabl did not in ${plural(oneSided?.readerOnly ?? 0, 'case')}`,
-    `usabl said it and the reader did not in ${plural(oneSided?.usablOnly ?? 0, 'case')} (should-fail cases decided ${result.decidedShouldFail})`,
+    `${prefix}${cases?.agree ?? 0} of ${total} cases agree in every run (lower bound ${pct(cases?.lowerBound95 ?? null)}, ${BOUND_CAVEAT})`,
+    `in any run, the reader said it and usabl did not in ${directions?.readerOnly ?? 0} of ${total} cases`,
+    `in any run, usabl said it and the reader did not in ${directions?.usablOnly ?? 0} of ${total} cases`,
+    `${plural(result.decidedShouldFail, 'should-fail case')} decided in every run`,
   ];
   if (result.roleWords === 'literal') parts.push('role words read literally');
   return `${head}: ${parts.join('; ')}.`;

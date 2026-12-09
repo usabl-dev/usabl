@@ -94,8 +94,11 @@ describe('buildCalibrationReport', () => {
     const report = build([usablRun(), usablRun()], [reader([syntheticRun(AGREEING), syntheticRun(AGREEING)])]);
     const name = report.readers[0]?.classes.find((entry) => entry.class === 'focus-name');
     expect(name?.status).toBe('synthetic');
-    expect(name?.directions).toEqual({ both: 4, readerOnly: 0, usablOnly: 0, neither: 2 });
-    expect(name?.verdictAgreement).toEqual({ agree: 6, total: 6 });
+    // In cases, like every count the summary prints: three cases, two runs each.
+    expect(name?.directions).toEqual({ both: 2, readerOnly: 0, usablOnly: 0, neither: 1 });
+    // No field counts (case, run) pairs beside the case counts.
+    expect(name).not.toHaveProperty('verdictAgreement');
+    expect(name).not.toHaveProperty('oneSidedCases');
     expect(name?.caseAgreement?.agree).toBe(3);
     expect(name?.caseAgreement?.total).toBe(3);
     expect(name?.caseAgreement?.lowerBound95).toBeCloseTo(0.368, 2);
@@ -109,7 +112,7 @@ describe('buildCalibrationReport', () => {
     const words = { ...AGREEING, a: ['push button'] };
     const report = build([usabl, usabl], [reader([syntheticRun(words), syntheticRun(words)])]);
     const name = report.readers[0]?.classes.find((entry) => entry.class === 'focus-name');
-    expect(name?.directions).toEqual({ both: 0, readerOnly: 2, usablOnly: 2, neither: 2 });
+    expect(name?.directions).toEqual({ both: 0, readerOnly: 1, usablOnly: 1, neither: 1 });
     expect(name?.caseAgreement).toMatchObject({ agree: 1, total: 3 });
     expect(name?.labels.usablMatches).toEqual({ agree: 4, total: 6 });
     expect(name?.labels.readerMatches).toEqual({ agree: 4, total: 6 });
@@ -130,7 +133,6 @@ describe('buildCalibrationReport', () => {
     const report = build([usablRun(), usablRun()], [reader([syntheticRun({ d: ['push button'] }), syntheticRun({ d: ['push button'] })])]);
     const name = report.readers[0]?.classes.find((entry) => entry.class === 'focus-name');
     expect(name?.status).toBe('no-reader-data');
-    expect(name?.verdictAgreement).toBeNull();
     expect(name?.caseAgreement).toBeNull();
     expect(name?.directions).toBeNull();
   });
@@ -139,14 +141,16 @@ describe('buildCalibrationReport', () => {
     const report = build([usablRun(), usablRun()], [reader([syntheticRun(AGREEING), syntheticRun(AGREEING)])]);
     const stop = report.readers[0]?.classes.find((entry) => entry.class === 'stop-role');
     expect(stop?.status).toBe('no-usabl-data');
-    expect(stop?.verdictAgreement).toBeNull();
+    expect(stop?.directions).toBeNull();
+    expect(stop?.caseAgreement).toBeNull();
   });
 
   it('gives no number from one run, because the two-run bound is not measured', () => {
     const report = build([usablRun()], [reader([syntheticRun(AGREEING)])]);
     const name = report.readers[0]?.classes.find((entry) => entry.class === 'focus-name');
     expect(name?.status).toBe('one-run');
-    expect(name?.verdictAgreement).toBeNull();
+    expect(name?.directions).toBeNull();
+    expect(name?.caseAgreement).toBeNull();
   });
 
   it('marks a reader past the two-run bound as not repeatable, with no number', () => {
@@ -155,7 +159,8 @@ describe('buildCalibrationReport', () => {
     const name = report.readers[0]?.classes.find((entry) => entry.class === 'focus-name');
     expect(name?.status).toBe('not-repeatable');
     expect(name?.repeatability).toEqual({ runs: 2, changedCases: 2, bound: 1 });
-    expect(name?.verdictAgreement).toBeNull();
+    expect(name?.directions).toBeNull();
+    expect(name?.caseAgreement).toBeNull();
   });
 
   it('keeps a reader within the two-run bound', () => {
@@ -164,6 +169,9 @@ describe('buildCalibrationReport', () => {
     const name = report.readers[0]?.classes.find((entry) => entry.class === 'focus-name');
     expect(name?.status).toBe('synthetic');
     expect(name?.repeatability?.changedCases).toBe(1);
+    // a was both in run 1 and usabl-only in run 2, so it counts under each: a case counts under
+    // every category it had in any run.
+    expect(name?.directions).toEqual({ both: 2, readerOnly: 0, usablOnly: 1, neither: 1 });
   });
 
   it('counts cases that changed, so two cases flipping in opposite directions break the bound', () => {
@@ -296,7 +304,7 @@ describe('the measured path', () => {
     );
     const text = formatCalibrationSummary(report, '.usabl/calibration.json');
     expect(text).toContain('recorded files sha256 000000000000 111111111111');
-    expect(text).toContain('should-fail cases decided 1');
+    expect(text).toContain('1 should-fail case decided in every run');
     expect(text).toContain('cases treated as independent');
   });
 
@@ -306,10 +314,25 @@ describe('the measured path', () => {
     const report = build([usabl, usabl], [reader([testReaderRun(AGREEING), testReaderRun(AGREEING)])]);
     const name = focusName(report);
     expect(name?.status).toBe('measured');
-    expect(name?.oneSidedCases).toEqual({ readerOnly: 0, usablOnly: 1 });
+    expect(name?.directions).toEqual({ both: 2, readerOnly: 0, usablOnly: 1, neither: 0 });
     const line = formatCalibrationSummary(report, '.usabl/calibration.json').split('\n').find((entry) => entry.includes('focus-name')) ?? '';
-    expect(line).toContain('reader said it and usabl did not in 0 cases');
-    expect(line).toContain('usabl said it and the reader did not in 1 case (should-fail cases decided 1)');
+    expect(line).toContain('in any run, the reader said it and usabl did not in 0 of 3 cases');
+    expect(line).toContain('in any run, usabl said it and the reader did not in 1 of 3 cases');
+    expect(line).toContain('1 should-fail case decided in every run');
+  });
+
+  it('never prints a one-sided count beside the should-fail count as if it were a share of it', () => {
+    // c, a should-fail case: usabl says "menu" in both runs and the reader does not. a: the reader
+    // leaves out "save" in run 2 only. Two cases are one-sided in some run, and one case should fail.
+    const usabl = usablRun({ c: ['menu', 'button'] });
+    const report = build([usabl, usabl], [reader([testReaderRun(AGREEING), testReaderRun({ ...AGREEING, a: ['push button'] })])]);
+    const name = focusName(report);
+    expect(name?.status).toBe('measured');
+    expect(name?.directions).toEqual({ both: 2, readerOnly: 0, usablOnly: 2, neither: 0 });
+    const line = formatCalibrationSummary(report, '.usabl/calibration.json').split('\n').find((entry) => entry.includes('focus-name')) ?? '';
+    expect(line).toContain('in any run, usabl said it and the reader did not in 2 of 3 cases');
+    expect(line).toContain('1 should-fail case decided in every run');
+    expect(line).not.toContain('(should-fail cases decided');
   });
 
   it('refuses a class whose reader left a case out', () => {

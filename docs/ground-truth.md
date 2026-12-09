@@ -8522,7 +8522,14 @@ imports it, and a test proves that. What exists:
   English is handled. Per class and per reader it counts, in cases,
   both directions: the reader said it and usabl did not, and usabl said it and the
   reader did not (the false green). A usabl gap or a missing reader step never counts
-  as agreement. For the rule classes, usabl's side is the rule's outcome.
+  as agreement. For the rule classes, usabl's side is the rule's outcome. The JSON
+  field `directions` holds these counts in cases, with `both` and `neither` beside
+  them. A case counts under every category it had in any run, so a case that changed
+  between runs counts twice and the four can add up to more than the case total. The
+  summary prints each direction as a share of the case total, and the should-fail
+  cases decided as a count of their own. Four JSON fields count (case, run) pairs, not
+  cases: `labels.usablMatches`, `labels.readerMatches`, `usablGaps`, and
+  `readerMissing`. The summary prints none of them.
 - The report, `.usabl/calibration.json` and a plain summary: per class, the share of
   cases that agree in every run, with a one-sided 95% lower bound computed from the
   case count, not the run count. The bound treats cases as independent, although
