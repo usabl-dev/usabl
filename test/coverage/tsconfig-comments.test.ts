@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { loadAliasConfig, loadAppAliasConfig, loadBaseUrlDirs } from '../../src/coverage/alias-config.js';
 import { computeCoverage } from '../../src/coverage/planner.js';
 import { makeFakeDeps } from '../../src/deps/fakes.js';
+import { run } from '../../src/run.js';
 import type { UsablConfig } from '../../src/contracts/index.js';
 
 const fsOf = (files: Record<string, string>) => makeFakeDeps({ files }).fs;
@@ -122,6 +123,34 @@ describe('a tsconfig that is truly broken', () => {
     const cov = await computeCoverage(fsOf({ ...app, 'tsconfig.json': BROKEN }), config, ['src/components/Chart.tsx']);
     expect(cov.unresolvedFiles).toEqual(['src/components/Chart.tsx']);
     expect(cov.affected).toEqual([]);
+  });
+
+  // Home reaches the card only through the alias the broken tsconfig sets, so Home is not in the
+  // plan. Settings reaches the card by a relative import, so the card maps to a screen and the plan
+  // looks complete. A verified result would claim a change Home renders was checked.
+  it('ends a run whose plan may leave out a screen not covered, never verified', async () => {
+    const files = { ...app, 'tsconfig.json': BROKEN, 'usabl.config.json': '{}' };
+    const deps = makeFakeDeps({ files, headContents: files });
+    const result = await run(deps, config, { changedFiles: ['src/components/Card.tsx'] });
+    expect(result.coverage.affected.map((screen) => screen.screenId)).toEqual(['settings']);
+    expect(result.verdict).toBe('not_covered');
+    expect(result.coverage.gaps).toEqual([
+      expect.objectContaining({ ref: 'tsconfig.json', state: 'not-covered', reason: expect.stringMatching(/could not read tsconfig\.json/u) }),
+    ]);
+  });
+
+  it('gives the same gap when the only changed file is one an alias reaches', async () => {
+    const cov = await computeCoverage(fsOf({ ...app, 'tsconfig.json': BROKEN }), config, ['src/components/Chart.tsx']);
+    expect(cov.gaps.map((gap) => [gap.ref, gap.state])).toEqual([
+      ['tsconfig.json', 'not-covered'],
+      ['src/components/Chart.tsx', 'unresolved'],
+    ]);
+  });
+
+  it('adds no gap when no UI file changed', async () => {
+    const cov = await computeCoverage(fsOf({ ...app, 'tsconfig.json': BROKEN }), config, ['README.md']);
+    expect(cov.nothingToCheck).toBe(true);
+    expect(cov.gaps).toEqual([]);
   });
 
   it('adds no note when every config parses', async () => {
