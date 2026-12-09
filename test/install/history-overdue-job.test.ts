@@ -65,6 +65,25 @@ describe('the overdue-debt job', () => {
     expect(text).not.toContain('uses: actions/download-artifact');
   });
 
+  it('does not say the history branch is missing when the fetch fails', () => {
+    // In a private repository the fetch fails, because the checkout keeps no credentials. The full
+    // checkout already fetched every branch, so the report reads that copy, and the line says so.
+    const text = job(historyWorkflow('main'));
+
+    expect(text).not.toContain('no usabl/history branch yet');
+    expect(text).toContain(
+      '|| echo "git fetch of usabl/history failed; the report reads the copy the full checkout fetched, if there is one"',
+    );
+  });
+
+  it('tells the installer every way the job fails, that it runs after a failed append, and not to require it', async () => {
+    const result = await installCi(memoryFs(APP), FILLED, NO_GIT);
+
+    expect(result.message).toContain('It also runs when the scan or the append failed.');
+    expect(result.message).toContain('exits 4');
+    expect(result.message).toContain('Do not make overdue-debt a required check');
+  });
+
   it('adds no permission: the workflow still has one job that may write', () => {
     expect(historyWorkflow('main').split('contents: write')).toHaveLength(2);
     expect(OVERDUE_DEBT_JOB.split('\n').filter((line) => line.trim().startsWith('contents:'))).toEqual(['      contents: read']);
