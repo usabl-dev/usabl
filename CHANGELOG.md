@@ -4,6 +4,18 @@
 
 ### Added
 
+- The Playwright helper can watch the actions a test performs, an additional step source for the
+  silent change rule. Call `watchActions(page)` before `page.goto`, wait for a visible result and
+  `watch.settled()` between actions, and pass the watch to `checkPage` as `watch`. Each trusted
+  click, and each Enter or Space on a focused control, is judged by the same rule: an action that
+  changes the page, is not announced, and does not move focus to a named control is a preview
+  finding, and an action the watch cannot judge is a preview gap that names why, such as
+  `stale baseline`, `overlapping actions`, `navigated`, or `unobserved change`. The result reports
+  `observed: { actions, judged, gaps }` and a summary line, so a test that performed no trusted
+  action reads "0 actions observed", never clean. Evidence holds counts by role and the control's
+  path, and no names or values. `checkPage` without a watch returns what it returned before. Gate
+  effect: none. The watch's drafts are listed as advisory, are never counted in the page verdict,
+  and never reach the gate, a receipt, or CI.
 - `usabl verify calibration [--transcripts <file> ...] [--json]`: compares usabl's voice
   transcript of a fixed corpus of 22 pages with screen reader captures and writes
   `.usabl/calibration.json`, with agreement per obligation class and reader in both directions,
