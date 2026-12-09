@@ -1303,3 +1303,102 @@ describe('the older floor refusals never print a URL parameter value', () => {
     expect(JSON.stringify(outcome)).not.toContain('SECRETPOISON');
   });
 });
+
+/**
+ * A rule id comes from the committed floor, so a floor edited by hand or written by another engine
+ * can put anything there. Every baseline refusal prints a rule id only when it has the shape of one
+ * and holds no credential-like word. Otherwise it prints a fixed phrase and says once why.
+ */
+describe('the baseline refusals never print a rule id that can hold a value', () => {
+  const HIDDEN = 'a rule id that is not shown';
+  const HOSTILE_RULES = ['api_key/SECRETPOISON', 'x?token%3DSECRETPOISON', 'r;jsessionid=SECRETPOISON'];
+
+  async function baselineOverOldFloor(
+    version: 1 | 2,
+    rules: string[],
+  ): Promise<{ outcome: Awaited<ReturnType<typeof runBaseline>>; writer: MemoryBaselineFs }> {
+    const entries = rules.map((rule) => ({
+      screenId: 'clusters', layer: 'axe', rule, elementKey: `clusters|${rule}|name:search`, identityBasis: 'name', count: 2,
+    }));
+    const deps = makeFakeDeps({
+      ...withPolicyFiles({ '.usabl-evidence.json': JSON.stringify({ version, entries }) }),
+      scans: { clusters: scanWith([]) },
+    });
+    const writer = new MemoryBaselineFs();
+    return { outcome: await runBaseline(deps, testConfig(), writer), writer };
+  }
+
+  // A carried link entry whose element key holds a credential-like word, so the credential key
+  // refusal prints a line for its rule. The value in the key is not the poison, so only the rule
+  // can print it.
+  function carriedEntry(rule: string): Record<string, unknown> {
+    return {
+      screenId: 'clusters', layer: 'axe', rule,
+      elementKey: `clusters|${rule}|struct:link:main>a[href="/r?token=x"]`, identityBasis: 'structural', count: 1,
+    };
+  }
+
+  for (const rule of HOSTILE_RULES) {
+    for (const version of [1, 2] as const) {
+      it(`refuses a version ${version} floor with rule ${rule} without printing it`, async () => {
+        const { outcome, writer } = await baselineOverOldFloor(version, [rule]);
+
+        expect(JSON.stringify(outcome)).not.toContain('SECRETPOISON');
+        expect(outcome.exitCode).toBe(3);
+        expect(outcome.wrote).toBe(false);
+        expect(writer.writes).toHaveLength(0);
+        expect(outcome.message).toContain(`is version ${version}`);
+        expect(outcome.message).toContain(`  - screen clusters (${HIDDEN}): 1 entry`);
+      });
+    }
+
+    it(`refuses a carried credential key with rule ${rule} without printing it`, async () => {
+      const { outcome, writer } = await baselineCarried([carriedEntry(rule)]);
+
+      expect(JSON.stringify(outcome)).not.toContain('SECRETPOISON');
+      expect(outcome.exitCode).toBe(2);
+      expect(outcome.wrote).toBe(false);
+      expect(writer.writes).toHaveLength(0);
+      expect(outcome.message).toContain(`  - elementKey on screen clusters, ${HIDDEN}, carried from the existing floor: "token"`);
+    });
+  }
+
+  it('says once why a rule id is not shown', async () => {
+    const old = await baselineOverOldFloor(2, HOSTILE_RULES);
+    const carried = await baselineCarried(HOSTILE_RULES.map(carriedEntry));
+
+    for (const { outcome } of [old, carried]) {
+      expect(outcome.message.split('\n').filter((line) => line.startsWith(`${HIDDEN}:`))).toHaveLength(1);
+      expect(JSON.stringify(outcome)).not.toContain('SECRETPOISON');
+    }
+    expect(old.outcome.message).toContain(`  - screen clusters (3 rule ids that are not shown): 3 entries`);
+    // Grouped by the real rule id: three hidden rule ids on one screen print three lines.
+    expect(carried.outcome.message.split('\n').filter((line) => line.includes(`, ${HIDDEN}, carried`))).toHaveLength(3);
+  });
+
+  it('prints an ordinary rule id as before', async () => {
+    const old = await baselineOverOldFloor(1, ['aria-input-field-name', 'voicing/stop-no-role']);
+    expect(old.outcome.message).toContain('  - screen clusters (aria-input-field-name, voicing/stop-no-role): 2 entries');
+    expect(old.outcome.message).not.toContain(HIDDEN);
+
+    const carried = await baselineCarried([carriedEntry('aria-input-field-name'), carriedEntry('voicing/stop-no-role')]);
+    expect(carried.outcome.message).toContain('  - elementKey on screen clusters, rule aria-input-field-name, carried from the existing floor: "token"');
+    expect(carried.outcome.message).toContain('  - elementKey on screen clusters, rule voicing/stop-no-role, carried from the existing floor: "token"');
+    expect(carried.outcome.message).not.toContain(HIDDEN);
+  });
+
+  it('does not print a rule id of 5,000 characters', async () => {
+    const rule = 'a'.repeat(5000);
+    const old = await baselineOverOldFloor(2, [rule]);
+    const carried = await baselineCarried([carriedEntry(rule)]);
+
+    expect(old.outcome.exitCode).toBe(3);
+    expect(carried.outcome.exitCode).toBe(2);
+    for (const { outcome, writer } of [old, carried]) {
+      expect(outcome.wrote).toBe(false);
+      expect(writer.writes).toHaveLength(0);
+      expect(outcome.message).toContain(HIDDEN);
+      expect(outcome.message).not.toContain('a'.repeat(121));
+    }
+  });
+});
