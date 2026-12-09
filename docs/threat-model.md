@@ -2186,9 +2186,10 @@ outside every table as the control in an accepted row. Either way a new barrier 
   removes, or sorts rows during the scan: the window is now the time from the check to its row
   read, not the whole scan. Every provider's drafts are read when it returns. The probes read a
   control's row before they click it, and a voice contract reads the row at each stop. Still open:
-  a library provider that clicks between its checks and carries no row, and a page script that
-  moves rows between a check and its row read. In both, the row can be another row's and the run
-  can read as carried.
+  a library provider that clicks between its checks and carries no row (this includes
+  `makeVirtualSrProvider` called with no `stopRows`), a page script that moves rows between a
+  check and its row read, and a voice contract stop whose place holds another control by the time
+  its row is read. In each, the row can be another row's and the run can read as carried.
 - The path function and the row read are sent with every query, so there is no installed helper
   to trust. The
   capture is started at document start on a page usabl opens and at adoption on a caller's page,
