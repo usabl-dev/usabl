@@ -488,9 +488,10 @@
 
 ### Fixed
 
-- A page with a long run of JWT-like text, such as `eyJa-eyJa-eyJa` with no dot, no longer stalls
-  a scan: scrubbing it took time that grew with the square of its length, and now grows in
-  proportion to it. Redaction output is unchanged.
+- A page with a long run of JWT-like text, such as `eyJa-eyJa-eyJa` with no dot, or a long run
+  like `a.a.a` with no `://`, no longer stalls a scan: scrubbing it took time that grew with the
+  square of its length, and now grows in proportion to it. Redaction and URL stripping output are
+  unchanged.
 - When `usabl init` cannot read the dev server's port, it tells you to update both `appBaseUrl`
   and each generated `surfaces[].url` in `usabl.config.json`. The CI setup instructions also
   tell you to keep each route path when changing the server address.
