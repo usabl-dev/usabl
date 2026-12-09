@@ -187,6 +187,24 @@ export async function readDraftRowsNow(page: Page, drafts: readonly Draft[], has
   return out;
 }
 
+/**
+ * Reads the row of one element now and returns it hashed. A provider calls it before it acts on the
+ * element, when acting can move the element's row, and carries the result on each draft it makes
+ * about that element with withCarriedRow. It reads what readDraftRowsNow reads for a draft whose path
+ * names the element, so a page that holds still gets the same row either way. A read that fails is
+ * carried as its reason, never as no row.
+ */
+export async function readElementRow(page: Page, target: ElementTarget, hash: RowHash = sha256): Promise<CarriedRow> {
+  return carry(await readRow(page, target), hash);
+}
+
+/** The draft with this row carried under ROW_READ_KEY, unless its class does not gate or it carries one. */
+export function withCarriedRow(draft: Draft, row: CarriedRow): Draft {
+  const extra = draft.evidence.extra;
+  if (draft.evidenceClass !== 'deterministic' || (extra !== undefined && Object.hasOwn(extra, ROW_READ_KEY))) return draft;
+  return { ...draft, evidence: { ...draft.evidence, extra: { ...extra, [ROW_READ_KEY]: row } } };
+}
+
 const isText = (value: unknown): value is string => typeof value === 'string';
 
 // A carried row as a draft holds it. A draft can come from a library caller, so anything that is not

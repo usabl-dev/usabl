@@ -134,8 +134,8 @@ export function makeRulepackProvider(extraChecks: RulepackCheck[] = []): Provide
           const output = await check.run(ctx);
           // Each draft's table row is read as soon as its check returns, on the page that check
           // judged. A static check only reads, and the probes after it click, which can insert or
-          // move table rows. The probes read their own rows after each control they act on, so
-          // those drafts already carry one and are not read again here.
+          // move table rows. The probes read each control's row before they act on it, so those
+          // drafts already carry one and are not read again here.
           if (Array.isArray(output)) {
             drafts.push(...(await readDraftRowsNow(ctx.page, output)));
           } else {

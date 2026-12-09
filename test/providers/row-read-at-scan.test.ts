@@ -9,7 +9,8 @@ import type { Draft, ElementTarget, Page, Provider, ProviderContext, RowContextR
 import { makeFakePage } from '../../src/deps/fakes.js';
 import { runProviders } from '../../src/providers/index.js';
 import { attachRowScopeToDrafts, readDraftRowsNow, ROW_READ_KEY, ROW_TARGET_KEY } from '../../src/providers/row-scope.js';
-import { probeDialogs } from '../../src/providers/rulepack/probes.js';
+import { probeDialogs, probeMenus } from '../../src/providers/rulepack/probes.js';
+import { SEL } from '../../src/providers/rulepack/selectors.js';
 import { testConfig } from '../helpers.js';
 
 const SCREEN = { id: 'jobs', url: 'http://app.test/jobs' };
@@ -187,10 +188,10 @@ describe('runProviders reads rows before a provider changes the page', () => {
   });
 });
 
-describe('probeDialogs reads each control row right after it acts on it', () => {
-  it('reads the row of a draft before the next control is clicked', async () => {
-    // Two controls promise a dialog and open none. The first click moves the rows. Each draft's row
-    // is read after its own click and before the next one.
+describe('the PatternFly probes read each control row before they act on it', () => {
+  it('reads the row of each dialog trigger before its own click', async () => {
+    // Two controls promise a dialog and open none. Each control's row is read before the probe
+    // clicks it, so a click that moves its own row cannot change the row its drafts carry.
     let clicks = 0;
     const rowsAtRead: number[] = [];
     const page = makeFakePage({
@@ -207,6 +208,71 @@ describe('probeDialogs reads each control row right after it acts on it', () => 
     const drafts = await probeDialogs({ page, screen: SCREEN, config: testConfig() });
     expect(drafts).toHaveLength(2);
     expect(drafts.every((d) => rowOf(d) !== undefined)).toBe(true);
-    expect(rowsAtRead).toEqual([1, 2]);
+    expect(rowsAtRead).toEqual([0, 1]);
   }, 30_000);
+
+  /**
+   * A table whose rows alpha, beta, and gamma each hold one control at the same place. Activating a
+   * row's control opens a popup; Escape closes it and moves that row to the top. Gamma's popup takes
+   * no focus, so the probe reports gamma's control, and closing it moves gamma's row away from the
+   * place the control's path names. Every row read is counted.
+   */
+  function rowsMoveOnClose(popup: string): { page: Page; reads: () => number } {
+    let rows = ['alpha', 'beta', 'gamma'];
+    let opened: string | null = null;
+    let reads = 0;
+    const at = (target: ElementTarget): number => Number(/tr:nth-child\((\d+)\)/.exec(String(target))?.[1] ?? '0');
+    const page = makeFakePage({
+      queryAll: async (selector: string) =>
+        selector === SEL.dialogTrigger || selector === SEL.menuToggle
+          ? [1, 2, 3].map((n) => ({ selector: `tbody > tr:nth-child(${String(n)}) > td:nth-child(3) > button` }))
+          : selector === popup && opened !== null
+            ? [{ selector: '#popup' }]
+            : [],
+      getAttribute: async (_selector: string, name: string) =>
+        name === 'aria-haspopup' ? (popup === SEL.dialog ? 'dialog' : 'menu') : name === 'aria-expanded' ? 'false' : null,
+      click: async (selector: string) => {
+        opened = rows[at(selector) - 1] ?? null;
+      },
+      activeElementWithin: async () => opened !== 'gamma',
+      activeElementIs: async () => true,
+      press: async () => {
+        const closing = opened;
+        if (closing === null) return;
+        rows = [closing, ...rows.filter((row) => row !== closing)];
+        opened = null;
+      },
+      rowContext: async (target: ElementTarget) => {
+        reads += 1;
+        return keyed(rows[at(target) - 1] ?? '');
+      },
+    });
+    return { page, reads: () => reads };
+  }
+
+  async function rowScopeIn(key: string, d: Draft): Promise<Record<string, unknown>> {
+    const page = makeFakePage({ rowContext: async () => keyed(key) });
+    return rowScopeOf((await attachRowScopeToDrafts(page, SCREEN, [{ ...d, evidence: {} }])).drafts[0]!);
+  }
+
+  it('keys a dialog probe draft by the row of the trigger it clicked, when closing the dialog moves that row', async () => {
+    const { page, reads } = rowsMoveOnClose(SEL.dialog);
+    const drafts = await probeDialogs({ page, screen: SCREEN, config: testConfig() });
+    expect(drafts.map((d) => d.rule)).toEqual(['pf-focus-into-dialog', 'pf-modal-focus-return']);
+    const out = await attachRowScopeToDrafts(page, SCREEN, drafts);
+    expect(out.gaps).toEqual([]);
+    for (const d of out.drafts) expect(rowScopeOf(d)).toEqual(await rowScopeIn('gamma', d));
+    // One read per trigger the probe clicked, before the click, and none after it.
+    expect(reads()).toBe(3);
+  }, 60_000);
+
+  it('keys a menu probe draft by the row of the toggle it clicked, when closing the menu moves that row', async () => {
+    const { page, reads } = rowsMoveOnClose(SEL.menu);
+    const drafts = await probeMenus({ page, screen: SCREEN, config: testConfig() });
+    expect(drafts.map((d) => d.rule)).toEqual(['pf-kebab-expanded-state']);
+    const out = await attachRowScopeToDrafts(page, SCREEN, drafts);
+    expect(out.gaps).toEqual([]);
+    expect(rowScopeOf(out.drafts[0]!)).toEqual(await rowScopeIn('gamma', out.drafts[0]!));
+    expect(reads()).toBe(3);
+  }, 60_000);
 });
