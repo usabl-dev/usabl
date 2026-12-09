@@ -2695,27 +2695,44 @@ linked, and coverage discloses it in `discoveryNotes`, printed as discovery note
 block. Within one set, a Vite alias comes first, in the order the config declares it, because
 the bundler applies it before anything else, so a Vite wildcard alias wins over a tsconfig entry
 for the same prefix. tsconfig `paths` fill in the prefixes Vite does not set. A tsconfig
-`extends` chain is followed through relative paths, nearest config first: `paths` comes whole
-from the nearest config that sets it, and its targets are read from the nearest `baseUrl`, or
-from the config that sets `paths` when no config sets one. An extends that names a package, such
-as `@tsconfig/node20`, is not read, because it resolves through `node_modules`. A `paths` entry
-with no wildcard, such as `"@/theme": ["src/styles/theme.ts"]`, maps that one specifier, and
-among the tsconfig entries it matches before a wildcard. A `tsconfig.json`, `tsconfig.app.json`,
-or `jsconfig.json`, and each config in its extends chain, is read as the compiler reads it: JSON
-with line comments, block comments, and trailing commas. A line comment ends at any line break
-TypeScript knows, U+2028 and U+2029 included. Every space TypeScript skips counts as a space, such
-as a no-break space, a form feed, or a byte order mark. Strings take TypeScript's escapes, such as
+`extends` chain is followed the way TypeScript follows it, nearest config first: `paths` comes
+whole from the nearest config that sets it, and its targets are read from the nearest `baseUrl`,
+or from the config that sets `paths` when no config sets one. A relative extends, one that starts
+with `./` or `../`, with a backslash read as a slash, is tried as written and then with `.json`
+added. A `paths` target or a `baseUrl` that starts with `${configDir}` is read from the folder of
+the config usabl started from, as TypeScript 5.5 and later read it. A `paths` entry with no
+wildcard, such as `"@/theme": ["src/styles/theme.ts"]`, maps that one specifier, and among the
+tsconfig entries it matches before a wildcard. A `tsconfig.json`, `tsconfig.app.json`, or
+`jsconfig.json`, and each config in its extends chain, is read as the compiler reads it: decoded
+as UTF-8, or as UTF-16 when it starts with a UTF-16 byte order mark (except a file reached
+through a symbolic link, which is decoded as UTF-8 only), and read as JSON with line
+comments, block comments, and trailing commas. A line comment ends at any line break TypeScript
+knows, U+2028 and U+2029 included. Every space TypeScript skips counts as a space, such as a
+no-break space, a form feed, or a byte order mark. Strings take TypeScript's escapes, such as
 `\x41`, and numbers take its forms, such as `0x1F` or `1_000`. An empty file, or one that holds
-only comments, reads as an empty object. A config that TypeScript would report an error in gives
-no aliases. A run that holds a changed UI file then gets a `not-covered` gap that names the file,
-so the run ends `not_covered`: a screen that reaches a changed file only through one of its
-aliases is not in the plan, and when another screen reaches the same file, the plan would look
-complete. The gap is not narrowed to the imports that look affected, because an alias such as
-`@app/x` looks like a package name and its import is not disclosed at all. A run with no changed
-UI file checks every screen for a dependency change, so there the file is a discovery note.
-An alias usabl does not read leaves its
-import unresolved, which is disclosed, never a silent pass. One case is not disclosed: an extension outside
-the list, such as `.web.tsx` added through `resolve.extensions`, is never probed, so a sibling
+only comments, reads as an empty object.
+
+A config chain that TypeScript would report an error for gives a `not-covered` gap that names the
+config, in a run that holds a changed UI file, so the run ends `not_covered`. That is a config that
+does not parse or whose root is not an object, and a config whose extends names a file that does
+not exist, comes back to a config already in its chain, is an empty string, or is not a string. A
+framework that writes its base config when it builds, such as SvelteKit or Nuxt, gives this gap
+in a run made before that step. usabl may have missed an alias in such a chain, so a screen that
+reaches a changed file only through it may not be in the plan, and when another screen reaches the
+same file, the plan would look complete. The gap is not narrowed to the imports that look
+affected, because an alias such as `@app/x` looks like a package name and its import is not
+disclosed at all. A run with no changed UI file checks every screen for a dependency change, so
+there the file is a discovery note.
+
+Some extends targets are not read, and they give no gap and no note. An extends that names a
+package, such as `@tsconfig/node20` or `@vue/tsconfig/tsconfig.dom.json`, resolves through
+`node_modules`, which usabl does not read yet, whether the package is installed or not. A path that
+leaves the repository is not read, and neither is a config past the tenth in one chain. usabl
+reads no aliases from a config it did not read. When no screen reaches a changed file, that file
+is an `unresolved` gap. When another screen reaches it, the import usabl could not resolve is not
+reported, so a screen that reaches the file only through such an alias can be left out of the
+plan while the run ends `verified`. An extension outside the list, such as `.web.tsx` added
+through `resolve.extensions`, is not disclosed either: it is never probed, so a sibling
 with that extension is not seen and the file usabl did find is attributed.
 
 ### Nothing to check vs not covered
