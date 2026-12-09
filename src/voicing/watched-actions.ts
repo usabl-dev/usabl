@@ -1,6 +1,6 @@
 /**
  * The silent change rule on the actions a team's own Playwright test performs. The watch in
- * src/deps/action-watch.ts observes each trusted click and each Enter or Space that activates a
+ * src/voicing/action-watch.ts observes each trusted click and each Enter or Space that activates a
  * control, and reads the page around it. This unit judges what it read, with the rule the flow loop
  * applies (judgeActionStep), plus the gaps only the watch has. Pure: what was read in, a judgment
  * and drafts out.
@@ -273,9 +273,18 @@ const WAIT_ADVICE =
   'Wait for the visible result of each action, then call watch.settled() before the next action, so usabl reads the page at rest in between.';
 
 // The text of each gap the watch gives. The gaps the flow loop shares keep its words, except where
-// those words name a step or a selector, which a watched action does not have.
+// those words name a step or a selector, which a watched action does not have. The flow loop alone
+// gives step not run and step threw, so their words stay as they are.
 const WATCH_GAP_TEXT: Record<WatchGap, { why: string; fix: string }> = {
   ...GAP_TEXT,
+  'tree over budget': { why: GAP_TEXT['tree over budget'].why, fix: MANUAL_CHECK },
+  'focus unreadable': { why: GAP_TEXT['focus unreadable'].why, fix: MANUAL_CHECK },
+  'replaced focus': { why: GAP_TEXT['replaced focus'].why, fix: MANUAL_CHECK },
+  'announcements undecidable': { why: GAP_TEXT['announcements undecidable'].why, fix: MANUAL_CHECK },
+  'background announcements': {
+    why: 'the only announcements in the window came from a live region that also wrote outside any action, so they may not come from this action',
+    fix: MANUAL_CHECK,
+  },
   navigated: {
     why: 'the page loaded a new document, changed its address path, or called document.open() during the action, so the reads before and after it describe different pages',
     fix: MANUAL_CHECK,

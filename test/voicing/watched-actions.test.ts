@@ -17,6 +17,7 @@ import {
   watchSummaryLine,
   type WatchedAction,
   type WatchedActionFacts,
+  type WatchGap,
   type WatchRecords,
 } from '../../src/voicing/watched-actions.js';
 import { draftsOf, testConfig } from '../helpers.js';
@@ -337,6 +338,30 @@ describe('the drafts of a watch', () => {
     expect(drafts[0]).toMatchObject({ rule: SILENT_CHANGE_RULE, evidenceClass: 'preview', confidence: 'unverified', elementPath: '#save' });
     expect(drafts[0]?.evidence.extra).toEqual({ action: { number: 1, input: 'click', control: '#save' }, reason: 'stale baseline' });
     expect(drafts[0]?.why).toContain('changed');
+  });
+
+  it('names an action, never a step, in every gap a watched action can give', () => {
+    // The flow loop alone gives step not run and step threw: a watch drives no step.
+    const reasons: WatchGap[] = [
+      'navigated',
+      'not settled',
+      'still busy',
+      'tree over budget',
+      'unreadable control',
+      'focus unreadable',
+      'replaced focus',
+      'announcements undecidable',
+      'background announcements',
+      'read failed',
+      'stale baseline',
+      'overlapping actions',
+      'no baseline',
+      'page never quiet',
+    ];
+    for (const reason of reasons) {
+      const [draft] = watchedActionDrafts(records([action(1, { kind: 'gap', reason, detail: null })]), 'page');
+      expect(`${draft?.whatUserExperiences} ${draft?.why} ${draft?.fix}`, reason).not.toMatch(/\bsteps?\b/i);
+    }
   });
 
   it('gives a navigated gap with no path when the document unloaded before the control was read, and says so', () => {

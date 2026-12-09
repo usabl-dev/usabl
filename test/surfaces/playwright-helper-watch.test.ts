@@ -186,6 +186,23 @@ describe('checkPage with a watch of the test\'s own actions', () => {
     expect(adopted.adoptions).toBe(0);
   });
 
+  it('refuses a watch an earlier checkPage call already reported, before it reads the project or touches the page', async () => {
+    adopted.page = scriptedPage([{ path: '#save', name: 'Save', role: 'button' }]);
+    const page = pwPage();
+    const root = await project();
+    const watch = actionWatchFor(fakeSession(page, TWO_ACTIONS));
+
+    const first = await checkPage(page, { screenId: 'clusters', projectRoot: root, tabCap: 10, watch });
+    expect(first.advisory).toHaveLength(2);
+    const adoptions = adopted.adoptions;
+
+    // Reporting the same records again would count each action twice.
+    await expect(checkPage(page, { screenId: 'clusters', projectRoot: root, tabCap: 10, watch })).rejects.toThrow(
+      /already reported by an earlier checkPage call/,
+    );
+    expect(adopted.adoptions).toBe(adoptions);
+  });
+
   it('stops the watch before it adopts the page and before any provider presses a key', async () => {
     const order: string[] = [];
     adopted.page = scriptedPage([{ path: '#save', name: 'Save', role: 'button' }], {

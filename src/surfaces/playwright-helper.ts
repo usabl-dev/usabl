@@ -236,10 +236,14 @@ export async function watchActions(page: PwPage): Promise<ActionWatch> {
   return actionWatchFor(await startActionWatch(page));
 }
 
+// The watches a checkPage call has already reported. A second report of the same records would
+// count each action twice, so a watch is reported once.
+const reportedWatches = new WeakSet<object>();
+
 /**
  * The records of the watch checkPage was handed, after stopping it, or null without one. A watch
- * that watchActions did not return, or one started on another page, throws before anything reads
- * the project or touches the page.
+ * that watchActions did not return, one started on another page, or one an earlier checkPage call
+ * already reported throws before anything reads the project or touches the page.
  */
 async function stopWatchForCheck(pwPage: PwPage, watch: ActionWatch | undefined): Promise<WatchRecords | null> {
   if (watch === undefined) {
@@ -252,6 +256,12 @@ async function stopWatchForCheck(pwPage: PwPage, watch: ActionWatch | undefined)
   if (session.page !== pwPage) {
     throw new Error('checkPage() options: the watch was started on a different page. Pass the watch that watchActions started on this page.');
   }
+  if (reportedWatches.has(session)) {
+    throw new Error(
+      'checkPage() options: this watch was already reported by an earlier checkPage call, and reporting it again would count its actions twice. Start a new watch with watchActions for the next actions, or leave out watch.',
+    );
+  }
+  reportedWatches.add(session);
   return session.stop();
 }
 
