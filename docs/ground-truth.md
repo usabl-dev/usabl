@@ -6151,6 +6151,18 @@ the plugin also adds `usabl.config.json`, `usabl.routes.json`, `.usabl-evidence.
 dependency: usabl imports nothing from it, and `require('usabl/webpack')` from a CommonJS
 config needs Node.js 22.12 or later. rspack, Next.js, and other bundlers are not supported.
 
+A read of `/__usabl/result` can start an engine run: `?fresh=1` ("Check again") always does, and a
+plain read does when no result is cached. So on both hosts a read must also carry the header
+`x-usabl-overlay: 1`, which the overlay client sends, or it gets 403 and starts nothing. A
+same-origin GET sends no Origin header, so the Origin check alone let a GET from another site
+through when it had none: an image tag, a link, a form, or a no-cors fetch. None of those can add a
+header. A page on another site can add one only through a CORS request, and a CORS request always
+carries an Origin header, which the Origin check refuses. `Sec-Fetch-Site` was not chosen, because
+browsers send it only to secure or local origins, and a dev server on a plain http host name would
+lose the overlay. A read without the header is refused even with a matching Origin, so `curl` or a
+script must send the header to read the result. The client script and the webpack event stream start nothing and are served
+under the Host and Origin checks alone, as before.
+
 `usabl install --overlay` first works out which bundler the app uses. It counts a Vite config
 (`vite.config.*`) or a `package.json` script that runs the `vite` command as Vite, and a webpack
 config (`webpack.config.*` or `webpack.*.*` at the root, or a config a script names with

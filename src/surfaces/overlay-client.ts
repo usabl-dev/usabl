@@ -3531,7 +3531,8 @@ export const overlayClientSource = `(() => {
     }
     const url = options.fresh ? RESULT_ENDPOINT + '?fresh=1' : RESULT_ENDPOINT;
     try {
-      const response = await nativeFetch(url, { cache: 'no-store' });
+      // The dev server starts no run without this header. Another site cannot send it without an Origin.
+      const response = await nativeFetch(url, { cache: 'no-store', headers: { 'x-usabl-overlay': '1' } });
       if (!isCurrent()) {
         return;
       }

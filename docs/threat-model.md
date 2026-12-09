@@ -2337,7 +2337,13 @@ client and, for webpack, to the refresh event stream.
 (`src/surfaces/overlay-host.ts`), so the rules cannot differ between bundlers. A request must
 carry exactly one Host header that names a local host or the configured bind host on the server's
 own port, and any Origin must be a browser's exact serialization matching that origin. Anything
-else gets 403. The Result is scrubbed before it is projected, and a failed run's reason stays in
+else gets 403. A read of the result can start an engine run, so it must also carry the header
+`x-usabl-overlay: 1`, which the overlay client sends. A cross-site GET with no Origin header, from an
+image tag, a link, a form, or a no-cors fetch, cannot add a header, and a cross-site request that
+adds one is a CORS request, which always carries an Origin header and is refused. Such a GET used to
+start a scan on each request; its response was opaque to the other site, so nothing leaked, but the
+cost was a scan each time. It now gets 403 and starts nothing. The Result is scrubbed before it
+is projected, and a failed run's reason stays in
 the dev server log. The webpack event stream carries only the event name, never a result, path,
 or page text. Neither plugin puts anything in a production build. The webpack plugin does nothing
 outside development mode. The Vite plugin adds the overlay loader and source attributes only when
@@ -2345,7 +2351,8 @@ Vite resolves its config with the `serve` command: `vite build`, an SSR build, a
 `vite build --watch` run with `build`, and a tool that never resolves the config gets nothing. So
 a production bundle has no overlay loader, no endpoints, and no source attributes.
 
-**Tests:** `test/surfaces/vite-plugin.test.ts` (Host, Origin, duplicate Host, IPv6, live port),
+**Tests:** `test/surfaces/vite-plugin.test.ts` (Host, Origin, duplicate Host, IPv6, live port, a
+result read without the overlay header starts no run; the webpack test covers the same),
 `test/surfaces/vite-plugin-build.test.ts` (a real `vite build` carries no overlay loader, the dev
 server still serves it, and nothing is added before Vite resolves its config; this test does not
 check source attributes), `test/surfaces/webpack-plugin.test.ts` (foreign Host, foreign Origin, and
