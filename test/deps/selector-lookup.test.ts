@@ -26,10 +26,10 @@ const FOUND = {
 };
 
 describe('backendNodeIdForSelector', () => {
-  it('asks for the document root alone, never the whole tree', async () => {
+  it('asks for the document root and its direct children, never the whole tree', async () => {
     const { cdp, sent } = scriptedCdp(FOUND);
     await backendNodeIdForSelector(cdp, '#save');
-    expect(sent.filter(([method]) => method === 'DOM.getDocument').map(([, params]) => params)).toEqual([{ depth: 0 }]);
+    expect(sent.filter(([method]) => method === 'DOM.getDocument').map(([, params]) => params)).toEqual([{ depth: 1 }]);
   });
 
   it('queries from the fresh root and describes the node it found', async () => {
