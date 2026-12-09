@@ -391,17 +391,19 @@ jobs:
           echo "- Tarball integrity: ${INTEGRITY}" >> "${summary}"
           echo "- Stage id: ${STAGE_ID}" >> "${summary}"
           echo "" >> "${summary}"
-          echo "Before you approve, on a machine you trust, signed in to npm:" >> "${summary}"
+          echo "This summary alone is not enough: a changed copy of this workflow controls what it says. Before you approve, run the release checklist in docs/guides/make-a-contribution.md from your own up-to-date clone of main. It uses only the stage id from this run." >> "${summary}"
           echo "" >> "${summary}"
-          echo "1. Check that the commit above is the one you meant to release." >> "${summary}"
-          echo "2. Check that npm shows version ${version} with the tag latest:" >> "${summary}"
+          echo "The commands below are part of that checklist. Run them on a machine you trust, signed in to npm, with npm 11.15.0 or later:" >> "${summary}"
+          echo "" >> "${summary}"
+          echo "1. Check that the commit above is on main and is the one you meant to release." >> "${summary}"
+          echo "2. Check that npm shows usabl version ${version} with the tag latest:" >> "${summary}"
           echo "" >> "${summary}"
           echo "       npm stage view ${STAGE_ID}" >> "${summary}"
           echo "" >> "${summary}"
-          echo "3. Download the staged package and compare its digest. The output must be ${EXPECTED_SHA256}:" >> "${summary}"
+          echo "3. In an empty folder, download the staged package and check its digest. The last line must end in OK:" >> "${summary}"
           echo "" >> "${summary}"
           echo "       npm stage download ${STAGE_ID}" >> "${summary}"
-          echo "       sha256sum usabl-${version}-${STAGE_ID}.tgz" >> "${summary}"
+          echo "       echo \"${EXPECTED_SHA256}  usabl-${version}-${STAGE_ID}.tgz\" | sha256sum -c" >> "${summary}"
           echo "" >> "${summary}"
           echo "4. Approve it. npm asks for your two-factor code:" >> "${summary}"
           echo "" >> "${summary}"
@@ -414,10 +416,11 @@ jobs:
           echo "If any check fails, do not approve. Reject it with npm stage reject ${STAGE_ID}." >> "${summary}"
           echo "usabl ${version} is staged with id ${STAGE_ID} and integrity ${INTEGRITY}. The run summary lists the checks to make before approval."
 
+      # A job that is cancelled or runs out of time can also stop after npm took the package.
       - name: Explain a failure after staging
-        if: failure() && steps.stage.outcome != 'skipped'
+        if: (failure() || cancelled()) && steps.stage.outcome != 'skipped'
         run: |
-          message="This run failed at or after the staging step. A staged package for usabl ${GITHUB_REF_NAME#v} may exist on npm. It is not public. Do not approve it. On a machine you trust, find it with npm stage list usabl and remove it with npm stage reject, or reject it on npmjs.com. Then fix the cause and run the release again."
+          message="This run failed or was cancelled at or after the staging step. A staged package for usabl ${GITHUB_REF_NAME#v} may exist on npm. It is not public. Do not approve it. On a machine you trust, find it with npm stage list usabl and remove it with npm stage reject, or reject it on npmjs.com. Then fix the cause and run the release again."
           echo "${message}"
           echo "${message}" >> "$GITHUB_STEP_SUMMARY"
 
@@ -435,10 +438,35 @@ jobs:
           node-version: "22"
           package-manager-cache: false
 
+      # The provenance check needs Sigstore's verifier. npm ships it, so this step takes it from
+      # the same pinned npm tarball the stage job installs, checked against the same integrity
+      # before it is unpacked. npm audit signatures uses the same verifier, but it checks only
+      # that some Sigstore certificate signed the package, not which repository, workflow, tag,
+      # and commit that certificate names. So the next step calls the verifier itself.
+      - name: Get the pinned npm for its Sigstore verifier
+        env:
+          NPM_INTEGRITY: sha512-5Cf+jE+XctbhH/zjOOqXC+ity7eec/Tkk4Ql38tf6w+1htp2wYPHmE4c1R1Es3DY227Ac14+SLrlYJwkBicbTg==
+        run: |
+          mkdir "${RUNNER_TEMP}/npm-cli"
+          npm pack --ignore-scripts --pack-destination "${RUNNER_TEMP}/npm-cli" npm@11.21.3
+          actual="sha512-$(openssl dgst -sha512 -binary "${RUNNER_TEMP}/npm-cli/npm-11.21.3.tgz" | base64 -w0)"
+          if [ "${actual}" != "${NPM_INTEGRITY}" ]; then
+            echo "The npm 11.21.3 tarball has integrity ${actual}, not the pinned ${NPM_INTEGRITY}, so the provenance cannot be checked."
+            exit 1
+          fi
+          tar -xzf "${RUNNER_TEMP}/npm-cli/npm-11.21.3.tgz" -C "${RUNNER_TEMP}/npm-cli"
+
       # The integrity input comes from the summary of the run that staged this version. A
       # mistyped value matches nothing on the registry, so it fails this run and can never pass
-      # it. A value copied from the registry instead must still equal the digest that the
-      # staging run signed into the provenance attestation.
+      # it. A value copied from the registry instead must still equal the digest in the signed
+      # provenance statement.
+      #
+      # The staging run wrote the statement body, so a changed copy of the workflow could write any
+      # commit there. The signing certificate is different: Sigstore's certificate authority
+      # (Fulcio) issues it from GitHub's identity token for the job, and GitHub, not the job's
+      # steps, sets the repository, workflow, ref, commit, and trigger in that token. So this step
+      # verifies the signature, the certificate chain, and the transparency log entry with
+      # Sigstore, then takes those fields from the verified certificate and ignores the body's.
       - name: Live package matches the staged build and its provenance
         env:
           VERSION: ${{ inputs.version }}
@@ -482,56 +510,110 @@ jobs:
           fi
           node -e '
             const fs = require("fs");
-            const [dir, version, integrity, commit, repository] = process.argv.slice(1);
+            const [dir, version, integrity, commit, repository, sigstorePath] = process.argv.slice(1);
             const read = (name) => JSON.parse(fs.readFileSync(dir + "/" + name, "utf8"));
             const show = (value) => String(value).slice(0, 200);
-            const problems = [];
+            const ref = "refs/tags/v" + version;
+            const workflow = repository + "/.github/workflows/publish.yml@" + ref;
 
-            const live = read("version.json");
-            const liveIntegrity = live && live.dist && live.dist.integrity;
-            if (liveIntegrity !== integrity) {
-              problems.push("The registry serves integrity " + show(liveIntegrity) + " for usabl@" + version + ", not " + integrity + " from the staging run.");
+            // Fulcio certificate fields for a GitHub Actions identity token, and the value each
+            // must hold for this workflow run on this tag. Fulcio documents them in its OID list.
+            const fields = [
+              ["1.3.6.1.4.1.57264.1.8", "issuer", "https://token.actions.githubusercontent.com"],
+              ["1.3.6.1.4.1.57264.1.9", "build signer", workflow],
+              ["1.3.6.1.4.1.57264.1.10", "build signer commit", commit],
+              ["1.3.6.1.4.1.57264.1.11", "runner", "github-hosted"],
+              ["1.3.6.1.4.1.57264.1.12", "repository", repository],
+              ["1.3.6.1.4.1.57264.1.13", "commit", commit],
+              ["1.3.6.1.4.1.57264.1.14", "ref", ref],
+              ["1.3.6.1.4.1.57264.1.18", "workflow", workflow],
+              ["1.3.6.1.4.1.57264.1.19", "workflow commit", commit],
+              ["1.3.6.1.4.1.57264.1.20", "trigger", "push"],
+            ];
+            // Each field value is a DER UTF8String: tag 0x0c, a length, then the text.
+            const text = (value) => {
+              if (!Buffer.isBuffer(value) || value.length < 2 || value[0] !== 0x0c) return null;
+              let length = value[1];
+              let start = 2;
+              if (length === 0x81 && value.length > 2) {
+                length = value[2];
+                start = 3;
+              } else if (length === 0x82 && value.length > 3) {
+                length = value[2] * 256 + value[3];
+                start = 4;
+              } else if (length > 0x7f) {
+                return null;
+              }
+              return start + length === value.length ? value.subarray(start).toString("utf8") : null;
+            };
+
+            async function check() {
+              const problems = [];
+
+              const live = read("version.json");
+              const liveIntegrity = live && live.dist && live.dist.integrity;
+              if (liveIntegrity !== integrity) {
+                problems.push("The registry serves integrity " + show(liveIntegrity) + " for usabl@" + version + ", not " + integrity + " from the staging run.");
+              }
+
+              const hex = Buffer.from(integrity.slice("sha512-".length), "base64").toString("hex");
+              const attestations = (read("attestations.json").attestations || []).filter(
+                (item) => item && item.predicateType === "https://slsa.dev/provenance/v1",
+              );
+              if (attestations.length !== 1) {
+                problems.push("The registry holds " + attestations.length + " provenance attestations for usabl@" + version + ", not exactly one.");
+              } else {
+                const bundle = attestations[0].bundle;
+                let signer = null;
+                try {
+                  const sigstore = require(sigstorePath);
+                  signer = await sigstore.verify(bundle, { tufCachePath: dir + "/tuf" });
+                } catch (error) {
+                  problems.push("The provenance signature does not verify with Sigstore: " + show(error && error.message) + ".");
+                }
+                if (signer) {
+                  const identity = signer.identity || {};
+                  if (identity.subjectAlternativeName !== workflow) {
+                    problems.push("The signing certificate names " + show(identity.subjectAlternativeName) + ", not " + workflow + ".");
+                  }
+                  const oids = Array.isArray(identity.oids) ? identity.oids : [];
+                  for (const [oid, label, want] of fields) {
+                    const found = oids.filter((item) => item && item.oid && Array.isArray(item.oid.id) && item.oid.id.join(".") === oid);
+                    const got = found.length === 1 ? text(found[0].value) : null;
+                    if (got !== want) {
+                      problems.push("The signing certificate names " + label + " " + show(got) + ", not " + want + ".");
+                    }
+                  }
+                  // The statement is signed, so its digest is bound to the certificate above.
+                  let statement = {};
+                  try {
+                    statement = JSON.parse(Buffer.from(String(bundle.dsseEnvelope.payload), "base64").toString("utf8")) || {};
+                  } catch {
+                    problems.push("The signed provenance statement cannot be read.");
+                  }
+                  const subject = Array.isArray(statement.subject) ? statement.subject : [];
+                  if (statement.predicateType !== "https://slsa.dev/provenance/v1") {
+                    problems.push("The signed statement is not a provenance statement.");
+                  }
+                  if (subject.length !== 1 || subject[0].name !== "pkg:npm/usabl@" + version || !subject[0].digest || subject[0].digest.sha512 !== hex) {
+                    problems.push("The signed provenance statement is not for usabl@" + version + " with the digest of the staged tarball.");
+                  }
+                }
+              }
+
+              const status = read("compare.json").status;
+              if (status !== "ahead" && status !== "identical") {
+                problems.push("Commit " + commit + " is not on main. GitHub compares it with main as " + show(status) + ", not ahead or identical.");
+              }
+
+              if (problems.length > 0) {
+                for (const problem of problems) console.error(problem);
+                process.exit(1);
+              }
+              console.log("usabl@" + version + " on npm has integrity " + integrity + ". Its provenance signature verifies with Sigstore, and the signing certificate names " + repository + ", .github/workflows/publish.yml, tag v" + version + ", and commit " + commit + ", which is on main.");
             }
-
-            const hex = Buffer.from(integrity.slice("sha512-".length), "base64").toString("hex");
-            const attestations = (read("attestations.json").attestations || []).filter(
-              (item) => item && item.predicateType === "https://slsa.dev/provenance/v1",
-            );
-            if (attestations.length !== 1) {
-              problems.push("The registry holds " + attestations.length + " provenance attestations for usabl@" + version + ", not exactly one.");
-            } else {
-              const envelope = attestations[0].bundle && attestations[0].bundle.dsseEnvelope;
-              const statement = JSON.parse(Buffer.from(String(envelope && envelope.payload), "base64").toString("utf8"));
-              const subject = Array.isArray(statement.subject) ? statement.subject : [];
-              const build = (statement.predicate && statement.predicate.buildDefinition) || {};
-              const workflow = (build.externalParameters && build.externalParameters.workflow) || {};
-              const sources = Array.isArray(build.resolvedDependencies) ? build.resolvedDependencies : [];
-              const source = sources[0] && sources[0].digest && sources[0].digest.gitCommit;
-              if (subject.length !== 1 || subject[0].name !== "pkg:npm/usabl@" + version || !subject[0].digest || subject[0].digest.sha512 !== hex) {
-                problems.push("The provenance attestation is not for usabl@" + version + " with the digest of the staged tarball.");
-              }
-              if (workflow.repository !== repository) {
-                problems.push("The provenance names repository " + show(workflow.repository) + ", not " + repository + ".");
-              }
-              if (workflow.path !== ".github/workflows/publish.yml") {
-                problems.push("The provenance names workflow " + show(workflow.path) + ", not .github/workflows/publish.yml.");
-              }
-              if (workflow.ref !== "refs/tags/v" + version) {
-                problems.push("The provenance names ref " + show(workflow.ref) + ", not refs/tags/v" + version + ".");
-              }
-              if (source !== commit) {
-                problems.push("The provenance names commit " + show(source) + ", not " + commit + ", the commit tag v" + version + " points at.");
-              }
-            }
-
-            const status = read("compare.json").status;
-            if (status !== "ahead" && status !== "identical") {
-              problems.push("Commit " + commit + " is not on main. GitHub compares it with main as " + show(status) + ", not ahead or identical.");
-            }
-
-            if (problems.length > 0) {
-              for (const problem of problems) console.error(problem);
+            check().catch((error) => {
+              console.error("The provenance check stopped: " + show(error && error.message) + ".");
               process.exit(1);
-            }
-            console.log("usabl@" + version + " on npm has integrity " + integrity + ". Its provenance names " + repository + ", .github/workflows/publish.yml, tag v" + version + ", and commit " + commit + ", which is on main.");
-          ' "${dir}" "${VERSION}" "${EXPECTED_INTEGRITY}" "${commit}" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+            });
+          ' "${dir}" "${VERSION}" "${EXPECTED_INTEGRITY}" "${commit}" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" "${RUNNER_TEMP}/npm-cli/package/node_modules/sigstore"

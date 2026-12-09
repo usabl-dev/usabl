@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,10 +28,12 @@ type Job = {
   environment?: string | { name?: string };
   permissions?: Record<string, string>;
   "timeout-minutes"?: number;
+  env?: Record<string, unknown>;
   steps: Step[];
 };
 type Workflow = {
   on: Record<string, unknown>;
+  env?: Record<string, unknown>;
   permissions: Record<string, string>;
   jobs: { build: Job; stage: Job; verify: Job; [name: string]: Job };
 };
@@ -324,6 +327,209 @@ describe("publish workflow: the tarball check before staging", () => {
   });
 });
 
+// The verify run's inline program takes these arguments. The last one is the sigstore module from
+// the pinned npm; the tests below pass a stand-in that returns a chosen signer.
+const VERIFY_ARGS =
+  '"${dir}" "${VERSION}" "${EXPECTED_INTEGRITY}" "${commit}" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" "${RUNNER_TEMP}/npm-cli/package/node_modules/sigstore"';
+
+const REPOSITORY = "https://github.com/usabl-dev/usabl";
+const COMMIT = "1".repeat(40);
+const OTHER_COMMIT = "2".repeat(40);
+const TARBALL_BYTES = Buffer.from("the staged tarball");
+const INTEGRITY = `sha512-${createHash("sha512").update(TARBALL_BYTES).digest("base64")}`;
+const WORKFLOW_URI = `${REPOSITORY}/.github/workflows/publish.yml@refs/tags/v1.2.3`;
+
+// The Fulcio certificate fields the verify run must check, as GitHub's identity token sets them
+// for this workflow at tag v1.2.3 on COMMIT.
+const GOOD_FIELDS: Record<string, string> = {
+  "1.3.6.1.4.1.57264.1.8": "https://token.actions.githubusercontent.com",
+  "1.3.6.1.4.1.57264.1.9": WORKFLOW_URI,
+  "1.3.6.1.4.1.57264.1.10": COMMIT,
+  "1.3.6.1.4.1.57264.1.11": "github-hosted",
+  "1.3.6.1.4.1.57264.1.12": REPOSITORY,
+  "1.3.6.1.4.1.57264.1.13": COMMIT,
+  "1.3.6.1.4.1.57264.1.14": "refs/tags/v1.2.3",
+  "1.3.6.1.4.1.57264.1.18": WORKFLOW_URI,
+  "1.3.6.1.4.1.57264.1.19": COMMIT,
+  "1.3.6.1.4.1.57264.1.20": "push",
+};
+
+// A DER UTF8String, the form Fulcio uses for these fields.
+function utf8String(text: string): string {
+  const bytes = Buffer.from(text, "utf8");
+  const length =
+    bytes.length < 0x80 ? [bytes.length] : [0x81, bytes.length];
+  return Buffer.concat([Buffer.from([0x0c, ...length]), bytes]).toString("hex");
+}
+
+type VerifyCase = {
+  san?: string;
+  fields?: Array<[string, string]>;
+  signatureFails?: boolean;
+  statement?: Record<string, unknown>;
+  liveIntegrity?: string;
+  compareStatus?: string;
+  provenanceCount?: number;
+};
+
+function verifyProgram(): string {
+  const { workflow } = read();
+  const check = workflow.jobs.verify.steps.find((step) =>
+    /attestations/.test(step.run ?? ""),
+  );
+  const programs = [...(check?.run ?? "").matchAll(/node -e '([^']*)'/g)];
+  return programs.map((match) => match[1] ?? "").find((text) => text.includes("sigstore")) ?? "";
+}
+
+function runVerify(change: VerifyCase): { status: number | null; output: string } {
+  const dir = mkdtempSync(join(tmpdir(), "usabl-publish-verify-"));
+  const statement = change.statement ?? {
+    _type: "https://in-toto.io/Statement/v1",
+    subject: [
+      {
+        name: "pkg:npm/usabl@1.2.3",
+        digest: { sha512: createHash("sha512").update(TARBALL_BYTES).digest("hex") },
+      },
+    ],
+    predicateType: "https://slsa.dev/provenance/v1",
+    predicate: {},
+  };
+  const bundle = {
+    dsseEnvelope: {
+      payloadType: "application/vnd.in-toto+json",
+      payload: Buffer.from(JSON.stringify(statement)).toString("base64"),
+    },
+  };
+  const provenance = Array.from({ length: change.provenanceCount ?? 1 }, () => ({
+    predicateType: "https://slsa.dev/provenance/v1",
+    bundle,
+  }));
+  writeFileSync(
+    join(dir, "version.json"),
+    JSON.stringify({ dist: { integrity: change.liveIntegrity ?? INTEGRITY } }),
+  );
+  writeFileSync(
+    join(dir, "attestations.json"),
+    JSON.stringify({ attestations: provenance }),
+  );
+  writeFileSync(
+    join(dir, "compare.json"),
+    JSON.stringify({ status: change.compareStatus ?? "ahead" }),
+  );
+  const signer = {
+    fails: change.signatureFails ?? false,
+    san: change.san ?? WORKFLOW_URI,
+    oids: (change.fields ?? Object.entries(GOOD_FIELDS)).map(([oid, text]) => [
+      oid,
+      utf8String(text),
+    ]),
+  };
+  mkdirSync(join(dir, "sigstore"));
+  writeFileSync(join(dir, "sigstore", "signer.json"), JSON.stringify(signer));
+  writeFileSync(
+    join(dir, "sigstore", "index.js"),
+    [
+      'const signer = require("./signer.json");',
+      "exports.verify = async (bundle) => {",
+      '  if (!bundle || !bundle.dsseEnvelope) throw new Error("no bundle");',
+      '  if (signer.fails) throw new Error("signature verification failed");',
+      "  return {",
+      "    identity: {",
+      "      subjectAlternativeName: signer.san,",
+      '      oids: signer.oids.map(([oid, hex]) => ({ oid: { id: oid.split(".").map(Number) }, value: Buffer.from(hex, "hex") })),',
+      "    },",
+      "  };",
+      "};",
+    ].join("\n"),
+  );
+  const result = spawnSync(
+    process.execPath,
+    ["-e", verifyProgram(), dir, "1.2.3", INTEGRITY, COMMIT, REPOSITORY, join(dir, "sigstore")],
+    { encoding: "utf8" },
+  );
+  return { status: result.status, output: `${result.stdout}${result.stderr}` };
+}
+
+describe("publish workflow: the verify run's provenance check", () => {
+  it("passes when the signature verifies and the certificate names this workflow, tag, and commit", () => {
+    const result = runVerify({});
+    expect(result.status, result.output).toBe(0);
+    expect(result.output).toContain(COMMIT);
+    expect(result.output).toContain("signature verifies");
+  });
+
+  const fieldCases = Object.keys(GOOD_FIELDS).flatMap((oid): Array<[string, VerifyCase]> => [
+    [
+      `certificate field ${oid} holds another value`,
+      {
+        fields: Object.entries(GOOD_FIELDS).map(([key, text]): [string, string] =>
+          key === oid ? [key, text === COMMIT ? OTHER_COMMIT : `${text}x`] : [key, text],
+        ),
+      },
+    ],
+    [
+      `certificate field ${oid} is missing`,
+      { fields: Object.entries(GOOD_FIELDS).filter(([key]) => key !== oid) },
+    ],
+  ]);
+
+  const failing: Array<[string, VerifyCase]> = [
+    ["the signature does not verify", { signatureFails: true }],
+    [
+      "the statement names the tag commit but the certificate names another (a staging run that lied)",
+      {
+        fields: Object.entries(GOOD_FIELDS).map(([key, text]): [string, string] => [
+          key,
+          text === COMMIT ? OTHER_COMMIT : text,
+        ]),
+      },
+    ],
+    ["the certificate is for another workflow", { san: `${REPOSITORY}/.github/workflows/other.yml@refs/tags/v1.2.3` }],
+    [
+      "a certificate field appears twice",
+      {
+        fields: [
+          ...Object.entries(GOOD_FIELDS),
+          ["1.3.6.1.4.1.57264.1.13", OTHER_COMMIT],
+        ],
+      },
+    ],
+    ...fieldCases,
+    [
+      "the signed statement is for another digest",
+      {
+        statement: {
+          subject: [{ name: "pkg:npm/usabl@1.2.3", digest: { sha512: "0".repeat(128) } }],
+          predicateType: "https://slsa.dev/provenance/v1",
+        },
+      },
+    ],
+    [
+      "the signed statement is not a provenance statement",
+      {
+        statement: {
+          subject: [
+            {
+              name: "pkg:npm/usabl@1.2.3",
+              digest: { sha512: createHash("sha512").update(TARBALL_BYTES).digest("hex") },
+            },
+          ],
+          predicateType: "https://example.com/other",
+        },
+      },
+    ],
+    ["the registry serves another integrity", { liveIntegrity: `sha512-${"A".repeat(86)}==` }],
+    ["the tag commit is not on main", { compareStatus: "diverged" }],
+    ["the registry holds no provenance attestation", { provenanceCount: 0 }],
+    ["the registry holds two provenance attestations", { provenanceCount: 2 }],
+  ];
+
+  it.each(failing)("fails when %s", (_label, change) => {
+    const result = runVerify(change);
+    expect(result.status, result.output).toBe(1);
+  });
+});
+
 describe("publish workflow", () => {
   it("pins every action to a full commit SHA", () => {
     const { workflow } = read();
@@ -438,6 +644,50 @@ describe("publish workflow", () => {
         }
         expect(command, `${job}: ${step.name}`).toContain("--ignore-scripts");
       }
+    }
+  });
+
+  it("lets no step hide a failure", () => {
+    const { text, workflow } = read();
+    expect(text).not.toMatch(/continue-on-error/);
+    for (const { job, step } of allSteps(workflow)) {
+      const where = `${job}: ${step.name}`;
+      const run = step.run ?? "";
+      // A failure branch ends in exit 1. No exit 0, no bare exit, nothing that swallows an error.
+      for (const command of commands(run)) {
+        if (/^exit\b/.test(command)) {
+          expect(command, where).toBe("exit 1");
+        }
+        expect(command, where).not.toMatch(/^(true|:)$|^set\b/);
+      }
+      for (const match of run.matchAll(/process\.exit\(([^)]*)\)/g)) {
+        expect(match[1], where).toBe("1");
+      }
+      expect(run, where).not.toMatch(/process\.exitCode/);
+      // Only the note after a failed or cancelled stage runs when an earlier step failed.
+      if (/always\(\)|failure\(\)|cancelled\(\)/.test(step.if ?? "")) {
+        expect(job, where).toBe("stage");
+        expect(step, where).toBe(workflow.jobs.stage.steps.at(-1));
+      }
+    }
+  });
+
+  it("sets no registry anywhere: no npm config in env, no --registry, no .npmrc write", () => {
+    const { text, workflow } = read();
+    expect(text).not.toMatch(/--registry|npm_config_|userconfig/i);
+    expect(workflow.env).toBeUndefined();
+    for (const [name, job] of Object.entries(workflow.jobs)) {
+      expect(job.env, name).toBeUndefined();
+    }
+    for (const { job, step } of allSteps(workflow)) {
+      const where = `${job}: ${step.name}`;
+      for (const key of Object.keys(step.env ?? {})) {
+        expect(key, where).not.toMatch(/^npm_config_|registry/i);
+      }
+      // A write to GITHUB_ENV or GITHUB_PATH changes what later steps run with.
+      expect(step.run ?? "", where).not.toMatch(
+        /\.npmrc|npm\s+config|GITHUB_ENV|GITHUB_PATH/,
+      );
     }
   });
 
@@ -603,16 +853,26 @@ describe("publish workflow", () => {
       "STAGE_ID",
       "npm stage view",
       "npm stage download",
-      "sha256sum",
+      "| sha256sum -c",
+      "npm 11.15.0 or later",
       "npm stage approve",
       "gh workflow run publish.yml",
+      // The summary comes from the run under review, so it points to the checklist the owner
+      // runs from their own clone of main.
+      "docs/guides/make-a-contribution.md",
+      "This summary alone is not enough",
     ]) {
       expect(summaryRun, fact).toContain(fact);
     }
     expect(summaryRun).not.toContain("`");
+    // The digest is compared by sha256sum -c, not by eye.
+    expect(summaryRun).not.toMatch(/sha256sum usabl-/);
 
+    // A cancelled or timed-out job can also stop after npm took the package.
     const last = steps[steps.length - 1];
-    expect(last?.if).toBe("failure() && steps.stage.outcome != 'skipped'");
+    expect(last?.if).toBe(
+      "(failure() || cancelled()) && steps.stage.outcome != 'skipped'",
+    );
     expect(last?.run).toContain("npm stage list usabl");
     expect(last?.run).toContain("npm stage reject");
     expect(last?.run).toContain("Do not approve it");
@@ -626,10 +886,32 @@ describe("publish workflow", () => {
       step.uses ? [step.uses.split("@")[0]] : [],
     );
     expect(actions).toEqual(["actions/setup-node"]);
+    // The only npm command fetches the pinned npm, for the Sigstore verifier it ships.
     const runs = verify.steps.flatMap((step) => commands(step.run ?? ""));
     for (const command of runs) {
-      expect(command).not.toMatch(/^(npm|npx|git)\b/);
+      if (/^npm\b/.test(command)) {
+        expect(command).toMatch(
+          /^npm pack --ignore-scripts --pack-destination STR npm@11\.21\.3$/,
+        );
+      }
+      expect(command).not.toMatch(/^(npx|git)\b/);
     }
+    const fetch = verify.steps.find((step) =>
+      /npm pack/.test(step.run ?? ""),
+    );
+    const fetchRun = fetch?.run ?? "";
+    // The same pinned integrity as the stage job, checked before the tarball is unpacked.
+    const stageInstall = workflow.jobs.stage.steps.find((step) =>
+      /npm install --global/.test(step.run ?? ""),
+    );
+    expect(fetch?.env?.NPM_INTEGRITY).toBe(stageInstall?.env?.NPM_INTEGRITY);
+    expect(fetchRun.indexOf("NPM_INTEGRITY")).toBeGreaterThan(
+      fetchRun.indexOf("npm pack"),
+    );
+    expect(fetchRun.indexOf("tar -xzf")).toBeGreaterThan(
+      fetchRun.indexOf("NPM_INTEGRITY"),
+    );
+
     const check = verify.steps.find((step) =>
       /attestations/.test(step.run ?? ""),
     );
@@ -640,15 +922,16 @@ describe("publish workflow", () => {
       "https://registry.npmjs.org/usabl/${VERSION}",
       "https://registry.npmjs.org/-/npm/v1/attestations/usabl@${VERSION}",
       "https://slsa.dev/provenance/v1",
-      ".github/workflows/publish.yml",
-      '"refs/tags/v" + version',
-      "gitCommit",
       "/commits/tags/v${VERSION}",
       "/compare/${commit}...main",
       "^sha512-[A-Za-z0-9+/]{86}==$",
+      VERIFY_ARGS,
     ]) {
       expect(run, fact).toContain(fact);
     }
+    // The identity comes from the signed certificate, never from the statement body.
+    expect(run).not.toContain("gitCommit");
+    expect(run).not.toContain("externalParameters");
   });
 
   it("holds no token, and no setup-node step writes a registry token file", () => {
