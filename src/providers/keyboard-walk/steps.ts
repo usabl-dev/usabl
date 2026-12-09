@@ -59,11 +59,34 @@ async function executeStep(page: Page, step: Step): Promise<void> {
   }
 }
 
+// The words for one state, or null when a screen reader says nothing for it. The browser gives
+// checked and pressed as the text "true", "false", or "mixed", so a rule that kept only the value
+// true never spoke them, not even for a checked box. A screen reader also says the false and mixed
+// states of these controls, and the collapsed state of a control that can expand. The words are the
+// ones the calibration corpus uses. Selected false is left out: no reader in the corpus says it.
+function stateWords(state: string, value: unknown): string | null {
+  const isTrue = value === true || value === 'true';
+  const isFalse = value === false || value === 'false';
+  switch (state) {
+    case 'checked':
+    case 'pressed':
+      if (isTrue) return state;
+      if (isFalse) return `not ${state}`;
+      return value === 'mixed' ? 'mixed' : null;
+    case 'expanded':
+      if (isTrue) return 'expanded';
+      return isFalse ? 'collapsed' : null;
+    default:
+      return value === true ? state : null;
+  }
+}
+
 function stateTokens(states: Record<string, unknown>): AnnouncementToken[] {
   const tokens: AnnouncementToken[] = [];
   for (const [state, value] of Object.entries(states)) {
-    if (value === true) {
-      tokens.push(tokenFromState(state));
+    const words = stateWords(state, value);
+    if (words !== null) {
+      tokens.push(tokenFromState(words));
     }
   }
   return tokens;

@@ -1329,7 +1329,15 @@ or a space. So "unchecked" does not meet "checked", "undeleted" does not meet "d
 name and the role. One limit: Han, Hiragana, Katakana, Thai, Lao, Khmer, and Myanmar are written
 without spaces between words, so where a character in one of those scripts meets the phrase, on
 either side of the edge, that edge counts as a word edge. A longer word in those scripts still
-meets a shorter one inside it: "未削除" (not deleted) still meets "削除" (deleted). Two checks prove
+meets a shorter one inside it: "未削除" (not deleted) still meets "削除" (deleted).
+
+The states in a stop are words a screen reader says. A checkbox or switch says "checked", "not
+checked", or "mixed"; a toggle button says "pressed", "not pressed", or "mixed"; a control that
+can expand says "expanded" or "collapsed". Any other state is said by its name only when it is
+true, such as "selected", "required", or "disabled", along with "focusable" and "focused". A
+false "selected" is not said, because no reader capture shows a reader saying it. The browser
+gives checked and pressed as the text "true", "false", or "mixed", not as true or false, and
+the transcript reads that text. Two checks prove
 less than their names suggest. Because there is always one stop per step, the "focus did not
 reach the window" draft never fires on a scan; it fires only for a hand-built transcript. And
 `maxTabPath` is compared with the number of stops, which is the number of steps the contract
