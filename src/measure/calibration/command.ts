@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { openRegularFile } from '../../deps/regular-file.js';
 import { scrubString } from '../../surfaces/scrub.js';
 import { CALIBRATION_CORPUS } from './corpus.js';
-import { parseRecordedCapture } from './recorded.js';
+import { captureContentKey, parseRecordedCapture } from './recorded.js';
 import {
   buildCalibrationReport,
   CALIBRATION_REPORT_PATH,
@@ -74,6 +74,9 @@ type Loaded = { ok: true; readers: ReaderInput[] } | { ok: false; message: strin
 
 async function loadRecorded(paths: readonly string[], ports: VerifyCalibrationPorts): Promise<Loaded> {
   const groups = new Map<string, Array<{ run: number; capture: Capture; label: string; sha256: string }>>();
+  // A file with the same content as another apart from its run number is one run copied, not a
+  // second run, so it would make the two-run bound pass on nothing.
+  const contents = new Map<string, string>();
   for (const path of paths) {
     let text: string;
     try {
@@ -97,6 +100,12 @@ async function loadRecorded(paths: readonly string[], ports: VerifyCalibrationPo
       // A run left out could be the one that disagrees, so a third run is refused, never dropped.
       return { ok: false, message: `${path}: a reader takes at most ${CALIBRATION_RUNS} runs, and this is one more` };
     }
+    const content = captureContentKey(parsed);
+    const copied = contents.get(content);
+    if (copied !== undefined) {
+      return { ok: false, message: `${path}: holds the same capture as ${copied} apart from the run number, so it is not a second run` };
+    }
+    contents.set(content, path);
     group.push({ run: parsed.run, capture: parsed.capture, label: path, sha256: createHash('sha256').update(text).digest('hex') });
     groups.set(key, group);
   }

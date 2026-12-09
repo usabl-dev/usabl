@@ -444,6 +444,9 @@ export function formatCalibrationSummary(report: CalibrationReport, path: string
     lines.push(
       `${readerTitle(reader.reader.name)} ${reader.reader.version ?? 'version unknown'} (${speech}), ${reader.basis}, ${sourceWords(reader)}, ${reader.runs} run${reader.runs === 1 ? '' : 's'}:`,
     );
+    if (reader.origin === 'recorded') {
+      lines.push('  usabl cannot see how recorded files were made, so the two-run bound rests on whoever made the files.');
+    }
     for (const result of reader.classes) lines.push(classLine(result, synthetic));
   }
   lines.push('');

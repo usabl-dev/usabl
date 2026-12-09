@@ -13,6 +13,7 @@
  *
  * Measurement only. Nothing on the run or gate path imports this module.
  */
+import { createHash } from 'node:crypto';
 import { CALIBRATION_CORPUS_VERSION, corpusHash, type CorpusFixture } from './corpus.js';
 import type { Capture, CapturedFixture, CapturedStep, CaptureEnvironment } from './source.js';
 
@@ -115,6 +116,19 @@ function fixturesOf(value: unknown, corpus: readonly CorpusFixture[]): CapturedF
   });
 }
 
+/**
+ * What a parsed file says, apart from its run number, in a fixed order: fixtures by id and steps by
+ * index. Two files with the same key are one run copied, never two runs.
+ */
+export function captureContentKey(parsed: Extract<ParsedCapture, { ok: true }>): string {
+  const fixtures = [...parsed.capture.fixtures]
+    .sort((a, b) => (a.fixtureId < b.fixtureId ? -1 : a.fixtureId > b.fixtureId ? 1 : 0))
+    .map((fixture) => ({ ...fixture, steps: [...fixture.steps].sort((a, b) => a.step - b.step) }));
+  return createHash('sha256')
+    .update(JSON.stringify({ capturedAt: parsed.capturedAt, capture: { ...parsed.capture, fixtures } }))
+    .digest('hex');
+}
+
 /** Reads one recorded capture file. Never throws; a bad file is a refusal with a reason. */
 export function parseRecordedCapture(text: string, corpus: readonly CorpusFixture[]): ParsedCapture {
   try {
@@ -139,7 +153,7 @@ export function parseRecordedCapture(text: string, corpus: readonly CorpusFixtur
     const speechDispatcher = nullableString(body.speechDispatcher, 'speechDispatcher');
     const capturedAt = nullableString(body.capturedAt, 'capturedAt');
     const run = body.run;
-    if (typeof run !== 'number' || !Number.isInteger(run) || run < 1) refuse('run must be a whole number from 1');
+    if (run !== 1 && run !== 2) refuse('run must be 1 or 2: a reader takes at most 2 runs');
     const environment = environmentOf(body.environment);
     if (basis === 'reader') {
       // A real capture must say what was measured, or it cannot back anything.

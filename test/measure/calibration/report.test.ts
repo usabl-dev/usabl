@@ -232,6 +232,14 @@ describe('formatCalibrationSummary', () => {
     expect(line).not.toMatch(/\d+ of \d+|%/);
   });
 
+  it('says the two-run bound on recorded files rests on whoever made them, and not for a live capture', () => {
+    const runs = [syntheticRun(AGREEING), syntheticRun(AGREEING)];
+    const recorded = formatCalibrationSummary(build([usablRun(), usablRun()], [reader(runs)]), '.usabl/calibration.json');
+    expect(recorded).toContain('the two-run bound rests on whoever made the files');
+    const live = formatCalibrationSummary(build([usablRun(), usablRun()], [{ origin: 'live', files: [], runs }]), '.usabl/calibration.json');
+    expect(live).not.toContain('whoever made the files');
+  });
+
   it('names each source that could not capture', () => {
     const report = build([usablRun(), usablRun()], [reader([syntheticRun(AGREEING), syntheticRun(AGREEING)])]);
     expect(formatCalibrationSummary(report, '.usabl/calibration.json')).toContain('orca: not implemented: not built yet');

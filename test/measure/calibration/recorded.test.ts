@@ -35,6 +35,15 @@ describe('parseRecordedCapture', () => {
     expect(parsed.capture.fixtures[0]?.steps[0]?.utterances[0]?.text).toBe('Save changes push button');
   });
 
+  it('reads only runs 1 and 2', () => {
+    expect(parseRecordedCapture(file({ run: 2 }), CALIBRATION_CORPUS)).toMatchObject({ ok: true, run: 2 });
+    for (const run of [0, 3, 7, 1.5]) {
+      const parsed = parseRecordedCapture(file({ run }), CALIBRATION_CORPUS);
+      expect(parsed, String(run)).toMatchObject({ ok: false });
+      if (!parsed.ok) expect(parsed.message).toContain('run must be 1 or 2');
+    }
+  });
+
   it('refuses a file that is not JSON', () => {
     expect(parseRecordedCapture('{', CALIBRATION_CORPUS)).toMatchObject({ ok: false });
   });

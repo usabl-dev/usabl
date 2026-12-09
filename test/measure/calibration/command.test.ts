@@ -55,7 +55,8 @@ function syntheticFile(run: number, dropFixture: string | null = null, corpus: R
         utterances: fixture.cases
           .filter((entry) => entry.afterStep === step && entry.pageShouldSatisfy && entry.match === 'all')
           .flatMap((entry) => [...entry.phrases, ...entry.roles.map((role) => orcaWords[role] ?? role)])
-          .map((text) => ({ text, atMs: 100 })),
+          // Two real runs never share every timing, so each run's timing differs here too.
+          .map((text) => ({ text, atMs: 100 + run })),
         windowEndMs: 1500,
       })),
     })),
@@ -187,6 +188,28 @@ describe('usabl verify calibration with recorded files', () => {
     const h = harness({});
     expect(await runVerifyCalibration({ transcripts: ['gone.json'], json: false }, h.ports)).toBe(2);
     expect(h.written.size).toBe(0);
+  });
+
+  it('says the two-run bound on recorded files rests on whoever made them', async () => {
+    const h = harness(files);
+    expect(await runVerifyCalibration({ transcripts: ['run-1.json', 'run-2.json'], json: false }, h.ports)).toBe(0);
+    expect(h.out.join('')).toContain('the two-run bound rests on whoever made the files');
+  });
+
+  it('refuses two files with the same content apart from the run number, and writes nothing', async () => {
+    const copy = JSON.parse(syntheticFile(1)) as Record<string, unknown>;
+    copy.run = 2;
+    // Key order and fixture order do not make a copy different.
+    copy.fixtures = [...(copy.fixtures as unknown[])].reverse();
+    const sorted = Object.fromEntries(Object.entries(copy).sort(([a], [b]) => (a < b ? -1 : 1)));
+    const h = harness({ 'a.json': syntheticFile(1), 'b.json': JSON.stringify(sorted) });
+    expect(await runVerifyCalibration({ transcripts: ['a.json', 'b.json'], json: false }, h.ports)).toBe(2);
+    const text = h.err.join('');
+    expect(text).toContain('b.json');
+    expect(text).toContain('a.json');
+    expect(text).toContain('apart from the run number');
+    expect(h.written.size).toBe(0);
+    expect(h.usablCalls).toEqual([]);
   });
 
   it('refuses more runs of one reader than the fixed number, and never drops one', async () => {
