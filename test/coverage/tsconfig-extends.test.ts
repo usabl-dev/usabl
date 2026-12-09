@@ -366,6 +366,73 @@ describe('an extends name usabl cannot open as a file', { timeout: 30_000 }, () 
     expect(cov.gaps).toEqual([]);
     expect(cov.discoveryNotes).toBeUndefined();
   });
+
+  // A top config is read with the same guard as an extends target. One usabl cannot open as a file
+  // is a gap that names it, the run goes on, and the aliases of the other configs are still read.
+  it('a tsconfig.json that is a link to itself is a gap, and the run does not stop', async () => {
+    const cov = await coverageIn(async (dir) => {
+      await symlink('tsconfig.json', join(dir, 'tsconfig.json'));
+    });
+    expect(gapRefs(cov)).toEqual([['tsconfig.json', 'not-covered']]);
+    expect(cov.gaps[0]?.reason.slice(0, SHOWN)).toMatch(/^Fix tsconfig\.json, then run usabl again\./u);
+    expect(cov.gaps[0]?.reason).toMatch(/cannot open tsconfig\.json as a file/u);
+  });
+
+  it('a tsconfig.app.json that is a link to a device is a gap, and the run does not stop', async () => {
+    const cov = await coverageIn(async (dir) => {
+      await writeFile(join(dir, 'tsconfig.json'), PATHS);
+      await symlink('/dev/zero', join(dir, 'tsconfig.app.json'));
+    });
+    expect(screens(cov)).toEqual(['home', 'settings']);
+    expect(gapRefs(cov)).toEqual([['tsconfig.app.json', 'not-covered']]);
+    expect(cov.gaps[0]?.reason.slice(0, SHOWN)).toMatch(/^Fix tsconfig\.app\.json, then run usabl again\./u);
+    expect(cov.gaps[0]?.reason).toMatch(/cannot open tsconfig\.app\.json as a file/u);
+  });
+
+  // A run with no changed UI file checks every screen for a dependency change, so the config is a
+  // note there, as a config that does not parse is.
+  it('a top config usabl cannot open is a note when the run changes no UI file', async () => {
+    root = await mkdtemp(join(tmpdir(), 'usabl-tsconfig-open-'));
+    const files = { ...app, 'package.json': '{"name":"app","dependencies":{"react":"18.3.1"}}', 'package-lock.json': '{"lockfileVersion":3}' };
+    for (const [file, text] of Object.entries(files)) {
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), text);
+    }
+    await symlink('tsconfig.json', join(root, 'tsconfig.json'));
+    const cov = await computeCoverage(
+      makeFsGlob({ cwd: root }),
+      config,
+      ['package-lock.json'],
+      undefined,
+      async (file) => ({ ...files, 'package-lock.json': '{"lockfileVersion":2}' } as Record<string, string>)[file] ?? null,
+    );
+    expect(cov.gaps).toEqual([]);
+    expect(cov.discoveryNotes?.map((note) => note.ref)).toEqual(['tsconfig.json']);
+    expect(cov.discoveryNotes?.[0]?.reason).toMatch(/no screen was left out/u);
+  });
+
+  // The folder of an app's config is found by looking for its configs, and that look uses the
+  // same guard, so the read of the config then names it.
+  it('a config in an app folder that is a link to itself is a gap', async () => {
+    root = await mkdtemp(join(tmpdir(), 'usabl-tsconfig-open-'));
+    await mkdir(join(root, 'apps/web/src'), { recursive: true });
+    await writeFile(join(root, 'apps/web/src/router.tsx'), '');
+    await symlink('tsconfig.json', join(root, 'apps/web/tsconfig.json'));
+    const fs = makeFsGlob({ cwd: root });
+    const aliases = await loadAppAliasConfig(fs, 'apps/web/src/router.tsx');
+    expect(aliases.unreadable).toEqual(['apps/web/tsconfig.json']);
+    expect(await loadBaseUrlDirs(fs, 'apps/web/src/router.tsx')).toEqual([]);
+  });
+
+  // Test-file placement reads the baseUrl of the same configs, with the same guard.
+  it('reads no baseUrl from a top config usabl cannot open, and does not stop', async () => {
+    root = await mkdtemp(join(tmpdir(), 'usabl-tsconfig-open-'));
+    await mkdir(join(root, 'src'), { recursive: true });
+    await writeFile(join(root, 'src/router.tsx'), '');
+    await writeFile(join(root, 'jsconfig.json'), '{"compilerOptions":{"baseUrl":"src"}}');
+    await symlink('/dev/zero', join(root, 'tsconfig.json'));
+    expect(await loadBaseUrlDirs(makeFsGlob({ cwd: root }), 'src/router.tsx')).toEqual(['src']);
+  });
 });
 
 // Hand-written apps in the shape SvelteKit 2 and Nuxt 3 write them. Each tsconfig extends a config
