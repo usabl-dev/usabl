@@ -1507,7 +1507,8 @@ export async function applyWorkflowPlan(
     // Every draft older than the one just before the limits set no limit either, so its message
     // says this draft adds them, after the sentence that names its own change. latestChange starts
     // with a space, so it follows a sentence that ends with a period; every earlier draft predates
-    // that change too, so it comes last.
+    // that change too, so it comes last among the sentences on what the draft changes, before the
+    // sentence on a moved trigger.
     const limits =
       ' This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.';
     const change =
@@ -1529,7 +1530,7 @@ export async function applyWorkflowPlan(
           : ` This repository has no ${GITMODULES_PATH} file, so it is now the draft that sets up no submodule.`;
     const message =
       earlier !== undefined
-        ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise.${limits}${moved}${kept(earlier.keptPin)}${review}`
+        ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise.${limits}${latestChange}${moved}${kept(earlier.keptPin)}${review}`
         : previous !== undefined
           ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote${change}${previousForm}${kept(previous.keptPin)}${review}`
           : other !== undefined

@@ -81,6 +81,7 @@ describe('install rewrites an unedited earlier draft and keeps its pin', () => {
     expect(result.message).toContain(
       `Rewrote ${USABL_GATE_WORKFLOW_PATH}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise. ` +
         'This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours. ' +
+        'This draft fetches a missing base commit with its full history, so the judge never reads a cut debt history. ' +
         'Its trigger moved from main to trunk, the default branch git records for origin. If main is still your default branch, put main back in place of trunk on line 8. ' +
         `The engine pin ${OTHER_SHA} is kept. Review the file and commit it: the change is only on disk until you do.`,
     );

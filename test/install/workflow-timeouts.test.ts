@@ -592,10 +592,13 @@ describe('the forms that were never released', () => {
 });
 
 // Every draft older than the one just before the limits gets the limits too when install rewrites
-// it, so its message says so after the sentence it always had.
+// it, so its message says so after the sentence it always had. Each one predates the newest change
+// too, so the message then says what that change adds: the full base fetch for the gates, and the
+// overdue-debt job for the history workflow.
 describe('every rewrite of an older draft says it now sets a time limit', () => {
   const LIMITS =
     'This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.';
+  const latestSaid = (path: string): string => WORKFLOWS.find((workflow) => workflow.path === path)!.latestSaid;
   const fixture = (name: string): string => readFileSync(new URL(`../../fixtures/install/earlier-0.3.0/${name}`, import.meta.url), 'utf8');
   // The newest change to each draft is taken out before the limits, because no draft before the
   // limits had it: the overdue-debt job for the history workflow, the full base fetch for the gates.
@@ -629,7 +632,7 @@ describe('every rewrite of an older draft says it now sets a time limit', () => 
     const result = await install(fs, FILLED, NO_GIT);
     expect(result.exitCode).toBe(0);
     expect(fs.store[path]).toBe(pinEngineRef(now, OTHER_SHA));
-    expect(result.message).toContain(`${said} ${LIMITS}`);
+    expect(result.message).toContain(`${said} ${LIMITS}${latestSaid(path)}`);
     expect(result.message).toContain(`The engine pin ${OTHER_SHA} is kept.`);
   });
 });
