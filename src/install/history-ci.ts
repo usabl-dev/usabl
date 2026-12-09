@@ -48,6 +48,9 @@ import {
   engineRefFor,
   hasSubmodules,
   GATE_SUBMODULE_STEPS,
+  JOB_TIMEOUT_MINUTES,
+  runsOnWithLimit,
+  TIMEOUT_TEXT,
   submodulesNote,
   SUBMODULE_SETTING,
   PLACE_ENGINE_BESIDE_APP,
@@ -183,7 +186,7 @@ ${ENGINE_JOB}
     # code, so it never gets write access. It writes the record to a file and nothing to git.
     if: github.ref == 'refs/heads/${branch}'
     needs: usabl-engine
-    runs-on: ubuntu-latest
+${runsOnWithLimit(JOB_TIMEOUT_MINUTES.historyScan)}
     permissions:
       contents: read
       # Only the artifact fetch uses this: it lists this run's artifacts and downloads the engine.
@@ -301,7 +304,7 @@ ${ENGINE_CHECK}
     # checked engine, so it is the one job that may write. Pushes never force, so a record is never
     # lost. ${HISTORY_RECORD_TRUST}
     needs: [usabl-engine, history-scan]
-    runs-on: ubuntu-latest
+${runsOnWithLimit(JOB_TIMEOUT_MINUTES.historyAppend)}
     permissions:
       contents: write
       # Only the artifact fetch uses this: it lists this run's artifacts and downloads them.
@@ -359,10 +362,13 @@ const PREVIOUS_HISTORY_TEXT: EarlierText = [...PREVIOUS_DOWNLOAD_TEXT, [HISTORY_
     # make later runs stricter, never greener, because the history can only lower the debt a run
     # accepts.`]];
 
-// What an earlier 0.3.0 build wrote in place of these parts: comments and step names that said main
-// for the default branch, and the engine step with no guard for a repository named usabl.
+// What an earlier 0.3.0 build wrote in place of these parts: no overdue-debt job, no time limit on
+// any job, comments and step names that said main for the default branch, and the engine step with
+// no guard for a repository named usabl. The overdue-debt job is taken out before the time limits,
+// because no earlier draft had that job, with or without a limit.
 const EARLIER_HISTORY_TEXT: EarlierText = [
   ...LATEST_HISTORY_TEXT,
+  ...TIMEOUT_TEXT,
   [
     '    # A second scan of an unchanged default branch confirms a fix without waiting for the next merge.\n',
     '    # A second scan of an unchanged main confirms a fix without waiting for the next merge.\n',

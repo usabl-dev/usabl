@@ -44,6 +44,7 @@ describe('the rewrite of an earlier gate', () => {
     expect(fs.store[USABL_GATE_WORKFLOW_PATH]).toBe(pinEngineRef(gateWorkflowFor('master'), OTHER_SHA));
     expect(result.message).toContain(
       `Rewrote ${USABL_GATE_WORKFLOW_PATH}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise. ` +
+        'This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours. ' +
         'Its trigger moved from main to master, the default branch git records for origin. If main is still your default branch, put main back in place of master on line 8. ' +
         `The engine pin ${OTHER_SHA} is kept. Review the file and commit it: the change is only on disk until you do.`,
     );
@@ -54,7 +55,7 @@ describe('the rewrite of an earlier gate', () => {
     const result = await installCi(fs, FILLED, fakeGit('main', { 'usabl.config.json': CONFIG }));
     const line = result.message.split('\n').find((entry) => entry.includes(`Rewrote ${USABL_GATE_WORKFLOW_PATH}.`));
     expect(line).toBe(
-      `Rewrote ${USABL_GATE_WORKFLOW_PATH}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise. The engine pin ${OTHER_SHA} is kept. Review the file and commit it: the change is only on disk until you do.`,
+      `Rewrote ${USABL_GATE_WORKFLOW_PATH}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise. This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours. The engine pin ${OTHER_SHA} is kept. Review the file and commit it: the change is only on disk until you do.`,
     );
   });
 

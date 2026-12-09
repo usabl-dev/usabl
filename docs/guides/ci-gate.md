@@ -281,6 +281,12 @@ still reads it as usabl's draft. Run `usabl install --ci` (or `--docs-ci`) to ge
 lines: the command rewrites that file, unedited, to this draft, and keeps its engine pin and
 branch.
 
+Every build of 0.3.0 before this one wrote workflows with no time limit on any job. `usabl
+doctor` reads that draft, unedited, as usabl's own. Run `usabl install --ci` (or `--docs-ci`)
+to get the limits: the command rewrites the file to this draft, keeps its engine pin and
+branch, and says it now sets a time limit on every job. Each earlier draft described above is
+rewritten with the limits too. A file you edited is refused, as before.
+
 ## When the gate fails
 
 The "Enforce accessibility" step in the judge (`usabl-scan`) fails for every result that is not
@@ -310,6 +316,97 @@ gap, "This clone is shallow", until the full history is there. Set `fetch-depth:
 checkout, or run `git fetch --unshallow` before `usabl check`. The Stop hook in a shallow local
 clone gives the same gap, with the same fix.
 
+## Time limits
+
+Every job in the workflows usabl writes has a time limit, set with `timeout-minutes` on the
+line after `runs-on`. Nothing in usabl stops a browser call that never returns, so without a
+limit a hung run would hold its runner until GitHub ends the job, which takes hours. The limits
+are generous, because a limit that is too low cancels an honest long scan and blocks the merge.
+
+Each job reads its limit from a repository variable. The job uses the variable only when it
+starts with a digit from 1 to 9 and is a whole number from 1 to 360. When the variable is not
+set, or holds anything else, the job uses usabl's default. The line for `usabl-scan` is:
+
+```yaml
+timeout-minutes: ${{ fromJSON((startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '1') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '2') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '3') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '4') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '5') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '6') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '7') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '8') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '9')) && vars.USABL_SCAN_TIMEOUT_MINUTES > 0 && vars.USABL_SCAN_TIMEOUT_MINUTES <= 360 && !contains(vars.USABL_SCAN_TIMEOUT_MINUTES, '.') && !contains(vars.USABL_SCAN_TIMEOUT_MINUTES, 'e') && vars.USABL_SCAN_TIMEOUT_MINUTES || '60') }}
+```
+
+The tests on the value are there because GitHub does not document what a job does with a
+limit that is not a positive whole number. If such a value could make `usabl-required` skipped,
+GitHub would count its check as passed. So the line passes a value on only when it starts with
+a digit from 1 to 9 and is a whole number from 1 to 360, by the rules GitHub documents and by
+the source of GitHub's open-source runner. This has not run on a real GitHub runner.
+
+| Job                                       | Workflow           | Variable                               | Default (minutes) |
+| ----------------------------------------- | ------------------ | -------------------------------------- | ----------------- |
+| `usabl-engine` (builds the pinned engine) | all three          | `USABL_ENGINE_TIMEOUT_MINUTES`         | 15                |
+| `build-app` (builds the pull request)     | gate and docs gate | `USABL_BUILD_TIMEOUT_MINUTES`          | 30                |
+| `usabl-scan` (the judge)                  | gate and docs gate | `USABL_SCAN_TIMEOUT_MINUTES`           | 60                |
+| `usabl-policy`                            | gate and docs gate | `USABL_POLICY_TIMEOUT_MINUTES`         | 10                |
+| `gate-comment`                            | gate and docs gate | `USABL_COMMENT_TIMEOUT_MINUTES`        | 5                 |
+| `usabl-required`                          | gate and docs gate | `USABL_REQUIRED_TIMEOUT_MINUTES`       | 5                 |
+| `history-scan`                            | history            | `USABL_HISTORY_SCAN_TIMEOUT_MINUTES`   | 90                |
+| `history-append`                          | history            | `USABL_HISTORY_APPEND_TIMEOUT_MINUTES` | 10                |
+
+`history-scan` gets more than the judge because it installs the app, starts it, and scans in
+one job, where the gate splits that work between `build-app` and `usabl-scan`.
+
+A job that hits its limit never reads as a pass. GitHub cancels it. `usabl-required` runs
+whatever happened before it, and it passes only when every job has the exact result it
+expects, so it blocks and names the job, for example
+`the usabl-scan job was cancelled on this pull_request event, and it must be success`. If
+`usabl-required` itself runs out of time, its check is not a success, which blocks too. When
+the judge runs out of time there may be no usabl comment; read the `usabl-scan` log. When
+`history-scan` runs out of time, `history-append` is skipped and no record is written.
+
+### Change a limit
+
+Set the job's repository variable to a whole number of minutes. The workflow file does not
+change, so `usabl doctor` still reads it as usabl's draft and `usabl install --ci` still
+upgrades it.
+
+- In GitHub: open the repository's **Settings**, then **Secrets and variables**, then
+  **Actions**. On the **Variables** tab, choose **New repository variable**, enter the name from
+  the table and the number, and save.
+- With the GitHub CLI, from a clone of the repository:
+
+  ```bash
+  gh variable set USABL_SCAN_TIMEOUT_MINUTES --body 120
+  ```
+
+To go back to the default, delete the variable. A variable with the same name set for the
+organization applies when the repository sets none. GitHub lets a person with write access to
+an organization repository, or a collaborator on a personal one, set a variable. A pull request
+cannot.
+
+Use a whole number from 1 to 360, written as plain digits. On a GitHub-hosted runner a job
+cannot run longer than 360 minutes (six hours), so a larger number would buy nothing. Any other
+value is ignored and the job uses the default: an empty value, text such as `2h`, zero, a
+negative number, a number with a sign or a leading zero such as `+45` or `08`, hex such as
+`0x10`, a space before the number, a fraction such as `1.5`, a number written with an exponent
+such as `1e2`, or a number above 360. White space after the number does not matter: `10 ` gives
+10 minutes. Nothing warns you when a value is ignored. If a job still stops at the default
+after you set its variable, check the value.
+
+GitHub's documentation does not say whether a pull request from a fork sees repository
+variables. When a variable is not visible, the default applies. A job that runs out of time
+blocks the merge, and a longer limit only costs runner time, so neither lets a pull request
+through. If you raised a limit because your app needs it,
+a fork's pull request may stop at the default.
+
+If you edit a `timeout-minutes:` line in the file instead, the file is yours to keep up:
+
+- `usabl doctor` reports the workflow as drifted, for the gate: "A gate workflow is present
+  but differs from the usabl draft. Run "usabl install --ci" to see where, and reconcile by
+  hand."
+- `usabl install --ci` (or `--docs-ci`) refuses to change the file and exits 2. It names the
+  first line that differs, which is your edit: "Refusing to overwrite
+  .github/workflows/usabl-gate.yml: it differs from the usabl draft, and the first difference
+  is at line N". `install --ci` still writes its other workflow when that one is usabl's own.
+- On each usabl upgrade, move the file aside and run the command so it writes the new draft.
+  Put your edit back, check that the engine pin is the commit you chose (the new draft takes
+  the commit this usabl was built from), and review the difference before you commit it.
+
 ## Settings you may need
 
 - `USABL_APP_BUILD_COMMAND` and `USABL_APP_BUILD_DIR`, repository variables, when your app
@@ -326,17 +423,24 @@ A screen is not covered when its keyboard walk stopped before the end of the pag
 starts `on screen <id>, the keyboard walk was cut short` and says why and what to do:
 
 - **It reached its limit of presses of Tab, or ran out of its time budget.** A long table page
-  has more stops than the default of 200, or takes longer than 15 seconds. A press of Tab inside a
-  region the walk cannot read counts toward the limit but is not a new stop, so the gap names both
-  numbers. Raise the budget for that screen in `usabl.config.json`, up to 2000 presses and
-  300000 ms:
+  has more stops than the default of 200, or takes longer than 15 seconds. The stop role check's
+  wait and its second reads come after the walk, so they do not count toward the 15 seconds. They
+  can still add up to 10.3 seconds per screen after the walk, on a page with many stops that have
+  no useful role. A
+  press of Tab inside a region the walk cannot read counts toward the limit but is not a new stop,
+  so the gap names both numbers. Raise the budget for that screen in `usabl.config.json`, up to
+  2000 presses and 300000 ms:
 
   ```json
   "keyboardWalk": { "perSurface": { "jobs": { "tabCap": 600, "wallClockMs": 60000 } } }
   ```
 
   In a Playwright test, pass the `tabCap` or `wallClockMs` option of `checkPage`. Or split the
-  screen so its focus order fits one walk.
+  screen so its focus order fits one walk. A `checkPage` call runs inside the test's own timeout,
+  which is 30 seconds by default. With the walk, the stop role check's 10.3 seconds after it, and
+  the other checks, a page with many stops that have no useful role can run past that. The test then fails on its
+  timeout, never passes. Raise the timeout with `test.setTimeout(120_000)` in the test, or with
+  `timeout` in `playwright.config.ts`.
 - **Focus went back to a control it had reached, or stayed in an open modal dialog.** Fix the
   keyboard trap, or point the screen at a state with no dialog open and check the dialog on a
   screen of its own.
@@ -387,5 +491,11 @@ tests. The package smoke test installs the packed usabl and runs `install --ci` 
 checks that the written pin matches the build record. The gate an earlier 0.3.0 build wrote
 ran with no hand edits on a GitHub runner for a fixture app, and its engine and build jobs
 passed. The changes since then (the branch in each trigger, the guard for a repository
-named usabl, and the line the Enforce accessibility step prints) are covered by unit tests and
-have not yet run on a GitHub runner.
+named usabl, the line the Enforce accessibility step prints, and the time limit on each job) are
+covered by unit tests and have not yet run on a GitHub runner. The tests run the
+`usabl-required` step from the generated text with each job failed or cancelled, and it blocks
+on every one. GitHub's documentation says it cancels a job at its limit; that has not yet been
+watched on a runner, and `usabl-required` blocks on a failed job too. Reading a limit from a
+repository variable, and the tests that turn away a value that is not a whole number from 1 to
+360, have not run on a runner either. The unit tests check them against the rules GitHub
+documents for expressions.
