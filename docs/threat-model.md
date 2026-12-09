@@ -1763,10 +1763,11 @@ the tool errored, not because the page is accessible.
   absolute or leaves the repository is dropped.
 
   Not handled: this check reads the path aliases of a package's own configs, the configs they
-  extend inside the package folder, and the repository root's `tsconfig.json` and
-  `tsconfig.app.json`. It does not read the `paths` a package's tsconfig inherits from a config
-  above the package folder, the usual monorepo shape `../../tsconfig.base.json`, unless a root
-  config reads them too. An import of the package by its name still counts. A workspace package
+  extend or list in `references` inside the package folder, and the repository root's
+  `tsconfig.json` (or `jsconfig.json` when the root has no `tsconfig.json`), `tsconfig.app.json`,
+  and the configs they list in `references`. It does not read the `paths` a package's tsconfig
+  inherits from a config above the package folder, the usual monorepo shape
+  `../../tsconfig.base.json`, unless a root config reads them too. An import of the package by its name still counts. A workspace package
   that declares its own `workspaces`, a nested workspace root as Yarn Berry allows, is not read as
   a root, so the packages it lists are found only when a root pattern also matches them. Markdown
   files in a
