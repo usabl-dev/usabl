@@ -2815,14 +2815,21 @@ GitHub token can at worst stage a package that a person must still approve.
 - The `stage` job is the only job with `id-token: write`. It runs no repository code: no
   checkout, no `npm ci`, no `npm run`. Its inline programs read files as data and run nothing
   from the tarball. It fails unless the downloaded tarball's sha256 equals the build's, and
-  the tarball holds only what `npm pack` writes: one gzip stream, plain ustar file entries, each
-  name in plain form under `package/` (no empty, `.`, or `..` segment, no backslash, no control
-  character, only printable ASCII), no name twice even by letter case, no link, folder, or
-  extended header, and nothing after the end of the archive. The check reads the raw tar headers
-  itself and refuses anything unusual instead of looking for the right `package.json`, because npm
-  must read the same file the check reads. Then there is exactly one `package/package.json`. That
-  file must name `usabl` at the tag's version, and its `publishConfig` must hold nothing but
-  `access`. It
+  the tarball holds only what `npm pack` writes: gzip data with no bytes after it, plain ustar
+  file entries, each name in plain form under `package/` (no empty, `.`, or `..` segment, no
+  backslash, no control character, only printable ASCII), no name twice even by letter case, no
+  link or folder, no extended header, and nothing after the end of the archive. It does not
+  require one gzip member: a tarball split across two gzip members passes, because the check
+  reads the members one after another, as npm does, so both read the same archive. Extended
+  headers (pax types `x` and `g`, GNU long names `L` and `K`) are refused by their type wherever
+  they are named, because npm applies them to the entries after them. The check reads the raw tar
+  headers itself and refuses anything unusual instead of looking for the right `package.json`,
+  because npm must read the same file the check reads. Then there is exactly one
+  `package/package.json`. That file must name `usabl` at the tag's version, and its
+  `publishConfig` must hold nothing but `access`. A limit: `npm pack` writes a pax extended
+  header for a file name outside plain ASCII and for a path too long to split into the ustar name
+  and prefix fields. The check refuses it, so such a release stops before staging, with a
+  message that names the cause and says how to find the file. The job then
   installs npm 11.21.3 from a tarball whose sha512 matches a fixed value. It stages the file
   with provenance and `--ignore-scripts`; staging a tarball file runs no lifecycle script. It
   fails unless npm reports the staged integrity as the tarball's sha512, then writes the tag,
@@ -2860,16 +2867,24 @@ the staging run, so it names the run that staged the bytes, not the person who a
 **Before approval, the owner checks from their own clone.** The run summary comes from the run
 under review, and a changed copy of the workflow controls what it says. So the owner runs the
 [release checklist](guides/make-a-contribution.md#9-release-a-version) from their own up-to-date
-clone of main. It uses only the stage id and the sha256 digest from the run. It checks that the
-tag points at a commit on `origin/main`, that `.github/workflows/publish.yml` at the tag is the
-same file as on `origin/main`, that npm shows the expected name and version, and that the
-downloaded staged package has the digest in the summary, compared with `sha256sum -c`. An
-optional step builds the tag's commit locally and compares the bytes with the staged download.
-That works because the package build is reproducible: two clean clones of the same commit, each
-with its own `npm ci`, built and packed tarballs with the same sha256 on one machine. It was not
-measured across machines or Node.js versions.
+clone of main. It uses only the stage id and the sha256 digest from the run. It fetches main and
+the tag by full ref names (`refs/remotes/origin/main` and `refs/tags/v<version>`), resolves the
+tag to a commit id once, and uses that commit id after that. It checks that the commit is on
+main, that `.github/workflows/publish.yml` at that commit is the same file as on main, that npm
+shows the expected name and version, and that the downloaded staged package has the digest in
+the summary, compared with `sha256sum -c`. A required step, until a rule limits who can create
+and move `v*` tags, builds that commit in a throwaway container or virtual machine that is not
+signed in to npm (`npm ci` runs dependency install scripts) and compares the unzipped tar with
+the staged download. It compares the tar, not the gzip file, because gzip bytes can differ
+between tools for the same content: the same files packed under Node.js 22.22.2 and 24.15.0
+gave the same tar and different gzip bytes. That step works because the package build is
+reproducible: two clean clones of the same commit, each with its own `npm ci`, built and packed
+tarballs with the same sha256 on one machine. The build job packs with the npm 10 that ships with
+Node.js 22. On one machine, npm 10.9.7, 11.12.1, and 11.19.1 packed the same files into the same
+tar. The build was not measured across machines, and the build runner's exact npm 10 release and
+npm 11.21.3 were not measured.
 
-**Not confirmed about npm:**
+**Not confirmed:**
 
 - That the provenance attestation is kept when a staged package is approved. npm's
   documentation does not say so. What is known: npm 11.21.3 signs the attestation in the staging
@@ -2881,10 +2896,23 @@ measured across machines or Node.js versions.
 - Whether a stage counts as the first use of a new trusted publisher. npm's documentation says a
   new trusted publisher entry expires unless its first successful publish happens within two
   days. It does not say whether a stage is that publish or only an approved one is.
-- npm's error text when it refuses a direct publish from this workflow.
+- That npm stages from this workflow through trusted publishing, with provenance, and refuses a
+  direct publish from it, and npm's error text when it refuses.
 - How long a staged package waits before npm removes it.
 - Whether the registry checks the provenance statement against its certificate when it takes
   the upload. `verify` does not rely on it.
+- Whether `verify` passes on a real signing certificate. It has never run on a real usabl
+  attestation.
+- Whether the stage job's failure note runs after a job timeout. Its condition includes
+  `cancelled()`, and whether that is true after a timeout was not checked.
+- Whether the checklist's local build gives the same content on the owner's machine as on the
+  build runner.
+
+Only a first real release can prove these. So the checklist says the first release should be a
+release candidate under an npm dist-tag other than `latest`, so these are proven before a
+release that users install by default. The workflow stages every version under `latest` today,
+and npm 11 refuses to stage a prerelease version without `--tag` (read in the npm 11.19.1
+source, not run), so that needs a workflow change first. That change is the owner's decision.
 
 **Settings someone must make. None of these is made yet:**
 
@@ -2902,8 +2930,14 @@ the workflow, and that copy may lack every check above. It can still only stage:
 setting stops it from publishing, and the approver must reject it. Without a rule that limits who
 can create and move `v*` tags, a person with write access can stage from an unmerged commit and
 move the tag afterwards. Then the checklist's tag and workflow checks pass on the moved tag, and
-the digest in the summary is whatever that run wrote. Before approval, only the optional local
-build in the checklist catches that. After approval, `verify` catches it, because the certificate
+the digest in the summary is whatever that run wrote. The same person can also push a tag whose
+name is a branch's short name, such as `origin/main`, on the unmerged commit. Git tries a tag
+before a remote branch for a short name, so checks that name `origin/main` would read that
+commit as main and pass. The checklist names main and the tag by full ref names, and `verify`
+names main as `refs/heads/main`, so such a tag does not get past them. A moved tag still gets
+past them.
+Before approval, only the local build in the checklist catches a moved tag, so that step is
+required until the tag rule exists. After approval, `verify` catches it, because the certificate
 names the commit the staging run really used, but by then the package is public. The `build` job
 runs dev dependency code, so a compromised dev dependency could change the package it packs. A
 local build installs the same versions from the lockfile, so it would not catch that. The stage
