@@ -110,13 +110,35 @@ describe('a tsconfig that is truly broken', () => {
     expect((await loadAliasConfig(fs)).unreadable).toEqual(['tsconfig.base.json']);
   });
 
-  it('gives the run a discovery note that names the file, so a screen left out is not left out in silence', async () => {
+  // The file is a gap, not a note. Every surface prints a note as one that does not block, and a
+  // screen this file may leave out of the plan does block.
+  it('gives the run a gap that names the file, and no note, so a screen left out is not left out in silence', async () => {
     const cov = await computeCoverage(fsOf({ ...app, 'tsconfig.json': BROKEN }), config, ['src/components/Card.tsx']);
     expect(cov.affected.map((screen) => screen.screenId)).toEqual(['settings']);
-    expect(cov.discoveryNotes).toHaveLength(1);
-    expect(cov.discoveryNotes?.[0]?.ref).toBe('tsconfig.json');
-    expect(cov.discoveryNotes?.[0]?.reason).toMatch(/could not read/u);
-    expect(cov.discoveryNotes?.[0]?.reason).toMatch(/not checked/u);
+    expect(cov.discoveryNotes).toBeUndefined();
+    expect(cov.gaps).toHaveLength(1);
+    expect(cov.gaps[0]?.ref).toBe('tsconfig.json');
+    expect(cov.gaps[0]?.state).toBe('not-covered');
+    expect(cov.gaps[0]?.reason).toMatch(/could not read tsconfig\.json/u);
+    expect(cov.gaps[0]?.reason).toMatch(/may be left out of the plan/u);
+    expect(cov.gaps[0]?.reason).not.toMatch(/does not block/u);
+  });
+
+  // A dependency change checks every screen, so the unread aliases leave no screen out, and the
+  // file is a note that says so.
+  it('stays a note when the run changes no UI file and checks every screen for a dependency change', async () => {
+    const files = { ...app, 'tsconfig.json': BROKEN, 'package.json': '{"name":"app","dependencies":{"react":"18.3.1"}}' };
+    const cov = await computeCoverage(
+      fsOf({ ...files, 'package-lock.json': '{"lockfileVersion":3}' }),
+      config,
+      ['package-lock.json'],
+      undefined,
+      async (file) => ({ ...files, 'package-lock.json': '{"lockfileVersion":2}' } as Record<string, string>)[file] ?? null,
+    );
+    expect(cov.affected.map((screen) => screen.screenId)).toEqual(['home', 'settings', 'reports']);
+    expect(cov.gaps).toEqual([]);
+    expect(cov.discoveryNotes?.map((note) => note.ref)).toEqual(['tsconfig.json']);
+    expect(cov.discoveryNotes?.[0]?.reason).toMatch(/no screen was left out/u);
   });
 
   it('keeps a changed file that only an alias import reaches a gap', async () => {
