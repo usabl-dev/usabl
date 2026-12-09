@@ -212,7 +212,7 @@ describe('in a shallow clone', () => {
 
   it('is a coverage gap, not a pass, when the change brings back an accessibility barrier main confirmed fixed', async () => {
     // Main confirmed a fix at this identity, so a full clone blocks. A shallow clone cannot tell which
-    // records apply. Judging with the committed floor would accept the barrier again.
+    // records apply. Judging with the committed floor would accept the accessibility barrier again.
     const drafts = [dialogAt(1), dialogAt(7)];
     const full = await run(depsFor({ floor: FLOOR, drafts, history: historyOf(CONFIRMED).writer }), config);
     const cut = await run(depsFor({ floor: FLOOR, drafts, history: shallow(historyOf(CONFIRMED).writer) }), config);

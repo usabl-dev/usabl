@@ -143,7 +143,7 @@ describe('debt tracking through a real history branch', () => {
   it('is a coverage gap, not a pass, in a clone where a .git/shallow file was written', async () => {
     // A local agent can write .git/shallow. git then reports the clone as shallow and stops its walk
     // of main at the cut, so the records of the confirmed fix no longer apply. The run must not fall
-    // back to the committed floor, which would accept the barrier the fix released.
+    // back to the committed floor, which would accept the accessibility barrier the fix released.
     const cut = join(root, 'pr-shallow');
     await git(root, ['clone', '--quiet', origin, cut]);
     const head = await git(cut, ['rev-parse', 'HEAD']);

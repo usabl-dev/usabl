@@ -111,8 +111,9 @@ function notCoveredMeaning(result: Result): string | undefined {
 
 /**
  * The regression sentence when the only cause is overdue accessibility debt on a screen the change
- * touches, from the overdue debt policy. The change added no barrier, so the default sentence would
- * not be true. With a new barrier too, the default sentence stands. Undefined otherwise.
+ * touches, from the overdue debt policy. The change added no accessibility barrier, so the default
+ * sentence would not be true. With a new accessibility barrier too, the default sentence stands.
+ * Undefined otherwise.
  */
 function overdueRegressionMeaning(result: Result): string | undefined {
   const blocking = result.overdueDebt?.blocking;
