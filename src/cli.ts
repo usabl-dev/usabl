@@ -35,7 +35,7 @@ import { runBaseline, type BaselineFs } from './baseline/index.js';
 import { runFloorPrune, type FloorPruneFs } from './floor/prune.js';
 import { makeGitReader } from './deps/git.js';
 import { depsAtCommit, gitReaderAtCommit } from './deps/pinned-ref.js';
-import { loadConfig, loadConfigWithBytes, parseConfigText } from './intake/load-config.js';
+import { ConfigNotFoundError, loadConfig, loadConfigWithBytes, parseConfigText } from './intake/load-config.js';
 import {
   branchScopeRefusal,
   ciRefusal,
@@ -116,6 +116,15 @@ import { formatBrief } from './output/brief.js';
 // The config loader lives in intake so the stop hook and the overlay host can read config without
 // loading every command. Re-exported here for callers that import it from the CLI.
 export { loadConfig, parseConfigText };
+
+/**
+ * The exit code for an error that a command did not handle. A missing config file is a refusal
+ * (exit 2): the request cannot be run as asked until usabl init drafts the file or --config names
+ * it. Any other error is a run that failed (exit 4). Neither is a pass.
+ */
+export function exitCodeForUncaught(err: unknown): number {
+  return err instanceof ConfigNotFoundError ? 2 : 4;
+}
 
 function isErrnoException(error: unknown): error is NodeJS.ErrnoException {
   return typeof error === 'object' && error !== null && 'code' in error;
