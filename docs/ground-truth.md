@@ -1322,41 +1322,81 @@ At the stop named by an obligation's `afterStep`, the structural tier checks tha
 control has an accessible name, that it has the `focusedRole` when one is given, and that a
 live region received some text when `mustAnnounce` is true. The voicing tier checks that the
 words of that stop, the focused control's name, role, and states and the live text, hold every
-`requiredTokens` word, compared without case or punctuation in any script. A required phrase
-counts only as whole words: the text on each side of it must be the start or end of the words,
-or a space. So "unchecked" does not meet "checked", "undeleted" does not meet "deleted", and
-"unsaved" does not meet "saved". A phrase can still run across two announcements, such as the
-name and the role.
+`requiredTokens` word, compared without case or punctuation in any script. Before it compares,
+`normalizeToken` removes invisible format characters that a reader skips, such as the soft
+hyphen, the zero width space and joiners, and the bidi marks (every default-ignorable
+character). It then joins a negating prefix to the word after its hyphen (see Negation below)
+and turns other punctuation into spaces. A required phrase counts only as whole words: the text
+on each side of it must be the start or end of the words, or a space. So "unchecked" does not
+meet "checked", "undeleted" does not meet "deleted", and "unsaved" does not meet "saved". A
+phrase can still run across two announcements, such as the name and the role. A required phrase
+that is exactly "on" or "off" is met only by a state of the stop, never by the name or live text
+(see the states below).
 
-Negation. A match right after a negating word does not count. The negating words are "not",
-"partially", and "cannot", and a contraction of "not", such as "isn't", "wasn't", or "can't",
-with any apostrophe. So "not checked" does not meet "checked", while it does meet "not checked";
-"Cannot save" does not meet "save"; and "Partially saved" does not meet "saved". A negating
-prefix, "un" or "non", joined by a hyphen to the word after it makes one word with it: "un-checked"
-compares as "unchecked", so it does not meet "checked", and "Non-compliant" does not meet
-"compliant". A prefix that does not negate splits at the hyphen as before, so "pre-checked" still
-meets "checked". The voice lane and calibration read this one list, `NEGATION` in
-`src/voicing/normalize.ts`, for every phrase. Only what comes right before the match is read,
-and only in English: "not yet checked" still meets "checked", "couldn't be saved" still meets
-"saved", and "nicht gespeichert" still meets "gespeichert". Missing a match there is the safe
-side, since it gives a finding, never a pass.
+Negation. A match does not count when a negating word comes up to three words before it, in the
+same announcement and the same clause. The negating words are "not", "partially", "cannot",
+"no", "never", and "nothing", and a contraction of "not" made from one of these stems: isn,
+wasn, aren, weren, don, doesn, didn, can, couldn, won, wouldn, shouldn, hasn, haven, hadn,
+mustn, needn, and ain. A contraction counts when it is typed with an apostrophe that
+normalizing removes, such as ' or ’, or with the modifier letter apostrophe ʼ. "isnt" with no
+apostrophe, or "isnʹt" with the modifier letter prime, is not read as a contraction, so "Box
+isnt checked" still meets "checked". "Column T selected" and "Plan T saved" are not
+contractions, so they meet "selected" and "saved". So "not checked" does not meet "checked",
+while it does meet "not checked"; "Changes could not be saved", "Couldn't be saved", "No changes
+saved", "Nothing was saved", and "Never saved" do not meet "saved"; "Message not yet sent" does
+not meet "sent"; "Cannot save" does not meet "save"; and "Partially saved" does not meet
+"saved".
 
-Write each required word whole, as the reader says it. Whole-word matching and the negation
-rule refuse some matches a requirement author might expect. Each one gives a finding, never a
-pass, but a promoted class blocks on it:
+Reading stops at the start of the announcement that holds the match (the name, the role, one
+state, or one live text), at the end of a clause, and at the word "but". A clause ends at a
+period, comma, semicolon, colon, question mark, or exclamation mark followed by white space in
+the raw text, read before normalizing removes it. A dash does not end a clause. So a checkbox
+named "Do not notify" or "No email" still meets "checked", a toggle named "NOT", as in a query
+builder, meets "button", "Not a member? Your draft is saved" and "Don't forget: changes saved"
+meet "saved", and "not only saved but synced" meets "synced".
+
+A negating prefix, "un" or "non", joined by a hyphen to the word after it makes one word with
+it: "un-checked" compares as "unchecked", so it does not meet "checked", and "Non-compliant" does
+not meet "compliant". A prefix that does not negate splits at the hyphen as before, so
+"pre-checked" still meets "checked". Only the hyphen, the Unicode hyphen (U+2010), and the
+non-breaking hyphen (U+2011) join a prefix to the word. An underscore, an en dash, or another
+dash splits as before, and so does any other prefix, so "un_saved" still meets "saved",
+"un–checked" written with an en dash still meets "checked", and "Row de-selected" still meets
+"selected". Punctuation inside a number splits it too, so "10.0 errors" still meets "0 errors".
+
+The voice lane and calibration read this one rule, `NEGATION` in `src/voicing/normalize.ts`, for
+every phrase. It reads English only: "nicht gespeichert" still meets "gespeichert". Missing a
+match is the safe side, since it gives a finding, never a pass.
+
+Write each required word whole, as the reader says it. Whole-word matching, the negation rule,
+and the state rule refuse some matches a requirement author might expect. Each one gives a
+finding, never a pass, but a promoted class blocks on it:
 
 - Another form of a word does not meet it: "delete" does not meet "deleted", "item" does not
   meet "items", and "success" does not meet "successfully".
-- A word right after a negating word in a name or live text does not count, even when the
-  negation is part of a name: "Do not disturb" does not meet "disturb", and "Not now" does not
-  meet "now". Require the whole phrase, such as "do not disturb". A negating word at the end of
-  one announcement counts against the next one, so a toggle named "NOT", as in a query builder,
-  does not meet "button", because the role follows the name. Required "not available" and
-  "cannot save" still meet.
+- A word up to three words after a negating word in a name or live text does not count, even
+  when the negation is part of a name: "Do not disturb" does not meet "disturb", and "Not now"
+  does not meet "now". Require the whole phrase, such as "do not disturb". Required "not
+  available" and "cannot save" still meet.
+- The negation rule reads words, not meaning, so a word it reaches does not count even where
+  the sentence does not negate it: "not only saved but synced" does not meet "saved", and
+  "Don't refresh until saved" does not meet "saved".
 - A hyphenated word with a negating prefix is one word: require "non-compliant" or
-  "noncompliant", since "non compliant" with a space does not meet it.
-- A rare text where a word ending in "n" is followed by the single letter "t", such as "Plan T
-  saved", reads as a contraction, so it does not meet "saved".
+  "noncompliant", since "non compliant" with a space does not meet it. Write the hyphen the way
+  the page does: a page that writes "Non–compliant" with an en dash does not meet a required
+  "non-compliant", because the en dash does not join the words. "UN" as an acronym reads as the
+  prefix "un", so "UN-Habitat" does not meet "UN Habitat", and a dangerous goods number
+  "UN-1203" compares as "un1203", so it does not meet "1203".
+- An invisible format character is removed, so the text on each side of it joins into one word.
+  Where a page uses a zero width space or a zero width non-joiner as a word break, in a script
+  written with spaces or in one not in the list of scripts written without spaces below, the
+  words join and a phrase misses. Javanese, and Persian typed with a non-joiner where another
+  writer types a space, are examples. Thai, Lao, Khmer, and Myanmar do not change, since every
+  edge there is already a word edge.
+- A required "on" or "off" alone is met only by the state of a switch at that stop. Live text
+  such as "Dark mode on" does not meet it; require the longer phrase, such as "dark mode on". A
+  library caller of `obligationSatisfied` that gives tokens without a `kind` never meets a bare
+  "on" or "off", since no token is known to be a state.
 - Korean is written with spaces, but its endings attach to the word, so "삭제" (delete) does not
   meet "파일이 삭제되었습니다" (the file was deleted). Require the form the page says.
 
@@ -1364,7 +1404,7 @@ Scripts written without spaces. Han, Hiragana, Katakana, Thai, Lao, Khmer, and M
 written without spaces between words, so where a character in one of those scripts meets the
 phrase, on either side of the edge, that edge counts as a word edge. A longer word in those
 scripts still meets a shorter one inside it: "未削除" (not deleted) still meets "削除" (deleted),
-and the negation rule never reads inside such a run. Other scripts written without spaces, such
+since the negation rule reads English only. Other scripts written without spaces, such
 as Javanese, Balinese, Yi, Tai Tham, New Tai Lue, and Tai Le, are not in that list, so they
 match by whole words: a phrase inside a longer run of one of them does not meet, which gives a
 finding, never a pass.
@@ -1378,11 +1418,17 @@ the browser gives the role switch, a checkbox input with `role="switch"` include
 switch yet. A switch has no mixed state. Chromium gives `aria-checked="mixed"` on a switch as
 "false", so it says "off". The browser gives "mixed" only for a checkbox input with role switch
 that a script made indeterminate, and usabl says nothing for it, because no reader capture shows
-what a reader says there. A toggle button says "pressed", "not pressed", or
-"mixed". A control that can expand says "expanded" or "collapsed". A field the browser marks
-invalid says "invalid". Chromium gives invalid as the text "true" for `aria-invalid` true,
-spelling, grammar, or any other word, and for a native field that fails its own check, so each
-of these says "invalid"; a valid field says nothing. Any other state is said by its name only
+what a reader says there. Names often hold "on" and "off", as in a switch named "Turn on Wi-Fi",
+so a required phrase that is exactly "on" or "off" is met only by this state, never by the name
+or live text: that switch, when it is off, does not meet "on". Other state words have no such
+rule, so a state word in the name or live text meets it too: a checkbox named "Show checked
+items" that is not checked meets a required "checked". A toggle button says "pressed", "not
+pressed", or "mixed". A control that can expand says "expanded" or "collapsed". A field the
+browser marks invalid says "invalid". Chromium gives invalid as the text "true" for
+`aria-invalid` true, spelling, grammar, or any other word, and for a native field that fails its
+own check, such as an email field that holds "ed@", so each of these says "invalid". An empty
+required text field also fails its own check, but Chromium gives it as "false", so it says
+nothing, as a valid field does. Any other state is said by its name only
 when it is true, such as "selected", "required", or "disabled". Some of those are the browser's
 names and not words a reader says that way: "focusable", "focused", "settable", "multiline", and
 "readonly". A false "selected" is not said, because no reader capture in the corpus shows a
@@ -7607,7 +7653,8 @@ Parsing refuses the file, as `approval_required` with a message that names the f
 to write, when: `steps` is empty; a step is another kind, a `press` has no key, a `click` has no
 selector, or a step has a field it does not use; `obligations` is empty; an `afterStep` is not a
 whole number from 0 to one less than the number of steps; `requiredTokens` is empty, or a token
-has no letter or digit in any script, because such a token compares as empty and would match
+has no letter or digit in any script once invisible format characters are removed, because such
+a token compares as empty and would match
 any announcement; `class` is empty after trimming; `focusedRole` is not a string or is empty
 after trimming; `maxTabPath` is not a positive whole number; `kind` does not match
 `assertion.type`; or any field is unknown.
@@ -8896,8 +8943,11 @@ imports it, and a test proves that. What exists:
   word boundaries, no phrase counted where the voice lane's negation rule (`NEGATION` in
   `src/voicing/normalize.ts`, section 7.5) says it is negated, and role words read through a
   fixed word list per reader (Orca's today; a reader with no list is read literally and the
-  report says so). Only what comes right before a phrase is read, so "not yet checked" still
-  counts as checked, and only English is handled. The matcher is still calibration's own: it
+  report says so). Each utterance is normalized on its own, so the rule reads up to three words
+  before a phrase inside one utterance and one clause: "not yet checked" does not count as
+  checked, and only English is handled. Utterances carry no kind, so a bare "on" or "off" is read
+  from every word here, not only from a state as in the lane; no corpus case names either word.
+  The matcher is still calibration's own: it
   reads scripts written without spaces more strictly than the voice lane, so "USBメモリ" does
   not count as "メモリ" here while it meets it in the lane. Per class and per reader it counts, in cases,
   both directions: the reader said it and usabl did not, and usabl said it and the

@@ -66,7 +66,8 @@ async function executeStep(page: Page, step: Step): Promise<void> {
 // the collapsed state of a control that can expand. The words are the ones the calibration corpus
 // uses. A switch has the checked state of a checkbox, and a reader says "on" or "off" for it. Invalid
 // is "true" for aria-invalid true, spelling, grammar, or any other word, and for a native field that
-// fails its own check. Selected false is left out: no reader in the corpus says it.
+// fails its own check, except an empty required text field, which the browser gives as "false".
+// Selected false is left out: no reader in the corpus says it.
 function stateWords(role: string | null, state: string, value: unknown): string | null {
   const isTrue = value === true || value === 'true';
   const isFalse = value === false || value === 'false';

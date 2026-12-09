@@ -210,7 +210,8 @@ describe('keyboard walk StepRunner', () => {
       ['expanded', true, 'expanded'],
       ['expanded', false, 'collapsed'],
       // Chromium gives invalid as the text "true" for aria-invalid true, spelling, grammar, any
-      // other word, and a native field that fails its own check. Read as a boolean, it was never said.
+      // other word, and a native field that fails its own check, except an empty required text
+      // field, which it gives as "false". Read as a boolean, it was never said.
       ['invalid', 'true', 'invalid'],
     ])('says %s %s as "%s"', async (state, value, words) => {
       expect(await stateWords({ focusable: true, focused: true, [state]: value })).toEqual(['focusable', 'focused', words]);
