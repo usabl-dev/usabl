@@ -190,10 +190,10 @@ describe('usabl verify calibration with recorded files', () => {
     expect(h.written.size).toBe(0);
   });
 
-  it('says the two-run bound on recorded files rests on whoever made them', async () => {
+  it('says the corpus check and the two-run bound on recorded files rest on whoever made them', async () => {
     const h = harness(files);
     expect(await runVerifyCalibration({ transcripts: ['run-1.json', 'run-2.json'], json: false }, h.ports)).toBe(0);
-    expect(h.out.join('')).toContain('the two-run bound rests on whoever made the files');
+    expect(h.out.join('')).toContain('the corpus check and the two-run bound rest on whoever made the files: they catch a mistake, not a forgery');
   });
 
   it('refuses two files with the same content apart from the run number, and writes nothing', async () => {

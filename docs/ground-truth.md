@@ -8499,10 +8499,14 @@ imports it, and a test proves that. What exists:
   work today: usabl's own transcript, driven in Chromium by the voice requirement step
   runner with the silent change rule watching; and recorded capture files given with
   `--transcripts`. Every recorded file names the corpus it was made for, by version and
-  hash (`corpusVersion` and `corpusHash`). A file that does not, or that names another
-  corpus, is refused with exit 2, and the message names both corpora: a capture taken
-  before a page changed cannot be scored against the changed page. A recorded file
-  that claims a real reader must name the reader
+  hash (`corpusVersion` and `corpusHash`). A file that names another corpus is refused
+  with exit 2, and the message names both corpora. A file that names no corpus is
+  refused with exit 2, and the message names the current corpus only. Like the two-run
+  bound, this check rests on whoever made the file: it catches a capture taken on older
+  pages by mistake, not a forgery. A file with the current version and hash typed in is
+  scored, whatever pages it was captured on. The summary for recorded files says the
+  corpus check rests on whoever made them. A recorded file that claims a real reader
+  must name the reader
   version, when it ran, the operating system, and the browser, and must carry a
   speech-dispatcher field, which may be null when there was none. A synthetic file is
   labeled so in the file and on every line of output. A capture file is read only when
@@ -8523,7 +8527,9 @@ imports it, and a test proves that. What exists:
   summary says so beside it. usabl runs the corpus twice. A live reader source runs it
   twice too; recorded files give one run each, run 1 or run 2, so a third is refused,
   never dropped. A file with the same content as another apart from its run number is
-  refused as a copy. usabl cannot see how a recorded file was made, so for recorded
+  refused as a copy. Only an exact copy is caught: a copy with one field edited, such
+  as `capturedAt`, `environment.os`, or a timing, is read as a second run (the threat
+  model lists every field). usabl cannot see how a recorded file was made, so for recorded
   files the two-run bound rests on whoever made them, and the summary says so. usabl's
   side must be identical across runs, and at most one
   case per class may change category between a reader's two runs (a case missing in

@@ -462,7 +462,9 @@ export function formatCalibrationSummary(report: CalibrationReport, path: string
       `${readerTitle(reader.reader.name)} ${reader.reader.version ?? 'version unknown'} (${speech}), ${reader.basis}, ${sourceWords(reader)}, ${reader.runs} run${reader.runs === 1 ? '' : 's'}:`,
     );
     if (reader.origin === 'recorded') {
-      lines.push('  usabl cannot see how recorded files were made, so the two-run bound rests on whoever made the files.');
+      lines.push(
+        '  usabl cannot see how recorded files were made, so the corpus check and the two-run bound rest on whoever made the files: they catch a mistake, not a forgery.',
+      );
     }
     for (const result of reader.classes) lines.push(classLine(result, synthetic));
   }

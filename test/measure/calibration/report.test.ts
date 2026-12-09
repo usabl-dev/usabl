@@ -233,10 +233,12 @@ describe('formatCalibrationSummary', () => {
     expect(line).not.toMatch(/\d+ of \d+|%/);
   });
 
-  it('says the two-run bound on recorded files rests on whoever made them, and not for a live capture', () => {
+  it('says the corpus check and the two-run bound on recorded files rest on whoever made them, and not for a live capture', () => {
     const runs = [syntheticRun(AGREEING), syntheticRun(AGREEING)];
     const recorded = formatCalibrationSummary(build([usablRun(), usablRun()], [reader(runs)]), '.usabl/calibration.json');
-    expect(recorded).toContain('the two-run bound rests on whoever made the files');
+    expect(recorded).toContain(
+      'usabl cannot see how recorded files were made, so the corpus check and the two-run bound rest on whoever made the files: they catch a mistake, not a forgery.',
+    );
     const live = formatCalibrationSummary(build([usablRun(), usablRun()], [{ origin: 'live', files: [], runs }]), '.usabl/calibration.json');
     expect(live).not.toContain('whoever made the files');
   });

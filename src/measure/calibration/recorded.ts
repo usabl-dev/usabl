@@ -7,9 +7,10 @@
  * the speech-dispatcher version (null when there was none), when it ran, and the machine. usabl's
  * own side is never read from a file: it is always captured live.
  *
- * A file names the corpus it was made for, by version and hash. A capture taken before a page,
- * a step, or a label changed cannot be scored against the changed corpus, so a file made for
- * another corpus, or one that does not say, is refused.
+ * A file names the corpus it was made for, by version and hash. A file that names another corpus,
+ * or none, is refused, so a capture taken on older pages by mistake is not scored. The check rests
+ * on whoever made the file: it catches a mistake, not a forgery. A file with the current version
+ * and hash typed in is scored, whatever pages it was captured on.
  *
  * Measurement only. Nothing on the run or gate path imports this module.
  */
@@ -93,7 +94,7 @@ function checkCorpus(body: Record<string, unknown>, corpus: readonly CorpusFixtu
   if (version !== CALIBRATION_CORPUS_VERSION || named !== hash) {
     refuse(
       `the file was made for corpus version ${version}, hash ${named.slice(0, 12)}, and ${current}. ` +
-        'A capture taken on other pages, steps, or labels cannot be scored against this corpus. Capture again on the current corpus',
+        'A file made for another corpus is not scored against this one. Capture again on the current corpus',
     );
   }
 }
