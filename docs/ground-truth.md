@@ -2702,10 +2702,17 @@ as `@tsconfig/node20`, is not read, because it resolves through `node_modules`. 
 with no wildcard, such as `"@/theme": ["src/styles/theme.ts"]`, maps that one specifier, and
 among the tsconfig entries it matches before a wildcard. A `tsconfig.json`, `tsconfig.app.json`,
 or `jsconfig.json`, and each config in its extends chain, is read as the compiler reads it: JSON
-with line comments, block comments, and trailing commas, and a byte order mark at the start. A
-config that still does not parse gives no aliases, and the run adds a discovery note that names
-the file, because a screen that reaches a changed file only through one of its aliases is not in
-the plan, and when another screen reaches the same file, nothing else in the result would say so.
+with line comments, block comments, and trailing commas. A line comment ends at any line break
+TypeScript knows, U+2028 and U+2029 included. Every space TypeScript skips counts as a space, such
+as a no-break space, a form feed, or a byte order mark. Strings take TypeScript's escapes, such as
+`\x41`, and numbers take its forms, such as `0x1F` or `1_000`. An empty file, or one that holds
+only comments, reads as an empty object. A config that TypeScript would report an error in gives
+no aliases. A run that holds a changed UI file then gets a `not-covered` gap that names the file,
+so the run ends `not_covered`: a screen that reaches a changed file only through one of its
+aliases is not in the plan, and when another screen reaches the same file, the plan would look
+complete. The gap is not narrowed to the imports that look affected, because an alias such as
+`@app/x` looks like a package name and its import is not disclosed at all. A run with no changed
+UI file checks every screen for a dependency change, so there the file is a discovery note.
 An alias usabl does not read leaves its
 import unresolved, which is disclosed, never a silent pass. One case is not disclosed: an extension outside
 the list, such as `.web.tsx` added through `resolve.extensions`, is never probed, so a sibling
