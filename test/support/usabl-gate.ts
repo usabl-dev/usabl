@@ -6,7 +6,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { ROOT } from './real-stop-hook.js';
@@ -36,21 +36,37 @@ export interface Change {
 }
 
 /**
- * A repository whose main branch holds `base`, with refs/remotes/origin/main naming it as a fetch
- * from the server would, and a change branch, checked out, that commits `change` on top.
+ * Writes `files` into the checkout, makes each path in `executable` a program, and commits every
+ * change on the branch that is checked out. Returns the new commit.
  */
-export async function changeRepository(repo: string, base: Record<string, string>, change: Record<string, string>): Promise<Change> {
+export async function commitFiles(repo: string, files: Record<string, string>, executable: readonly string[] = []): Promise<string> {
+  await writeAll(repo, files);
+  for (const path of executable) {
+    await chmod(join(repo, path), 0o755);
+  }
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'commit');
+  return git(repo, 'rev-parse', 'HEAD');
+}
+
+/**
+ * A repository whose main branch holds `base`, with refs/remotes/origin/main naming it as a fetch
+ * from the server would, and a change branch, checked out, that commits `change` on top. Each path
+ * in `executable` is committed as a program.
+ */
+export async function changeRepository(
+  repo: string,
+  base: Record<string, string>,
+  change: Record<string, string>,
+  executable: readonly string[] = [],
+): Promise<Change> {
   await mkdir(repo, { recursive: true });
   git(repo, 'init', '-q', '-b', 'main');
-  await writeAll(repo, base);
-  git(repo, 'add', '-A');
-  git(repo, 'commit', '-q', '-m', 'base');
+  const baseCommit = await commitFiles(repo, base);
   git(repo, 'update-ref', 'refs/remotes/origin/main', 'main');
   git(repo, 'switch', '-q', '-c', 'change');
-  await writeAll(repo, change);
-  git(repo, 'add', '-A');
-  git(repo, 'commit', '-q', '-m', 'change');
-  return { repo, base: git(repo, 'rev-parse', 'main'), head: git(repo, 'rev-parse', 'HEAD') };
+  const head = await commitFiles(repo, change, executable);
+  return { repo, base: baseCommit, head };
 }
 
 /** A tar archive of `dir`, packed the way the generated build-app job packs a build. */
@@ -78,18 +94,25 @@ export interface GateRun {
 }
 
 /**
- * Runs the script with `sh` in `cwd`. The environment holds only PATH, HOME, and the inputs, so
- * nothing from the test runner, such as a GIT_DIR, reaches git. A run that does not end inside
- * `limitMs` is stopped and reported, never left behind.
+ * Runs the script with `sh`, or the shell given, in `cwd`. The environment holds only PATH, HOME,
+ * and the inputs, so nothing from the test runner, such as a GIT_DIR, reaches git. An input named
+ * PATH or HOME replaces the runner's. A run that does not end inside `limitMs` is stopped and
+ * reported, never left behind.
  */
-export function runGate(cwd: string, inputs: Record<string, string>, args: string[] = [], limitMs = 150_000): Promise<GateRun> {
+export function runGate(
+  cwd: string,
+  inputs: Record<string, string>,
+  args: string[] = [],
+  limitMs = 150_000,
+  shell = 'sh',
+): Promise<GateRun> {
   const env: Record<string, string> = { PATH: process.env['PATH'] ?? '/usr/bin:/bin', HOME: process.env['HOME'] ?? '/' };
   for (const name of ['PLAYWRIGHT_BROWSERS_PATH', 'LANG']) {
     const value = process.env[name];
     if (value !== undefined) env[name] = value;
   }
   return new Promise((resolve) => {
-    const child = spawn('sh', [GATE_SCRIPT, ...args], { cwd, env: { ...env, ...inputs }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(shell, [GATE_SCRIPT, ...args], { cwd, env: { ...env, ...inputs }, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
