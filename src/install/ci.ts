@@ -239,12 +239,15 @@ ${unpack}`;
 // a limit in its repository settings and the file stays usabl's own draft, which install can still
 // upgrade. GitHub allows the vars context in a job's timeout-minutes and reads an unset variable as
 // an empty string. GitHub does not document what a job does with a limit that is not a positive
-// whole number, and a skipped usabl-required would read as a pass. So the expression takes the
-// variable only when it is a whole number from 1 to 360 and the default otherwise: comparing text
-// with a number reads it as a JSON number, an empty string as 0, and anything else as NaN, which
-// fails every comparison, and the two contains tests turn away a fraction or an exponent. fromJSON
-// then turns the chosen text into a number. The value is only ever a job setting; it never reaches
-// a shell.
+// whole number, and a skipped usabl-required would read as a pass. So the expression passes the
+// variable on only when it starts with a digit from 1 to 9 and is a whole number from 1 to 360,
+// and the default otherwise. The first character test turns away a sign, a leading zero, hex,
+// octal, and leading white space, which the runner's source reads as numbers that fromJSON then
+// rejects or reads in another base. Comparing text with a number reads it as a number, an empty
+// string as 0, and anything else as NaN, which fails every comparison, and the two contains tests
+// turn away a fraction or an exponent. fromJSON then turns the chosen text into a number. That
+// holds by the rules GitHub documents and by the open-source runner's source; it has not run on a
+// real GitHub runner. The value is only ever a job setting; it never reaches a shell.
 export const JOB_TIMEOUT_MINUTES = {
   engine: { variable: 'USABL_ENGINE_TIMEOUT_MINUTES', minutes: 15 },
   build: { variable: 'USABL_BUILD_TIMEOUT_MINUTES', minutes: 30 },
@@ -270,7 +273,8 @@ const RUNS_ON = '    runs-on: ubuntu-latest';
 /** The runner line of a job and its time limit, as every workflow usabl writes sets them. */
 export function runsOnWithLimit(limit: JobTimeout): string {
   const value = `vars.${limit.variable}`;
-  const whole = `${value} > 0 && ${value} <= 360 && !contains(${value}, '.') && !contains(${value}, 'e')`;
+  const firstDigit = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => `startsWith(${value}, '${digit}')`).join(' || ');
+  const whole = `(${firstDigit}) && ${value} > 0 && ${value} <= 360 && !contains(${value}, '.') && !contains(${value}, 'e')`;
   return `${RUNS_ON}\n    timeout-minutes: \${{ fromJSON(${whole} && ${value} || '${limit.minutes}') }}`;
 }
 

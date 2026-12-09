@@ -47,6 +47,7 @@ import { installDocsCi } from '../../src/install/docs-ci.js';
 import { DOCS_GATE_BRANCHED, GATE_BRANCHED } from '../../src/install/workflow-branch.js';
 import { NO_GIT } from '../../src/install/repo-git.js';
 import { collectDoctorReport, type SurfaceReport } from '../../src/doctor/index.js';
+import { limitUnder } from './expression-model.js';
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
 const OTHER_SHA = 'fedcba9876543210fedcba9876543210fedcba98';
@@ -77,10 +78,16 @@ const HISTORY_LIMITS = {
   'history-append': { variable: 'USABL_HISTORY_APPEND_TIMEOUT_MINUTES', minutes: 10 },
 };
 
-// The one form a limit takes: the variable when it is a whole number from 1 to 360, or else the
-// default. GitHub reads an unset variable as an empty string, which fails the first test.
-const LIMIT_FORM =
-  /^\$\{\{ fromJSON\(vars\.([A-Z_]+) > 0 && vars\.\1 <= 360 && !contains\(vars\.\1, '\.'\) && !contains\(vars\.\1, 'e'\) && vars\.\1 \|\| '([0-9]+)'\) \}\}$/;
+const DIGITS_1_TO_9 = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
+
+// The one form a limit takes: the variable when it starts with a digit from 1 to 9 and is a whole
+// number from 1 to 360, or else the default. GitHub reads an unset variable as an empty string,
+// which fails the first test.
+const LIMIT_FORM = new RegExp(
+  `^\\$\\{\\{ fromJSON\\(\\(startsWith\\(vars\\.([A-Z_]+), '1'\\)${DIGITS_1_TO_9.slice(1)
+    .map((digit) => ` \\|\\| startsWith\\(vars\\.\\1, '${digit}'\\)`)
+    .join('')}\\) && vars\\.\\1 > 0 && vars\\.\\1 <= 360 && !contains\\(vars\\.\\1, '\\.'\\) && !contains\\(vars\\.\\1, 'e'\\) && vars\\.\\1 \\|\\| '([0-9]+)'\\) \\}\\}$`,
+);
 
 function limitOf(value: unknown): { variable: string; minutes: number } | null {
   const match = typeof value === 'string' ? LIMIT_FORM.exec(value) : null;
@@ -89,29 +96,116 @@ function limitOf(value: unknown): { variable: string; minutes: number } | null {
 
 // The limit line as the generated file writes it.
 const limitLine = (variable: string, minutes: number): string =>
+  `    timeout-minutes: \${{ fromJSON((${DIGITS_1_TO_9.map((digit) => `startsWith(vars.${variable}, '${digit}')`).join(' || ')}) && vars.${variable} > 0 && vars.${variable} <= 360 && !contains(vars.${variable}, '.') && !contains(vars.${variable}, 'e') && vars.${variable} || '${minutes}') }}`;
+
+// The limit line as an unreleased build of this change wrote it, without the first character test.
+const unreleasedLimitLine = (variable: string, minutes: number): string =>
   `    timeout-minutes: \${{ fromJSON(vars.${variable} > 0 && vars.${variable} <= 360 && !contains(vars.${variable}, '.') && !contains(vars.${variable}, 'e') && vars.${variable} || '${minutes}') }}`;
 
-// What the limit expression gives for a variable's text, by the rules GitHub documents. A string
-// compared with a number is read as a JSON number, an empty string as 0, and anything else as NaN,
-// and NaN makes every comparison false. contains is not case sensitive. a && b || c gives b when a
-// holds and b is truthy, and c otherwise. fromJSON then reads the chosen text as JSON.
-function limitFor(expression: string, text: string): number {
-  const form = limitOf(expression);
-  if (form === null) throw new Error(`not a limit expression: ${expression}`);
-  let asNumber = Number.NaN;
-  if (text === '') asNumber = 0;
-  else {
-    try {
-      const parsed: unknown = JSON.parse(text);
-      if (typeof parsed === 'number') asNumber = parsed;
-    } catch {
-      asNumber = Number.NaN;
-    }
-  }
-  const lower = text.toLowerCase();
-  const holds = asNumber > 0 && asNumber <= 360 && !lower.includes('.') && !lower.includes('e');
-  return JSON.parse(holds ? text : String(form.minutes)) as number;
-}
+const ch = (code: number): string => String.fromCharCode(code);
+
+// A value a team might set, and the limit it must give: the default, or that many minutes. Where
+// GitHub's page and the runner's code read a value differently, both are given. Every outcome is
+// the default or a whole number from 1 to 360, and fromJSON never throws.
+type Outcome = number | 'default';
+const VALUES: Array<[string | undefined, Outcome | { docs: Outcome; runner: Outcome }]> = [
+  // Not set, empty, or blank.
+  [undefined, 'default'],
+  ['', 'default'],
+  [' ', 'default'],
+  ['  ', 'default'],
+  // Whole numbers from 1 to 360.
+  ['1', 1],
+  ['7', 7],
+  ['60', 60],
+  ['90', 90],
+  ['120', 120],
+  ['300', 300],
+  ['360', 360],
+  // White space after the number: both readings take the number.
+  ['45 ', 45],
+  [`45${ch(10)}`, 45],
+  [`45${ch(9)}`, 45],
+  [`45${ch(13)}${ch(10)}`, 45],
+  [`1${' '.repeat(399)}`, 1],
+  // White space before the number fails the first character test.
+  [' 45 ', 'default'],
+  [`${ch(9)}45`, 'default'],
+  [' 08', 'default'],
+  // White space that only .NET trims, and NUL, which .NET accepts after a number. The runner
+  // takes the number; JSON does not.
+  [`45${ch(0xa0)}`, { docs: 'default', runner: 45 }],
+  [`45${ch(0x3000)}`, { docs: 'default', runner: 45 }],
+  [`45${ch(0x85)}`, { docs: 'default', runner: 45 }],
+  [`45${ch(0)}`, { docs: 'default', runner: 45 }],
+  [`45${ch(0xfeff)}`, 'default'],
+  [`45${ch(0x200b)}`, 'default'],
+  [`4${ch(0)}5`, 'default'],
+  // Zero, negative, past six hours, or too large.
+  ['0', 'default'],
+  ['-0', 'default'],
+  ['-5', 'default'],
+  ['361', 'default'],
+  ['3600', 'default'],
+  ['9999999999999999999', 'default'],
+  ['1'.repeat(400), 'default'],
+  ['9'.repeat(400), 'default'],
+  // A sign, a leading zero, hex, or octal. The runner reads some of these as numbers, and its
+  // fromJSON throws on others.
+  ['+45', 'default'],
+  ['+5', 'default'],
+  ['08', 'default'],
+  ['090', 'default'],
+  ['0o10', 'default'],
+  ['060', 'default'],
+  ['007', 'default'],
+  ['010', 'default'],
+  ['0x10', 'default'],
+  ['0xA', 'default'],
+  ['0x1e', 'default'],
+  [`${'0'.repeat(399)}7`, 'default'],
+  // A fraction or an exponent.
+  ['1.5', 'default'],
+  ['30.0', 'default'],
+  ['60.', 'default'],
+  ['360.0', 'default'],
+  ['1e2', 'default'],
+  ['1E2', 'default'],
+  ['15e1', 'default'],
+  ['6e1', 'default'],
+  ['1e', 'default'],
+  ['12E', 'default'],
+  // Text.
+  ['abc', 'default'],
+  ['60m', 'default'],
+  ['2h', 'default'],
+  ['12abc', 'default'],
+  ['1d', 'default'],
+  ['1f', 'default'],
+  ['1x', 'default'],
+  ['1-', 'default'],
+  ['1+1', 'default'],
+  ['1_0', 'default'],
+  ['1 0', 'default'],
+  ['1,5', 'default'],
+  ['1/2', 'default'],
+  ["45'", 'default'],
+  ['}}', 'default'],
+  ['45}}', 'default'],
+  ['true', 'default'],
+  ['null', 'default'],
+  ['NaN', 'default'],
+  ['Infinity', 'default'],
+  ['-Infinity', 'default'],
+  ['infinity', 'default'],
+  ['[30]', 'default'],
+  ['"60"', 'default'],
+  ["'60'", 'default'],
+  // Digits that are not ASCII: full-width 4 and 5, Arabic-Indic 1 and 2, and 4 then Arabic-Indic 1.
+  [`${ch(0xff14)}${ch(0xff15)}`, 'default'],
+  [`${ch(0x661)}${ch(0x662)}`, 'default'],
+  [`4${ch(0x661)}`, 'default'],
+];
 
 interface Step {
   name?: string;
@@ -228,19 +322,30 @@ describe('the time limit on every generated job', () => {
     }
   });
 
-  it.each(FORMS)('$name: a value that is not a whole number from 1 to 360 leaves the default', ({ workflow, branch, submodules }) => {
+  // The expression as the YAML parser reads it, run through a model of GitHub's page and a model of
+  // the open-source runner's code (see expression-model.ts). Neither has run on a real runner.
+  it.each(FORMS)('$name: by both readings, a value gives a whole number from 1 to 360 or the default', ({ workflow, branch, submodules }) => {
     const jobs = jobsOf(workflow.draftFor(branch, submodules));
-    for (const [id, { minutes }] of Object.entries(workflow.limits)) {
+    const wrong: string[] = [];
+    for (const [id, { variable, minutes }] of Object.entries(workflow.limits)) {
       const expression = jobs[id]?.['timeout-minutes'];
       if (typeof expression !== 'string') throw new Error(`${id} has no limit expression`);
-      // Unset, empty, not a number, zero, negative, a fraction, an exponent, past six hours, and
-      // forms JSON does not allow: each one gives the default.
-      for (const text of ['', ' ', 'abc', '60m', '0', '-0', '-5', '1.5', '30.0', '15e1', '1E2', '361', '0x10', '007', 'true', 'null', '[30]']) {
-        expect(limitFor(expression, text), `${id} ${JSON.stringify(text)}`).toBe(minutes);
+      for (const [value, outcome] of VALUES) {
+        for (const reading of ['docs', 'runner'] as const) {
+          const expected = typeof outcome === 'object' ? outcome[reading] : outcome;
+          const want = expected === 'default' ? minutes : expected;
+          expect(Number.isInteger(want) && want >= 1 && want <= 360).toBe(true);
+          let got: number | string;
+          try {
+            got = limitUnder(reading, expression, variable, value);
+          } catch (error) {
+            got = error instanceof Error ? error.message : String(error);
+          }
+          if (got !== want) wrong.push(`${id} ${reading} ${value === undefined ? 'unset' : JSON.stringify(value)}: ${got}, not ${want}`);
+        }
       }
-      // A whole number from 1 to 360 is the limit.
-      for (const value of [1, 7, 120, 360]) expect(limitFor(expression, String(value)), `${id} ${value}`).toBe(value);
     }
+    expect(wrong).toEqual([]);
   });
 });
 
@@ -420,9 +525,34 @@ describe('a limit a team changed by hand', () => {
 });
 
 // An unreleased build of this change wrote each limit as a plain number, first with 60 minutes for
-// the history scan and then with 90. Neither was ever on main, so neither is usabl's own text: a
-// file in either form is refused like any edited file.
-describe('the plain number forms that were never released', () => {
+// the history scan and then with 90, and then as an expression without the first character test.
+// None was ever on main, so none is usabl's own text: a file in any of them is refused like any
+// edited file.
+describe('the forms that were never released', () => {
+  const unreleasedExpression = (draft: string): string =>
+    draft
+      .split('\n')
+      .map((line) => {
+        const limit = line.startsWith('    timeout-minutes: ') ? limitOf(line.slice('    timeout-minutes: '.length)) : null;
+        return limit === null ? line : unreleasedLimitLine(limit.variable, limit.minutes);
+      })
+      .join('\n');
+
+  it.each(FORMS)('$name: the expression without the first character test parses, is not recognized, and install refuses it', async ({ workflow, branch, submodules }) => {
+    const draft = pinEngineRef(workflow.draftFor(branch, submodules), OTHER_SHA);
+    const unreleased = unreleasedExpression(draft);
+    const limitLines = (text: string): string[] => text.split('\n').filter((line) => line.includes('_TIMEOUT_MINUTES'));
+    expect(limitLines(draft).every((line) => line.includes('startsWith(vars.'))).toBe(true);
+    expect(limitLines(unreleased).some((line) => line.includes('startsWith('))).toBe(false);
+    expect(limitLines(unreleased)).toHaveLength(Object.keys(workflow.limits).length);
+    for (const job of Object.values(jobsOf(unreleased))) expect(typeof job['timeout-minutes']).toBe('string');
+    expect(workflow.classify(unreleased)).toBe('drifted');
+    const fs = memoryFs({ ...APP, ...(submodules ? { '.gitmodules': GITMODULES } : {}), [workflow.path]: unreleased });
+    const result = await workflow.install(fs, FILLED, NO_GIT);
+    expect(result.exitCode).toBe(2);
+    expect(fs.store[workflow.path]).toBe(unreleased);
+  });
+
   const plainNumbers = (draft: string, historyScan: number): string =>
     draft
       .split('\n')
@@ -433,7 +563,7 @@ describe('the plain number forms that were never released', () => {
       })
       .join('\n');
 
-  it.each(WORKFLOWS)('$kind: are not recognized, and install refuses them', async (workflow) => {
+  it.each(WORKFLOWS)('$kind: the plain number forms are not recognized, and install refuses them', async (workflow) => {
     for (const historyScan of [60, 90]) {
       const plain = pinEngineRef(plainNumbers(workflow.draftFor('main'), historyScan), OTHER_SHA);
       expect(plain).not.toContain('_TIMEOUT_MINUTES');
