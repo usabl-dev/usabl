@@ -506,9 +506,10 @@
 - `usabl baseline` refuses, with exit 3, to carry an entry of a version 1 or 2 floor into a
   version 3 floor when the run could not confirm the entry's screen rendered. Such an entry may
   count accessibility barriers in table rows, and version 3 read it as accepting the same number
-  outside table rows. The message names the screens and rules and the two ways forward. Gate
-  effect: an accessibility barrier outside table rows that an old carried entry used to accept is
-  now never written as accepted.
+  outside table rows. The message names the screens and rules and the two ways forward. It and
+  the version 1 placeholder refusal print each screen without its URL parameters, so a token in
+  a screen id is not printed. Gate effect: an accessibility barrier outside table rows that an old
+  carried entry used to accept is now never written as accepted.
 
 - The source parser's version is now part of the engine identity in `runnerVersion`, so a
   receipt made with one parser version is not reused with another. Gate effect: existing receipts
