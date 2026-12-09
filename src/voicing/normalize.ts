@@ -4,6 +4,38 @@
  * It must never rewrite finding display text or mint any verdict signal.
  */
 
+const MODIFIER_APOSTROPHE = String.fromCodePoint(0x02bc);
+
+/**
+ * The one negation rule. The voice lane and calibration both read it, for every phrase. English
+ * only. Missing a match is the safe side: it gives a finding, never a pass.
+ *
+ * - words: a match right after one of these does not count, so "not checked" does not meet
+ *   "checked". "partially" is here because a reader can say "partially checked" for a mixed box,
+ *   and a page can say "Partially saved".
+ * - contractionEndings: a match right after text that ends in one of these does not count.
+ *   Normalizing turns the apostrophe in "isn't" into a space, so "isn't", "wasn't", and "can't"
+ *   end in "n t". The modifier letter apostrophe is a letter, so "isnʼt" keeps it.
+ * - hyphenPrefixes: one of these joined by a hyphen to the word after it says the opposite of that
+ *   word, as in "un-checked" and "Non-compliant". normalizeToken joins the two into one word, so
+ *   "un-checked" compares as "unchecked" and the plain word is not a whole word there. A prefix
+ *   that does not negate, such as "pre" in "pre-checked", is not here and splits at the hyphen.
+ */
+export const NEGATION: Readonly<{ words: readonly string[]; contractionEndings: readonly string[]; hyphenPrefixes: readonly string[] }> = {
+  words: ['not', 'partially', 'cannot'],
+  contractionEndings: ['n t', `n${MODIFIER_APOSTROPHE}t`],
+  hyphenPrefixes: ['un', 'non'],
+};
+
+// The hyphen, the Unicode hyphen, and the non-breaking hyphen.
+const HYPHENS = ['-', String.fromCodePoint(0x2010), String.fromCodePoint(0x2011)].join('');
+
+// A negating prefix that starts a word and is joined by a hyphen to a letter, digit, or mark.
+const NEGATING_PREFIX_HYPHEN = new RegExp(
+  `(?<![\\p{L}\\p{N}\\p{M}])(${NEGATION.hyphenPrefixes.join('|')})[${HYPHENS}](?=[\\p{L}\\p{N}\\p{M}])`,
+  'gu',
+);
+
 /**
  * Normalization is comparison-only. It removes punctuation variance so matching can
  * stay honest while later reporting still quotes the raw observed announcement text.
@@ -16,7 +48,26 @@ export function normalizeToken(raw: string | null): string {
   // Letters, digits, and combining marks in every script are kept, so a token in any language
   // compares as itself. An ASCII-only rule removed every non-Latin letter, a token such as 削除
   // compared as empty, and an empty token is found in every announcement.
-  return raw.toLowerCase().replace(/[^\p{L}\p{N}\p{M}\s]+/gu, ' ').replace(/\s+/gu, ' ').trim();
+  return raw
+    .toLowerCase()
+    .replace(NEGATING_PREFIX_HYPHEN, '$1')
+    .replace(/[^\p{L}\p{N}\p{M}\s]+/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+/**
+ * Whether a match that starts at index is negated by the rule in NEGATION. text is normalized, so
+ * it holds only letters, digits, marks, and single spaces. Only what comes right before is read:
+ * "not yet checked" still meets "checked", and so does "couldn't be checked".
+ */
+export function negatedAt(text: string, index: number): boolean {
+  if (index < 2 || text[index - 1] !== ' ') {
+    return false;
+  }
+  const before = text.slice(0, index - 1);
+  const word = before.slice(before.lastIndexOf(' ') + 1);
+  return NEGATION.words.includes(word) || NEGATION.contractionEndings.some((ending) => before.endsWith(ending));
 }
 
 // Scripts written without spaces between words. A word boundary rule would miss every phrase inside
@@ -57,21 +108,16 @@ function isWordEdge(outside: string | undefined, inside: string | undefined): bo
   return outside === undefined || outside === ' ' || isUnspaced(outside) || isUnspaced(inside);
 }
 
-// Whether the word right before index is "not". The transcript says "not checked" for a box that is
-// not checked, and that holds the whole word "checked". Only the one word before is read, and only
-// in English. Missing a match is the safe side: it gives a finding, never a pass.
-function followsNot(text: string, index: number): boolean {
-  return index >= 4 && text.slice(index - 4, index) === 'not ' && (index === 4 || text[index - 5] === ' ');
-}
-
-// Whether the phrase occurs in the text as whole words, and not right after "not". Both are
-// already normalized, so they hold only letters, digits, marks, and single spaces.
+// Whether the phrase occurs in the text as whole words, and not right after a negating word. The
+// transcript says "not checked" for a box that is not checked, and that holds the whole word
+// "checked". Both are already normalized, so they hold only letters, digits, marks, and single
+// spaces.
 function holdsWholePhrase(text: string, phrase: string): boolean {
   const first = charAt(phrase, 0);
   const last = charBefore(phrase, phrase.length);
   for (let at = text.indexOf(phrase); at >= 0; at = text.indexOf(phrase, at + 1)) {
     const end = at + phrase.length;
-    if (isWordEdge(charBefore(text, at), first) && isWordEdge(charAt(text, end), last) && !followsNot(text, at)) {
+    if (isWordEdge(charBefore(text, at), first) && isWordEdge(charAt(text, end), last) && !negatedAt(text, at)) {
       return true;
     }
   }

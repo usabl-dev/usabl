@@ -34,3 +34,72 @@ describe('obligationSatisfied does not count a word said right after "not"', () 
     expect(obligationSatisfied(['saved'], [live('Draft not saved, then saved')])).toBe(true);
   });
 });
+
+// The right single quote and the modifier letter apostrophe, written as code points so the test
+// reads the same in any editor.
+const RIGHT_QUOTE = String.fromCodePoint(0x2019);
+const MODIFIER_APOSTROPHE = String.fromCodePoint(0x02bc);
+
+describe('obligationSatisfied does not count a word said right after a contraction of "not" or "cannot"', () => {
+  // Normalizing turns "isn't" into "isn t", so the word before the match was "t" and the match
+  // counted. These are the most common negations in interface text.
+  it.each([
+    ['checked', "Box isn't checked"],
+    ['checked', `Box isn${RIGHT_QUOTE}t checked`],
+    ['checked', `Box isn${MODIFIER_APOSTROPHE}t checked`],
+    ['saved', "Draft wasn't saved"],
+    ['save', "You can't save"],
+    ['save', 'Cannot save'],
+  ])('does not take %j in %j', (required, text) => {
+    expect(obligationSatisfied([required], [live(text)])).toBe(false);
+  });
+
+  it.each([
+    ["isn't checked", "Box isn't checked"],
+    ['cannot save', 'Cannot save'],
+  ])('takes %j in %j when the requirement names the negation', (required, text) => {
+    expect(obligationSatisfied([required], [live(text)])).toBe(true);
+  });
+
+  it('still counts a word after a word that only ends in t', () => {
+    expect(obligationSatisfied(['saved'], [live('Draft sent, saved')])).toBe(true);
+    expect(obligationSatisfied(['checked'], [name('Cat'), state('checked')])).toBe(true);
+  });
+});
+
+describe('obligationSatisfied does not count a word that a negating prefix is joined to by a hyphen', () => {
+  // The hyphen became a space, so "un-checked" held the whole word "checked" and a page that said
+  // the opposite passed.
+  it.each([
+    ['checked', 'Box un-checked'],
+    ['checked', 'Box Un-checked'],
+    ['compliant', 'Non-compliant'],
+    ['deleted', 'non-deleted rows'],
+  ])('does not take %j in %j', (required, text) => {
+    expect(obligationSatisfied([required], [live(text)])).toBe(false);
+  });
+
+  it('takes the hyphenated word itself, written with or without the hyphen', () => {
+    expect(obligationSatisfied(['non-compliant'], [live('Non-compliant')])).toBe(true);
+    expect(obligationSatisfied(['noncompliant'], [live('Non-compliant')])).toBe(true);
+    expect(obligationSatisfied(['un-checked'], [state('unchecked')])).toBe(true);
+  });
+
+  it('keeps a prefix that does not negate working as before', () => {
+    expect(obligationSatisfied(['checked'], [live('Box pre-checked')])).toBe(true);
+    expect(obligationSatisfied(['checked'], [live('Box re-checked')])).toBe(true);
+    expect(obligationSatisfied(['pre-checked'], [live('Box pre-checked')])).toBe(true);
+  });
+
+  it('reads the prefix only as a whole word', () => {
+    expect(obligationSatisfied(['compliant'], [live('Fun-compliant')])).toBe(true);
+  });
+});
+
+describe('obligationSatisfied does not count a word said right after "partially"', () => {
+  // A reader can say "partially checked" for a mixed box, and a page can say "Partially saved".
+  it('does not take "partially checked" or "Partially saved" for the plain word', () => {
+    expect(obligationSatisfied(['checked'], [name('Select all'), live('partially checked')])).toBe(false);
+    expect(obligationSatisfied(['saved'], [live('Partially saved')])).toBe(false);
+  });
+});
