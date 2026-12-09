@@ -2464,7 +2464,8 @@ async function runStopChecks(
         // The pins are kept and no receipt is saved, so every later stop blocks the same way.
         const message = debtDriftMessageFor(judged.judgment, input.stopHookActive, ports.pins.locate(runDebt.pinName), await guardedNamesOf(guardDeps, config));
         if (input.stopHookActive) {
-          await emitProtocolAllow(ports, { message }, options);
+          // The run reached a result, so this allow counts its advisory findings like any other.
+          await emitProtocolAllow(ports, { message, notices: advisoryAllowNotice(result, checkCommand) }, options);
           return 0;
         }
         await emitProtocolBlock(ports, message, options);
