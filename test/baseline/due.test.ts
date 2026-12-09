@@ -83,4 +83,25 @@ describe('usabl baseline --due', () => {
 
     expect(writer.floor().entries.map((entry) => entry['due'])).toEqual(['2027-06-01T00:00:00.000Z', '2027-06-01T00:00:00.000Z']);
   });
+
+  it('leaves the due date of an entry it carries without seeing, and says which entries got the new date', async () => {
+    // The scans do not see Close, and nothing shows its part of the page rendered, so the entry is
+    // carried at its recorded count. This baseline did not accept that debt again, so --due leaves it.
+    const close = { ...SAVE, elementKey: 'clusters|color-contrast|name:close', due: '2027-01-15T00:00:00.000Z' };
+    const writer = new MemoryBaselineFs();
+    const outcome = await runBaseline(
+      depsWith({ version: 3, entries: [SAVE, close] }),
+      testConfig(),
+      writer,
+      { due: '2027-06-01T00:00:00.000Z' },
+    );
+
+    const byKey = new Map(writer.floor().entries.map((entry) => [entry['elementKey'], entry['due']]));
+    expect(byKey.get('clusters|color-contrast|name:close')).toBe('2027-01-15T00:00:00.000Z');
+    expect(byKey.get('clusters|color-contrast|name:save')).toBe('2027-06-01T00:00:00.000Z');
+    expect(outcome.message).toContain(
+      'the 2 entries this baseline wrote from its scans are due 2027-06-01T00:00:00.000Z. The 1 entry carried from the ' +
+        'floor it replaces keeps the due date it had, or none.',
+    );
+  });
 });

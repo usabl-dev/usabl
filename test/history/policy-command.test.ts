@@ -71,7 +71,7 @@ describe('dueDateFrom', () => {
     expect(dueDateFrom('2027-03-01T12:30:00.000Z')).toBe('2027-03-01T12:30:00.000Z');
   });
 
-  it.each(['2027-02-30', '2027-3-1', 'next week', '2027-03-01T12:30:00Z', ''])('refuses %j', (value) => {
+  it.each(['2027-02-30', '2027-3-1', 'next week', '2027-03-01T12:30:00Z', '', '0000-01-01', '0000-01-01T00:00:00.000Z'])('refuses %j', (value) => {
     expect(dueDateFrom(value)).toBeNull();
   });
 });
