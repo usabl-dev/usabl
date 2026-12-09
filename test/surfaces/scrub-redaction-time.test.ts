@@ -56,6 +56,10 @@ const SHAPES: ReadonlyArray<readonly [string, (length: number) => string]> = [
   ['keys whose values are runs of escaped quotes', (length) => repeatTo(['password="\\"\\"\\" ', "secret='\\'\\' "], length)],
   ['an unclosed quote before a long text', (length) => `password="${repeatTo(['The button has no name. '], length)}`],
   ['an unclosed quote before a long text with line breaks', (length) => `password="${repeatTo(['The button has no name.\n'], length)}`],
+  ['a long run of escaped equals signs after a parameter name', (length) => `orders?token${repeatTo(['%3D'], length)}`],
+  ['a long run of double escaped equals signs after a parameter name', (length) => `orders?token${repeatTo(['%253D'], length)}`],
+  ['credential-like parameters back to back', (length) => repeatTo(['?token%3Dx', '&session=y', ';jsessionid=z', '#access_token=w', '%3Fapi_key/v'], length)],
+  ['a query value that runs over many marks', (length) => `orders?token=${repeatTo(['a?b;c'], length)}`],
   ['ordinary prose', (length) => repeatTo(['The button has no accessible name, and the heading order skips a level. '], length)],
 ];
 

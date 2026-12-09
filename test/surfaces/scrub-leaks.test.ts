@@ -96,13 +96,9 @@ describe('a quoted value with an escaped quote inside it', () => {
   });
 
   it('keeps the text after the real closing quote', () => {
-    // The closing quote goes with the value here, as it always has when the unquoted reading of the
-    // key ends at the same quote as the quoted one.
-    expect(redactSecrets(`password="a\\" b\\" ${POISON}" after`)).toBe('password="[REDACTED] after');
+    expect(redactSecrets(`password="a\\" b\\" ${POISON}" after`)).toBe('password="[REDACTED]" after');
     expect(redactSecrets(`password="a b\\" ${POISON}" after`)).toBe('password="[REDACTED]" after');
-    // scrubString drops the closing quote, as it always has for a quoted value: its second reading
-    // takes the quote into the unquoted value after the redaction mark.
-    expect(scrubString(`secret='it\\'s ${POISON}' then more`)).toBe("secret='[REDACTED] then more");
+    expect(scrubString(`secret='it\\'s ${POISON}' then more`)).toBe("secret='[REDACTED]' then more");
   });
 
   it('reads an escaped backslash as one character, so the quote after it closes the value', () => {
@@ -134,5 +130,55 @@ describe('a quoted value with no closing quote', () => {
     for (const text of ['<input aria-label="Password :">', '{"label":"Password:"}', 'The field "Password :" has no name']) {
       expect(scrubString(text), text).toBe(text);
     }
+  });
+});
+
+describe('a credential-like URL parameter the scrub did not read', () => {
+  // The parameter name is read with the long credential words of the baseline credential key
+  // check, after `?`, `&`, `#`, or `;`, as written and after percent decoding.
+  const texts = [
+    `orders?token%3D${POISON}`,
+    `orders?token%253D${POISON}`,
+    `orders?TOKEN%3d${POISON}`,
+    `app;jsessionid=${POISON}`,
+    `app;jsessionid=${POISON}?view=1`,
+    `orders?api_key/${POISON}`,
+    `orders?session=${POISON}`,
+    `orders?view=1&access_token=${POISON}`,
+    `orders#access_token%3D${POISON}`,
+    `orders?tok%65n%3D${POISON}`,
+    `orders%3Ftoken%3D${POISON}`,
+    `login?next=%2Fcb%3Ftoken%3D${POISON}`,
+    `main > a[href="/r?token%3D${POISON}"]`,
+    `main > a#cb\\?token\\=${POISON}`,
+  ];
+
+  it('is redacted through every scrub, in identity fields too', () => {
+    for (const text of texts) expectNoPoison(text);
+  });
+
+  it('keeps the parameter name and the rest of the text', () => {
+    expect(scrubString(`orders?token%3D${POISON}&page=2`)).toBe('orders?token[REDACTED]&page=2');
+    expect(scrubString(`app;jsessionid=${POISON}?view=1`)).toBe('app;jsessionid=[REDACTED]?view=1');
+    expect(scrubString(`orders?api_key/${POISON} and more`)).toBe('orders?api_key/[REDACTED] and more');
+  });
+
+  it('leaves ordinary parameters, selectors, and prose alone', () => {
+    for (const text of [
+      'orders?view=table&page=2',
+      'input#session-timeout',
+      'main > a[href="/orders?id=7"]',
+      'orders?sort_key=name',
+      'Q&A; session notes',
+      'Is the session over? token counts are shown below.',
+      'page 2 of 3; tokens used: 40',
+    ]) {
+      expect(scrubString(text), text).toBe(text);
+    }
+  });
+
+  it('redacts these ordinary texts too, which is the cost of the rule', () => {
+    expect(scrubString('https://conf.example/agenda?session=keynote')).toBe('https://conf.example/agenda?session=[REDACTED]');
+    expect(scrubString('reports?signature_date=2024-01-01')).toBe('reports?signature_date=[REDACTED]');
   });
 });

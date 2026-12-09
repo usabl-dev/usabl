@@ -119,6 +119,26 @@ function endOfEscapeSequence(text: string, start: number): number {
 }
 
 export function neutralize(text: string): string {
+  return neutralizeInto(text, null);
+}
+
+/** One stretch the neutralizer took out: [start, end) of its input, replaced by `length` characters. */
+export interface NeutralizeEdit {
+  readonly start: number;
+  readonly end: number;
+  readonly length: number;
+}
+
+/**
+ * neutralize, and each stretch it took out, in order. For a caller that has to carry positions in
+ * the input across to the output, as the surface scrub does. The text is the same as neutralize's.
+ */
+export function neutralizeWithEdits(text: string): { text: string; edits: NeutralizeEdit[] } {
+  const edits: NeutralizeEdit[] = [];
+  return { text: neutralizeInto(text, edits), edits };
+}
+
+function neutralizeInto(text: string, edits: NeutralizeEdit[] | null): string {
   if (text.length === 0) {
     return '';
   }
@@ -185,6 +205,7 @@ export function neutralize(text: string): string {
     }
 
     out += text.slice(copied, i) + standsIn;
+    edits?.push({ start: i, end: removeUntil, length: standsIn.length });
     copied = removeUntil;
     removedAnything = true;
     i = removeUntil;

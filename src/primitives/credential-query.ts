@@ -50,16 +50,40 @@ const NAME_CHAR = /[A-Za-z0-9_.+%[\]-]/;
 const ANY_NAME_MARK = new Set(['?', '&']);
 const NAME_WITH_VALUE_MARK = new Set(['#', ';']);
 
+const HEX = /^[0-9A-Fa-f]{2}$/;
+
+function isEscapeAt(text: string, at: number): boolean {
+  return text[at] === '%' && HEX.test(text.slice(at + 1, at + 3));
+}
+
 // One pass of percent decoding that never throws. A run of escapes that is not valid UTF-8 is
-// decoded byte by byte, so each pass still makes progress.
+// decoded byte by byte, so each pass still makes progress. Runs are found by reading the text once
+// rather than with a repeated pattern group, so a run of millions of escapes cannot overflow the
+// pattern engine's stack.
 function decodeOnce(text: string): string {
-  return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
-    try {
-      return decodeURIComponent(run);
-    } catch {
-      return run.replace(/%([0-9A-Fa-f]{2})/g, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+  if (!text.includes('%')) return text;
+  let out = '';
+  let copied = 0;
+  let at = 0;
+  while (at < text.length) {
+    if (!isEscapeAt(text, at)) {
+      at += 1;
+      continue;
     }
-  });
+    let end = at;
+    while (isEscapeAt(text, end)) end += 3;
+    const run = text.slice(at, end);
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(run);
+    } catch {
+      decoded = run.replace(/%([0-9A-Fa-f]{2})/g, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+    }
+    out += text.slice(copied, at) + decoded;
+    copied = end;
+    at = end;
+  }
+  return out + text.slice(copied);
 }
 
 function formsOf(text: string): string[] {
@@ -113,4 +137,79 @@ export function credentialKeyWords(text: string, rule: CredentialKeyRule): strin
     }
   }
   return [...found].sort();
+}
+
+// A mark that starts a URL parameter: `?`, `&`, `#`, or `;` as written, or a percent escape that
+// decodes to one of them within PERCENT_DECODE_PASSES passes, such as %3F or %253F.
+const ESCAPED_PARAMETER_MARK = new RegExp(String.raw`%(?:25){0,${PERCENT_DECODE_PASSES - 1}}(?:3[Ff]|26|23|3[Bb])`, 'y');
+const PARAMETER_MARK = new Set(['?', '&', '#', ';']);
+
+// What ends a parameter value in text: white space, a quote, an angle bracket, or a backtick, as
+// in a URL written in prose, in an attribute, or in markup.
+const VALUE_END = /[\s"'<>`]/;
+
+// The characters of a parameter name as written, without the percent sign that starts an escape.
+const PLAIN_NAME_CHAR = /[A-Za-z0-9_.+[\]-]/;
+
+/** Whether the parameter mark at `at` starts a query parameter: `?` or `&`, as written or escaped. */
+function inQuery(text: string, at: number): boolean {
+  const mark = text[at];
+  if (mark === '?' || mark === '&') return true;
+  if (mark !== '%') return false;
+  const code = text.slice(at, at + markLength(text, at)).slice(-2).toUpperCase();
+  return code === '3F' || code === '26';
+}
+
+/** How long the parameter mark at `at` is, or 0 when there is none there. */
+function markLength(text: string, at: number): number {
+  if (PARAMETER_MARK.has(text[at] ?? '')) return 1;
+  if (text[at] !== '%') return 0;
+  ESCAPED_PARAMETER_MARK.lastIndex = at;
+  const match = ESCAPED_PARAMETER_MARK.exec(text);
+  return match === null ? 0 : match[0].length;
+}
+
+/**
+ * The values of the URL parameters in the text whose names look like a credential under the rule,
+ * as spans of the text, end exclusive. The surface scrub redacts these.
+ *
+ * The text is cut at each parameter mark, as written or escaped, and at each character that ends a
+ * value. Each piece from a mark is read with credentialKeyWords, so a name is matched exactly as the
+ * baseline refusal matches it: with every form of percent decoding, with selector backslashes
+ * removed, and with the `=` that `#` and `;` need. When it matches, everything after the name as
+ * written is the value: after `=`, `\=`, or `/` when one of those follows the name, and otherwise
+ * from the first character that is not a plain name character, such as the `%` of `token%3D`. So
+ * `orders?token%3DX`, `app;jsessionid=X`, and `orders?api_key/X` each give the span of X, or of
+ * %3DX for the first.
+ *
+ * Each piece ends at the next mark, and a query value that runs on past a mark takes the pieces it
+ * runs over, so the pieces do not overlap and the text is read a fixed number of times.
+ */
+export function credentialParameterValues(text: string, rule: CredentialKeyRule): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
+  let at = 0;
+  while (at < text.length) {
+    const mark = markLength(text, at);
+    if (mark === 0) {
+      at += 1;
+      continue;
+    }
+    const nameStart = at + mark;
+    let end = nameStart;
+    while (end < text.length && !VALUE_END.test(text[end] ?? '') && markLength(text, end) === 0) end += 1;
+    if (end > nameStart && credentialKeyWords(text.slice(at, end), rule).length > 0) {
+      let valueStart = nameStart;
+      while (valueStart < end && PLAIN_NAME_CHAR.test(text[valueStart] ?? '')) valueStart += 1;
+      if (text[valueStart] === '=' || text[valueStart] === '/') valueStart += 1;
+      else if (text[valueStart] === '\\' && text[valueStart + 1] === '=') valueStart += 2;
+      // A query value can hold a `?` or a `;`, so after a query mark the value runs on to the next
+      // `&` or `#` as written. The pieces it runs over are part of this value and are not read again.
+      if (valueStart < end && inQuery(text, at)) {
+        while (end < text.length && !VALUE_END.test(text[end] ?? '') && text[end] !== '&' && text[end] !== '#') end += 1;
+      }
+      if (valueStart < end) spans.push({ start: valueStart, end });
+    }
+    at = end;
+  }
+  return spans;
 }
