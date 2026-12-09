@@ -49,6 +49,7 @@ import {
   hasSubmodules,
   GATE_SUBMODULE_STEPS,
   JOB_TIMEOUT_MINUTES,
+  LATEST_GATE_CHANGE,
   runsOnWithLimit,
   TIMEOUT_TEXT,
   submodulesNote,
@@ -482,8 +483,9 @@ export async function installCi(fs: InstallFs, pin: EnginePin = NO_BUILD_RECORD,
     GATE_BRANCHED.earlierFor(gateRaw),
     GATE_BRANCHED.draftFor(gateBranch, !submodules),
     GATE_BRANCHED.previous,
+    GATE_BRANCHED.latest,
   );
-  const gate = await applyWorkflowPlan(fs, gatePlan, pin, gateDraft, 'gate workflow');
+  const gate = await applyWorkflowPlan(fs, gatePlan, pin, gateDraft, 'gate workflow', undefined, LATEST_GATE_CHANGE);
   const branch = branchFor(await fs.readFile(USABL_HISTORY_WORKFLOW_PATH), HISTORY_BRANCHED, defaultBranch);
   const historyDraft = historyWorkflow(branch, submodules);
   const history = await applyWorkflowPlan(

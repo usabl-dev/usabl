@@ -5,10 +5,24 @@
  * workflow that checked out with a short depth would make every pull request that shows accepted
  * debt a gap, so this pins fetch-depth 0 on those checkouts.
  */
+import { createHash } from 'node:crypto';
 import { load } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
-import { gateWorkflowFor } from '../../src/install/ci.js';
-import { historyWorkflow } from '../../src/install/history-ci.js';
+import { matchGlob } from '../../src/primitives/match-glob.js';
+import type { InstallFs } from '../../src/install/index.js';
+import type { EnginePin } from '../../src/install/build-info.js';
+import {
+  classifyDocsGateWorkflow,
+  classifyGateWorkflow,
+  docsGateWorkflowFor,
+  earlierForm,
+  gateWorkflowFor,
+  LATEST_GATE_TEXT,
+  pinEngineRef,
+} from '../../src/install/ci.js';
+import { installDocsCi } from '../../src/install/docs-ci.js';
+import { historyWorkflow, installCi } from '../../src/install/history-ci.js';
+import { NO_GIT } from '../../src/install/repo-git.js';
 
 interface Step {
   name?: string;
@@ -58,16 +72,15 @@ describe('the generated workflows check out the full history where usabl reads t
           expect(checkout.with?.['filter'], `${id}: ${checkout.name ?? 'checkout'}`).toBeUndefined();
         }
         for (const step of steps) {
-          // No step makes the clone shallow after the checkout, but one. The judge fetches the base
-          // commit with depth 1 only when the full clone does not hold it, as when the base branch
-          // was rewritten after the event. That fetch makes the clone shallow, so such a run ends
-          // as the shallow clone gap rather than read a cut history as complete.
+          // No step makes the clone shallow after the checkout. The judge fetches the base commit
+          // only when the full clone does not hold it, as when the base branch was rewritten after
+          // the event. A fetch with a depth there would make the clone shallow, and the run would
+          // end as the shallow clone gap with advice that cannot help, so it has no depth.
           const run = step.run ?? '';
           if (step.name === BASE_FETCH_STEP) {
-            expect(run, `${id}: ${BASE_FETCH_STEP}`).toMatch(/if ! git cat-file -e "\$\{BASE_SHA\}\^\{commit\}"[^\n]*\n\s*git fetch --no-tags --depth=1 origin "\$\{BASE_SHA\}"/u);
-            continue;
+            expect(run, `${id}: ${BASE_FETCH_STEP}`).toMatch(/if ! git cat-file -e "\$\{BASE_SHA\}\^\{commit\}"[^\n]*\n(?:\s*#[^\n]*\n)*\s*git fetch --no-tags origin "\$\{BASE_SHA\}"\n/u);
           }
-          expect(run, `${id}: ${step.name ?? 'step'}`).not.toMatch(/--depth\b|--shallow-|--deepen\b/u);
+          expect(run, `${id}: ${step.name ?? 'step'}`).not.toMatch(/--depth\b|--shallow-|--deepen\b|--unshallow\b/u);
         }
       }
     });
@@ -79,4 +92,81 @@ describe('the generated workflows check out the full history where usabl reads t
     expect(gate).toContain('usabl-scan');
     expect(history.length).toBeGreaterThanOrEqual(2);
   });
+});
+
+// The gates before this change fetched a missing base commit with depth 1. That file is usabl's own
+// text, so doctor reads it as this draft and install rewrites it, keeps its pin, and says why.
+describe('the gate drafts that fetched the base commit with depth 1', () => {
+  const OTHER_SHA = 'fedcba9876543210fedcba9876543210fedcba98';
+  const FILLED: EnginePin = { kind: 'filled', sha: '0123456789abcdef0123456789abcdef01234567', version: '0.3.0' };
+  const APP = {
+    'usabl.config.json': JSON.stringify({ appBaseUrl: 'http://127.0.0.1:9000' }),
+    'package.json': JSON.stringify({ scripts: { dev: 'vite' } }),
+  };
+  const FULL = '            git fetch --no-tags origin "${BASE_SHA}"\n';
+  const DEPTH_ONE = '            git fetch --no-tags --depth=1 origin "${BASE_SHA}"\n';
+  const SAID =
+    'It held the unedited draft an earlier 0.3.0 build wrote. This draft fetches a missing base commit with its full history, so the judge never reads a cut debt history.';
+
+  function memoryFs(files: Record<string, string>): InstallFs & { store: Record<string, string> } {
+    const store = { ...files };
+    return {
+      readFile: async (path) => store[path] ?? null,
+      glob: async (patterns) => Object.keys(store).filter((f) => patterns.some((p) => matchGlob(p, f))),
+      writeFile: async (path, contents) => {
+        store[path] = contents;
+      },
+      store,
+    };
+  }
+
+  // sha256 of each gate draft main wrote with the depth 1 fetch, with the placeholder pin, for main
+  // and another branch, without and with the submodule setting.
+  const DEPTH_ONE_DIGESTS: Record<string, string[]> = {
+    gate: [
+      'be862805b33b440a5c646a418e2b1cf7bb4f0c59c3175d07fe4366c109392849',
+      'fb630ac6813658f37727cab87f88b3deb732c8ae4b5c0d14d33a5f8f3846cc75',
+      '1ffd0496d45bb9a3fa8837cec3cbb485d5d66c80462f797603206db273601509',
+      '04b5024238e892517c654eb084ac56d1c6bcf103aec563f3fbe6895f6a0e72de',
+    ],
+    docs: [
+      '356a25404195bc9ef5d1fcfa2b567174bb0a0b6a5eab209e123c4b503bfd996d',
+      '2060a68075516b7566acd16bd013642f615cff8150073a65d17bdf0d21df6020',
+      '0a19edd873423482622876f2f21004a7c9b821ba6cf83829ffbdd189caaed874',
+      '789dfb4d26c246d98e2c35b685226da860bb7df97358c062e82be9964afc6d89',
+    ],
+  };
+  const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+  it('is byte for byte what main wrote before', () => {
+    for (const [kind, draftFor] of [['gate', gateWorkflowFor], ['docs', docsGateWorkflowFor]] as const) {
+      const forms = ['main', 'trunk'].flatMap((branch) => [false, true].map((submodules) => earlierForm(draftFor(branch, submodules), LATEST_GATE_TEXT)));
+      expect(forms.map(sha256), kind).toEqual(DEPTH_ONE_DIGESTS[kind]);
+    }
+  });
+
+  const gates = [
+    { name: 'the gate', path: '.github/workflows/usabl-gate.yml', draftFor: gateWorkflowFor, classify: classifyGateWorkflow, install: installCi },
+    { name: 'the docs gate', path: '.github/workflows/usabl-docs-gate.yml', draftFor: docsGateWorkflowFor, classify: classifyDocsGateWorkflow, install: installDocsCi },
+  ];
+
+  for (const gate of gates) {
+    it(`${gate.name}: doctor reads it as this draft, and install rewrites it and keeps the pin`, async () => {
+      for (const submodules of [false, true]) {
+        const current = gate.draftFor('main', submodules);
+        expect(current.split(FULL)).toHaveLength(2);
+        expect(current).not.toContain('--depth=1');
+        // The whole if block as the draft before this change wrote it: one line, with depth 1.
+        const block = /( {10}if ! git cat-file -e "\$\{BASE_SHA\}\^\{commit\}" 2> \/dev\/null; then\n)[^]*?( {10}fi\n)/u;
+        expect(current).toMatch(block);
+        const before = pinEngineRef(current.replace(block, `$1${DEPTH_ONE}$2`), OTHER_SHA);
+        expect(gate.classify(before)).toBe('wired');
+        const fs = memoryFs({ ...APP, ...(submodules ? { '.gitmodules': '[submodule "x"]\n\tpath = x\n\turl = ../x.git\n' } : {}), [gate.path]: before });
+        const result = await gate.install(fs, FILLED, NO_GIT);
+        expect(result.exitCode).toBe(0);
+        expect(fs.store[gate.path]).toBe(pinEngineRef(current, OTHER_SHA));
+        expect(result.message).toContain(`Rewrote ${gate.path}. ${SAID} The engine pin ${OTHER_SHA} is kept.`);
+      }
+    });
+  }
 });

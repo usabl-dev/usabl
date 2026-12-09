@@ -16,6 +16,7 @@ import {
   DOCS_GATE_SETUP_STEPS,
   engineRefFor,
   hasSubmodules,
+  LATEST_GATE_CHANGE,
   GATE_SUBMODULE_STEPS,
   planWorkflow,
   submodulesNote,
@@ -41,10 +42,13 @@ export async function installDocsCi(fs: InstallFs, pin: EnginePin = NO_BUILD_REC
       DOCS_GATE_BRANCHED.earlierFor(raw),
       DOCS_GATE_BRANCHED.draftFor(branch, !submodules),
       DOCS_GATE_BRANCHED.previous,
+      DOCS_GATE_BRANCHED.latest,
     ),
     pin,
     draft,
     'docs gate workflow',
+    undefined,
+    LATEST_GATE_CHANGE,
   );
   const branchFacts = branchReport([{ workflow: DOCS_GATE_BRANCHED, branch, action: docsGate.result.action }], defaultBranch);
 

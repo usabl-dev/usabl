@@ -14,6 +14,7 @@ import {
   EARLIER_DOCS_GATE_WORKFLOW,
   EARLIER_GATE_WORKFLOW,
   gateWorkflowFor,
+  LATEST_GATE_TEXT,
   PREVIOUS_GATE_TEXT,
   type EarlierText,
   USABL_DOCS_GATE_WORKFLOW_PATH,
@@ -54,6 +55,7 @@ export const GATE_BRANCHED: BranchedWorkflow = {
   draftFor: gateWorkflowFor,
   earlierFor: () => EARLIER_GATE_WORKFLOW,
   previous: PREVIOUS_GATE_TEXT,
+  latest: LATEST_GATE_TEXT,
 };
 
 export const DOCS_GATE_BRANCHED: BranchedWorkflow = {
@@ -64,6 +66,7 @@ export const DOCS_GATE_BRANCHED: BranchedWorkflow = {
   draftFor: docsGateWorkflowFor,
   earlierFor: () => EARLIER_DOCS_GATE_WORKFLOW,
   previous: PREVIOUS_GATE_TEXT,
+  latest: LATEST_GATE_TEXT,
 };
 
 /** The branch a workflow file names in its trigger, or null when it names none usabl can read. */

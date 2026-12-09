@@ -29,6 +29,8 @@ import {
   docsGateWorkflowFor,
   earlierForm,
   gateWorkflowFor,
+  LATEST_GATE_CHANGE,
+  LATEST_GATE_TEXT,
   pinEngineRef,
   REQUIRED_GATE_JOB,
   TIMEOUT_TEXT,
@@ -245,8 +247,10 @@ interface Generated {
 }
 
 const WORKFLOWS: Generated[] = [
-  { kind: 'gate', path: USABL_GATE_WORKFLOW_PATH, draftFor: gateWorkflowFor, classify: classifyGateWorkflow, install: installCi, limits: GATE_LIMITS, latest: [], latestSaid: '' },
-  { kind: 'docs', path: USABL_DOCS_GATE_WORKFLOW_PATH, draftFor: docsGateWorkflowFor, classify: classifyDocsGateWorkflow, install: installDocsCi, limits: GATE_LIMITS, latest: [], latestSaid: '' },
+  { kind: 'gate', path: USABL_GATE_WORKFLOW_PATH, draftFor: gateWorkflowFor, classify: classifyGateWorkflow, install: installCi, limits: GATE_LIMITS,
+    latest: LATEST_GATE_TEXT, latestSaid: LATEST_GATE_CHANGE },
+  { kind: 'docs', path: USABL_DOCS_GATE_WORKFLOW_PATH, draftFor: docsGateWorkflowFor, classify: classifyDocsGateWorkflow, install: installDocsCi, limits: GATE_LIMITS,
+    latest: LATEST_GATE_TEXT, latestSaid: LATEST_GATE_CHANGE },
   { kind: 'history', path: USABL_HISTORY_WORKFLOW_PATH, draftFor: historyWorkflow, classify: classifyHistoryWorkflow, install: installCi, limits: HISTORY_LIMITS,
     latest: LATEST_HISTORY_TEXT,
     latestSaid: ' This draft adds the overdue-debt job, which reports overdue accessibility debt on the default branch as its own check. It reads only and needs no new permission.' },
@@ -593,9 +597,10 @@ describe('every rewrite of an older draft says it now sets a time limit', () => 
   const LIMITS =
     'This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.';
   const fixture = (name: string): string => readFileSync(new URL(`../../fixtures/install/earlier-0.3.0/${name}`, import.meta.url), 'utf8');
-  // The overdue-debt job is taken out before the limits, because no draft before the limits had it.
-  // For the gates it is not there, so that step changes nothing.
-  const beforeLimits = (draft: string): string => earlierForm(earlierForm(draft, LATEST_HISTORY_TEXT), TIMEOUT_TEXT);
+  // The newest change to each draft is taken out before the limits, because no draft before the
+  // limits had it: the overdue-debt job for the history workflow, the full base fetch for the gates.
+  // Each one is absent from the other drafts, so it changes nothing there.
+  const beforeLimits = (draft: string): string => earlierForm(earlierForm(draft, [...LATEST_GATE_TEXT, ...LATEST_HISTORY_TEXT]), TIMEOUT_TEXT);
   const oldDownload = (draft: string): string => beforeLimits(draft).replaceAll('await out.writeFile(chunk);', 'await out.write(chunk);');
   const cases = [
     { name: 'the earlier gate', path: USABL_GATE_WORKFLOW_PATH, install: installCi, raw: fixture('usabl-gate.yml'), now: gateWorkflowFor('main'),

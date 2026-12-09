@@ -795,7 +795,9 @@ ${ENGINE_CHECK}
             exit 1
           fi
           if ! git cat-file -e "\${BASE_SHA}^{commit}" 2> /dev/null; then
-            git fetch --no-tags --depth=1 origin "\${BASE_SHA}"
+            # No depth: a fetch with a depth would make this full clone shallow, and the check
+            # would then stop at a coverage gap that no change to the workflow can clear.
+            git fetch --no-tags origin "\${BASE_SHA}"
           fi
 
       - name: Allow the Chromium sandbox
@@ -1186,9 +1188,26 @@ export const PREVIOUS_GATE_TEXT: EarlierText = [
   [ENFORCE_STEP, PREVIOUS_ENFORCE_STEP],
 ];
 
+// The newest change to the gates: the judge fetches a missing base commit with no depth. The draft
+// before it fetched that commit with depth 1, which made the full clone shallow.
+export const LATEST_GATE_TEXT: EarlierText = [
+  [
+    '            # No depth: a fetch with a depth would make this full clone shallow, and the check\n' +
+      '            # would then stop at a coverage gap that no change to the workflow can clear.\n' +
+      '            git fetch --no-tags origin "${BASE_SHA}"\n',
+    '            git fetch --no-tags --depth=1 origin "${BASE_SHA}"\n',
+  ],
+];
+
+/** What install says the newest change to the gates adds, after the rest; see applyWorkflowPlan. */
+export const LATEST_GATE_CHANGE =
+  ' This draft fetches a missing base commit with its full history, so the judge never reads a cut debt history.';
+
 const EARLIER_GATE_TEXT: EarlierText = [
-  // The earlier build set no time limit and also wrote the previous verdict hint, so those are put
-  // back first, and the entries below change that text further.
+  // The earlier build fetched the base commit with depth 1, set no time limit, and wrote the
+  // previous verdict hint, so those are put back first, and the entries below change that text
+  // further.
+  ...LATEST_GATE_TEXT,
   ...TIMEOUT_TEXT,
   ...PREVIOUS_GATE_TEXT,
   ['  pull_request:\n    branches: ["main"]\n', '  pull_request:\n    branches: [main]\n'],
@@ -1405,11 +1424,11 @@ export async function planWorkflow(
 }
 
 export async function planCi(fs: InstallFs, engineRef: string | null = null, branch = 'main'): Promise<CiPlan> {
-  return planWorkflow(fs, USABL_GATE_WORKFLOW_PATH, gateWorkflowFor(branch), engineRef, null, null, PREVIOUS_GATE_TEXT);
+  return planWorkflow(fs, USABL_GATE_WORKFLOW_PATH, gateWorkflowFor(branch), engineRef, null, null, PREVIOUS_GATE_TEXT, LATEST_GATE_TEXT);
 }
 
 export async function planDocsCi(fs: InstallFs, engineRef: string | null = null, branch = 'main'): Promise<CiPlan> {
-  return planWorkflow(fs, USABL_DOCS_GATE_WORKFLOW_PATH, docsGateWorkflowFor(branch), engineRef, null, null, PREVIOUS_GATE_TEXT);
+  return planWorkflow(fs, USABL_DOCS_GATE_WORKFLOW_PATH, docsGateWorkflowFor(branch), engineRef, null, null, PREVIOUS_GATE_TEXT, LATEST_GATE_TEXT);
 }
 
 /** The commit to pin for this build, or null to keep the placeholder. */
@@ -1637,7 +1656,7 @@ export function appGateSetupSteps(app: AppOrigin): string[] {
 export async function writeCi(fs: InstallFs, plan: CiPlan, pin: EnginePin = NO_BUILD_RECORD): Promise<InstallResult> {
   const app = await readAppOrigin(fs);
   return composeCiReport({
-    applied: [await applyWorkflowPlan(fs, plan, pin, USABL_GATE_WORKFLOW, 'gate workflow')],
+    applied: [await applyWorkflowPlan(fs, plan, pin, USABL_GATE_WORKFLOW, 'gate workflow', undefined, LATEST_GATE_CHANGE)],
     pin,
     notes: appGateNotes(app),
     setupSteps: appGateSetupSteps(app),
@@ -1662,7 +1681,7 @@ export const DOCS_GATE_SETUP_STEPS: readonly string[] = [
 // takes the default branch from git and adds the steps that depend on it.
 export async function writeDocsCi(fs: InstallFs, plan: CiPlan, pin: EnginePin = NO_BUILD_RECORD): Promise<InstallResult> {
   return composeCiReport({
-    applied: [await applyWorkflowPlan(fs, plan, pin, USABL_DOCS_GATE_WORKFLOW, 'docs gate workflow')],
+    applied: [await applyWorkflowPlan(fs, plan, pin, USABL_DOCS_GATE_WORKFLOW, 'docs gate workflow', undefined, LATEST_GATE_CHANGE)],
     pin,
     notes: DOCS_GATE_NOTES,
     setupSteps: DOCS_GATE_SETUP_STEPS,
@@ -1810,9 +1829,9 @@ export function classifyBranchedWorkflow(
 }
 
 export function classifyGateWorkflow(raw: string | null): GateWorkflowState {
-  return classifyBranchedWorkflow(raw, 'pull_request', gateWorkflowFor, PREVIOUS_GATE_TEXT);
+  return classifyBranchedWorkflow(raw, 'pull_request', gateWorkflowFor, PREVIOUS_GATE_TEXT, LATEST_GATE_TEXT);
 }
 
 export function classifyDocsGateWorkflow(raw: string | null): GateWorkflowState {
-  return classifyBranchedWorkflow(raw, 'pull_request', docsGateWorkflowFor, PREVIOUS_GATE_TEXT);
+  return classifyBranchedWorkflow(raw, 'pull_request', docsGateWorkflowFor, PREVIOUS_GATE_TEXT, LATEST_GATE_TEXT);
 }

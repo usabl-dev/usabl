@@ -18,6 +18,8 @@ import {
   docsGateWorkflowFor,
   earlierForm,
   gateWorkflowFor,
+  LATEST_GATE_CHANGE,
+  LATEST_GATE_TEXT,
   pinEngineRef,
   PREVIOUS_GATE_TEXT,
   TIMEOUT_TEXT,
@@ -38,8 +40,9 @@ const CONFIG = JSON.stringify({ appBaseUrl: 'http://127.0.0.1:9000' });
 const APP = { 'usabl.config.json': CONFIG, 'package.json': JSON.stringify({ scripts: { dev: 'vite' } }) };
 const GITMODULES = '[submodule "lib"]\n\tpath = lib\n\turl = https://github.com/example/lib.git\n';
 
-// No earlier draft set a time limit, so each is built from this draft with the limits taken out.
-const beforeLimits = (draft: string): string => earlierForm(draft, TIMEOUT_TEXT);
+// No earlier draft set a time limit or fetched the base commit with its full history, so each is
+// built from this draft with the full fetch put back first and then the limits taken out.
+const beforeLimits = (draft: string): string => earlierForm(earlierForm(draft, LATEST_GATE_TEXT), TIMEOUT_TEXT);
 const previousGate = (branch: string, submodules = false): string =>
   earlierForm(beforeLimits(gateWorkflowFor(branch, submodules)), PREVIOUS_GATE_TEXT);
 const previousDocsGate = (branch: string, submodules = false): string =>
@@ -94,7 +97,7 @@ async function doctor(files: Record<string, string>, id: 'ci' | 'docs-ci'): Prom
 }
 
 const REWROTE = (path: string): string =>
-  `Rewrote ${path}. It held the unedited draft an earlier 0.3.0 build wrote, whose Enforce accessibility step said to look for accessibility barriers on every result that is not a pass. This draft names what holds the merge. This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.`;
+  `Rewrote ${path}. It held the unedited draft an earlier 0.3.0 build wrote, whose Enforce accessibility step said to look for accessibility barriers on every result that is not a pass. This draft names what holds the merge. This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.${LATEST_GATE_CHANGE}`;
 const REVIEW = 'Review the file and commit it: the change is only on disk until you do.';
 
 describe('the previous form usabl recognises', () => {
