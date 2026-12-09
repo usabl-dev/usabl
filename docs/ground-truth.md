@@ -7753,9 +7753,18 @@ What makes them cheap to add:
 ## 16. Advisory lane
 
 Findings with `evidenceClass: 'model-judgment'` or `'preview'` are advisory: they are surfaced
-but never block. Voice lane findings are `preview` unless a team promotes their obligation class
-(section 7.5), and findings from the optional engines are `preview` too (section 7.7). The shared
-predicate `isAdvisoryFinding` in `src/output/disclosure.ts` names them. It picks the group a
+but never block. These sources make `preview` findings:
+
+- the voice lane, unless a team promotes the obligation class (section 7.5);
+- the silent change rule, always;
+- the optional engines, Deque and Evinced, whose findings are all `preview` in this release
+  (section 7.7);
+- a requirement no person has approved yet: its checks, and the one finding that says it could
+  not be checked (`src/intake/requirement-approval.ts`).
+
+Nothing in usabl makes a `model-judgment` finding yet; one can only arrive in a Result document
+that usabl reads. None of these checks is approved to block a run. The shared predicate
+`isAdvisoryFinding` in `src/output/disclosure.ts` names them. It picks the group a
 finding is shown in and nothing else: whether a finding blocks still comes from
 `isBlockingBarrier`, which is false for every advisory finding. A promoted voice finding is
 `deterministic`, so every surface shows it as blocking, in the blocking group.
@@ -7765,7 +7774,8 @@ finding is shown in and nothing else: whether a finding blocks still comes from
 Every surface shows advisory findings in a group of their own, never beside the findings that
 block and never beside recorded debt, which the gate accepted after a check that can block. The
 group is named "Advisory (non-gating)" and carries the same note everywhere: "usabl does not block
-on these. They come from checks still in preview. They are not confirmed accessibility barriers."
+on these. They come from checks that are not approved to block a run. They are not confirmed
+accessibility barriers." The middle sentence is worded to be true for every source above.
 A voice finding carries page text, so each surface seals it exactly as it seals any other finding.
 With no advisory finding in a Result, every surface prints what it printed before this group
 existed.
@@ -7789,16 +7799,23 @@ existed.
   the severity; the rule, the screen, and what a user experiences go inside the untrusted frame,
   under labels that start with "advisory", so none reads as a piece of a numbered accessibility
   barrier.
-  A shortened message drops advisory groups first, before any blocking group, and its closing
-  note counts them. Advisory findings alone never make the hook block and never ask the agent to
-  keep working: the decision comes from the verdict, which they cannot move. An allow from a run
-  with advisory findings carries one line after the decision, "Advisory (non-gating): usabl also
-  reported N findings from checks still in preview. usabl does not block on these. Run usabl
-  check to see them." (with the check the stop names). In Claude Code it reaches the person
-  through `systemMessage`; the agent does not see it. In Cursor it goes to the hook output log
-  only, as every allow notice does, because Cursor's stop answer has no field for the person and
-  a `followup_message` would make the agent keep working. A stored receipt allow scans nothing,
-  so it carries no such line.
+  The message is first fitted to its budget without the advisory groups, so the blocking part
+  is exactly what it would be with no advisory finding. Advisory groups take only the room left:
+  all of them when they fit, else as many as fit, and the closing note counts the rest. A
+  message already shortened shows none of them. When not even the note's mention of them fits,
+  the message is the blocking message alone. Advisory findings alone never make the hook block
+  and never ask the agent to keep working: the decision comes from the verdict, which they
+  cannot move. An allow after a run that reached a result carries one line after the decision
+  when the run had advisory findings, "Advisory (non-gating): usabl also reported N findings
+  from checks that are not approved to block a run. usabl does not block on these. Run usabl
+  check to see them." (with the check the stop names). That holds for the allow that follows
+  the verdict and for the continuation let through after accepted debt drift. In Claude Code it
+  reaches the person through `systemMessage`; the agent does not see it. In Cursor it goes to
+  the hook output log only, as every allow notice does, because Cursor's stop answer has no
+  field for the person and a `followup_message` would make the agent keep working. Other allows
+  carry no such line. A stored receipt allow scans nothing. The continuation let through after
+  a guard failure stops before the run, so there is no result to count. The fail-open allow
+  after a hook error does not carry it either.
 - **Gate:** explicitly excluded from verdict computation.
 
 ### Sketches

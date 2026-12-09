@@ -238,10 +238,11 @@ not by weakening the tool.
 - **No observe mode.** When usabl is on, `not_covered` blocks and regressions block.
   Existing known debt is in the evidence floor, not silently passing.
 - **There is no advise mode.** No switch turns gating off. Deterministic findings gate.
-  Only findings from checks still in preview are advisory: voice lane findings whose class
-  no team promoted, and findings from the optional engines. Every surface lists them in an
-  "Advisory (non-gating)" group of their own, and they never block. Nothing produces
-  `model-judgment` findings yet.
+  Only findings from checks that are not approved to block a run are advisory: voice lane
+  findings whose class no team promoted, silent change findings, findings from the optional
+  engines, and findings from a requirement no person has approved yet, including the one
+  that says it could not be checked. Every surface lists them in an "Advisory (non-gating)"
+  group of their own, and they never block. Nothing produces `model-judgment` findings yet.
 - **Waivers are the debt path.** One finding, one owner, one expiry. Not "this page
   is advisory." An expired waiver is inert; the finding is then carried if the floor holds
   its identity and blocks only if it is new against the floor.
