@@ -299,14 +299,25 @@ try {
   // there. One JSX module must come out with its source attributes. webpack comes from this
   // repository, so the consumer above still proves usabl installs without it. A second loader
   // turns the module into a string, so the build needs no JSX compiler.
-  let webpack = null;
+  //
+  // Only webpack itself not being found skips this step. The name is resolved first, and only a
+  // failure to find the package counts as not installed. A webpack that is found but fails to load
+  // throws from the import below and fails the step. In CI webpack is a pinned dependency, so a
+  // missing webpack there fails the step too: a skip would hide that it was removed.
+  let webpackUrl = null;
   try {
-    ({ default: webpack } = await import('webpack'));
-  } catch {
-    webpack = null;
+    webpackUrl = import.meta.resolve('webpack');
+  } catch (error) {
+    if (error?.code !== 'ERR_MODULE_NOT_FOUND') {
+      throw error;
+    }
   }
-  let loaderLine = 'the published webpack loader was skipped: webpack is not installed in this checkout';
-  if (webpack !== null) {
+  if (webpackUrl === null && process.env.CI !== undefined && process.env.CI !== '') {
+    throw new Error('webpack is not installed, so the published webpack loader cannot be checked; CI must install it');
+  }
+  let loaderLine = 'usabl package smoke: skipped the published webpack loader: webpack is not installed in this checkout.';
+  if (webpackUrl !== null) {
+    const { default: webpack } = await import(webpackUrl);
     const webpackApp = join(workspace, 'webpack-app');
     await mkdir(join(webpackApp, 'src'), { recursive: true });
     await writeFile(join(webpackApp, 'src', 'App.jsx'), 'export const App = () => <button type="button">Save</button>;\n');
@@ -341,12 +352,11 @@ try {
       /<button type=\\"button\\" data-source-file=\\"src\/App\.jsx\\" data-source-line=\\"1\\">/,
       'the published webpack loader did not add source attributes to src/App.jsx',
     );
-    loaderLine = 'the published webpack loader transformed a module in a webpack build';
+    loaderLine = 'usabl package smoke: the published webpack loader transformed a module in a webpack build.';
   }
 
-  process.stdout.write(
-    `usabl package smoke: installed CLI, stop-hook command, and direct or linked Stop hooks executed; ${loaderLine}.\n`,
-  );
+  process.stdout.write('usabl package smoke: installed CLI, stop-hook command, and direct or linked Stop hooks executed.\n');
+  process.stdout.write(`${loaderLine}\n`);
 } finally {
   await rm(workspace, { recursive: true, force: true });
 }
