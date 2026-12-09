@@ -2295,8 +2295,10 @@ outside every table as the control in an accepted row. Either way a new barrier 
 
 - Voicing lane: the stop role rule (`voicing/stop-no-role`) drives no step of its own. It reads the
   accessibility tree the browser computes over CDP at each keyboard walk stop, and its scroll facts
-  in an isolated world, and its evidence holds only the stop number and the role, so page script
-  cannot answer for it and a name or value does not reach output.
+  in an isolated world. After the walk it finds each failing stop's element again by its path in
+  the same isolated world and reads its node over CDP, without moving focus. Its evidence holds only
+  the stop number and the role, so page script cannot answer for it and a name or value does not
+  reach output.
 
 **Not handled:** the interaction contract tiers drain through the keyboard step runner, which does
 not run the closed shadow root check, so a change outside a modal there can still count as heard.

@@ -304,10 +304,11 @@ A screen is not covered when its keyboard walk stopped before the end of the pag
 starts `on screen <id>, the keyboard walk was cut short` and says why and what to do:
 
 - **It reached its limit of presses of Tab, or ran out of its time budget.** A long table page
-  has more stops than the default of 200, or takes longer than 15 seconds. A press of Tab inside a
-  region the walk cannot read counts toward the limit but is not a new stop, so the gap names both
-  numbers. Raise the budget for that screen in `usabl.config.json`, up to 2000 presses and
-  300000 ms:
+  has more stops than the default of 200, or takes longer than 15 seconds. The stop role check's
+  wait and its second reads come after the walk, so they do not count toward the 15 seconds. A
+  press of Tab inside a region the walk cannot read counts toward the limit but is not a new stop,
+  so the gap names both numbers. Raise the budget for that screen in `usabl.config.json`, up to
+  2000 presses and 300000 ms:
 
   ```json
   "keyboardWalk": { "perSurface": { "jobs": { "tabCap": 600, "wallClockMs": 60000 } } }
