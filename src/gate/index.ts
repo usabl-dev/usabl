@@ -172,10 +172,16 @@ function overdueOf(input: GateInput, findings: readonly Finding[], checkedScreen
     checkedScreens,
     fixed: new Set(findings.filter((f) => f.status === 'fixed').map((f) => identityKey(f))),
     // The gate's own waiver rule, read on the floor entry, so an overdue barrier the run did not see
-    // is matched the same way a finding would be.
-    waived: (entry) => active.some((w) => waiverMatchesFinding(w, entry)),
+    // is matched the same way a finding would be. The earliest end, as for an applied waiver.
+    waivedUntil: (entry) => earliestExpiry(active.filter((w) => waiverMatchesFinding(w, entry))),
     ...(ageUnknown === undefined ? {} : { ageUnknown: new Set(ageUnknown.map((identity) => identityKey(identity))) }),
   });
+}
+
+// The earliest end among these waivers, or null when there are none. Each end is ISO-8601 UTC, which
+// the input check holds every waiver to, so text order is time order.
+function earliestExpiry(waivers: readonly Waiver[]): string | null {
+  return waivers.length === 0 ? null : sortBy(waivers.map((w) => w.expires), (expires) => expires)[0]!;
 }
 
 /**

@@ -1579,8 +1579,9 @@ export interface OverdueDebtEntry {
  * What the overdue debt policy found on a run. Present only when the policy is on.
  * - `blocking`: overdue debt on a screen this run checked. Each entry blocks the run.
  * - `elsewhere`: overdue debt on a screen this run did not check. A warning, never a block.
- * - `nextDue`: the earliest deadline still ahead for debt on a checked screen, or null. A receipt
- *   binds it, so it stops standing for the tree once that debt becomes overdue.
+ * - `nextDue`: the earliest time still ahead at which debt on a checked screen would change the
+ *   verdict, or null: a deadline not yet reached, or the end of a live waiver that covers debt with a
+ *   deadline or an unknown age. A receipt binds it, so it stops standing for the tree at that time.
  */
 export interface OverdueDebt {
   blocking: OverdueDebtEntry[];

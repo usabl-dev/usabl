@@ -72,7 +72,9 @@ function policyReport(tracking: DebtTracking, inputs: DebtPolicyInputs, now: str
     now,
     checkedScreens: new Set(),
     fixed: new Set(),
-    waived: (entry) => active.some((waiver) => waiverMatchesFinding(waiver, entry)),
+    // Main checks no screen here, so the end of a waiver is never a next time to bind. Only whether
+    // one covers the entry now matters.
+    waivedUntil: (entry) => active.find((waiver) => waiverMatchesFinding(waiver, entry))?.expires ?? null,
   });
   const dueDates = tracking.floor.entries.filter((entry) => entry.due !== undefined).length;
   return {

@@ -42,8 +42,8 @@ export interface OverdueInput {
   checkedScreens: ReadonlySet<string>;
   // The identities this run showed fixed, by identityKey.
   fixed: ReadonlySet<string>;
-  // Whether a live waiver covers the entry.
-  waived: (entry: FloorEntry) => boolean;
+  // When the earliest live waiver that covers the entry ends, or null when none covers it.
+  waivedUntil: (entry: FloorEntry) => string | null;
   // The identities whose age is unknown with maxAgeDays set, by identityKey. Absent means none.
   ageUnknown?: ReadonlySet<string>;
 }
@@ -82,8 +82,16 @@ export function overdueDebtOf(input: OverdueInput): OverdueOutcome {
     const key = identityKey(entry);
     const deadline = earliest.get(key);
     const ageUnknown = input.ageUnknown?.has(key) === true;
-    if ((deadline === undefined && !ageUnknown) || input.fixed.has(key) || input.waived(entry)) continue;
+    if ((deadline === undefined && !ageUnknown) || input.fixed.has(key)) continue;
     const checked = input.checkedScreens.has(entry.screenId);
+    // A live waiver covers it, so it does not block now. When the waiver ends it counts again, and a
+    // run then may block or have a gap, so on a checked screen the end is the next time that matters.
+    // The run did not see this debt, so no waived finding carries the waiver into the receipt.
+    const waivedUntil = input.waivedUntil(entry);
+    if (waivedUntil !== null) {
+      if (checked && (nextDue === null || waivedUntil < nextDue)) nextDue = waivedUntil;
+      continue;
+    }
     // Text order is time order for ISO-8601 UTC, which the input check holds every value to.
     if (deadline !== undefined && deadline.due <= input.now) {
       const ageDays = deadline.firstSeen === null ? null : Math.max(0, Math.floor((nowMs - Date.parse(deadline.firstSeen)) / DAY_MS));
