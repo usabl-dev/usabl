@@ -57,14 +57,21 @@ function isWordEdge(outside: string | undefined, inside: string | undefined): bo
   return outside === undefined || outside === ' ' || isUnspaced(outside) || isUnspaced(inside);
 }
 
-// Whether the phrase occurs in the text as whole words. Both are already normalized, so they hold
-// only letters, digits, marks, and single spaces.
+// Whether the word right before index is "not". The transcript says "not checked" for a box that is
+// not checked, and that holds the whole word "checked". Only the one word before is read, and only
+// in English. Missing a match is the safe side: it gives a finding, never a pass.
+function followsNot(text: string, index: number): boolean {
+  return index >= 4 && text.slice(index - 4, index) === 'not ' && (index === 4 || text[index - 5] === ' ');
+}
+
+// Whether the phrase occurs in the text as whole words, and not right after "not". Both are
+// already normalized, so they hold only letters, digits, marks, and single spaces.
 function holdsWholePhrase(text: string, phrase: string): boolean {
   const first = charAt(phrase, 0);
   const last = charBefore(phrase, phrase.length);
   for (let at = text.indexOf(phrase); at >= 0; at = text.indexOf(phrase, at + 1)) {
     const end = at + phrase.length;
-    if (isWordEdge(charBefore(text, at), first) && isWordEdge(charAt(text, end), last)) {
+    if (isWordEdge(charBefore(text, at), first) && isWordEdge(charAt(text, end), last) && !followsNot(text, at)) {
       return true;
     }
   }

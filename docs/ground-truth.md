@@ -1326,7 +1326,10 @@ words of that stop, the focused control's name, role, and states and the live te
 counts only as whole words: the text on each side of it must be the start or end of the words,
 or a space. So "unchecked" does not meet "checked", "undeleted" does not meet "deleted", and
 "unsaved" does not meet "saved". A phrase can still run across two announcements, such as the
-name and the role. One limit: Han, Hiragana, Katakana, Thai, Lao, Khmer, and Myanmar are written
+name and the role. A match right after the word "not" does not count, so "not checked" does not
+meet "checked", while it does meet "not checked". Only the one word before is read, and only in
+English: "not yet checked" still meets "checked". Missing a match there is the safe side, since
+it gives a finding, never a pass. One limit: Han, Hiragana, Katakana, Thai, Lao, Khmer, and Myanmar are written
 without spaces between words, so where a character in one of those scripts meets the phrase, on
 either side of the edge, that edge counts as a word edge. A longer word in those scripts still
 meets a shorter one inside it: "未削除" (not deleted) still meets "削除" (deleted).
