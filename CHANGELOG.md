@@ -21,7 +21,8 @@
   overdue` lists overdue debt on main. With `maxAgeDays` set, it also says how many accessibility
   barriers it could not check against `maxAgeDays`, because no full scan of main has seen them
   yet. The generated history workflow runs it in a new read-only `overdue-debt` job as its own
-  check; do not make that check required. `usabl install --ci` still recognises every earlier history
+  check; do not make that check required. The job has a time limit like every other generated
+  job: 10 minutes, set with the repository variable `USABL_OVERDUE_DEBT_TIMEOUT_MINUTES`. `usabl install --ci` still recognises every earlier history
   draft and adds the job, keeping the engine pin. Tracking issues for overdue debt are not built.
 - The keyboard walk now checks that each Tab stop has a role a screen reader can say. A stop
   whose role is `generic`, `none`, or `presentation`, such as a `div` with `tabindex="0"`, is a
@@ -529,12 +530,15 @@
   confirmed a fix there. Before, a shallow clone read part of the history, and a `.git/shallow`
   file could cut it. This holds on every path that reads the history: a plain `usabl check`, the
   CI judge (`usabl check --trusted-ref`), and the Stop hook. A history reader that cannot say
-  whether the clone is shallow is read as shallow. Newly blocked until the full history is
+  whether the clone is shallow is read as shallow, and the gap says so. A custom `HistoryReader`
+  passed to `run()` must now answer `isShallow`; one that does not is read as shallow, even in a
+  full clone. Newly blocked until the full history is
   fetched: the Stop hook in a shallow clone, and a hand-written CI workflow that checks out with
   a short depth (`actions/checkout` defaults to depth 1) and fetches `usabl/history`. The
-  generated workflows check out with `fetch-depth: 0`. The generated judge fetches the base
-  commit with depth 1 only when its clone lacks it, and that fetch makes the clone shallow, so
-  such a run ends as this gap too. With no history branch, nothing changes.
+  generated workflows check out with `fetch-depth: 0`. With no history branch, nothing changes.
+- The generated judge fetches a base commit its clone lacks, as after a base branch is
+  force-pushed, with its full history. It fetched that commit with depth 1, which made the full
+  clone shallow. Run the installer again to get the change; it keeps your engine pin.
 - A page with a long run of JWT-like text, such as `eyJa-eyJa-eyJa` with no dot, or a long run
   like `a.a.a` with no `://`, no longer stalls a scan: scrubbing it took time that grew with the
   square of its length, and now grows in proportion to it. Redaction and URL stripping output are
