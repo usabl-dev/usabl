@@ -1,0 +1,88 @@
+/**
+ * ci/usabl-gate.sh on the screen this repository's own gate judges, end to end in real Chromium.
+ * Gated behind USABL_INTEGRATION=1 like the other real-browser suites, because the judge launches
+ * Chromium with its sandbox on.
+ *
+ * Each case is a scratch repository whose base holds this repository's own config, with only the
+ * origin moved to a free port, and whose head adds the self-gate screen. The build archive holds
+ * the head's fixtures/live folder, packed the way build-app packs a build. The script unpacks it,
+ * serves it, and runs the judge. The clean screen must pass with exit 0. The same screen with its
+ * field's label taken away must block with exit 1, a regression.
+ */
+import { readFileSync } from 'node:fs';
+import { mkdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Result } from '../../src/contracts/index.js';
+import { bundle, makeWork, removeWork, ROOT } from '../support/real-stop-hook.js';
+import { changeRepository, freePort, packBuild, runGate } from '../support/usabl-gate.js';
+
+const SCREEN_FILE = 'fixtures/live/self-gate-screen.html';
+const CONFIG_ORIGIN = 'http://127.0.0.1:5173';
+const LABEL = '<label for="release-name">Release name</label>\n    ';
+
+let work = '';
+let engine = '';
+let cases = 0;
+
+async function runScreen(screen: string): Promise<{ code: number | null; stdout: string; stderr: string; result: Result }> {
+  cases += 1;
+  const name = `case-${String(cases)}`;
+  const port = await freePort();
+  const config = await readFile(join(ROOT, 'usabl.config.json'), 'utf8');
+  expect(config).toContain(CONFIG_ORIGIN);
+  const made = await changeRepository(
+    join(work, 'repos', name),
+    { '.gitignore': '.usabl/\n', 'usabl.config.json': config.split(CONFIG_ORIGIN).join(`http://127.0.0.1:${String(port)}`) },
+    { [SCREEN_FILE]: screen },
+  );
+  const archive = join(work, `${name}-build.tar`);
+  const digest = packBuild(join(made.repo, 'fixtures', 'live'), archive);
+  const out = join(work, 'out', name);
+  const run = await runGate(made.repo, {
+    USABL_BASE: made.base,
+    USABL_HEAD: made.head,
+    USABL_TRUSTED_REF: 'refs/remotes/origin/main',
+    USABL_ENGINE: engine,
+    USABL_BUILD_ARCHIVE: archive,
+    USABL_BUILD_SHA256: digest,
+    USABL_OUT: out,
+  });
+  const result = JSON.parse(readFileSync(join(out, 'usabl-result.json'), 'utf8')) as Result;
+  expect(result.judge).toMatchObject({ isolatedBrowser: true, blockedRequests: 0, buildDigest: digest });
+  return { ...run, result };
+}
+
+describe.skipIf(process.env['USABL_INTEGRATION'] !== '1')('ci/usabl-gate.sh in real Chromium', { timeout: 240_000 }, () => {
+  let clean = '';
+
+  beforeAll(async () => {
+    work = await makeWork('usabl-gate-real-');
+    await bundle(work, 'engine');
+    engine = join(work, 'engine');
+    await mkdir(join(work, 'out'));
+    clean = await readFile(join(ROOT, SCREEN_FILE), 'utf8');
+    expect(clean).toContain(LABEL);
+  }, 240_000);
+
+  afterAll(async () => {
+    await removeWork(work);
+  });
+
+  it('passes the clean self-gate screen with exit 0, verified', async () => {
+    const run = await runScreen(clean);
+    expect(run.code, run.stdout + run.stderr).toBe(0);
+    expect(run.stdout).toMatch(/usabl gate: pass\./);
+    expect(run.result.verdict).toBe('verified');
+    expect(run.result.coverage.affected.map((screen) => screen.screenId)).toEqual(['self-gate']);
+    expect(run.result.findings).toEqual([]);
+  });
+
+  it('blocks the screen with an unlabeled field with exit 1, a regression', async () => {
+    const run = await runScreen(clean.replace(LABEL, ''));
+    expect(run.code, run.stdout + run.stderr).toBe(1);
+    expect(run.stdout).toMatch(/usabl gate: block \(exit 1\)/);
+    expect(run.result.accessibilityVerdict).toBe('regression');
+    expect(run.result.findings.some((finding) => finding.status === 'new')).toBe(true);
+  });
+});
