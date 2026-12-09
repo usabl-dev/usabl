@@ -2,8 +2,8 @@
  * Through run(): a finding's table row is the row of the element the check judged, even when the
  * rows move later in the same scan. Each case has a floor that accepts the accessibility barrier in
  * one row, and a page where a check judges a control in row gamma and the rows then move, so the
- * control's place names alpha's or beta's row by the end of the scan. The barrier in gamma is new
- * and must block. Keyed as the row now at its old place, it would read as carried.
+ * control's place names alpha's or beta's row by the end of the scan. The accessibility barrier in
+ * gamma is new and must block. Keyed as the row now at its old place, it would read as carried.
  */
 import { describe, expect, it } from 'vitest';
 import type { Deps, Draft, ElementTarget, Page, Provider, Requirement, Result, RowContextRead, UsablConfig } from '../src/contracts/index.js';
