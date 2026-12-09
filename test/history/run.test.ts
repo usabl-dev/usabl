@@ -228,7 +228,8 @@ describe('in a shallow clone', () => {
 
   it('is the same coverage gap, not a pass, when the reader cannot say whether the clone is shallow', async () => {
     // The walk of main stops at a cut, so the record at A drops out and one confirmation is not
-    // enough to close the slot. Read as a full clone, the barrier main confirmed fixed was carried.
+    // enough to close the slot. Read as a full clone, the accessibility barrier main confirmed fixed
+    // was carried.
     const drafts = [dialogAt(1), dialogAt(7)];
     const cutWalk = makeFakeHistory({
       refs: { 'origin/usabl/history': 'h1', HEAD: COMMIT_B },
