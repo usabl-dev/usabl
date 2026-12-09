@@ -13,7 +13,7 @@ import type { CoverageGap, Deps, EvidenceFloor, FloorEntry, Finding, Result, Usa
 import { buildFindings, TRUNCATED_WALK_RULE } from '../gate/index.js';
 import { coverageIncomplete, notEvaluatedCounts } from '../coverage/completeness.js';
 import { parseDocsManifest } from '../coverage/docs-manifest.js';
-import { credentialQueryKeys } from '../primitives/credential-query.js';
+import { credentialKeyWords, ELEMENT_KEY_RULE, SCREEN_ID_KEY_RULE } from '../primitives/credential-query.js';
 import { computeIdentity, FLOOR_VERSION, identityKey, identitySchemeFor } from '../primitives/identity.js';
 import { sortBy } from '../primitives/sortKey.js';
 import { runWithFloorGaps } from '../run.js';
@@ -264,77 +264,100 @@ function formatPlaceholderRefusal(entries: FloorEntry[]): string {
   ].join('\n');
 }
 
-/** One identity field whose URL query has a credential-like key, as the refusal names it. */
-interface CredentialQueryKey {
-  field: 'screenId' | 'elementKey';
+/**
+ * Where a credential-like URL parameter name sits, as the refusal names it. An element key this run
+ * recorded and one carried from the existing floor need different advice: a change to the page
+ * clears the first, and does nothing for the second, because this run did not see that element.
+ */
+type CredentialKeyPlace = 'screenId' | 'recordedElementKey' | 'carriedElementKey';
+
+interface CredentialKeyFound {
+  place: CredentialKeyPlace;
   screen: string;
   rule: string;
-  key: string;
+  words: Set<string>;
 }
 
-// A screen id is printed without its query, so the value never reaches the message.
-function screenWithoutQuery(screenId: string): string {
-  const query = screenId.indexOf('?');
-  return query < 0 ? screenId : screenId.slice(0, query);
+// The screen as the refusal prints it. Everything from the first mark that can start a URL
+// parameter, or from an escape that can hide one, is removed, so no parameter reaches the message
+// in any form.
+const PARAMETER_START = /[?#;&=%\\]/;
+
+function screenWithoutParameters(screenId: string): string {
+  const at = screenId.search(PARAMETER_START);
+  return at < 0 ? screenId : screenId.slice(0, at);
 }
 
 /**
- * Every identity field in the floor about to be written whose URL query has a key that looks like
- * a credential. Screen ids and element keys keep URL queries so floor keys match byte for byte, and
- * a floor is a committed file, so baseline does not write one that may hold a token. An element key
- * starts with its screen id, which is checked on its own, so only the rest of the key is read.
+ * Every identity field in the floor about to be written that holds a URL parameter whose name looks
+ * like a credential. Screen ids and element keys keep URL queries so floor keys match byte for byte,
+ * and a floor is a committed file, so baseline does not write one that may hold a token. An element
+ * key starts with its screen id, which is checked on its own, so only the rest of the key is read.
+ * Only the matched words of the rule are kept, never the key or its value.
  */
-function credentialQueryKeysIn(entries: readonly FloorEntry[]): CredentialQueryKey[] {
-  const found = new Map<string, CredentialQueryKey>();
-  const add = (item: CredentialQueryKey): void => {
-    found.set(JSON.stringify([item.field, item.screen, item.rule, item.key]), item);
+function credentialKeysIn(entries: readonly FloorEntry[], carriedKeys: ReadonlySet<string>): CredentialKeyFound[] {
+  const found = new Map<string, CredentialKeyFound>();
+  const add = (place: CredentialKeyPlace, screen: string, rule: string, words: string[]): void => {
+    if (words.length === 0) return;
+    const id = JSON.stringify([place, screen, rule]);
+    const item = found.get(id) ?? { place, screen, rule, words: new Set<string>() };
+    for (const word of words) item.words.add(word);
+    found.set(id, item);
   };
   for (const entry of entries) {
-    const screen = screenWithoutQuery(entry.screenId);
-    for (const key of credentialQueryKeys(entry.screenId)) {
-      add({ field: 'screenId', screen, rule: '', key });
-    }
+    const screen = screenWithoutParameters(entry.screenId);
+    add('screenId', screen, '', credentialKeyWords(entry.screenId, SCREEN_ID_KEY_RULE));
     if (entry.elementKey === null) continue;
     const prefix = `${entry.screenId}|${entry.rule}|`;
     const rest = entry.elementKey.startsWith(prefix) ? entry.elementKey.slice(prefix.length) : entry.elementKey;
-    for (const key of credentialQueryKeys(rest)) {
-      add({ field: 'elementKey', screen, rule: entry.rule, key });
-    }
+    const place = carriedKeys.has(identityKey(entry)) ? 'carriedElementKey' : 'recordedElementKey';
+    add(place, screen, entry.rule, credentialKeyWords(rest, ELEMENT_KEY_RULE));
   }
-  return sortBy([...found.values()], (item) => JSON.stringify([item.field, item.screen, item.rule, item.key]));
+  return sortBy([...found.values()], (item) => JSON.stringify([item.place, item.screen, item.rule]));
 }
 
-// A query key can come from page markup, so it is scrubbed and cut short like any page text.
-function quotedKey(key: string): string {
-  const safe = scrubString(key);
-  return `"${safe.length > 40 ? `${safe.slice(0, 40)}...` : safe}"`;
-}
-
-function formatCredentialQueryRefusal(found: CredentialQueryKey[]): string {
-  const lines = found.map((item) =>
-    item.field === 'screenId'
-      ? `  - screenId of screen ${scrubString(item.screen)}: query key ${quotedKey(item.key)}`
-      : `  - elementKey on screen ${scrubString(item.screen)}, rule ${scrubString(item.rule)}: query key ${quotedKey(item.key)}`,
-  );
-  const fields = new Set(found.map((item) => item.field));
+function formatCredentialKeyRefusal(found: CredentialKeyFound[]): string {
+  const lines = found.map((item) => {
+    const screen = item.screen.length > 0 ? scrubString(item.screen) : '(the id starts with a URL parameter)';
+    const words = [...item.words].sort().map((word) => `"${word}"`).join(', ');
+    if (item.place === 'screenId') return `  - screenId of screen ${screen}: ${words}`;
+    const source = item.place === 'carriedElementKey' ? 'carried from the existing floor' : 'recorded by this run';
+    return `  - elementKey on screen ${screen}, rule ${scrubString(item.rule)}, ${source}: ${words}`;
+  });
+  const places = new Set(found.map((item) => item.place));
   return [
     'refused: no baseline floor was written.',
-    `the floor would record an identity whose URL query has a key that looks like a credential, and ${EVIDENCE_FLOOR_PATH} is committed:`,
+    `the floor would record an identity with a URL parameter whose name looks like a credential, and ${EVIDENCE_FLOOR_PATH} is committed.`,
+    'each line names the field, the screen without its URL parameters, and the words that matched. No value is printed:',
     ...lines,
-    ...(fields.has('screenId')
+    ...(places.has('screenId')
       ? [
-          'for a screenId: give the screen an id with no query in usabl.config.json. If its URL needs a token,',
+          'for a screenId: give the screen an id with no URL parameters in usabl.config.json. If its URL needs a token,',
           'remove it and reach the screen with a storage state (USABL_STORAGE_STATE) instead.',
+          `if ${EVIDENCE_FLOOR_PATH} has entries under the old id, in the same change`,
+          'replace the old id with the new one everywhere in that file, so those entries keep their debt.',
+          'renaming the id only in usabl.config.json drops the entries this run cannot confirm were fixed.',
         ]
       : []),
-    ...(fields.has('elementKey')
+    ...(places.has('recordedElementKey')
       ? [
-          'for an elementKey: the element is keyed by a URL in its markup. Fix that accessibility barrier, or give',
-          'the element an accessible name or an id, so its key no longer holds the URL. If the URL carries a',
-          'credential, stop the page from writing it into the markup.',
+          'for an elementKey recorded by this run: the element is keyed by a URL in its markup.',
+          'Fix that accessibility barrier, or give the element an accessible name or an id, so its key no longer',
+          'holds the URL. If the URL carries a credential, stop the page from writing it into the markup.',
         ]
       : []),
-    'then run usabl baseline again.',
+    ...(places.has('carriedElementKey')
+      ? [
+          'for an elementKey carried from the existing floor: this run did not see that element, so a change to the',
+          'page does not clear it. Either declare a reachedWhen signal for that screen, so the scan shows the screen',
+          'rendered: an accessibility barrier that is gone is then dropped as fixed, and one still there is recorded',
+          'by this run, so its markup must change. Or, on that screen and rule, find the entry whose elementKey holds',
+          `that word and delete that one entry from ${EVIDENCE_FLOOR_PATH} by hand. The floor then accepts less,`,
+          'so the gate is stricter, and no other entry changes.',
+        ]
+      : []),
+    'commit any change to usabl.config.json first, because baseline refuses while other guarded files are changed.',
+    'then run usabl baseline again. A credential already committed to a file stays in the git history, so revoke it.',
   ].join('\n');
 }
 
@@ -604,14 +627,15 @@ export async function everyScannableFile(deps: Deps, config: UsablConfig): Promi
 }
 
 /**
- * The refusal for a floor that would record a credential-like URL query key, or null. Exit 2, as
- * for the other refusals the operator clears by changing an input. The whole floor is refused, so
- * nothing is written. The gate still reads an existing floor that holds such a key.
+ * The refusal for a floor that would record a credential-like URL parameter name, or null. Exit 2,
+ * as for the other refusals the operator clears by changing an input. The whole floor is refused,
+ * so nothing is written. The gate still reads an existing floor that holds such a name, so a floor
+ * that already holds one blocks every later baseline until that entry is removed or renamed.
  */
-function credentialQueryRefusal(floor: EvidenceFloor): BaselineOutcome | null {
-  const found = credentialQueryKeysIn(floor.entries);
+function credentialKeyRefusal(floor: EvidenceFloor, carriedKeys: ReadonlySet<string>): BaselineOutcome | null {
+  const found = credentialKeysIn(floor.entries, carriedKeys);
   if (found.length === 0) return null;
-  return { exitCode: 2, wrote: false, message: formatCredentialQueryRefusal(found), entryCount: 0 };
+  return { exitCode: 2, wrote: false, message: formatCredentialKeyRefusal(found), entryCount: 0 };
 }
 
 /** Adds the carried entries to a floor, keeping its sort order. */
@@ -723,7 +747,7 @@ export async function runBaseline(
     // a gapped screen's finding could carry a cleanly scanned screen's id and slip into this floor.
     const stable = stableFloor(first, second, (screenId) => cleanScreenIds.has(screenId), carriedKeys);
     const partialFloor = floorOf(stable, carried, 'partial');
-    const partialRefusal = credentialQueryRefusal(partialFloor);
+    const partialRefusal = credentialKeyRefusal(partialFloor, carriedKeys);
     if (partialRefusal !== null) return partialRefusal;
     await floorFs.writeFile(EVIDENCE_FLOOR_PATH, `${JSON.stringify(partialFloor, null, 2)}\n`);
     const coveredScreens = [...cleanScreenIds].sort();
@@ -747,7 +771,7 @@ export async function runBaseline(
 
   const stable = stableFloor(first, second, () => true, carriedKeys);
   const floor = floorOf(stable, carried, null);
-  const refusal = credentialQueryRefusal(floor);
+  const refusal = credentialKeyRefusal(floor, carriedKeys);
   if (refusal !== null) return refusal;
   await floorFs.writeFile(EVIDENCE_FLOOR_PATH, `${JSON.stringify(floor, null, 2)}\n`);
   return {
