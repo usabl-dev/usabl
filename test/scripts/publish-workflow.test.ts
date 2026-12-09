@@ -1,4 +1,8 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { load } from "js-yaml";
 import { describe, expect, it } from "vitest";
 
@@ -141,6 +145,184 @@ function commands(run: string): string[] {
   }
   return found;
 }
+
+// A tar entry for the crafted tarballs below. `name` and `prefix` are written as raw bytes, so a
+// test can put any byte in them.
+type TarEntry = {
+  name: string;
+  data?: string;
+  type?: string;
+  prefix?: string;
+  linkname?: string;
+  pax?: Record<string, string>;
+  badChecksum?: boolean;
+};
+
+function tarHeader(entry: TarEntry, size: number): Buffer {
+  const header = Buffer.alloc(512);
+  const put = (text: string, offset: number) =>
+    Buffer.from(text, "utf8").copy(header, offset);
+  const octal = (value: number, width: number) =>
+    value.toString(8).padStart(width - 2, "0") + " \0";
+  put(entry.name, 0);
+  put(octal(0o644, 8), 100);
+  put(octal(0, 8), 108);
+  put(octal(0, 8), 116);
+  put(octal(size, 12), 124);
+  put(octal(499162500, 12), 136);
+  put(entry.type ?? "0", 156);
+  put(entry.linkname ?? "", 157);
+  put("ustar\u000000", 257);
+  put(entry.prefix ?? "", 345);
+  header.fill(0x20, 148, 156);
+  let sum = 0;
+  for (const byte of header) sum += byte;
+  if (entry.badChecksum) sum += 1;
+  put(sum.toString(8).padStart(6, "0") + "\0 ", 148);
+  return header;
+}
+
+function tarBody(entries: TarEntry[]): Buffer {
+  const blocks: Buffer[] = [];
+  const add = (entry: TarEntry, data: Buffer) => {
+    blocks.push(tarHeader(entry, data.length), data);
+    blocks.push(Buffer.alloc((512 - (data.length % 512)) % 512));
+  };
+  for (const entry of entries) {
+    if (entry.pax) {
+      const records = Object.entries(entry.pax).map(([key, value]) => {
+        const body = ` ${key}=${value}\n`;
+        let length = body.length + 1;
+        while (`${length}${body}`.length !== length) length += 1;
+        return `${length}${body}`;
+      });
+      add(
+        { name: "PaxHeader/entry", type: "x" },
+        Buffer.from(records.join(""), "utf8"),
+      );
+    }
+    add(entry, Buffer.from(entry.data ?? "", "utf8"));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return Buffer.concat(blocks);
+}
+
+const GOOD_MANIFEST = JSON.stringify({
+  name: "usabl",
+  version: "1.2.3",
+  publishConfig: { access: "public" },
+});
+const CRAFTED_MANIFEST = JSON.stringify({
+  name: "usabl",
+  version: "1.2.3",
+  publishConfig: { tag: "crafted", registry: "https://registry.example.com/" },
+});
+const manifestEntry: TarEntry = {
+  name: "package/package.json",
+  data: GOOD_MANIFEST,
+};
+
+// Runs one stage job step from the workflow with bash, the way a GitHub-hosted runner does, in a
+// folder that holds only the given tarball.
+function runStageStep(
+  name: string,
+  tarball: Buffer,
+): { status: number | null; output: string } {
+  const { workflow } = read();
+  const step = workflow.jobs.stage.steps.find((item) => item.name === name);
+  const root = mkdtempSync(join(tmpdir(), "usabl-publish-step-"));
+  const folder = join(root, "package");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "usabl-1.2.3.tgz"), tarball);
+  writeFileSync(join(root, "step.sh"), step?.run ?? "exit 1");
+  const result = spawnSync(
+    "bash",
+    ["--noprofile", "--norc", "-eo", "pipefail", join(root, "step.sh")],
+    {
+      cwd: folder,
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH ?? "",
+        TARBALL: "usabl-1.2.3.tgz",
+        GITHUB_REF_NAME: "v1.2.3",
+      },
+    },
+  );
+  return { status: result.status, output: `${result.stdout}${result.stderr}` };
+}
+
+const MANIFEST_STEP = "Package manifest matches the tag";
+
+describe("publish workflow: the tarball check before staging", () => {
+  const accepted: Array<[string, Buffer]> = [
+    [
+      "a tarball shaped like npm pack output",
+      gzipSync(
+        tarBody([
+          { name: "package/LICENSE", data: "license" },
+          { name: "package/dist/index.js", data: "export {};" },
+          manifestEntry,
+          { name: "package/README.md", data: "# usabl" },
+        ]),
+      ),
+    ],
+    [
+      "a long path split into the ustar prefix field",
+      gzipSync(
+        tarBody([
+          manifestEntry,
+          { prefix: "package/dist/deep", name: "file.js", data: "1" },
+        ]),
+      ),
+    ],
+  ];
+
+  it.each(accepted)("accepts %s", (_label, tarball) => {
+    const result = runStageStep(MANIFEST_STEP, tarball);
+    expect(result.output, result.output).not.toMatch(/nothing is staged/);
+    expect(result.status, result.output).toBe(0);
+  });
+
+  const second = (name: string): Buffer =>
+    gzipSync(tarBody([manifestEntry, { name, data: CRAFTED_MANIFEST }]));
+  const plain = gzipSync(tarBody([manifestEntry]));
+  const refused: Array<[string, Buffer]> = [
+    ["a second manifest named package/./package.json", second("package/./package.json")],
+    ["a second manifest named package//package.json", second("package//package.json")],
+    ["a second manifest named package/x/../package.json", second("package/x/../package.json")],
+    ["a second manifest that differs only by letter case", second("package/Package.json")],
+    ["the same name twice", second("package/package.json")],
+    ["a file outside package/", second("other/index.js")],
+    ["a name with a leading slash", second("/package/index.js")],
+    ["an empty segment", second("package/dist//index.js")],
+    ["a . segment", second("package/./index.js")],
+    ["a .. segment", second("package/dist/../index.js")],
+    ["a trailing slash", second("package/dist/")],
+    ["a backslash", second("package/dist\\index.js")],
+    ["a control character", second("package/dist/a\u0001b.js")],
+    ["a newline", second("package/dist/a\nb.js")],
+    ["a character outside ASCII", second("package/dist/é.js")],
+    ["bytes after the end of a name", second("package/a.js\u0000package.json")],
+    ["a . segment in the ustar prefix", gzipSync(tarBody([manifestEntry, { prefix: "package/.", name: "package.json", data: CRAFTED_MANIFEST }]))],
+    ["a symbolic link", gzipSync(tarBody([manifestEntry, { name: "package/link", type: "2", linkname: "../outside" }]))],
+    ["a hard link", gzipSync(tarBody([manifestEntry, { name: "package/hard", type: "1", linkname: "package/package.json" }]))],
+    ["a folder entry", gzipSync(tarBody([manifestEntry, { name: "package/dist/", type: "5" }]))],
+    ["an extended header that renames an entry", gzipSync(tarBody([manifestEntry, { name: "package/readme.md", data: CRAFTED_MANIFEST, pax: { path: "package/package.json" } }]))],
+    ["a header with a wrong checksum", gzipSync(tarBody([manifestEntry, { name: "package/a.js", data: "1", badChecksum: true }]))],
+    ["an entry after the end of the archive", gzipSync(Buffer.concat([tarBody([manifestEntry]), tarBody([{ name: "package/package.json", data: CRAFTED_MANIFEST }])]))],
+    ["a second gzip stream", Buffer.concat([plain, gzipSync(tarBody([{ name: "package/package.json", data: CRAFTED_MANIFEST }]))])],
+    ["bytes after the gzip stream", Buffer.concat([plain, Buffer.alloc(16)])],
+    ["no package.json", gzipSync(tarBody([{ name: "package/index.js", data: "1" }]))],
+    ["a manifest that sets the registry", gzipSync(tarBody([{ name: "package/package.json", data: CRAFTED_MANIFEST }]))],
+    ["a manifest for another version", gzipSync(tarBody([{ name: "package/package.json", data: JSON.stringify({ name: "usabl", version: "9.9.9" }) }]))],
+  ];
+
+  it.each(refused)("refuses %s", (_label, tarball) => {
+    const result = runStageStep(MANIFEST_STEP, tarball);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toMatch(/nothing is staged/);
+  });
+});
 
 describe("publish workflow", () => {
   it("pins every action to a full commit SHA", () => {
@@ -300,7 +482,6 @@ describe("publish workflow", () => {
       "npm",
       "openssl",
       "sha256sum",
-      "tar",
       "wc",
     ]);
     const npmForms = [
@@ -324,12 +505,6 @@ describe("publish workflow", () => {
         // Inline code only. Never a file, so nothing from the tarball runs.
         expect(command, command).toMatch(/^node -e STR( |$)/);
       }
-      if (word === "tar") {
-        // List, or print package.json to stdout. Never extract to disk.
-        expect(command, command).toMatch(
-          /^tar -(tzf STR|xzOf STR package\/package\.json)$/,
-        );
-      }
     }
     const runText = stage.steps.map((step) => step.run ?? "").join("\n");
     expect(runText).not.toMatch(/require\(\s*["'][./]/);
@@ -351,8 +526,10 @@ describe("publish workflow", () => {
     const manifest = stepIndex(stage, /package\/package\.json/);
     const manifestRun = steps[manifest]?.run ?? "";
     expect(manifest).toBeGreaterThan(digest);
-    expect(manifestRun).toContain("tar -tzf");
-    expect(manifestRun).toContain("tar -xzOf");
+    expect(steps[manifest]?.name).toBe(MANIFEST_STEP);
+    // The step reads the raw tar headers itself. The tests above run it on crafted tarballs.
+    expect(manifestRun).toContain("zlib.gunzipSync");
+    expect(manifestRun).toContain("bytesWritten");
     expect(manifestRun).toContain('"usabl"');
     expect(manifestRun).toContain("GITHUB_REF_NAME#v");
     expect(manifestRun).toContain("publishConfig");

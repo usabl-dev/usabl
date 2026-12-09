@@ -185,22 +185,89 @@ jobs:
       # npm reads the name, the version, and publishConfig from the tarball's own package.json,
       # and publishConfig can change the registry or the tag. This step reads that file as data
       # and runs nothing from the tarball.
+      #
+      # The rule is to refuse anything unusual, not to find the right package.json. This check
+      # and npm must read the same file. npm's tar reader drops one path level and lets a later
+      # entry replace an earlier one, so a second entry named package/./package.json would win
+      # there and lose here. Two tar readers can disagree in many such ways. So the check walks
+      # every raw header itself and allows only what npm pack writes: one gzip stream, plain
+      # ustar file entries, each name in plain form under package/, no name twice, even by
+      # letter case, and nothing after the end of the archive. Then there is exactly one
+      # package/package.json and no question which one npm reads.
       - name: Package manifest matches the tag
         working-directory: ${{ runner.temp }}/usabl-package
         env:
           TARBALL: ${{ needs.build.outputs.tarball }}
         run: |
-          if [ "$(tar -tzf "${TARBALL}" | grep -c -v '^package/')" != "0" ]; then
-            echo "${TARBALL} holds files outside package/, so nothing is staged."
-            exit 1
-          fi
-          if [ "$(tar -tzf "${TARBALL}" | grep -c -x 'package/package.json')" != "1" ]; then
-            echo "${TARBALL} does not hold exactly one package/package.json, so nothing is staged."
-            exit 1
-          fi
-          manifest="$(tar -xzOf "${TARBALL}" package/package.json)"
           node -e '
-            const [text, version] = process.argv.slice(1);
+            const fs = require("fs");
+            const zlib = require("zlib");
+            const [file, version] = process.argv.slice(1);
+            const refuse = (why) => {
+              console.error(file + " " + why + ", so nothing is staged.");
+              process.exit(1);
+            };
+
+            let archive;
+            try {
+              const packed = fs.readFileSync(file);
+              const unpacked = zlib.gunzipSync(packed, { info: true });
+              if (unpacked.engine.bytesWritten !== packed.length) {
+                refuse("has bytes after its gzip stream");
+              }
+              archive = unpacked.buffer;
+            } catch {
+              refuse("is not a gzip file that can be read");
+            }
+
+            // A text field: printable ASCII up to the first NUL, then only NUL bytes. Bytes after
+            // the first NUL are refused because tar readers do not all ignore them.
+            const field = (header, start, length) => {
+              const bytes = header.subarray(start, start + length);
+              const end = bytes.indexOf(0) === -1 ? length : bytes.indexOf(0);
+              if (bytes.subarray(end).some((byte) => byte !== 0)) return null;
+              if (bytes.subarray(0, end).some((byte) => byte < 0x20 || byte > 0x7e)) return null;
+              return bytes.subarray(0, end).toString("latin1");
+            };
+            const octal = (header, start, length) => {
+              const match = /^([0-7]+)[ \0]+$/.exec(header.subarray(start, start + length).toString("latin1"));
+              return match ? parseInt(match[1], 8) : null;
+            };
+
+            const names = new Set();
+            let text = null;
+            let offset = 0;
+            for (;;) {
+              if (offset + 512 > archive.length) refuse("ends without the empty blocks that close a tar archive");
+              const header = archive.subarray(offset, offset + 512);
+              if (header.every((byte) => byte === 0)) {
+                if (archive.length - offset < 1024) refuse("ends without the empty blocks that close a tar archive");
+                if (archive.subarray(offset).some((byte) => byte !== 0)) refuse("has data after the end of the archive");
+                break;
+              }
+              let sum = 0;
+              for (let i = 0; i < 512; i += 1) sum += i >= 148 && i < 156 ? 0x20 : header[i];
+              if (octal(header, 148, 8) !== sum) refuse("has an entry header with a wrong checksum");
+              if (header.subarray(257, 265).toString("latin1") !== "ustar\u000000") refuse("has an entry that is not in the ustar form npm pack writes");
+              if (header[156] !== 0x30) refuse("has an entry that is not a plain file, such as a link, a folder, or an extended header");
+              const name = field(header, 0, 100);
+              const prefix = field(header, 345, 155);
+              const linkname = field(header, 157, 100);
+              if (name === null || prefix === null || linkname !== "") refuse("has an entry name with a byte that is not printable ASCII");
+              const path = prefix === "" ? name : prefix + "/" + name;
+              const segments = path.split("/");
+              if (segments[0] !== "package" || segments.length < 2 || segments.some((part) => part === "" || part === "." || part === "..") || path.includes("\\")) {
+                refuse("has an entry named " + JSON.stringify(path) + ", which is not a plain path under package/");
+              }
+              if (names.has(path.toLowerCase())) refuse("has two entries named " + JSON.stringify(path) + ", or two names that differ only by letter case");
+              names.add(path.toLowerCase());
+              const size = octal(header, 124, 12);
+              if (size === null || offset + 512 + size > archive.length) refuse("has an entry with a size that does not fit the archive");
+              if (path === "package/package.json") text = archive.subarray(offset + 512, offset + 512 + size).toString("utf8");
+              offset += 512 + Math.ceil(size / 512) * 512;
+            }
+            if (text === null) refuse("holds no package/package.json");
+
             let manifest;
             try {
               manifest = JSON.parse(text);
@@ -225,7 +292,7 @@ jobs:
                 process.exit(1);
               }
             }
-          ' "${manifest}" "${GITHUB_REF_NAME#v}"
+          ' "${TARBALL}" "${GITHUB_REF_NAME#v}"
 
       # No registry-url: with it, setup-node writes an .npmrc that reads a token from the
       # environment and sets a placeholder token. npm's default registry is registry.npmjs.org.
