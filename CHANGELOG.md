@@ -97,8 +97,8 @@
   cover or clip anywhere else, at a corner or between the points, is not seen. The check measures
   the control alone, not a label that makes it larger, and a limit name it has no words for still
   asks for review. The tree read has no time limit, only the node limit, so no clock decides a
-  check; nothing in usabl bounds a read that never returns, and in CI the judge job's 60-minute
-  limit ends it, which is never a pass. The design checks on one screen share one read, read
+  check; nothing in usabl bounds a read that never returns, and in CI the judge job's time limit
+  ends it, which is never a pass. The design checks on one screen share one read, read
   again after a focus order or target size check. Known limit: an element in a closed shadow
   root inside a child frame is seen by neither count, so on a page with child frames a second
   match there can go unseen. `checkPage` runs them too.
@@ -532,10 +532,12 @@
   generated workflows and keeps their engine pins.
 - Every job in the workflows `usabl install --ci` and `usabl install --docs-ci` write now has a
   time limit, so a hung scan ends after 60 minutes in the gate or 90 in the history workflow
-  instead of holding a runner for hours. A job that hits its limit fails or is cancelled, and
-  `usabl-required` blocks on it. Run the installer again to get the limits; it keeps your
-  engine pin, and "Time limits" in `docs/guides/ci-gate.md` lists each limit and how to change
-  one.
+  instead of holding a runner for hours. GitHub cancels a job that hits its limit, and
+  `usabl-required` blocks on it. Each limit comes from a repository variable, such as
+  `USABL_SCAN_TIMEOUT_MINUTES`, so a team changes a limit in its settings and keeps later
+  upgrades. A value that is not a whole number from 1 to 360 is ignored, and the job uses its
+  default. Run the installer again to get the limits; it keeps your engine pin, and "Time
+  limits" in `docs/guides/ci-gate.md` lists each variable and default.
 - The gate `usabl install --ci` and `usabl install --docs-ci` write says what holds the merge
   when the accessibility verdict is not a pass. Its "Enforce accessibility" step said
   `see the usabl comment for the accessibility barriers` for every such result, also when only a
