@@ -98,7 +98,9 @@ export const OVERDUE_DEBT_JOB = `
   overdue-debt:
     # Reports overdue accessibility debt on the default branch as its own check. It runs no
     # application code and writes nothing. It fails when debt is overdue under debtPolicy in
-    # usabl.config.json and passes when the policy is off. Pull requests are judged by the gate.
+    # usabl.config.json, and with exit 4 when the floor, the config, the waivers, or the history
+    # cannot be read. It passes when the policy is off. Pull requests are judged by the gate, and
+    # this job never runs on one, so do not make it a required check.
     if: \${{ !cancelled() && needs.usabl-engine.result == 'success' && needs.history-scan.result != 'skipped' }}
     needs: [usabl-engine, history-scan, history-append]
     runs-on: ubuntu-latest
@@ -128,9 +130,10 @@ ${trustedEngineSteps(TRUSTED_ENGINE_STEP, UNPACK_ENGINE_IN_TEMP)}
       - name: Report overdue accessibility debt
         run: |
           # Fetch the history the append job just pushed, then report. Exit 1 means some accessibility
-          # debt is overdue; the report lists it by screen and rule.
+          # debt is overdue; the report lists it by screen and rule. The checkout keeps no credentials,
+          # so in a private repository the fetch fails; the full checkout already fetched the branch.
 ${ENGINE_CHECK}
-          git fetch --no-tags origin "+refs/heads/usabl/history:refs/remotes/origin/usabl/history" || echo "no usabl/history branch yet"
+          git fetch --no-tags origin "+refs/heads/usabl/history:refs/remotes/origin/usabl/history" || echo "git fetch of usabl/history failed; the report reads the copy the full checkout fetched, if there is one"
           node "\${RUNNER_TEMP}/usabl-engine/dist/cli.js" debt overdue
 `;
 
@@ -443,7 +446,7 @@ const OVERDUE_JOB_CHANGE =
 
 const HISTORY_NOTES = [
   `${USABL_HISTORY_WORKFLOW_PATH} scans the default branch after each merge and once a day, and records what it saw on the usabl/history branch, so a fixed accessibility barrier closes its slot in the accepted debt on its own.`,
-  "Its overdue-debt job reports overdue accessibility debt on the default branch as its own check. It fails only when the overdue debt policy in usabl.config.json is on and some debt is overdue; turn the policy on with usabl debt policy on.",
+  "Its overdue-debt job reports overdue accessibility debt on the default branch as its own check, after each scan of the default branch. It also runs when the scan or the append failed. It fails when the overdue debt policy in usabl.config.json is on and some debt is overdue. It exits 4 when the floor, the config, the waivers, or the history cannot be read, and it fails when its engine step fails. Do not make overdue-debt a required check: it never runs on a pull request, so a required check would hold every pull request. Turn the policy on with usabl debt policy on.",
   "Its history-append job needs contents: write, the one permission tracking needs. It runs no application code. To keep that write on the history branch only, add a ruleset for usabl/history that blocks force pushes and deletion. If you cannot grant the permission, leave this file out: every run then says tracking is off and keeps today's behavior.",
 ];
 

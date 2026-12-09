@@ -6,12 +6,16 @@
   the check to require on your protected branch.
 - `.github/workflows/usabl-history.yml`, which scans your default branch after each merge
   and once a day and records what it saw on a `usabl/history` branch. Its `overdue-debt` job
-  then runs `usabl debt overdue` as its own check: it fails when the overdue debt policy in
+  then runs `usabl debt overdue` as its own check, after each scan of the default branch. It
+  also runs when the scan or the append failed. It fails when the overdue debt policy in
   `usabl.config.json` is on and some accessibility debt on the default branch is past its
-  deadline, and passes when the policy is off. It reads only and runs no application code. It
-  decides no pull request; the gate blocks a pull request that touches a screen with overdue
-  debt. Turn the policy on with `usabl debt policy on`, and set a deadline with
-  `debtPolicy.maxAgeDays` or `usabl baseline --due <date>`.
+  deadline. It exits 4 when the floor, the config, the waivers, or the history cannot be read,
+  and it fails when its engine step fails. It passes when the policy is off. It reads only and
+  runs no application code. It decides no pull request; the gate blocks a pull request that
+  touches a screen with overdue debt. Do not make `overdue-debt` a required check: it never
+  runs on a pull request, so a required check would hold every pull request. Turn the policy on
+  with `usabl debt policy on`, and set a deadline with `debtPolicy.maxAgeDays` or
+  `usabl baseline --due <date>`.
 
 Run it from your app's root, after `usabl init` has written `usabl.config.json`:
 
