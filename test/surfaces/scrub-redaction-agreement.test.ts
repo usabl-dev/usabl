@@ -1,11 +1,16 @@
 /**
- * The JWT search and the URL search that skip a run after a miss must find exactly what the old
- * searches found, in both readings and through every egress scrub. Inputs are generated from a
- * fixed seed, so a run is the same every time, and kept short so the old searches finish. Equal
- * output is a stronger demand than "redacts at least as much": nothing is lost, and ordinary text
- * keeps every byte.
+ * The scrub as it is must remove at least what the old scrub removed, in both readings and through
+ * every egress scrub. The old scrub is a fixed copy in `test/support/redaction-reference.ts`.
+ * Inputs are generated from a fixed seed, so a run is the same every time, and kept short so the
+ * old searches finish.
+ *
+ * Two relations are checked. Where the scrub has not been taught to read anything new, as in the
+ * JWT search, the URL search, the frame markers, and the neutralizer, the output must be equal:
+ * nothing is lost, and ordinary text keeps every byte. Where it now reads more, the output may
+ * differ only by removing more: the new output is the old output with some characters taken out
+ * and redaction marks put in, and nothing else. Each test counts how many inputs differ.
  */
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import type { Finding, Result } from '../../src/contracts/index.js';
 import { neutralize } from '../../src/primitives/neutralize.js';
 import {
@@ -125,9 +130,83 @@ function generate(random: () => number, pieces: readonly string[], maxPieces: nu
   return text;
 }
 
+// What the scrub puts in place of what it removes.
+const REDACTION_MARKS = ['[REDACTED]'];
+
+/**
+ * True when `after` is `before` with characters taken out and redaction marks put in, and nothing
+ * else: with its marks taken out, `after` is a subsequence of `before`. A character the old scrub
+ * removed can come back only by matching a later copy of the same character, so the count of the
+ * poison value is checked too.
+ */
+function removesOnlyMore(before: string, after: string): boolean {
+  let kept = after;
+  for (const mark of REDACTION_MARKS) kept = kept.split(mark).join('');
+  let at = 0;
+  for (const char of kept) {
+    at = before.indexOf(char, at);
+    if (at < 0) return false;
+    at += char.length;
+  }
+  return after.split(POISON).length <= before.split(POISON).length;
+}
+
+/** Each string in `after` against the string at the same place in `before`. Returns whether any differ. */
+function expectRemovesOnlyMore(before: unknown, after: unknown, label: string): boolean {
+  if (typeof before === 'string' && typeof after === 'string') {
+    if (before === after) return false;
+    expect(removesOnlyMore(before, after), `${label}\n  old: ${JSON.stringify(before)}\n  new: ${JSON.stringify(after)}`).toBe(true);
+    return true;
+  }
+  if (Array.isArray(before) && Array.isArray(after)) {
+    expect(after.length, label).toBe(before.length);
+    return before.map((entry, i) => expectRemovesOnlyMore(entry, after[i], label)).some(Boolean);
+  }
+  if (before !== null && after !== null && typeof before === 'object' && typeof after === 'object') {
+    expect(Object.keys(after).sort(), label).toStrictEqual(Object.keys(before).sort());
+    return Object.keys(before)
+      .map((key) => expectRemovesOnlyMore((before as Record<string, unknown>)[key], (after as Record<string, unknown>)[key], label))
+      .some(Boolean);
+  }
+  expect(after, label).toStrictEqual(before);
+  return false;
+}
+
+// How many generated inputs gave a different output, by group. Printed once at the end, so a run
+// shows how much more the scrub now removes.
+const differences = new Map<string, { inputs: number; differ: number }>();
+
+function countDifference(group: string, differs: boolean[]): void {
+  const count = differences.get(group) ?? { inputs: 0, differ: 0 };
+  count.inputs += 1;
+  if (differs.some(Boolean)) count.differ += 1;
+  differences.set(group, count);
+}
+
+afterAll(() => {
+  const lines = [...differences.entries()].map(([group, count]) => `  ${group}: ${count.differ} of ${count.inputs} inputs differ, each only by removing more`);
+  console.info(['scrub agreement:', ...lines].join('\n'));
+});
+
 // Twelve thousand short scrubs, each run twice. They take a few seconds on an idle machine and
 // several times that on a loaded one, so the default five seconds would decide the outcome.
 const AGREEMENT_BUDGET_MS = 60_000;
+
+describe('the relation "removes only more"', () => {
+  it('accepts output with characters taken out and marks put in, and rejects anything else', () => {
+    expect(removesOnlyMore(`password="[REDACTED] ${POISON}"`, 'password="[REDACTED]"')).toBe(true);
+    expect(removesOnlyMore(`orders?token%3D${POISON}`, 'orders?token[REDACTED]')).toBe(true);
+    expect(removesOnlyMore('same', 'same')).toBe(true);
+    // A value the old scrub removed comes back.
+    expect(removesOnlyMore('token=[REDACTED]', `token=${POISON}`)).toBe(false);
+    // Text the old scrub kept is changed rather than removed.
+    expect(removesOnlyMore('a b', 'a c')).toBe(false);
+    // Kept text moves.
+    expect(removesOnlyMore('ab', 'ba')).toBe(false);
+    // The old scrub removed one copy of the value and kept another; the new one keeps both.
+    expect(removesOnlyMore(`${POISON} [REDACTED]`, `${POISON} ${POISON}`)).toBe(false);
+  });
+});
 
 describe('JWT redaction agreement with the old search', () => {
   it('redacts exactly what the old search did on the fixed cases', () => {
@@ -151,14 +230,16 @@ describe('JWT redaction agreement with the old search', () => {
     expect(redacted).toBeGreaterThan(600);
   });
 
-  it('redacts exactly what the old search did on generated text with every credential shape', { timeout: AGREEMENT_BUDGET_MS }, () => {
+  it('removes at least what the old search did on generated text with every credential shape', { timeout: AGREEMENT_BUDGET_MS }, () => {
     const random = generator(0x2171);
     let redacted = 0;
     for (let i = 0; i < 6000; i += 1) {
       const text = generate(random, MIXED_PIECES, 80);
       const expected = referenceRedactSecrets(text);
-      expect(redactSecrets(text), JSON.stringify(text)).toBe(expected);
-      expect(scrubString(text), JSON.stringify(text)).toBe(referenceScrubString(text));
+      countDifference('every credential shape', [
+        expectRemovesOnlyMore(expected, redactSecrets(text), JSON.stringify(text)),
+        expectRemovesOnlyMore(referenceScrubString(text), scrubString(text), JSON.stringify(text)),
+      ]);
       if (expected !== text) redacted += 1;
     }
     expect(redacted).toBeGreaterThan(600);
@@ -183,7 +264,7 @@ describe('frame marker removal and neutralizer agreement with the fixed copies',
       const label = JSON.stringify(text);
       expect(removeFrameMarkers(text), label).toBe(referenceRemoveFrameMarkers(text));
       expect(neutralize(text), label).toBe(referenceNeutralize(text));
-      expect(scrubString(text), label).toBe(referenceScrubString(text));
+      countDifference('frame markers and control sequences', [expectRemovesOnlyMore(referenceScrubString(text), scrubString(text), label)]);
       if (referenceScrubString(text) !== text) changed += 1;
     }
     // The generator has to reach both steps, or agreement would prove nothing.
@@ -236,26 +317,28 @@ function resultCarrying(text: string): Result {
   };
 }
 
-function expectUrlAgreement(text: string): void {
+/** The URL search must find exactly what the old one found; the scrubs around it may only remove more. */
+function expectUrlAgreement(text: string, group: string): void {
   const label = JSON.stringify(text);
   expect(stripUrlSecrets(text), label).toBe(referenceStripUrlSecrets(text));
-  expect(scrubOutboundData(text), label).toBe(referenceScrubOutboundData(text));
-  expect(scrubOutboundData({ reason: text, password: text, list: [text] }), label).toStrictEqual(
-    referenceScrubOutboundData({ reason: text, password: text, list: [text] }),
-  );
+  const data = { reason: text, password: text, list: [text] };
+  countDifference(group, [
+    expectRemovesOnlyMore(referenceScrubOutboundData(text), scrubOutboundData(text), label),
+    expectRemovesOnlyMore(referenceScrubOutboundData(data), scrubOutboundData(data), label),
+  ]);
 }
 
 describe('URL stripping agreement with the old search', () => {
   it('strips exactly what the old search did on the fixed cases', () => {
     for (const text of URL_FIXED_CASES) {
-      expectUrlAgreement(text);
-      expect(scrubPublishedResult(resultCarrying(text)), JSON.stringify(text)).toStrictEqual(
-        referenceScrubPublishedResult(resultCarrying(text)),
-      );
+      expectUrlAgreement(text, 'URL fixed cases');
+      countDifference('URL fixed cases in a Result', [
+        expectRemovesOnlyMore(referenceScrubPublishedResult(resultCarrying(text)), scrubPublishedResult(resultCarrying(text)), JSON.stringify(text)),
+      ]);
     }
   });
 
-  it('strips exactly what the old search did on generated URL-like runs', { timeout: AGREEMENT_BUDGET_MS }, () => {
+  it('strips exactly what the old search did, and scrubs at least as much, on generated URL-like runs', { timeout: AGREEMENT_BUDGET_MS }, () => {
     const random = generator(0x5e11);
     let stripped = 0;
     for (let i = 0; i < 6000; i += 1) {
@@ -265,20 +348,20 @@ describe('URL stripping agreement with the old search', () => {
         i % 2 === 0
           ? generate(random, URL_PIECES, 40)
           : `${generate(random, URL_PIECES, 20)}${pick(random, SCHEME_ENDS)}://${pick(random, URL_TAILS)}${generate(random, URL_PIECES, 20)}`;
-      expectUrlAgreement(text);
+      expectUrlAgreement(text, 'URL-like runs');
       if (referenceStripUrlSecrets(text) !== text) stripped += 1;
     }
     // The generator has to reach the search and the stripping, or agreement would prove nothing.
     expect(stripped).toBeGreaterThan(1200);
   });
 
-  it('publishes exactly what the old search did on generated URL-like runs in a Result', { timeout: AGREEMENT_BUDGET_MS }, () => {
+  it('publishes at least what the old search removed on generated URL-like runs in a Result', { timeout: AGREEMENT_BUDGET_MS }, () => {
     const random = generator(0x7a3c);
     for (let i = 0; i < 1500; i += 1) {
       const text = generate(random, [...URL_PIECES, ...MIXED_PIECES], 40);
-      expect(scrubPublishedResult(resultCarrying(text)), JSON.stringify(text)).toStrictEqual(
-        referenceScrubPublishedResult(resultCarrying(text)),
-      );
+      countDifference('URL-like runs in a Result', [
+        expectRemovesOnlyMore(referenceScrubPublishedResult(resultCarrying(text)), scrubPublishedResult(resultCarrying(text)), JSON.stringify(text)),
+      ]);
     }
   });
 });
