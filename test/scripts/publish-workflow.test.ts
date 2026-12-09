@@ -1225,8 +1225,10 @@ function shortMainNames(run: string): string[] {
 }
 
 // Every value given to gh's --ref, anywhere in the text, and to its short form -r in a gh
-// command. A quote before the value does not hide it.
-function refValues(text: string): string[] {
+// command. A quote before the value does not hide it. A backslash at the end of a line joins
+// the next line to the command first, so a flag on a continued line does not hide it either.
+function refValues(source: string): string[] {
+  const text = source.replace(/\\\r?\n/g, " ");
   const values: string[] = [];
   for (const match of text.matchAll(/--ref(?:[\s=]+)["']?([^\s`"']*)/g)) {
     values.push(match[1] ?? "");
@@ -1335,6 +1337,10 @@ describe("publish workflow: the run summary follows the owner's checklist", () =
     ["gh workflow run publish.yml -r=main", "main"],
     ["gh workflow run publish.yml -rmain", "main"],
     ["start it with `--ref main` on the branch", "main"],
+    // A backslash at the end of a line continues the command on the next line.
+    ["gh workflow run publish.yml \\\n  -r main -f version=1.2.3", "main"],
+    ["gh workflow run publish.yml \\\n  -f version=1.2.3 \\\n  -r main", "main"],
+    ["gh workflow run publish.yml --ref \\\n  main", "main"],
   ];
 
   it.each(refForms)("reads the ref in: %s", (line, value) => {
