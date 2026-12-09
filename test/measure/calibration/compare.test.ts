@@ -81,9 +81,12 @@ describe('phrasePresent', () => {
     expect(obligationSatisfied([phrase], [{ text }])).toBe(expected);
   });
 
+  // The text is what a page says, with its punctuation, read through the step comparison. Already
+  // normalized text has lost the comma that ends the negated clause.
   it('finds a later use of a phrase after a negated one', () => {
-    expect(phrasePresent('not saved then saved', 'saved')).toBe(true);
-    expect(phrasePresent('not x x x', 'x x')).toBe(true);
+    const later = (phrase: string, text: string) => compareCase(fixtureWith([textCase([phrase])]), 0, said(text), undefined, 'orca').usabl;
+    expect(later('saved', 'Not saved, then saved')).toBe(true);
+    expect(later('x x', 'Not x, x x')).toBe(true);
   });
 
   it('never finds anything in empty text', () => {
