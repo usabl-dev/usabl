@@ -6,7 +6,7 @@
  */
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page as PwPage } from 'playwright';
 import { readDesignAxTree, readFullAxTree } from './ax-tree.js';
-import type { ActionSettle, AncestorAttributesRead, AnnouncementDrain, AnnouncementSource, AnnouncementSourcesDrain, AnnouncementUndecidable, ApiResponse, AxNode, AxTreeRead, BoxLimit, DesignAxTreeRead, BrowserDriver, ElementBox, ElementTarget, FocusUnreadable, HostMarkup, Page, ReadinessOutcome, ReadinessProbe, RowContextRead, StopElementFacts, StopFacts, UnreadRegionName } from '../contracts/index.js';
+import type { ActionSettle, AncestorAttributesRead, AnnouncementDrain, AnnouncementSource, AnnouncementSourcesDrain, AnnouncementUndecidable, ApiResponse, AxNode, AxTreeRead, BoxLimit, DesignAxTreeRead, BrowserDriver, ElementBox, ElementTarget, FocusUnreadable, HostMarkup, Page, ReadinessOutcome, ReadinessProbe, RowContextRead, RowUnreadable, StopElementFacts, StopFacts, TargetAxRead, UnreadRegionName } from '../contracts/index.js';
 import { BOX_LIMITS } from '../primitives/box-limits.js';
 import { firstLine } from '../primitives/first-line.js';
 import { neutralize } from '../primitives/neutralize.js';
@@ -1585,6 +1585,101 @@ async function backendNodeIdForControl(cdp: CDPSession, selector: string): Promi
   }
 }
 
+// The one element a target names (see ElementTarget), found part by part the way the row read finds
+// one: each document's selectors from the document down through each open shadow root, and each
+// document after the first inside the frame the one before it named. Each selector must match
+// exactly one element in its scope. Returns the element, or the reason as a string: the same words
+// as RowUnreadable. Node types are not compared with instanceof, because an element in a frame has
+// that frame's own constructors.
+const TARGET_ELEMENT_FUNCTION = `function (levels) {
+  const frameDocument = (element) => {
+    const tag = element.tagName.toLowerCase();
+    if (tag !== 'iframe' && tag !== 'frame') return null;
+    try {
+      return element.contentDocument;
+    } catch (_error) {
+      return null;
+    }
+  };
+  if (!Array.isArray(levels) || levels.length === 0) return 'selector-invalid';
+  let found = null;
+  for (let level = 0; level < levels.length; level += 1) {
+    const selectors = levels[level];
+    if (!Array.isArray(selectors) || selectors.length === 0) return 'selector-invalid';
+    let scope = document;
+    if (level > 0) {
+      const inner = found === null ? null : frameDocument(found);
+      if (!inner) return 'frame-unreadable';
+      scope = inner;
+    }
+    for (let step = 0; step < selectors.length; step += 1) {
+      if (step > 0) {
+        const root = found === null ? null : found.shadowRoot;
+        if (!root) return 'element-missing';
+        scope = root;
+      }
+      let matches;
+      try {
+        matches = scope.querySelectorAll(selectors[step]);
+      } catch (_error) {
+        return 'selector-invalid';
+      }
+      if (matches.length === 0) return 'element-missing';
+      if (matches.length > 1) return 'element-multiple';
+      found = matches[0];
+    }
+  }
+  return found === null ? 'element-missing' : found;
+}`;
+
+const TARGET_NODE_GROUP = 'usabl-target-node';
+
+const TARGET_UNREADABLE: ReadonlySet<string> = new Set<RowUnreadable>(['selector-invalid', 'element-missing', 'element-multiple', 'frame-unreadable']);
+
+/**
+ * The accessibility node of the one element a target names, found in the read world so page script
+ * cannot answer for it. See Page.axAtTarget.
+ */
+async function axAtTarget(cdp: CDPSession, target: ElementTarget): Promise<TargetAxRead> {
+  const levels = typeof target === 'string' ? [[target]] : target;
+  const contextId = await isolatedWorldContextId(cdp, READ_WORLD, 'read an element by its path');
+  let backendNodeId: number | null;
+  try {
+    const evaluated: unknown = await cdp.send('Runtime.evaluate', {
+      expression: `(${TARGET_ELEMENT_FUNCTION})(${JSON.stringify(levels)})`,
+      contextId,
+      objectGroup: TARGET_NODE_GROUP,
+      includeCommandLineAPI: false,
+    });
+    const exception = getProp(evaluated, 'exceptionDetails');
+    if (exception !== undefined) {
+      const description = readString(getProp(getProp(exception, 'exception'), 'description'))?.split('\n')[0];
+      throw new Error(`the browser could not read an element by its path: ${description ?? readString(getProp(exception, 'text')) ?? 'unknown error'}`);
+    }
+    const result = getProp(evaluated, 'result');
+    const reason = getProp(result, 'value');
+    if (typeof reason === 'string') {
+      if (!TARGET_UNREADABLE.has(reason)) {
+        throw new Error('the browser could not read an element by its path: the read returned an unknown reason');
+      }
+      return { kind: 'unreadable', reason: reason as RowUnreadable };
+    }
+    const objectId = readString(getProp(result, 'objectId'));
+    if (objectId === null) {
+      throw new Error('the browser could not read an element by its path: the read returned no element');
+    }
+    const described: unknown = await cdp.send('DOM.describeNode', { objectId });
+    backendNodeId = readNumber(getProp(getProp(described, 'node'), 'backendNodeId'));
+  } finally {
+    await cdp.send('Runtime.releaseObjectGroup', { objectGroup: TARGET_NODE_GROUP }).catch(() => undefined);
+  }
+  if (backendNodeId === null) {
+    throw new Error('the browser could not read an element by its path: the element has no node id');
+  }
+  // The key has the form activeElementKey gives, so it matches the key read when the element had focus.
+  return { kind: 'node', key: `node-${backendNodeId}`, node: await axFromBackendId(cdp, backendNodeId) };
+}
+
 // Reads a HostMarkup the read world returned, keeping only well-formed fields.
 function readHostMarkup(value: unknown): HostMarkup | null {
   if (value === null || typeof value !== 'object') {
@@ -2988,6 +3083,9 @@ function wrapPage(
         return null;
       }
       return axFromBackendId(cdp, backendNodeId);
+    },
+    async axAtTarget(target: ElementTarget): Promise<TargetAxRead> {
+      return axAtTarget(cdp, target);
     },
     async axInShadowRoot(hostSelector: string, innerSelector: string): Promise<AxNode | null> {
       const backendNodeId = await backendNodeIdInShadowRoot(cdp, hostSelector, innerSelector);

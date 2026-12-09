@@ -4,36 +4,51 @@
  * interactive role, and axe checks the names of widget roles. This check adds the role half: a stop
  * whose role is generic, none, or presentation tells the user nothing about what the element does.
  *
- * It runs inside the walk's stop loop, on the node the walk already read, and adds no Tab. Its
- * drafts are preview unless a person promotes the stop-role class in the trusted config. A stop it
- * cannot judge is an unverified gap that names the reason, never a finding and never a pass. Its
+ * During the walk it judges each stop from the node the walk already read and makes no wait and no
+ * read of its own, so the walk's own stops and drafts are the same with it and without it. A stop
+ * that fails is recorded. Once the walk has ended, the check waits once and reads each recorded
+ * element again by its path, without moving focus, for a role a script sets just after focus.
+ *
+ * Its drafts are preview unless a person promotes the stop-role class in the trusted config. A stop
+ * it cannot judge is an unverified gap that names the reason, never a finding and never a pass. Its
  * evidence holds the stop number and the role only, never the name, a value, or nearby text.
  */
-import type { AxNode, Draft, Fact, Page, StopElementFacts } from '../../contracts/index.js';
+import type { AxNode, Draft, ElementTarget, Fact, Page, StopElementFacts, TargetAxRead } from '../../contracts/index.js';
 import { scrubString } from '../../surfaces/scrub.js';
-import { readFocusedRow, ROW_READ_KEY } from '../row-scope.js';
+import { ROW_READ_KEY, ROW_TARGET_KEY, type CarriedRow } from '../row-scope.js';
 
 export const STOP_ROLE_RULE = 'voicing/stop-no-role';
 
 // The promotion class. It is not the contract class focus-role, because the two are calibrated apart.
 export const STOP_ROLE_CLASS = 'stop-role';
 
-// How long the check waits before it reads a failing stop again, for a role a script sets just after
-// focus. One wait per failing stop, outside the walk's own time budget.
+// How long the check waits after the walk before it reads the failing stops again, for a role a
+// script sets just after focus. One wait per walk, however many stops failed.
 export const STOP_ROLE_REREAD_WAIT_MS = 300;
 
-// The most waiting one walk spends on second reads. A failing stop past it is a gap.
-export const STOP_ROLE_REREAD_CAP_MS = 3_000;
+// The most time one walk spends reading failing stops again, counted from the end of the wait on
+// the walk's own clock. A failing stop not read by then is a gap.
+export const STOP_ROLE_REREAD_BUDGET_MS = 10_000;
 
 // The roles that tell a screen reader user nothing about what an element does.
 const NO_ROLE: ReadonlySet<string> = new Set(['generic', 'none', 'presentation']);
+
+// How the walk path joins the path of each tree: see Page.activePath. CSS.escape writes a space and
+// a > inside an id as escapes, so neither separator can occur inside one part.
+const SHADOW_STEP = ' >> ';
+const FRAME_STEP = ' >> internal:control=enter-frame >> ';
 
 /** Why a stop was not judged. Each is a gap, never a finding and never a pass. */
 export type StopRoleGap =
   | 'role read empty'
   | 'role arrived after focus'
-  | 'focus moved before re-read'
+  | 'element not found'
+  | 'element not unique'
+  | 'element not reachable'
+  | 'element changed'
+  | 'stop has no path'
   | 'role not re-read'
+  | 'editable region, spoken role not measured'
   | 'scroller without overflow'
   | 'scroll read failed';
 
@@ -41,20 +56,40 @@ const MANUAL_CHECK = 'Check this stop by hand with a screen reader.';
 
 const GAP_TEXT: Record<StopRoleGap, { why: string; fix: string }> = {
   'role read empty': {
-    why: 'the browser gave an accessibility node for the element but no role',
+    why: 'the browser gave no role for the element, at the stop or when usabl read it again after the walk',
     fix: MANUAL_CHECK,
   },
   'role arrived after focus': {
-    why: 'the element had no role when it took focus, and had one a moment later. A screen reader speaks at focus, so it may not have heard the role',
+    why: 'the element had no role when it took focus, and had one when usabl read it again after the walk. A screen reader speaks at focus, so it may not have heard the role',
     fix: 'Give the element its role before it can take focus, such as in the markup that renders it.',
   },
-  'focus moved before re-read': {
-    why: 'focus moved to another element before the element could be read again',
+  'element not found': {
+    why: 'after the walk, the path of the stop named no element, so the element may have left the page',
+    fix: `Make the screen hold still once it has rendered, then check it again. ${MANUAL_CHECK}`,
+  },
+  'element not unique': {
+    why: 'after the walk, the path of the stop named more than one element, so usabl could not tell which one the walk reached',
+    fix: `Give the element an id that no other element on the screen has, then check it again. ${MANUAL_CHECK}`,
+  },
+  'element not reachable': {
+    why: 'after the walk, usabl could not follow the path of the stop to the element, such as into a frame it can no longer read',
+    fix: MANUAL_CHECK,
+  },
+  'element changed': {
+    why: 'after the walk, usabl could not confirm that the path of the stop still names the element the walk reached. The page may have put a new element in its place',
+    fix: `Make the screen hold still once it has rendered, then check it again. ${MANUAL_CHECK}`,
+  },
+  'stop has no path': {
+    why: 'the walk could not compute a path for this stop, so usabl could not read the element again after the walk',
     fix: MANUAL_CHECK,
   },
   'role not re-read': {
-    why: `the walk had already spent its ${STOP_ROLE_REREAD_CAP_MS} ms for second reads, so this stop was not read again`,
-    fix: 'Fix the stops reported before this one, then check the screen again.',
+    why: `after the walk, usabl reads each stop with no role again, to see whether a role arrived late, and it spends at most ${STOP_ROLE_REREAD_BUDGET_MS} ms on those reads. That time ran out before this stop, so it was not checked for a role that arrives late`,
+    fix: `${MANUAL_CHECK} Or fix the stops reported before this one, then check the screen again.`,
+  },
+  'editable region, spoken role not measured': {
+    why: 'the element is an editable region with no role. A screen reader usually speaks such a region as an edit field, and usabl has not measured what readers say there',
+    fix: `Give the element role="textbox" so every screen reader says it is an edit field. ${MANUAL_CHECK}`,
   },
   'scroller without overflow': {
     why: 'the element is set up to scroll but holds nothing to scroll now, so usabl cannot tell a scroll container from a control with no role',
@@ -68,115 +103,84 @@ const GAP_TEXT: Record<StopRoleGap, { why: string; fix: string }> = {
 
 const FINDING_FIX = 'Use a native control, or give the element the role it acts as, so a screen reader can say what it is.';
 
-/** Where one stop sits in the walk, and how its drafts are made. */
+/**
+ * The target a walk path names: one entry per document, split where the path enters a frame, and in
+ * each entry the selectors split where it enters a shadow root. Null for an empty path, which names
+ * nothing.
+ */
+export function walkPathTarget(path: string): ElementTarget | null {
+  if (path === '') return null;
+  return path.split(FRAME_STEP).map((level) => level.split(SHADOW_STEP));
+}
+
+/** Where one stop sits in the walk. */
 export interface StopRolePlace {
-  screenId: string;
   // The walk's path for the stop, the same path every walk draft uses.
   elementPath: string;
+  // The path the step runner read when Tab landed here. Empty when it could not be read.
+  focusPath: string;
+  // The key of the focused element at the stop (Page.activeElementKey). Null when it could not be
+  // read, and then no read after the walk can be matched to the element.
+  key: string | null;
   // The stop, counted from 1.
   stop: number;
-  promoted: boolean;
 }
 
 function roleEvidence(role: string | null): { role?: Fact } {
   return role === null ? {} : { role: { value: role, source: 'ax-tree', fromTree: true } };
 }
 
-function findingDraft(place: StopRolePlace, role: string): Draft {
-  return {
-    rule: STOP_ROLE_RULE,
-    layer: 'voicing',
-    severity: 'serious',
-    evidenceClass: place.promoted ? 'deterministic' : 'preview',
-    screenId: place.screenId,
-    elementPath: place.elementPath,
-    elementName: null,
-    role,
-    whatUserExperiences:
-      'A screen reader user who tabs to this element hears no role, so they cannot tell what it is or what it does.',
-    why: `Tab stop ${place.stop} has the role "${role}" in the accessibility tree, which tells assistive technology nothing about what the element does.`,
-    fix: FINDING_FIX,
-    evidence: { ...roleEvidence(role), extra: { stop: place.stop } },
-    confidence: 'fail',
-  };
-}
-
-function gapDraft(place: StopRolePlace, role: string | null, reason: StopRoleGap): Draft {
-  const text = GAP_TEXT[reason];
-  return {
-    rule: STOP_ROLE_RULE,
-    layer: 'voicing',
-    severity: 'serious',
-    evidenceClass: place.promoted ? 'deterministic' : 'preview',
-    screenId: place.screenId,
-    elementPath: place.elementPath,
-    elementName: null,
-    role,
-    whatUserExperiences: `Whether a screen reader user hears a role at Tab stop ${place.stop} is unknown.`,
-    why: `usabl could not judge the stop: ${text.why}.`,
-    fix: text.fix,
-    evidence: { ...roleEvidence(role), extra: { stop: place.stop, reason } },
-    confidence: 'unverified',
-  };
-}
-
-/** What the check needs from the walk at one stop, beside the page. */
-export interface StopRoleRead {
-  node: AxNode;
-  // The path the step runner read when Tab landed here, before the walk made it a stop path.
-  focusPath: string;
-  element: StopElementFacts | null;
-}
-
-/**
- * The second-read budget of one walk, and the time it spent, which the walk adds to its deadline.
- * The budget is counted in whole waits, so the outcome never depends on how long a read took.
- */
-export interface StopRoleBudget {
-  waitsLeft: number;
-  spentMs: number;
-}
-
-export function makeStopRoleBudget(): StopRoleBudget {
-  return { waitsLeft: Math.floor(STOP_ROLE_REREAD_CAP_MS / STOP_ROLE_REREAD_WAIT_MS), spentMs: 0 };
+function isEditable(node: AxNode): boolean {
+  const editable = node.states['editable'];
+  return editable === true || (typeof editable === 'string' && editable !== '' && editable !== 'false');
 }
 
 type Judgment = { kind: 'pass' } | { kind: 'finding'; role: string } | { kind: 'gap'; reason: StopRoleGap; role: string | null };
 
-// What the stop as read says, before any second read: a pass, a gap, or a role that needs the
-// second read before it can be a finding.
-function firstLook(read: StopRoleRead): Judgment | { kind: 're-read'; role: string } {
-  const role = read.node.role;
+// What the stop as read at focus says: a pass, a gap, or a role that needs the read after the walk
+// before it can be a finding.
+function atFocus(node: AxNode, element: StopElementFacts | null): Judgment | { kind: 'later'; role: string } {
+  const role = node.role;
   if (role === null) return { kind: 'gap', reason: 'role read empty', role: null };
   if (!NO_ROLE.has(role)) return { kind: 'pass' };
-  const element = read.element;
+  // An editable region is usually spoken as an edit field. Nothing here has measured that yet.
+  if (isEditable(node)) return { kind: 'gap', reason: 'editable region, spoken role not measured', role };
   if (element === null) return { kind: 'gap', reason: 'scroll read failed', role };
   // A frame's role is the frame's, and its name is axe's frame-title rule.
   if (element.frame) return { kind: 'pass' };
   // Focused content, not a widget: Chromium focuses an overflow region on its own.
   if (element.scrolls) return { kind: 'pass' };
   if (element.scrollSetUp) return { kind: 'gap', reason: 'scroller without overflow', role };
-  return { kind: 're-read', role };
+  return { kind: 'later', role };
 }
 
-// The second read of a failing stop, after one wait, once the budget allows it. Focus must still be
-// on the element the stop read, by the path the step runner read when Tab landed there.
-async function secondLook(page: Page, read: StopRoleRead, role: string, budget: StopRoleBudget, clock: StopRoleClock): Promise<Judgment> {
-  if (budget.waitsLeft <= 0) return { kind: 'gap', reason: 'role not re-read', role };
-  budget.waitsLeft -= 1;
-  const started = clock.now();
+const UNREADABLE_GAP: Record<Extract<TargetAxRead, { kind: 'unreadable' }>['reason'], StopRoleGap> = {
+  'element-missing': 'element not found',
+  'element-multiple': 'element not unique',
+  'frame-unreadable': 'element not reachable',
+  'selector-invalid': 'element not reachable',
+};
+
+// The read of a recorded stop's element by its path, after the walk. The role it had at focus stays
+// the role the draft reports.
+async function afterWalk(page: Page, place: StopRolePlace, role: string): Promise<Judgment> {
+  const target = walkPathTarget(place.focusPath);
+  if (target === null) return { kind: 'gap', reason: 'stop has no path', role };
+  let read: TargetAxRead;
   try {
-    await clock.sleep(STOP_ROLE_REREAD_WAIT_MS);
-    if (read.focusPath === '' || (await page.activePath()) !== read.focusPath) {
-      return { kind: 'gap', reason: 'focus moved before re-read', role };
-    }
-    const again = await page.activeNode();
-    if (again === null) return { kind: 'gap', reason: 'focus moved before re-read', role };
-    if (again.role === null || !NO_ROLE.has(again.role)) return { kind: 'gap', reason: 'role arrived after focus', role };
-    return { kind: 'finding', role };
-  } finally {
-    budget.spentMs += clock.now() - started;
+    read = await page.axAtTarget(target);
+  } catch {
+    return { kind: 'gap', reason: 'role read empty', role };
   }
+  if (read.kind === 'unreadable') return { kind: 'gap', reason: UNREADABLE_GAP[read.reason] ?? 'element not reachable', role };
+  // A path built from positions can name a new element once the page has changed. Its role says
+  // nothing about the element the walk reached, so a key that does not match is a gap, not a guess.
+  if (place.key === null || read.key !== place.key) return { kind: 'gap', reason: 'element changed', role };
+  const again = read.node;
+  if (again === null || again.role === null) return { kind: 'gap', reason: 'role read empty', role };
+  if (!NO_ROLE.has(again.role)) return { kind: 'gap', reason: 'role arrived after focus', role };
+  if (isEditable(again)) return { kind: 'gap', reason: 'editable region, spoken role not measured', role };
+  return { kind: 'finding', role };
 }
 
 /** The walk's clock and wait, so tests can run the check without real time. */
@@ -185,26 +189,99 @@ export interface StopRoleClock {
   sleep: (ms: number) => Promise<void>;
 }
 
+type Recorded = { place: StopRolePlace; judgment: Judgment } | { place: StopRolePlace; later: string };
+
+/** The role check of one walk. See makeStopRoleCheck. */
+export interface StopRoleCheck {
+  // Judges one stop from what the walk read there. It reads nothing and waits for nothing.
+  atStop(place: StopRolePlace, node: AxNode, element: StopElementFacts | null): void;
+  // Once the walk has ended: one wait, the reads by path, and the drafts, in stop order.
+  finish(page: Page, clock: StopRoleClock): Promise<Draft[]>;
+}
+
 /**
- * The drafts of the role check for one stop: none, one finding, or one gap. A promoted draft is
- * deterministic and carries the row the stop sits in, read before the wait while focus is still on
- * the stop. A preview draft takes no row read, as row scope reads none for it.
+ * The role check of one walk on one screen. Promoted, its drafts are deterministic, and row scope
+ * reads the row of each one after the walk, by the stop's path, so the check adds no read inside the
+ * walk and cannot cut it short.
  */
-export async function checkStopRole(
-  page: Page,
-  place: StopRolePlace,
-  read: StopRoleRead,
-  budget: StopRoleBudget,
-  clock: StopRoleClock,
-): Promise<Draft[]> {
-  const first = firstLook(read);
-  if (first.kind === 'pass') return [];
-  const row = place.promoted ? await readFocusedRow(page) : undefined;
-  const judgment = first.kind === 're-read' ? await secondLook(page, read, first.role, budget, clock) : first;
-  if (judgment.kind === 'pass') return [];
-  // The role is one of the browser's own role words, but it reaches output, so it is scrubbed too.
-  const role = judgment.role === null ? null : scrubString(judgment.role);
-  const draft = judgment.kind === 'finding' ? findingDraft(place, role ?? '') : gapDraft(place, role, judgment.reason);
-  if (row === undefined) return [draft];
-  return [{ ...draft, evidence: { ...draft.evidence, extra: { ...draft.evidence.extra, [ROW_READ_KEY]: row } } }];
+export function makeStopRoleCheck(screenId: string, promoted: boolean): StopRoleCheck {
+  const recorded: Recorded[] = [];
+
+  const evidenceClass = promoted ? 'deterministic' : 'preview';
+
+  // Where row scope finds the element of a promoted draft. A path in the top document is the draft's
+  // element path, which row scope reads by itself. A path past a shadow root or a frame is a target.
+  // A stop with no path carries a row that could not be read, never a quiet read of a placeholder.
+  const rowFields = (place: StopRolePlace): Record<string, unknown> => {
+    if (!promoted) return {};
+    const target = walkPathTarget(place.focusPath);
+    if (target === null) {
+      const missing: CarriedRow = { kind: 'unkeyed', reason: 'element-missing' };
+      return { [ROW_READ_KEY]: missing };
+    }
+    return target.length === 1 && target[0]?.length === 1 ? {} : { [ROW_TARGET_KEY]: target };
+  };
+
+  const draftOf = (place: StopRolePlace, judgment: Exclude<Judgment, { kind: 'pass' }>): Draft => {
+    // The role is one of the browser's own role words, but it reaches output, so it is scrubbed too.
+    const role = judgment.role === null ? null : scrubString(judgment.role);
+    const base = {
+      rule: STOP_ROLE_RULE,
+      layer: 'voicing',
+      severity: 'serious',
+      evidenceClass,
+      screenId,
+      elementPath: place.elementPath,
+      elementName: null,
+      role,
+    } as const;
+    if (judgment.kind === 'finding') {
+      return {
+        ...base,
+        whatUserExperiences:
+          'A screen reader user who tabs to this element hears no role, so they cannot tell what it is or what it does.',
+        why: `Tab stop ${place.stop} has the role "${role ?? ''}" in the accessibility tree, which tells assistive technology nothing about what the element does.`,
+        fix: FINDING_FIX,
+        evidence: { ...roleEvidence(role), extra: { stop: place.stop, ...rowFields(place) } },
+        confidence: 'fail',
+      };
+    }
+    const text = GAP_TEXT[judgment.reason];
+    return {
+      ...base,
+      whatUserExperiences: `Whether a screen reader user hears a role at Tab stop ${place.stop} is unknown.`,
+      why: `usabl could not judge the stop: ${text.why}.`,
+      fix: text.fix,
+      evidence: { ...roleEvidence(role), extra: { stop: place.stop, reason: judgment.reason, ...rowFields(place) } },
+      confidence: 'unverified',
+    };
+  };
+
+  return {
+    atStop(place, node, element) {
+      const first = atFocus(node, element);
+      if (first.kind === 'pass') return;
+      recorded.push(first.kind === 'later' ? { place, later: first.role } : { place, judgment: first });
+    },
+
+    async finish(page, clock) {
+      if (recorded.some((entry) => 'later' in entry)) {
+        await clock.sleep(STOP_ROLE_REREAD_WAIT_MS);
+      }
+      const started = clock.now();
+      const drafts: Draft[] = [];
+      for (const entry of recorded) {
+        let judgment: Judgment;
+        if (!('later' in entry)) {
+          judgment = entry.judgment;
+        } else if (clock.now() - started >= STOP_ROLE_REREAD_BUDGET_MS) {
+          judgment = { kind: 'gap', reason: 'role not re-read', role: entry.later };
+        } else {
+          judgment = await afterWalk(page, entry.place, entry.later);
+        }
+        if (judgment.kind !== 'pass') drafts.push(draftOf(entry.place, judgment));
+      }
+      return drafts;
+    },
+  };
 }

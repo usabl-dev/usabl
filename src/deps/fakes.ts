@@ -126,6 +126,8 @@ export function makeFakePage(overrides: Partial<Page> = {}): Page {
     fullAxTree: async () => ({ kind: 'tree', documentNodeId: null, nodes: [] }),
     designAxTree: async () => ({ kind: 'tree', nodes: [] }),
     axAt: async () => null,
+    // A fake page has no DOM, so no path names an element on it.
+    axAtTarget: async () => ({ kind: 'unreadable', reason: 'element-missing' }),
     // A fake page has no shadow roots and no markup, so neither read finds an element.
     axInShadowRoot: async () => null,
     hostMarkup: async () => null,

@@ -21,7 +21,7 @@ import { STALE_REGION_LISTING_NOTE_REF, UNREAD_REGION_NOTE_REF } from '../../out
 import { scrubString } from '../../surfaces/scrub.js';
 import { ROW_READ_KEY, readFocusedRow } from '../row-scope.js';
 import { makeStepRunner } from './steps.js';
-import { checkStopRole, makeStopRoleBudget, STOP_ROLE_CLASS, type StopRoleClock } from './stop-role.js';
+import { makeStopRoleCheck, STOP_ROLE_CLASS, type StopRoleClock } from './stop-role.js';
 import { readWalkEnd, REGION_TAB_BOUND, type WalkEnd, type WalkStopIdentity } from './walk-end.js';
 import { walkScreenConfig } from '../../intake/keyboard-walk-config.js';
 
@@ -51,7 +51,8 @@ export interface KeyboardWalkProviderOptions {
   // Runs the role check on each stop (rule voicing/stop-no-role). The core provider stack turns it
   // on for every live scan. Left out, the walk runs exactly as it did before the rule.
   stopRole?: boolean;
-  // The wait before the role check reads a stop again. Injected only by tests.
+  // The wait the role check makes once the walk has ended, before it reads the failing stops again.
+  // Injected only by tests.
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -465,11 +466,10 @@ export function makeKeyboardWalkProvider(options: KeyboardWalkProviderOptions = 
       // run, and page loads, transcripts, and other providers spend real time between screens.
       // Anchored at construction, that time is already gone when the first walk starts, so the
       // walk returns nothing on every screen while coverage still reads clean.
-      let deadline = wallClockMs === undefined ? null : now() + wallClockMs;
-      // The role check's budget of second reads, for this walk. Promotion is read from the config the
-      // run was given; under a trusted ref that is the trusted config, and checkPage gives none.
-      const roleBudget = makeStopRoleBudget();
-      const promoted = (ctx.config.promotedObligations ?? []).includes(STOP_ROLE_CLASS);
+      const deadline = wallClockMs === undefined ? null : now() + wallClockMs;
+      // The role check of this walk. Promotion is read from the config the run was given; under a
+      // trusted ref that is the trusted config, and checkPage gives none.
+      const roleCheck = stopRole ? makeStopRoleCheck(ctx.screen.id, (ctx.config.promotedObligations ?? []).includes(STOP_ROLE_CLASS)) : null;
 
       const drafts: Draft[] = [];
       const seenPaths = new Set<string>();
@@ -579,23 +579,10 @@ export function makeKeyboardWalkProvider(options: KeyboardWalkProviderOptions = 
 
         if (isUnnamedInteractive(node)) {
           drafts.push(await withFocusedRow(ctx.page, unnamedInteractiveDraft(ctx.screen.id, path, node)));
-        } else if (facts !== null) {
-          const spentBefore = roleBudget.spentMs;
-          drafts.push(
-            ...(await checkStopRole(
-              ctx.page,
-              { screenId: ctx.screen.id, elementPath: path, stop: stopsWalked, promoted },
-              { node, focusPath: stops[0]?.elementPath ?? '', element: facts.element },
-              roleBudget,
-              roleClock,
-            )),
-          );
-          // The second read waits outside the walk's budget, so the check can never cut the walk
-          // short and change what the walk reports.
-          if (deadline !== null) {
-            deadline += roleBudget.spentMs - spentBefore;
-          }
-        }
+        } else if (facts !== null && roleCheck !== null) {
+          // The check judges the stop from these reads alone. It waits for nothing and reads nothing
+          // here, so the next Tab comes exactly when it would without it.
+          roleCheck.atStop({ elementPath: path, focusPath: stops[0]?.elementPath ?? '', key, stop: stopsWalked }, node, facts.element);        }
       }
 
       // A walk cut short returns the same empty or short list as a clean screen. Saying so as a
@@ -626,6 +613,12 @@ export function makeKeyboardWalkProvider(options: KeyboardWalkProviderOptions = 
         listings.forEach((listing, index) => {
           if (!matched.has(index)) notes.push(staleListingNote(ctx.screen, listing));
         });
+      }
+
+      // The role check's one wait and its reads by path come only now, after the walk's loop, its
+      // deadline, and its own drafts, so they can never change what the walk found.
+      if (roleCheck !== null) {
+        drafts.push(...(await roleCheck.finish(ctx.page, roleClock)));
       }
 
       // The record is measurement for checkPage's blank-page check. It is not a draft and decides

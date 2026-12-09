@@ -901,6 +901,12 @@ export type RowUnreadable =
 // before it matched. The last element an entry names is the frame the next entry looks inside.
 export type ElementTarget = string | readonly (readonly string[])[];
 
+// What Page.axAtTarget read: the accessibility node of the one element a target names (null when
+// the node is missing or ignored) with the element's key, in the form activeElementKey gives, so a
+// caller can tell whether it is the element that had focus; or why no one element could be found,
+// in the words of RowUnreadable.
+export type TargetAxRead = { kind: 'node'; key: string; node: AxNode | null } | { kind: 'unreadable'; reason: RowUnreadable };
+
 // What Page.rowContext read about the table row an element sits in.
 //
 // 'none': the element is not in a body row of a table whose rows carry keys. It keys the way it did
@@ -1102,6 +1108,11 @@ export interface Page {
   // node count only, with no timer and no sort state read. See DesignAxTreeRead.
   designAxTree(): Promise<DesignAxTreeRead>;
   axAt(selector: string): Promise<AxNode | null>;
+  // The accessibility node of the one element a target names, found part by part across same-origin
+  // frames and open shadow roots in the read world, so page script cannot answer for it. A part that
+  // matches no element, or more than one, and a frame whose document cannot be read, give the reason
+  // instead of a node, never a guess. It does not move focus. It throws when the page cannot be read.
+  axAtTarget(target: ElementTarget): Promise<TargetAxRead>;
   // The accessibility node of the first element innerSelector matches inside the open shadow root
   // of the first element hostSelector matches in the document. A web component's inner control,
   // such as the native button inside rh-button, is reachable only this way, because axAt reads the
