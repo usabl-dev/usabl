@@ -216,22 +216,30 @@ stage_id=STAGE_ID_FROM_THE_RUN_SUMMARY
 sha256=TARBALL_SHA256_FROM_THE_RUN_SUMMARY
 ```
 
-1. Check that the tag points at a commit on main:
+1. Fetch main and the tag by their full names, resolve the tag to a commit id once, and check
+   that the commit is on main:
 
    ```bash
-   git fetch --force --tags origin
-   commit="$(git rev-parse "v${version}^{commit}")"
-   git merge-base --is-ancestor "${commit}" origin/main && echo "v${version} is ${commit}, on main"
+   git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main" "+refs/tags/v${version}:refs/tags/v${version}"
+   commit="$(git rev-parse --verify --quiet "refs/tags/v${version}^{commit}")"
+   echo "v${version} is ${commit:-missing}"
+   git merge-base --is-ancestor "${commit}" refs/remotes/origin/main && echo "${commit} is on main"
    git log -1 --format='%H %s' "${commit}"
    ```
 
-   If the line that ends in "on main" is missing, reject. Check that the commit is the one you
-   meant to release.
+   If the fetch fails, the commit id is missing, or the line that ends in "is on main" is
+   missing, reject. Check that the commit is the one you meant to release. The later steps use
+   this commit id, never the tag name.
 
-2. Check that the workflow at the tag is the same file as on main:
+   The commands use full ref names on purpose. For a short name such as `origin/main`, git tries
+   a tag before a remote branch, so a tag named `origin/main` on another commit would stand in
+   for main and pass this step. If git warns that a name is ambiguous, someone made a tag with
+   the name of a branch: reject, and find out who.
+
+2. Check that the workflow at that commit is the same file as on main:
 
    ```bash
-   git diff --quiet origin/main "v${version}" -- .github/workflows/publish.yml && echo "same workflow as main"
+   git diff --quiet refs/remotes/origin/main "${commit}" -- .github/workflows/publish.yml && echo "same workflow as main"
    ```
 
    If "same workflow as main" is missing, reject.
@@ -255,25 +263,46 @@ sha256=TARBALL_SHA256_FROM_THE_RUN_SUMMARY
 
    The last line must end in `OK`. If it says `FAILED` or the file is missing, reject.
 
-   4b. Optional, and the strongest check: build the tag's commit yourself and compare the bytes
-   with the staged download. This check needs nothing from the run. It works because the package
-   build is reproducible: two clean clones of one commit built the same bytes. Use Node.js 22,
-   the version the build job uses. `CI=true` skips the git hook setup, as on the CI runner.
+5. Build the commit yourself and compare the package content with the staged download. This
+   step is required until the repository has a rule that limits who can create and move `v*`
+   tags. It is the only check that does not trust the run. Without that rule, a person with
+   write access can stage from an unmerged commit and then move the tag to a commit on main.
+   Steps 1 and 2 then pass on the moved tag, and the digest in step 4 is whatever that run wrote.
+   This step works because the package build is reproducible: two clean clones of one commit
+   built the same package.
+
+   Run it in a throwaway container or virtual machine that is not signed in to npm and holds no
+   other credentials. `npm ci` runs the install scripts of every dependency, so it must not run
+   where your npm session is. Use Node.js 22 there, as the build job does, with the npm that
+   ships with it. Copy the staged file from step 4 into it. Set `version` and `commit` to the
+   values from step 1, and `staged` to the path of the copied file.
 
    ```bash
-   git clone --quiet --branch "v${version}" https://github.com/usabl-dev/usabl.git "${work}/build"
-   cd "${work}/build"
+   cd "$(mktemp -d)"
+   git clone --quiet --no-checkout https://github.com/usabl-dev/usabl.git build
+   cd build
+   git checkout --quiet --detach "${commit}"
+   git rev-parse HEAD
    CI=true npm ci
    npm run build
    npm pack --ignore-scripts
-   cmp "usabl-${version}.tgz" "${work}/usabl-${version}-${stage_id}.tgz" && echo "same bytes as the staged package"
+   cmp <(gzip -dc "usabl-${version}.tgz") <(gzip -dc "${staged}") && echo "same content as the staged package"
    ```
 
-   If "same bytes as the staged package" is missing, do not approve until you know why. The
-   reproducible build was measured on one machine only, so a different Node.js or npm version
-   can also explain a difference.
+   `git rev-parse HEAD` must print the commit id from step 1. `CI=true` skips the git hook
+   setup, as on the CI runner. The last command compares the unzipped tar files, not the `.tgz`
+   files. The gzip bytes can differ between tools while the content is the same: the same files
+   packed under Node.js 22.22.2 and Node.js 24.15.0 gave the same tar and different gzip bytes.
 
-5. Approve it, or reject it if any check failed. npm asks for your two-factor code:
+   Which npm packs: the build job packs with the npm that ships with Node.js 22, which is npm 10.
+   Use the same in the container. On one machine, npm 10.9.7, 11.12.1, and 11.19.1 packed the
+   same files into the same tar, so no difference between npm 10 and npm 11 packing is known.
+   The exact npm 10 release on the build runner and the pinned npm 11.21.3 were not measured.
+
+   If "same content as the staged package" is missing, reject, or do not approve until you know
+   why. The reproducible build was measured on one machine only.
+
+6. Approve it, or reject it if any check failed. npm asks for your two-factor code:
 
    ```bash
    npm stage approve "${stage_id}"
@@ -287,6 +316,29 @@ names this repository, the workflow, the tag, and the tag's commit on main:
 ```bash
 gh workflow run publish.yml --ref main -f version="${version}" -f integrity=TARBALL_INTEGRITY_FROM_THE_RUN_SUMMARY
 ```
+
+### Not yet proven
+
+These can only be proven by a first real release:
+
+- That npm stages from the workflow through trusted publishing, with provenance, and refuses a
+  direct publish from it.
+- Whether a stage counts as the first use of a new trusted publisher, which npm requires within
+  two days.
+- Whether the provenance attestation is kept when a staged package is approved.
+- Whether `verify` passes on a real signing certificate. It has never run on a real usabl
+  attestation.
+- Whether the stage job's failure note, which runs on `cancelled()`, also runs after the job
+  runs out of time.
+- Whether step 5 gives the same content on your machine as on the build runner.
+- How long a staged package waits before npm removes it.
+
+So the first release should be a release candidate, such as `0.3.0-rc.1`, under an npm
+dist-tag (the name `npm install` uses to pick a version) other than `latest`, such as `next`.
+Then these are proven before a release that users install by default. The workflow as it is
+stages every version under `latest`, and npm 11 refuses to stage a prerelease version without
+`--tag` (read in the npm 11.19.1 source, not run). So a release candidate needs a workflow
+change first. That change is the owner's decision.
 
 ## Reports and feedback
 
