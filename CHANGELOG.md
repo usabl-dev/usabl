@@ -360,6 +360,10 @@
 
 ### Changed
 
+- A command run with no `usabl.config.json` at the path it reads, such as `usabl check` before
+  `usabl init`, now exits 2 (refused) instead of 4 (run failed). The message is the same: run
+  `usabl init`, or pass `--config`. A config that is there but cannot be read or parsed still
+  exits 4. Both codes are failures, so nothing that read 4 as a failure reads 2 as a pass.
 - `usabl install --ci` and `usabl install --docs-ci` set up submodules in the CI checkouts usabl
   reads or builds from when the repository has a `.gitmodules` file at install time. The build
   checkout ("Checkout pull request head" in `build-app`) and the judge's head checkout ("Checkout
@@ -488,6 +492,21 @@
 
 ### Fixed
 
+- usabl reads a `tsconfig.json`, `tsconfig.app.json`, or `jsconfig.json` that holds comments or
+  trailing commas, in every config of an `extends` chain. Before, such a file gave no path aliases,
+  so a screen that reached a changed file only through an alias was left out of the plan, and when
+  another screen reached the same file, the run said nothing about it. A config that still does
+  not parse now adds a discovery note that names it. Gate effect: such a run can now plan more
+  screens, never fewer.
+- `usabl doctor` and `usabl drift routes` no longer tell you to run `usabl init` for a
+  `usabl.routes.json` that init would not write. When the router file gives no route, they say how
+  to map screens by hand and name the new guide, `docs/guides/map-screens.md`.
+- `usabl init` reads the dev server port of a webpack app from `devServer.port` in its webpack
+  config, parsed and never run, so `appBaseUrl` and every generated `surfaces[].url` name that
+  port. A config that sets no port, or sets it in a way usabl does not read, gets the webpack
+  default, 8080, with a `Review:` note.
+- The workspace source scan of an app at the repository root no longer lists the files under
+  `node_modules`. It lists the same source files as before.
 - When `usabl init` cannot read the dev server's port, it tells you to update both `appBaseUrl`
   and each generated `surfaces[].url` in `usabl.config.json`. The CI setup instructions also
   tell you to keep each route path when changing the server address.
