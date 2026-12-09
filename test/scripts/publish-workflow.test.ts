@@ -185,6 +185,18 @@ function tarHeader(entry: TarEntry, size: number): Buffer {
   return header;
 }
 
+// The body of a pax extended header: one "length key=value" record per field.
+function paxRecords(fields: Record<string, string>): string {
+  return Object.entries(fields)
+    .map(([key, value]) => {
+      const body = ` ${key}=${value}\n`;
+      let length = body.length + 1;
+      while (`${length}${body}`.length !== length) length += 1;
+      return `${length}${body}`;
+    })
+    .join("");
+}
+
 function tarBody(entries: TarEntry[]): Buffer {
   const blocks: Buffer[] = [];
   const add = (entry: TarEntry, data: Buffer) => {
@@ -193,15 +205,9 @@ function tarBody(entries: TarEntry[]): Buffer {
   };
   for (const entry of entries) {
     if (entry.pax) {
-      const records = Object.entries(entry.pax).map(([key, value]) => {
-        const body = ` ${key}=${value}\n`;
-        let length = body.length + 1;
-        while (`${length}${body}`.length !== length) length += 1;
-        return `${length}${body}`;
-      });
       add(
         { name: "PaxHeader/entry", type: "x" },
-        Buffer.from(records.join(""), "utf8"),
+        Buffer.from(paxRecords(entry.pax), "utf8"),
       );
     }
     add(entry, Buffer.from(entry.data ?? "", "utf8"));
@@ -278,6 +284,21 @@ describe("publish workflow: the tarball check before staging", () => {
         ]),
       ),
     ],
+    // The check reads gzip members one after another, as npm does, so it sees the same
+    // archive npm sees. It does not require one gzip member.
+    [
+      "one archive split across two gzip members",
+      (() => {
+        const body = tarBody([
+          manifestEntry,
+          { name: "package/index.js", data: "export {};" },
+        ]);
+        return Buffer.concat([
+          gzipSync(body.subarray(0, 1024)),
+          gzipSync(body.subarray(1024)),
+        ]);
+      })(),
+    ],
   ];
 
   it.each(accepted)("accepts %s", (_label, tarball) => {
@@ -313,7 +334,7 @@ describe("publish workflow: the tarball check before staging", () => {
     ["an extended header that renames an entry", gzipSync(tarBody([manifestEntry, { name: "package/readme.md", data: CRAFTED_MANIFEST, pax: { path: "package/package.json" } }]))],
     ["a header with a wrong checksum", gzipSync(tarBody([manifestEntry, { name: "package/a.js", data: "1", badChecksum: true }]))],
     ["an entry after the end of the archive", gzipSync(Buffer.concat([tarBody([manifestEntry]), tarBody([{ name: "package/package.json", data: CRAFTED_MANIFEST }])]))],
-    ["a second gzip stream", Buffer.concat([plain, gzipSync(tarBody([{ name: "package/package.json", data: CRAFTED_MANIFEST }]))])],
+    ["a second gzip member that holds a second archive", Buffer.concat([plain, gzipSync(tarBody([{ name: "package/package.json", data: CRAFTED_MANIFEST }]))])],
     ["bytes after the gzip stream", Buffer.concat([plain, Buffer.alloc(16)])],
     ["no package.json", gzipSync(tarBody([{ name: "package/index.js", data: "1" }]))],
     ["a manifest that sets the registry", gzipSync(tarBody([{ name: "package/package.json", data: CRAFTED_MANIFEST }]))],
@@ -324,6 +345,38 @@ describe("publish workflow: the tarball check before staging", () => {
     const result = runStageStep(MANIFEST_STEP, tarball);
     expect(result.status, result.output).toBe(1);
     expect(result.output).toMatch(/nothing is staged/);
+  });
+
+  // npm's tar reader applies an extended header to the entry after it, wherever the header is
+  // named. So a header named inside package/ must be refused by its type, not by its name. npm
+  // pack writes a pax header for a file name outside plain ASCII or a path too long for the
+  // ustar fields, so the message names that cause.
+  const renamed = { name: "package/readme.md", data: CRAFTED_MANIFEST };
+  const extended: Array<[string, Buffer]> = [
+    [
+      "a pax header named inside package/ that renames the next entry",
+      gzipSync(tarBody([manifestEntry, { name: "package/PaxHeader/readme.md", type: "x", data: paxRecords({ path: "package/package.json" }) }, renamed])),
+    ],
+    [
+      "a global pax header named inside package/",
+      gzipSync(tarBody([manifestEntry, { name: "package/PaxHeader/global", type: "g", data: paxRecords({ path: "package/package.json" }) }, renamed])),
+    ],
+    [
+      "a GNU long name entry named inside package/",
+      gzipSync(tarBody([manifestEntry, { name: "package/LongLink", type: "L", data: "package/package.json\u0000" }, renamed])),
+    ],
+    [
+      "a pax header named outside package/",
+      gzipSync(tarBody([manifestEntry, { ...renamed, pax: { path: "package/package.json" } }])),
+    ],
+  ];
+
+  it.each(extended)("refuses %s and says what causes one", (_label, tarball) => {
+    const result = runStageStep(MANIFEST_STEP, tarball);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toMatch(/nothing is staged/);
+    expect(result.output).toMatch(/outside plain ASCII/);
+    expect(result.output).toMatch(/too long/);
   });
 });
 
@@ -923,7 +976,7 @@ describe("publish workflow", () => {
       "https://registry.npmjs.org/-/npm/v1/attestations/usabl@${VERSION}",
       "https://slsa.dev/provenance/v1",
       "/commits/tags/v${VERSION}",
-      "/compare/${commit}...main",
+      "/compare/${commit}...refs/heads/main",
       "^sha512-[A-Za-z0-9+/]{86}==$",
       VERIFY_ARGS,
     ]) {
@@ -973,5 +1026,33 @@ describe("publish workflow", () => {
     const recordRun = build.steps[record]?.run ?? "";
     expect(recordRun).toContain("GITHUB_SHA");
     expect(recordRun).toContain("clean");
+  });
+
+  it("names main by its full ref in every git command and every GitHub comparison", () => {
+    // Git and GitHub try a tag before a branch for a short name. A tag named main or
+    // origin/main would then stand in for the branch, and an off-main commit would pass.
+    const { workflow } = read();
+    const names: Array<[string, string]> = [];
+    for (const { job, step } of allSteps(workflow)) {
+      const where = `${job}: ${step.name}`;
+      const run = step.run ?? "";
+      for (const match of run.matchAll(/(?:^|[\s;&|(!])git\s[^\n]*/g)) {
+        for (const word of match[0].replace(/["']/g, " ").split(/\s+/)) {
+          names.push([where, word]);
+        }
+      }
+      for (const match of run.matchAll(/\/compare\/([^"\s]+)/g)) {
+        for (const side of (match[1] ?? "").split("...")) {
+          names.push([where, side]);
+        }
+      }
+    }
+    for (const [where, name] of names) {
+      expect(name, where).not.toMatch(
+        /^(main|origin\/main|heads\/main|remotes\/origin\/main)([\^~@].*)?$/,
+      );
+    }
+    expect(names.some(([, name]) => name === "refs/remotes/origin/main")).toBe(true);
+    expect(names.some(([, name]) => name === "refs/heads/main")).toBe(true);
   });
 });

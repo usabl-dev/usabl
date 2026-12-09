@@ -190,10 +190,18 @@ jobs:
       # and npm must read the same file. npm's tar reader drops one path level and lets a later
       # entry replace an earlier one, so a second entry named package/./package.json would win
       # there and lose here. Two tar readers can disagree in many such ways. So the check walks
-      # every raw header itself and allows only what npm pack writes: one gzip stream, plain
-      # ustar file entries, each name in plain form under package/, no name twice, even by
-      # letter case, and nothing after the end of the archive. Then there is exactly one
-      # package/package.json and no question which one npm reads.
+      # every raw header itself and allows only what npm pack writes: gzip data with no bytes
+      # after it, plain ustar file entries, each name in plain form under package/, no name
+      # twice, even by letter case, and nothing after the end of the archive. Then there is
+      # exactly one package/package.json and no question which one npm reads.
+      #
+      # The gzip data may be split into more than one gzip member. The check reads the members
+      # one after another, as npm does, so the check and npm read the same archive.
+      #
+      # A limit: npm pack writes a pax extended header for a file name outside plain ASCII, and
+      # for a path too long to split into the ustar name and prefix fields. The check refuses
+      # every extended header, so such a release stops here, before staging, with a message
+      # that names the cause.
       - name: Package manifest matches the tag
         working-directory: ${{ runner.temp }}/usabl-package
         env:
@@ -203,8 +211,8 @@ jobs:
             const fs = require("fs");
             const zlib = require("zlib");
             const [file, version] = process.argv.slice(1);
-            const refuse = (why) => {
-              console.error(file + " " + why + ", so nothing is staged.");
+            const refuse = (why, next) => {
+              console.error(file + " " + why + ", so nothing is staged." + (next ? " " + next : ""));
               process.exit(1);
             };
 
@@ -249,7 +257,12 @@ jobs:
               for (let i = 0; i < 512; i += 1) sum += i >= 148 && i < 156 ? 0x20 : header[i];
               if (octal(header, 148, 8) !== sum) refuse("has an entry header with a wrong checksum");
               if (header.subarray(257, 265).toString("latin1") !== "ustar\u000000") refuse("has an entry that is not in the ustar form npm pack writes");
-              if (header[156] !== 0x30) refuse("has an entry that is not a plain file, such as a link, a folder, or an extended header");
+              // Types x and g are pax extended headers, and L and K are GNU long names. npm applies
+              // each one to the entries after it, wherever it is named, so the type alone refuses it.
+              if ([0x78, 0x67, 0x4c, 0x4b].includes(header[156])) {
+                refuse("has an extended header", "npm pack writes one for a file name with a character outside plain ASCII, or for a path too long for the plain tar header. Run npm pack --dry-run on the tagged commit to find that file, rename it, and release again.");
+              }
+              if (header[156] !== 0x30) refuse("has an entry that is not a plain file, such as a link or a folder");
               const name = field(header, 0, 100);
               const prefix = field(header, 345, 155);
               const linkname = field(header, 157, 100);
@@ -504,7 +517,8 @@ jobs:
             }
             process.stdout.write(sha);
           ' "${dir}/tag.json")"
-          if ! curl -fsS --retry 3 -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" -o "${dir}/compare.json" "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/compare/${commit}...main"; then
+          # Main is named in full, refs/heads/main, so a tag named main cannot stand in for it.
+          if ! curl -fsS --retry 3 -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" -o "${dir}/compare.json" "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/compare/${commit}...refs/heads/main"; then
             echo "GitHub could not compare commit ${commit} with main."
             exit 1
           fi
