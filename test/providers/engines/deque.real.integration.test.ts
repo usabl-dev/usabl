@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adoptPage } from '../../../src/deps/real.js';
 import { makeDequeProvider } from '../../../src/providers/engines/deque.js';
 import { applicabilityOf, draftsOf, testConfig } from '../../helpers.js';
+import { BROWSER_HOOK_LIMIT_MS, ONE_SCAN_LIMIT_MS } from '../../support/timing.js';
 
 const EXTRA_VIOLATION = {
   id: 'deque-extra-rule',
@@ -22,7 +23,8 @@ const EXTRA_VIOLATION = {
   nodes: [{ target: ['main > a'], failureSummary: 'Fix the link.' }],
 };
 
-describe.skipIf(process.env.USABL_INTEGRATION !== '1')('Deque provider on a real page', () => {
+// Time limits follow the rule in test/support/timing.ts. The test runs one scan on one page.
+describe.skipIf(process.env.USABL_INTEGRATION !== '1')('Deque provider on a real page', { timeout: ONE_SCAN_LIMIT_MS }, () => {
   let browser: Browser;
   let context: BrowserContext;
   let pw: PwPage;
@@ -38,7 +40,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('Deque provider on a real
     pw = await context.newPage();
     await pw.setContent(html, { waitUntil: 'domcontentloaded' });
     page = await adoptPage(pw);
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     try {
@@ -46,7 +48,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('Deque provider on a real
     } finally {
       await browser?.close();
     }
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   it('drops the open-source axe findings and maps the Deque-only rule', async () => {
     const seen: { page: unknown; axeViolations: string[]; tracking: boolean[] } = {

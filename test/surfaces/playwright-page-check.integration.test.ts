@@ -8,6 +8,11 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import type { UsablConfig } from '../../src/contracts/index.js';
 import { buildDeps } from '../../src/deps/build.js';
 import { checkPage } from '../../src/surfaces/playwright-helper.js';
+import { BROWSER_HOOK_LIMIT_MS, ONE_SCAN_LIMIT_MS, SCAN_WITH_WAIT_LIMIT_MS } from '../support/timing.js';
+
+// Time limits follow the rule in test/support/timing.ts. A test that runs one checkPage has the
+// one scan limit. A test that also runs the CLI scan, or waits on a readiness signal or a settle,
+// has the limit for a scan that also waits.
 
 // A minimal accessible page: titled, one landmark, one h1, one named control, high contrast.
 // axe finds no violations and no incompletes here, so a full page check should be verified.
@@ -75,16 +80,16 @@ const TEXT_ONLY_HTML = `<!doctype html>
   </body>
 </html>`;
 
-describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage on a live Playwright page', () => {
+describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage on a live Playwright page', { timeout: ONE_SCAN_LIMIT_MS }, () => {
   let browser: Browser;
 
   beforeAll(async () => {
     browser = await chromium.launch({ headless: true });
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await browser.close();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   // Real Playwright suites hand checkPage a page from the @playwright/test `page` fixture, which is
   // created from a per-test browser.newContext(). Mirror that here (not the browser.newPage()
@@ -362,7 +367,7 @@ requirements:
     approved: true
 `;
 
-describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage runs the design requirements the CLI runs', { timeout: 60_000 }, () => {
+describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage runs the design requirements the CLI runs', { timeout: SCAN_WITH_WAIT_LIMIT_MS }, () => {
   let browser: Browser;
   let server: Server;
   let baseUrl: string;
@@ -380,12 +385,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage runs the desig
       throw new Error('test server has no port');
     }
     baseUrl = `http://127.0.0.1:${address.port}`;
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await browser.close();
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   // A project directory the way a consumer has one: usabl.config.json at the root and a
   // requirements directory beside it. Surfaces are clusters and reports.
@@ -778,16 +783,16 @@ requirements:
 // data response that must have been answered, before usabl will check it. The CLI waits for it and
 // gaps the screen when it does not hold. checkPage used to ignore it and check whatever the page
 // showed, so a sign-in page or a half-mounted shell handed to it as the clusters screen could pass.
-describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage applies a declared readiness signal', { timeout: 60_000 }, () => {
+describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage applies a declared readiness signal', { timeout: SCAN_WITH_WAIT_LIMIT_MS }, () => {
   let browser: Browser;
 
   beforeAll(async () => {
     browser = await chromium.launch({ headless: true });
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await browser.close();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   // The page has an image with no alt text, so a check that ran its providers reports a failure.
   function ordersPage(mountScript: string): string {
@@ -915,7 +920,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage applies a decl
   });
 });
 
-describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage holds a labeled page to its screen address', { timeout: 60_000 }, () => {
+describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage holds a labeled page to its screen address', { timeout: SCAN_WITH_WAIT_LIMIT_MS }, () => {
   let browser: Browser;
   let server: Server;
   let port: number;
@@ -952,13 +957,13 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage holds a labele
       guardedPaths: [],
     };
     await writeFile(join(dir, 'usabl.config.json'), JSON.stringify(config, null, 2));
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await browser.close();
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
     await rm(dir, { recursive: true, force: true });
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   async function checkAt(url: string, options: Parameters<typeof checkPage>[1]) {
     const context = await browser.newContext();

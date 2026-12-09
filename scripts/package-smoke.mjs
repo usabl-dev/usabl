@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -294,9 +294,69 @@ try {
     assert.doesNotMatch(checkedStop.stderr, /stop hook error/, failure(`${label} with a stop to check`, checkedStop));
   }
 
-  process.stdout.write(
-    'usabl package smoke: installed CLI, stop-hook command, and direct or linked Stop hooks executed.\n',
-  );
+  // The published loader, run by webpack. A development build with the installed plugin adds the
+  // loader from the file next to the plugin, dist/webpack-loader.js, and webpack loads it from
+  // there. One JSX module must come out with its source attributes. webpack comes from this
+  // repository, so the consumer above still proves usabl installs without it. A second loader
+  // turns the module into a string, so the build needs no JSX compiler.
+  //
+  // Only webpack itself not being found skips this step. The name is resolved first, and only a
+  // failure to find the package counts as not installed. A webpack that is found but fails to load
+  // throws from the import below and fails the step. In CI webpack is a pinned dependency, so a
+  // missing webpack there fails the step too: a skip would hide that it was removed.
+  let webpackUrl = null;
+  try {
+    webpackUrl = import.meta.resolve('webpack');
+  } catch (error) {
+    if (error?.code !== 'ERR_MODULE_NOT_FOUND') {
+      throw error;
+    }
+  }
+  if (webpackUrl === null && process.env.CI !== undefined && process.env.CI !== '') {
+    throw new Error('webpack is not installed, so the published webpack loader cannot be checked; CI must install it');
+  }
+  let loaderLine = 'usabl package smoke: skipped the published webpack loader: webpack is not installed in this checkout.';
+  if (webpackUrl !== null) {
+    const { default: webpack } = await import(webpackUrl);
+    const webpackApp = join(workspace, 'webpack-app');
+    await mkdir(join(webpackApp, 'src'), { recursive: true });
+    await writeFile(join(webpackApp, 'src', 'App.jsx'), 'export const App = () => <button type="button">Save</button>;\n');
+    const asString = join(webpackApp, 'as-string-loader.cjs');
+    await writeFile(asString, 'module.exports = (source) => `export default ${JSON.stringify(source)};`;\n');
+    const pluginModule = await import(pathToFileURL(join(installedPackage, 'dist', 'webpack-plugin.js')).href);
+    const compiler = webpack({
+      mode: 'development',
+      context: webpackApp,
+      entry: './src/App.jsx',
+      devtool: false,
+      output: { path: join(webpackApp, 'out'), filename: 'main.js' },
+      module: { rules: [{ test: /\.jsx$/, loader: asString }] },
+      plugins: [new pluginModule.UsablWebpackPlugin({ cwd: webpackApp })],
+    });
+    const loaderRules = compiler.options.module.rules.filter((rule) => rule.enforce === 'pre');
+    assert.deepEqual(
+      loaderRules.map((rule) => realpathSync(rule.loader)),
+      [realpathSync(join(installedPackage, 'dist', 'webpack-loader.js'))],
+      'the installed plugin did not add the published loader',
+    );
+    const stats = await new Promise((resolveRun, rejectRun) => {
+      compiler.run((error, value) => (error ? rejectRun(error) : resolveRun(value)));
+    });
+    await new Promise((resolveClose, rejectClose) => {
+      compiler.close((error) => (error ? rejectClose(error) : resolveClose()));
+    });
+    assert.equal(stats.hasErrors(), false, stats.toString({ all: false, errors: true }));
+    const bundle = await readFile(join(webpackApp, 'out', 'main.js'), 'utf8');
+    assert.match(
+      bundle,
+      /<button type=\\"button\\" data-source-file=\\"src\/App\.jsx\\" data-source-line=\\"1\\">/,
+      'the published webpack loader did not add source attributes to src/App.jsx',
+    );
+    loaderLine = 'usabl package smoke: the published webpack loader transformed a module in a webpack build.';
+  }
+
+  process.stdout.write('usabl package smoke: installed CLI, stop-hook command, and direct or linked Stop hooks executed.\n');
+  process.stdout.write(`${loaderLine}\n`);
 } finally {
   await rm(workspace, { recursive: true, force: true });
 }
