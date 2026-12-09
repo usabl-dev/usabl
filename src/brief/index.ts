@@ -199,7 +199,7 @@ function viaOf(screen: AffectedScreen): string {
     case 'docs-manifest':
       return 'docs page sources';
     case 'wide-blast':
-      if (screen.reason === UNFOLLOWED_ALIAS_CONFIG_REASON) return 'every screen, for a tsconfig extends usabl could not follow';
+      if (screen.reason === UNFOLLOWED_ALIAS_CONFIG_REASON) return 'every screen, for a tsconfig extends or references entry usabl could not follow';
       if (screen.reason !== undefined) return 'dependency change';
       return screen.profile === 'docs' ? 'docs shared glob' : 'wide blast glob';
   }

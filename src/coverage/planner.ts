@@ -6,7 +6,7 @@
  */
 import { posix as path } from 'node:path';
 import type { AffectedScreen, Coverage, CoverageGap, DiscoveryNote, ExcludedFile, FsGlob, UsablConfig } from '../contracts/index.js';
-import { type AliasConfig, loadAppAliasConfig } from './alias-config.js';
+import { type AliasConfig, type ConfigPart, loadAppAliasConfig } from './alias-config.js';
 import { aliasConfigConflictReason, buildUnresolvedReason, describeLoad } from './discovery-diagnostics.js';
 import { buildImportGraph, inspectDirectImports, type PackageFolder, readPackageFolders } from './import-graph.js';
 import {
@@ -287,12 +287,17 @@ function problemList(problems: readonly string[]): string {
   return problems.length > SHOWN_PROBLEMS ? `${shown}; and ${problems.length - SHOWN_PROBLEMS} more` : shown;
 }
 
+// Where in a config usabl could not follow its problems: "the extends", "the references", or both.
+function partsText(parts: readonly ConfigPart[]): string {
+  return `the ${parts.length === 0 ? 'extends' : parts.join(' and ')}`;
+}
+
 // What to do about a tsconfig usabl could not read, why, and what that means for its aliases. A
-// file whose extends usabl could not follow was read, and the configs it names were not, or not
-// in full. The team can fix each case that reaches here in the committed file, and TypeScript
-// reports an error for each, except a top config usabl cannot open, such as tsconfig.app.json as a
-// link to a device, which TypeScript reads only when something names it. Every surface cuts the
-// reason at 400 characters, so what to do comes first.
+// file whose extends or references usabl could not follow was read, and the configs they name were
+// not, or not in full. The team can fix each case that reaches here in the committed file, and
+// TypeScript reports an error for each, except a top config usabl cannot open, such as
+// tsconfig.app.json as a link to a device, which TypeScript reads only when something names it.
+// Every surface cuts the reason at 400 characters, so what to do comes first.
 function unreadableAliasConfigText(aliasConfig: AliasConfig, ref: string): { fix: string; what: string } {
   // A top config that is there but that usabl cannot open as a file, read with the same guard as an
   // extends target.
@@ -302,18 +307,20 @@ function unreadableAliasConfigText(aliasConfig: AliasConfig, ref: string): { fix
       what: `usabl cannot open ${ref} as a file: it may be a link that loops or leads to something that is not a file. So usabl read no path aliases from it`,
     };
   }
-  const problems = aliasConfig.unfollowedExtends?.find((entry) => entry.ref === ref)?.problems ?? [];
+  const entry = aliasConfig.unfollowedExtends?.find((candidate) => candidate.ref === ref);
+  const problems = entry?.problems ?? [];
   if (problems.length === 0) {
     return {
       fix: `Fix the error in ${ref}, then run usabl again.`,
       what: `usabl could not read ${ref}: TypeScript would report an error in it. So usabl read no path aliases from it`,
     };
   }
+  const part = partsText(entry?.parts ?? []);
   return {
-    fix: `Fix the extends in ${ref}, then run usabl again.`,
+    fix: `Fix ${part} in ${ref}, then run usabl again.`,
     what:
-      `usabl could not follow the extends in ${ref}: ${problemList(problems)}. TypeScript would report an error for it too. ` +
-      'So usabl may not have read every path alias the chain sets',
+      `usabl could not follow ${part} in ${ref}: ${problemList(problems)}. TypeScript would report an error for it too. ` +
+      'So usabl may not have read every path alias the configs set',
   };
 }
 
@@ -354,24 +361,26 @@ function unreadableAliasConfigNotes(aliasConfig: AliasConfig): DiscoveryNote[] {
 
 /**
  * Why a screen is checked when usabl checks every screen because it could not follow a tsconfig
- * extends. The discovery notes name each config and what usabl could not follow in it.
+ * extends or references entry. The discovery notes name each config and what usabl could not
+ * follow in it.
  */
 export const UNFOLLOWED_ALIAS_CONFIG_REASON =
-  'usabl could not follow a tsconfig extends that may set path aliases, so it checks every screen. The discovery notes name the config.';
+  'usabl could not follow a tsconfig extends or references entry that may set path aliases, so it checks every screen. The discovery notes name the config.';
 
-// One note per tsconfig whose extends usabl did not follow for a reason no committed file can fix,
-// sorted by file. usabl may not know every path alias then, and a screen that reaches a changed
-// file only through one would drop out of a plan of the screens usabl traced. So a run that
-// changes a UI file checks every screen, and the note says why. A run with no changed UI file
-// checks every screen for a dependency change anyway.
+// One note per tsconfig whose extends or references usabl did not follow for a reason no committed
+// file can fix, sorted by file. usabl may not know every path alias then, and a screen that reaches
+// a changed file only through one would drop out of a plan of the screens usabl traced. So a run
+// that changes a UI file checks every screen, and the note says why. A run with no changed UI file
+// checks every screen for a dependency change anyway. Every surface cuts a note at 400 characters,
+// and the list of what usabl did not follow can be long, so why and what it costs come first.
 function notFollowedAliasConfigNotes(aliasConfig: AliasConfig, changesUi: boolean): DiscoveryNote[] {
-  return (aliasConfig.notFollowed ?? []).map(({ ref, problems }) => ({
+  return (aliasConfig.notFollowed ?? []).map(({ ref, problems, parts }) => ({
     ref,
     reason: changesUi
-      ? `usabl checks every screen because it could not follow the extends in ${ref}: ${problemList(problems)}. ` +
-        'It may miss a path alias, so a narrower plan could leave a screen out. Checking every screen takes more scan time.'
-      : `usabl could not follow the extends in ${ref}: ${problemList(problems)}. ` +
-        'This run checks every screen for a dependency change, so no screen was left out because of it.',
+      ? `usabl checks every screen because it could not follow ${partsText(parts)} in ${ref}, so it may miss a path alias, ` +
+        `and a narrower plan could leave a screen out. Checking every screen takes more scan time. Not followed: ${problemList(problems)}.`
+      : `usabl could not follow ${partsText(parts)} in ${ref}. This run checks every screen for a dependency change, ` +
+        `so no screen was left out because of it. Not followed: ${problemList(problems)}.`,
   }));
 }
 
@@ -641,11 +650,11 @@ export async function computeCoverage(
   // The route graph is read before the plan, because its alias config can decide that every screen
   // is checked.
   const { graph, aliasConfig, closures: routeClosures, unreadOnPath } = await loadRouteGraph();
-  // usabl could not follow a tsconfig extends for a reason no committed file can fix, such as a
-  // config a framework writes when it sets up, which the CI check never runs. It does not know
-  // every path alias then, and a screen that reaches a changed UI file only through one would drop
-  // out of a narrow plan. It does not guess and it does not block: it checks every screen, and a
-  // discovery note says why. See notFollowedAliasConfigNotes.
+  // usabl could not follow a tsconfig extends or references entry for a reason no committed file can
+  // fix, such as a config a framework writes when it sets up, which the CI check never runs. It does
+  // not know every path alias then, and a screen that reaches a changed UI file only through one
+  // would drop out of a narrow plan. It does not guess and it does not block: it checks every
+  // screen, and a discovery note says why. See notFollowedAliasConfigNotes.
   const aliasEveryScreen = uiFiles.length > 0 && (aliasConfig.notFollowed?.length ?? 0) > 0;
   const everyScreenReason = dependencyReason ?? (aliasEveryScreen ? UNFOLLOWED_ALIAS_CONFIG_REASON : null);
   const wideBlastReason = everyScreenReason === null ? {} : { reason: everyScreenReason };
