@@ -121,6 +121,25 @@ const FRAME_PIECES = [
   '\u2066', '\r\n', '\t', '\u0085', '\u2028', '\u009b', ' ', 'a', 'é', ASTRAL, TAG_A, SOFT_HYPHEN, POISON, 'token=',
 ];
 
+// Pieces for the shapes the scrub reads that the old one missed: a quoted value with an escaped
+// quote in it or with no closing quote, and a credential-like URL parameter written with a percent
+// escape, as a path parameter, or with a slash after its name. Line breaks and invisible
+// characters are there because the end of a line ends a value with no closing quote.
+const LEAK_PIECES = [
+  'password', 'secret', 'Password', '=', ': ', ' = ', '"', '"', "'", "'", '\\', '\\"', "\\'", '\\\\', ' ', ' ',
+  '\n', '\r\n', ZWSP, 'a', 'b c', POISON, '[REDACTED]', '>', ',', '}',
+  '?', '&', '#', ';', 'token', 'jsessionid', 'api_key', 'session', 'sort_key', 'id', '%3D', '%253D', '%3d', '%3F', '%26',
+  '%2F', '%', '/', '=', '\\=', 'orders', '-', '.', 'http://h/',
+];
+
+// A key or URL parameter, ready for a value, for the structured half of the leak inputs.
+const LEAK_OPENINGS = [
+  'password="', "password='", 'secret: "', "secret = '", '{"password": "', 'Password="', 'password=\\"',
+  `password=${ZWSP}"`, `pass${ZWSP}word="`, 'password="a\\"', 'secret="\\\\"',
+  'orders?token%3D', 'orders?token%253D', 'app;jsessionid=', 'orders?api_key/', 'x?a=1&session=', '#access_token=',
+  'x?next=%2Fa%3Ftoken%3D', 'x?sort_key=', '?tok%65n%3D', 'x;session%3D', 'a?api_key%2F',
+];
+
 function generate(random: () => number, pieces: readonly string[], maxPieces: number): string {
   const count = 1 + Math.floor(random() * maxPieces);
   let text = '';
@@ -243,6 +262,26 @@ describe('JWT redaction agreement with the old search', () => {
       if (expected !== text) redacted += 1;
     }
     expect(redacted).toBeGreaterThan(600);
+  });
+
+  it('removes at least what the old scrub did on quoted values and URL parameters it did not read', { timeout: AGREEMENT_BUDGET_MS }, () => {
+    const random = generator(0x5c09);
+    for (let i = 0; i < 8000; i += 1) {
+      // Half the inputs are built around a key or a URL parameter, so the new readings are reached
+      // often; the rest are free mixes of the same pieces.
+      const text =
+        i % 2 === 0
+          ? generate(random, LEAK_PIECES, 40)
+          : `${generate(random, LEAK_PIECES, 6)}${pick(random, LEAK_OPENINGS)}${generate(random, LEAK_PIECES, 16)}`;
+      const label = JSON.stringify(text);
+      countDifference('quoted values and URL parameters', [
+        expectRemovesOnlyMore(referenceRedactSecrets(text), redactSecrets(text), label),
+        expectRemovesOnlyMore(referenceScrubString(text), scrubString(text), label),
+        expectRemovesOnlyMore(referenceScrubOutboundData({ reason: text }), scrubOutboundData({ reason: text }), label),
+      ]);
+    }
+    // The new readings have to be reached, or agreement would prove little.
+    expect(differences.get('quoted values and URL parameters')?.differ ?? 0).toBeGreaterThan(400);
   });
 
   it('keeps ordinary text byte for byte', () => {

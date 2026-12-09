@@ -171,6 +171,29 @@ export function removeFrameMarkers(text: string): string {
   return matchedAny ? out + text.slice(copied) : text;
 }
 
+// What a redacted value is replaced with.
+const REDACTED = '[REDACTED]';
+
+/** One reading of the text, as a search that is not a single pattern sees it. */
+interface Reading {
+  readonly text: string;
+  /** True for the reading after the neutralizer in scrubString. */
+  readonly rereading: boolean;
+  /**
+   * For the readable reading only: 1 where the original had a line break, now taken out, just
+   * before this character. Null for the plain reading, whose line breaks are still in the text.
+   */
+  readonly breakBefore: Uint8Array | null;
+}
+
+/**
+ * One search for credentials that is not a single pattern. It reports each span of the reading to
+ * redact, end exclusive, with the text that replaces it.
+ */
+interface ValueSearch {
+  find(reading: Reading, record: (start: number, end: number, text: string) => void): void;
+}
+
 const SECRET_KEY_PATTERN =
   /^(storageState|authorization|password|secret|token|cookie|cookies|apiKey|accessToken|refreshToken|idToken|api_key|api-key|session|credentials|privateKey|private_key|clientSecret|client_secret|bearer)$/i;
 
@@ -217,14 +240,111 @@ function keyToValue(word: string): string {
   return String.raw`${word}${BEFORE_SEPARATOR}${AFTER_SEPARATOR}(?:${quoteOpensValue(word)}["']\s*)?(?!["'])`;
 }
 
-// A quoted value read to its closing quote on the same line, so a password with spaces in it is
-// redacted whole rather than up to its first space. The scan stops at the first matching quote,
-// and that quote ends the match, so each quote is read once.
-function quotedValue(word: string): RegExp {
-  return new RegExp(
-    String.raw`(${word}${BEFORE_SEPARATOR}${AFTER_SEPARATOR}${quoteOpensValue(word)})(["'])(?:(?!\2)[^\r\n])+\2`,
-    'gi',
-  );
+// The key, its separator, and the quote that opens a value. The value itself is read by
+// quotedValueEnd below, not by a pattern.
+function keyThenQuote(word: string): RegExp {
+  return new RegExp(String.raw`(${word}${BEFORE_SEPARATOR}${AFTER_SEPARATOR}${quoteOpensValue(word)})(["'])`, 'gi');
+}
+
+/** Where a quoted value ends, as quotedValueSpans reads it. */
+interface QuotedValueEnds {
+  /** Just after the first quote of the same kind, escaped or not, or -1 when there is none in reach. */
+  readonly firstQuoteEnd: number;
+  /** Just after the closing quote, or at the end of the line when there is none. */
+  readonly end: number;
+}
+
+/**
+ * Where a quoted value that starts at `from` ends. Null when there is no value to redact.
+ *
+ * The value runs to the first quote of the same kind that is not escaped, so a password with spaces
+ * in it is redacted whole rather than up to its first space. A backslash escapes the character
+ * after it, as in JSON, JavaScript, and most shells, so in password="abc\"def" the value is
+ * abc\"def and not abc\. A value with no closing quote runs to the end of its line: a cut
+ * credential is still a credential, and the line end keeps the cost to one line.
+ *
+ * In the plain reading the closing quote must be on the same line. In the readable reading the
+ * line breaks are gone, as they always were there, so a closing quote on a later line still closes
+ * the value; only a value with no closing quote at all stops at the first line break, which
+ * breakBefore records.
+ *
+ * One exception, for the second reading in scrubString. The first reading already cut a value
+ * with no closing quote at the end of its line, and the neutralizer then turns that line break into
+ * a space. A value that now starts with the redaction mark and has no closing quote is that cut
+ * value, so it is not read past its first quote, or it would run on to the end of the text.
+ *
+ * Each character is read once per key, and a key's value cannot run past the opening quote of the
+ * next key that uses the same quote, because that quote follows a separator or a space and so
+ * cannot be escaped. So all the keys on a line together read it a bounded number of times.
+ */
+function quotedValueEnds(reading: Reading, from: number, quote: string): QuotedValueEnds | null {
+  const { text, breakBefore } = reading;
+  if (from >= text.length || text[from] === quote) return null;
+  const lineBreak = (at: number): boolean =>
+    breakBefore === null ? text[at] === '\r' || text[at] === '\n' : breakBefore[at] === 1;
+  let firstQuoteEnd = -1;
+  let lineEnd = -1;
+  let at = from;
+  while (at < text.length) {
+    if (lineEnd === -1 && lineBreak(at)) {
+      lineEnd = at;
+      if (breakBefore === null) break;
+    }
+    const char = text[at];
+    if (char === quote) {
+      return { firstQuoteEnd: firstQuoteEnd === -1 ? at + 1 : firstQuoteEnd, end: at + 1 };
+    }
+    if (char === '\\' && at + 1 < text.length && !(breakBefore === null && lineBreak(at + 1))) {
+      if (lineEnd === -1 && lineBreak(at + 1)) lineEnd = at + 1;
+      if (firstQuoteEnd === -1 && text[at + 1] === quote) firstQuoteEnd = at + 2;
+      at += 2;
+      continue;
+    }
+    at += 1;
+  }
+  if (reading.rereading && text.startsWith(REDACTED, from)) {
+    return firstQuoteEnd === -1 ? null : { firstQuoteEnd, end: firstQuoteEnd };
+  }
+  const end = lineEnd === -1 ? at : lineEnd;
+  if (end === from && firstQuoteEnd === -1) return null;
+  return { firstQuoteEnd, end };
+}
+
+/**
+ * Every quoted value after the key word.
+ *
+ * Each value is recorded as two spans, so the scrub never writes back a character the plain
+ * pattern for a quoted value used to remove. The first span runs to the first quote of the same
+ * kind, escaped or not, and is written as that pattern wrote it: the key, the quote, the mark, and
+ * the quote. The second covers the rest of the value, past an escaped quote or to the end of the
+ * line, and is written as the mark alone. It starts inside the first span, or inside the span of the
+ * unquoted reading of the same key, so the two merge and the text of the span that starts first is
+ * what gets written.
+ */
+function quotedValues(word: string): ValueSearch {
+  const pattern = keyThenQuote(word);
+  return {
+    find(reading, record) {
+      // The pattern takes only the key, its separator, and the opening quote, so the next search
+      // starts inside the value and finds a key written there too.
+      pattern.lastIndex = 0;
+      for (let match = pattern.exec(reading.text); match !== null; match = pattern.exec(reading.text)) {
+        const key = match[1] ?? '';
+        const quote = match[2] ?? '"';
+        const from = match.index + match[0].length;
+        const value = quotedValueEnds(reading, from, quote);
+        if (value === null) continue;
+        if (value.firstQuoteEnd !== -1) {
+          record(match.index, value.firstQuoteEnd, `${key}${quote}${REDACTED}${quote}`);
+        }
+        const coveredTo = value.firstQuoteEnd === -1 ? from : value.firstQuoteEnd;
+        if (value.end > coveredTo) {
+          record(from, value.end, REDACTED);
+        }
+      }
+      pattern.lastIndex = 0;
+    },
+  };
 }
 
 // One character of URL userinfo: anything but white space, a slash, a query or fragment mark, or a
@@ -279,7 +399,13 @@ const JWT_RUN = '[A-Za-z0-9_-]*';
 const JWT_THREE_SEGMENTS = /\b(eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g;
 const JWT_TWO_SEGMENTS = /\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]*/g;
 
-const VALUE_PATTERNS: Array<{ pattern: RegExp; replacement: string; skip?: SkipAfterMiss }> = [
+interface ValuePattern {
+  pattern: RegExp;
+  replacement: string;
+  skip?: SkipAfterMiss;
+}
+
+const VALUE_PATTERNS: Array<ValuePattern | ValueSearch> = [
   // Authorization headers often carry bearer credentials that should never leave the raw Result.
   { pattern: /(authorization:\s*bearer\s+)\S+/gi, replacement: '$1[REDACTED]' },
   { pattern: /(authorization:\s*)\S+/gi, replacement: '$1[REDACTED]' },
@@ -288,8 +414,8 @@ const VALUE_PATTERNS: Array<{ pattern: RegExp; replacement: string; skip?: SkipA
   { pattern: new RegExp(String.raw`(${keyToValue('secret')})\S+(["']?)`, 'gi'), replacement: '$1[REDACTED]$2' },
   // The same keys with a quoted value. Where both readings match, the spans merge and the wider
   // one, this one, is what gets written.
-  { pattern: quotedValue('password'), replacement: '$1$2[REDACTED]$2' },
-  { pattern: quotedValue('secret'), replacement: '$1$2[REDACTED]$2' },
+  quotedValues('password'),
+  quotedValues('secret'),
   // JWTs are common access-token payloads and can appear as bare values.
   { pattern: JWT_THREE_SEGMENTS, replacement: '[REDACTED]', skip: skipAfterMiss(JWT_THREE_SEGMENTS, JWT_START, JWT_RUN) },
   // A JWT cut to two segments, a header and a payload. Both are JSON objects, so both open with
@@ -369,6 +495,27 @@ function readableSourceIndex(text: string): Int32Array {
   return sourceIndex;
 }
 
+/**
+ * For each code unit of the readable text, 1 when the original had a line break, taken out of the
+ * readable text, between it and the code unit before it.
+ */
+function readableLineBreaks(text: string, sourceIndex: Int32Array, length: number): Uint8Array {
+  const breakBefore = new Uint8Array(length);
+  let previous = -1;
+  for (let kept = 0; kept < length; kept += 1) {
+    const source = sourceIndex[kept] ?? 0;
+    for (let at = previous + 1; at < source; at += 1) {
+      const code = text.charCodeAt(at);
+      if (code === 0x0a || code === 0x0d) {
+        breakBefore[kept] = 1;
+        break;
+      }
+    }
+    previous = source;
+  }
+  return breakBefore;
+}
+
 /** A stretch of the original text to replace, in code units of the original, and what replaces it. */
 interface RedactionSpan {
   start: number;
@@ -390,14 +537,23 @@ function collectRedactionSpans(
   reading: string,
   sourceIndex: Int32Array | null,
   spans: RedactionSpan[],
+  context: Reading,
 ): void {
   VALUE_PATTERNS.forEach((entry, order) => {
-    const record = (match: RegExpExecArray): void => {
-      const first = match.index;
-      const last = match.index + match[0].length - 1;
+    const recordSpan = (first: number, endInReading: number, text: string): void => {
+      const last = endInReading - 1;
       const start = sourceIndex === null ? first : (sourceIndex[first] ?? first);
       const end = (sourceIndex === null ? last : (sourceIndex[last] ?? last)) + 1;
-      spans.push({ start, end, text: expandReplacement(entry.replacement, match), order });
+      spans.push({ start, end, text, order });
+    };
+
+    if ('find' in entry) {
+      entry.find(context, recordSpan);
+      return;
+    }
+
+    const record = (match: RegExpExecArray): void => {
+      recordSpan(match.index, match.index + match[0].length, expandReplacement(entry.replacement, match));
     };
 
     if (entry.skip !== undefined) {
@@ -480,12 +636,17 @@ function collectSkippingMisses(
  * already replaces that whole span. Text outside a redacted span keeps every character it had.
  */
 export function redactSecrets(text: string): string {
+  return redactSecretsReading(text, false);
+}
+
+/** redactSecrets, told whether this is the reading after the neutralizer in scrubString. */
+function redactSecretsReading(text: string, rereading: boolean): string {
   const spans: RedactionSpan[] = [];
 
   // Every pattern needs an anchor, so text that spells none in this reading cannot match and does
   // not need the patterns run over it.
   if (ANCHOR_HINT.test(text)) {
-    collectRedactionSpans(text, null, spans);
+    collectRedactionSpans(text, null, spans, { text, rereading, breakBefore: null });
   }
 
   // The readable reading costs a projection of the whole text, so it is gated twice: only text
@@ -495,7 +656,9 @@ export function redactSecrets(text: string): string {
   if (LOOK_THROUGH_PATTERN.test(text)) {
     const readable = readableText(text);
     if (ANCHOR_HINT.test(readable)) {
-      collectRedactionSpans(readable, readableSourceIndex(text), spans);
+      const sourceIndex = readableSourceIndex(text);
+      const breakBefore = readableLineBreaks(text, sourceIndex, readable.length);
+      collectRedactionSpans(readable, sourceIndex, spans, { text: readable, rereading, breakBefore });
     }
   }
 
@@ -559,12 +722,16 @@ export function scrubString(text: string): string {
   // and one pattern, the bare JWT, depends on a word boundary. A JWT fenced by control characters
   // has that boundary before the strip and can lose it after.
   //
+  // The second redaction is told it is the second, for one reason: the strip turns a line break
+  // into a space, so a quoted value the first one cut at the end of its line must not be read on
+  // past that point. See quotedValueEnd.
+  //
   // Frame markers come out last for the same joining reason: a marker split by an escape sequence
   // is not a marker until neutralize has run. That ordering is not what protects the marker from
   // being split, though. It only ever covered the characters neutralize removes, and neutralize
   // deliberately keeps every invisible character that carries meaning, so removeFrameMarkers looks
   // through invisible characters itself and holds whatever runs before it.
-  return removeFrameMarkers(redactSecrets(neutralize(redactSecrets(text))));
+  return removeFrameMarkers(redactSecretsReading(neutralize(redactSecrets(text)), true));
 }
 
 // An absolute URL written in text: a scheme, "://", and everything up to white space or a quote.
@@ -619,7 +786,7 @@ export function searchesThatSkipMisses(): Array<Record<'pattern' | 'start' | 'at
     run: String(skip.run),
   });
   return [
-    ...VALUE_PATTERNS.flatMap((entry) => (entry.skip === undefined ? [] : [written(entry.pattern, entry.skip)])),
+    ...VALUE_PATTERNS.flatMap((entry) => ('find' in entry || entry.skip === undefined ? [] : [written(entry.pattern, entry.skip)])),
     written(URL_IN_TEXT, URL_SEARCH),
   ];
 }

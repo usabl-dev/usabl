@@ -52,6 +52,10 @@ const SHAPES: ReadonlyArray<readonly [string, (length: number) => string]> = [
   ['back-to-back credentials', (length) => repeatTo(CREDENTIALS, length)],
   ['back-to-back credentials split by invisible characters', (length) => repeatTo(CREDENTIALS.map(spreadByInvisible), length)],
   ['quoted values that never close', (length) => repeatTo([`password="${POISON} `, `secret='${POISON} `], length)],
+  ['a long run of escaped quotes in a quoted value', (length) => `password="${repeatTo(['\\"'], length)}`],
+  ['keys whose values are runs of escaped quotes', (length) => repeatTo(['password="\\"\\"\\" ', "secret='\\'\\' "], length)],
+  ['an unclosed quote before a long text', (length) => `password="${repeatTo(['The button has no name. '], length)}`],
+  ['an unclosed quote before a long text with line breaks', (length) => `password="${repeatTo(['The button has no name.\n'], length)}`],
   ['ordinary prose', (length) => repeatTo(['The button has no accessible name, and the heading order skips a level. '], length)],
 ];
 
