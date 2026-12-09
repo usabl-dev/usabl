@@ -6391,7 +6391,35 @@ is byte for byte the draft a build from before the Enforce accessibility step na
 merge wrote, for any branch and either submodule form, decides the same verdict. Doctor reads it
 as this draft: wired when pinned, and drifted only for the placeholder or a missing submodule
 setting. The installer rewrites it to this draft, keeps its pin and branch, and says the earlier
-step named accessibility barriers on every result that is not a pass. The step that places
+step named accessibility barriers on every result that is not a pass. Every job in every
+workflow the installer writes has a time limit (`timeout-minutes`, written on the line after
+`runs-on`). Each job reads its limit from a repository variable when the variable starts with a
+digit from 1 to 9 and is a whole number from 1 to 360, and uses usabl's number otherwise, as
+`${{ fromJSON((startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '1') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '2') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '3') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '4') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '5') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '6') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '7') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '8') || startsWith(vars.USABL_SCAN_TIMEOUT_MINUTES, '9')) && vars.USABL_SCAN_TIMEOUT_MINUTES > 0 && vars.USABL_SCAN_TIMEOUT_MINUTES <= 360 && !contains(vars.USABL_SCAN_TIMEOUT_MINUTES, '.') && !contains(vars.USABL_SCAN_TIMEOUT_MINUTES, 'e') && vars.USABL_SCAN_TIMEOUT_MINUTES || '60') }}`:
+`USABL_ENGINE_TIMEOUT_MINUTES` (15) for `usabl-engine` in all three workflows,
+`USABL_BUILD_TIMEOUT_MINUTES` (30) for `build-app`,
+`USABL_SCAN_TIMEOUT_MINUTES` (60) for `usabl-scan`, `USABL_POLICY_TIMEOUT_MINUTES` (10) for
+`usabl-policy`, `USABL_COMMENT_TIMEOUT_MINUTES` (5) for `gate-comment`,
+`USABL_REQUIRED_TIMEOUT_MINUTES` (5) for `usabl-required`, `USABL_HISTORY_SCAN_TIMEOUT_MINUTES`
+(90) for `history-scan`, which installs, starts, and scans the app in one job where the gate
+splits that work across two, and `USABL_HISTORY_APPEND_TIMEOUT_MINUTES` (10) for
+`history-append`. The value is only a job setting and never reaches a shell. GitHub cancels a job
+that hits its limit, and `usabl-required` runs on `always()` and takes nothing but the exact
+shape, so a job that ran out of time blocks. A history scan that runs out of time leaves
+`history-append` skipped, so no record is written. A team changes a limit by setting the
+variable, so the file stays usabl's own draft and later upgrades still apply. GitHub does not
+document what a job does with a limit that is not a positive whole number, and a skipped
+`usabl-required` would count as a passed check. So the expression passes the variable on only
+when it starts with a digit from 1 to 9 and is a whole number from 1 to 360. For an empty value,
+text, zero, a negative number, a sign, a leading zero, hex, octal, white space before the number,
+a fraction, an exponent, or a number above 360, the job uses the default. That holds by the rules
+GitHub documents and by the source of GitHub's open-source runner; it has not run on a real
+GitHub runner. White space after the number does not change the result: `10 ` gives 10.
+GitHub's documentation does not say whether a pull request from a fork sees repository
+variables; when a variable is not visible, the default applies. A team that edits a limit in
+the file instead gets a file the installer refuses and doctor reads as drifted. A workflow that is byte for byte usabl's draft from before the limits, for any branch and either
+submodule form, is read by doctor as this draft and rewritten by the installer with its pin and
+branch kept; so is each earlier draft above, which also had no limits. The step that places
 the engine at `../usabl` skips the unpack when that path is the checkout itself (a repository
 named usabl). It prints one line that also says an app installing usabl from `file:../usabl`
 cannot build there, and that renaming the repository fixes it.
@@ -7512,8 +7540,9 @@ design check. Its only bound is the node count: a tree with more than 20000 node
 each check that needs it is needs review with a reason that names the limit. An answer with no
 list of nodes is not read as a tree with no nodes: it is unreadable, and each check that needs it
 is needs review with a reason that says so. A read that never returns is bounded by nothing in
-usabl. In CI, the job's own time limit ends it (a workflow that `usabl install --ci` writes sets
-none, so GitHub's default applies), and the job is cancelled, so the required check is not green.
+usabl. In CI, the job's own time limit ends it (a workflow that `usabl install --ci` writes gives
+the judge 60 minutes and the history scan 90 minutes unless a repository variable sets another
+limit), and GitHub cancels the job, so the required check is not green.
 In the Stop hook, usabl's own deadline ends it before the agent's hook timeout, and the stop
 blocks once as out of time (section 11.2, Stop time). It never reads as a pass.
 Measured in Chromium,

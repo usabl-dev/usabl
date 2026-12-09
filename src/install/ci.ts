@@ -226,13 +226,72 @@ ${verifyDownload('DOWNLOAD_DIR', 'usabl-engine.tgz', 'ENGINE_DIGEST', 'engine')}
 ${unpack}`;
 }
 
+// The time limit, in minutes, on each kind of job usabl writes. Nothing in usabl bounds a browser
+// call that never returns, so without a limit a hung run holds its runner until GitHub ends the
+// job, which takes hours. The limits are generous on purpose: a limit that is too low cancels an
+// honest long scan and blocks the merge. GitHub cancels a job that hits its limit, and a job that
+// fails instead is never a success either. REQUIRED_GATE_SCRIPT takes only success (or skipped, for the fenced
+// jobs on a review), so a job that ran out of time blocks. usabl-required runs on always(), so a
+// timed-out job before it never skips it, and if it runs out of time itself, its check is not a
+// success, which blocks too.
+//
+// Each limit is read from a repository variable, with this number as the default, so a team changes
+// a limit in its repository settings and the file stays usabl's own draft, which install can still
+// upgrade. GitHub allows the vars context in a job's timeout-minutes and reads an unset variable as
+// an empty string. GitHub does not document what a job does with a limit that is not a positive
+// whole number, and a skipped usabl-required would read as a pass. So the expression passes the
+// variable on only when it starts with a digit from 1 to 9 and is a whole number from 1 to 360,
+// and the default otherwise. The first character test turns away a sign, a leading zero, hex,
+// octal, and leading white space, which the runner's source reads as numbers that fromJSON then
+// rejects or reads in another base. Comparing text with a number reads it as a number, an empty
+// string as 0, and anything else as NaN, which fails every comparison, and the two contains tests
+// turn away a fraction or an exponent. fromJSON then turns the chosen text into a number. That
+// holds by the rules GitHub documents and by the open-source runner's source; it has not run on a
+// real GitHub runner. The value is only ever a job setting; it never reaches a shell.
+export const JOB_TIMEOUT_MINUTES = {
+  engine: { variable: 'USABL_ENGINE_TIMEOUT_MINUTES', minutes: 15 },
+  build: { variable: 'USABL_BUILD_TIMEOUT_MINUTES', minutes: 30 },
+  scan: { variable: 'USABL_SCAN_TIMEOUT_MINUTES', minutes: 60 },
+  policy: { variable: 'USABL_POLICY_TIMEOUT_MINUTES', minutes: 10 },
+  comment: { variable: 'USABL_COMMENT_TIMEOUT_MINUTES', minutes: 5 },
+  required: { variable: 'USABL_REQUIRED_TIMEOUT_MINUTES', minutes: 5 },
+  // More than the judge: this one job installs the app and the browser, starts the server, and
+  // scans, where the gate splits that work across build-app and usabl-scan. At the judge's limit,
+  // an app near it in the gate would never get a history record.
+  historyScan: { variable: 'USABL_HISTORY_SCAN_TIMEOUT_MINUTES', minutes: 90 },
+  historyAppend: { variable: 'USABL_HISTORY_APPEND_TIMEOUT_MINUTES', minutes: 10 },
+} as const;
+
+/** One job's time limit: the repository variable that sets it, and the default in minutes. */
+export interface JobTimeout {
+  variable: string;
+  minutes: number;
+}
+
+const RUNS_ON = '    runs-on: ubuntu-latest';
+
+/** The runner line of a job and its time limit, as every workflow usabl writes sets them. */
+export function runsOnWithLimit(limit: JobTimeout): string {
+  const value = `vars.${limit.variable}`;
+  const firstDigit = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => `startsWith(${value}, '${digit}')`).join(' || ');
+  const whole = `(${firstDigit}) && ${value} > 0 && ${value} <= 360 && !contains(${value}, '.') && !contains(${value}, 'e')`;
+  return `${RUNS_ON}\n    timeout-minutes: \${{ fromJSON(${whole} && ${value} || '${limit.minutes}') }}`;
+}
+
+// What every workflow held before each job had a time limit: the runner line alone. Each limit is
+// written right after the runner line, so putting the line back alone undoes every limit, and a
+// file with only some limits taken out matches no draft.
+export const TIMEOUT_TEXT: EarlierText = Object.values(JOB_TIMEOUT_MINUTES).map(
+  (limit) => [`${runsOnWithLimit(limit)}\n`, `${RUNS_ON}\n`] as const,
+);
+
 // The job that builds the pinned engine and hands it on as a digest-checked archive. The gates and
 // the history workflow share these exact bytes, so the engine is built and pinned one way.
 export const ENGINE_JOB = `  usabl-engine:
     # The trusted engine, built from the pinned commit and handed to every other job as a
     # digest-checked archive. It runs no pull request code. The engine repository is public, so
     # this job needs no token and a pull request from a fork runs the gate like any other.
-    runs-on: ubuntu-latest
+${runsOnWithLimit(JOB_TIMEOUT_MINUTES.engine)}
     permissions:
       contents: read
     outputs:
@@ -580,7 +639,7 @@ ${ENGINE_JOB}
     # the head's own word: the judge checks the archive against it on this event and records the
     # digest it scanned in the Result, which binds the verdict to those exact bytes.
     if: github.event_name == 'pull_request'${variant.buildNeedsEngine ? '\n    needs: usabl-engine' : ''}
-    runs-on: ubuntu-latest
+${runsOnWithLimit(JOB_TIMEOUT_MINUTES.build)}
     permissions:
       contents: read
     outputs:
@@ -623,7 +682,7 @@ ${submodules ? JUDGE_SECRET_COMMENT_WITH_SUBMODULES : JUDGE_SECRET_COMMENT}    n
       always() && needs.usabl-engine.result == 'success' &&
       ((github.event_name == 'pull_request' && needs.build-app.result == 'success') ||
       (github.event_name == 'pull_request_review' && needs.build-app.result == 'skipped'))
-    runs-on: ubuntu-latest
+${runsOnWithLimit(JOB_TIMEOUT_MINUTES.scan)}
     permissions:
       contents: read
       # Only the review path uses this: it finds this head's pull_request run and downloads its build.
@@ -833,7 +892,7 @@ ${ENFORCE_STEP}
     if: >-
       always() && github.event_name == 'pull_request' &&
       needs.usabl-engine.result == 'success' && needs.usabl-scan.outputs.result_digest != ''
-    runs-on: ubuntu-latest
+${runsOnWithLimit(JOB_TIMEOUT_MINUTES.comment)}
     permissions:
       contents: read
       # Only the artifact fetch uses this: it lists this run's artifacts and downloads the Result.
@@ -937,7 +996,7 @@ ${FIND_GATE_COMMENT}
     # whenever no guarded path diverged, which says nothing about accessibility.
     needs: [usabl-engine, usabl-scan]
     if: always() && needs.usabl-engine.result == 'success'
-    runs-on: ubuntu-latest
+${runsOnWithLimit(JOB_TIMEOUT_MINUTES.policy)}
     permissions:
       contents: read
       # Only the artifact fetch uses this: it lists this run's artifacts and downloads the Result.
@@ -1014,7 +1073,7 @@ ${ENGINE_CHECK}
     # always decides.
     needs: [usabl-engine, build-app, usabl-scan, gate-comment, usabl-policy]
     if: always()
-    runs-on: ubuntu-latest
+${runsOnWithLimit(JOB_TIMEOUT_MINUTES.required)}
     permissions:
       contents: read
     steps:
@@ -1127,8 +1186,9 @@ export const PREVIOUS_GATE_TEXT: EarlierText = [
 ];
 
 const EARLIER_GATE_TEXT: EarlierText = [
-  // The earlier build also wrote the previous verdict hint, so it is put back first, and the
-  // entries below change that text further.
+  // The earlier build set no time limit and also wrote the previous verdict hint, so those are put
+  // back first, and the entries below change that text further.
+  ...TIMEOUT_TEXT,
   ...PREVIOUS_GATE_TEXT,
   ['  pull_request:\n    branches: ["main"]\n', '  pull_request:\n    branches: [main]\n'],
   [
@@ -1151,11 +1211,23 @@ export function earlierForm(draft: string, text: EarlierText): string {
   return text.reduce((form, [now, before]) => form.split(now).join(before), draft);
 }
 
-// Compare whole drafts so a file with only some of its download steps edited stays untouched.
-function earlierDownloads(draft: string, previous: EarlierText): Array<{ draft: string; downloadOnly: boolean }> {
-  const oldDownload = earlierForm(draft, PREVIOUS_DOWNLOAD_TEXT);
-  const revisions = oldDownload === draft ? [] : [{ draft: oldDownload, downloadOnly: true }];
-  if (previous.length > 0) revisions.push({ draft: earlierForm(draft, previous), downloadOnly: false });
+/**
+ * Which change separates this draft from an earlier one usabl still recognizes, newest first:
+ * timeouts is the draft before every job had a time limit, download the one before each download
+ * chunk was written whole, and previous the one before the latest change to the draft's own text.
+ */
+export type PreviousChange = 'timeouts' | 'download' | 'previous';
+
+// The earlier drafts of one draft, newest first. None of them set a time limit, so each older one
+// is built from the draft with the limits taken out. Whole drafts are compared, so a file with only
+// some of its limits or download steps edited stays untouched.
+function earlierRevisions(draft: string, previous: EarlierText): Array<{ draft: string; change: PreviousChange }> {
+  const beforeTimeouts = earlierForm(draft, TIMEOUT_TEXT);
+  const revisions: Array<{ draft: string; change: PreviousChange }> =
+    beforeTimeouts === draft ? [] : [{ draft: beforeTimeouts, change: 'timeouts' }];
+  const oldDownload = earlierForm(beforeTimeouts, PREVIOUS_DOWNLOAD_TEXT);
+  if (oldDownload !== beforeTimeouts) revisions.push({ draft: oldDownload, change: 'download' });
+  if (previous.length > 0) revisions.push({ draft: earlierForm(beforeTimeouts, previous), change: 'previous' });
   return revisions;
 }
 
@@ -1180,7 +1252,7 @@ export type CiPlan =
       contents: string;
       replacesEarlier?: { keptPin: string | null; moved: { from: string; to: string; line: number } | null };
       replacesOtherForm?: { keptPin: string | null };
-      replacesPrevious?: { keptPin: string | null; otherForm: boolean; downloadOnly: boolean };
+      replacesPrevious?: { keptPin: string | null; otherForm: boolean; change: PreviousChange };
     }
   // pinnedTo is set when the file on disk is the usabl draft pinned to a commit other than the one
   // this run would write. usabl leaves that pin alone, because someone chose it.
@@ -1278,7 +1350,7 @@ export async function planWorkflow(
   }
   const forms = otherForm === null ? [placeholderDraft] : [placeholderDraft, otherForm];
   for (const form of forms) {
-    for (const revision of earlierDownloads(form, previous)) {
+    for (const revision of earlierRevisions(form, previous)) {
       const match = matchWorkflow(raw, revision.draft);
       if (match.state === 'wired' || match.state === 'unpinned') {
         const keptPin = match.state === 'wired' ? match.ref : null;
@@ -1287,7 +1359,7 @@ export async function planWorkflow(
           action: 'write',
           path,
           contents: ref === null ? placeholderDraft : pinEngineRef(placeholderDraft, ref),
-          replacesPrevious: { keptPin, otherForm: form !== placeholderDraft, downloadOnly: revision.downloadOnly },
+          replacesPrevious: { keptPin, otherForm: form !== placeholderDraft, change: revision.change },
         };
       }
     }
@@ -1397,9 +1469,16 @@ export async function applyWorkflowPlan(
         : ` Its trigger moved from ${earlier.moved.from} to ${earlier.moved.to}, the default branch git records for origin. If ${earlier.moved.from} is still your default branch, put ${earlier.moved.from} back in place of ${earlier.moved.to} on line ${earlier.moved.line}.`;
     const other = plan.replacesOtherForm;
     const previous = plan.replacesPrevious;
-    const change = previous?.downloadOnly
-      ? '. This draft writes each complete download chunk to disk.'
-      : previousChange;
+    // Every draft older than the one just before the limits set no limit either, so its message
+    // says this draft adds them, after the sentence that names its own change.
+    const limits =
+      ' This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.';
+    const change =
+      previous?.change === 'timeouts'
+        ? '. This draft sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.'
+        : previous?.change === 'download'
+          ? `. This draft writes each complete download chunk to disk.${limits}`
+          : `${previousChange}${limits}`;
     const kept = (pin: string | null): string => (pin === null ? '' : ` The engine pin ${pin} is kept.`);
     const review = ' Review the file and commit it: the change is only on disk until you do.';
     // The previous draft in the other submodule form also changes the checkout steps.
@@ -1411,7 +1490,7 @@ export async function applyWorkflowPlan(
           : ` This repository has no ${GITMODULES_PATH} file, so it is now the draft that sets up no submodule.`;
     const message =
       earlier !== undefined
-        ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise.${moved}${kept(earlier.keptPin)}${review}`
+        ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise.${limits}${moved}${kept(earlier.keptPin)}${review}`
         : previous !== undefined
           ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote${change}${previousForm}${kept(previous.keptPin)}${review}`
           : other !== undefined
@@ -1701,7 +1780,7 @@ export function classifyBranchedWorkflow(
   const branch = workflowTriggerBranch(raw, event);
   if (branch === null) return 'drifted';
   const drafts = [draftFor(branch, false), draftFor(branch, true)];
-  const forms = [...drafts, ...drafts.flatMap((draft) => earlierDownloads(draft, previous).map((revision) => revision.draft))];
+  const forms = [...drafts, ...drafts.flatMap((draft) => earlierRevisions(draft, previous).map((revision) => revision.draft))];
   for (const form of forms) {
     const state = classifyWorkflow(raw, form);
     if (state !== 'drifted') return state;
