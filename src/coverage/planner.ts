@@ -278,22 +278,32 @@ function aliasConflictNotes(graph: Awaited<ReturnType<typeof buildImportGraph>>,
   return notes.map(({ ref, reason }) => ({ ref, reason }));
 }
 
-// Why usabl could not read a tsconfig, what that means for its aliases, and what to do. A file
-// whose extends usabl could not follow was read, and the configs it names were not, or not in
-// full. TypeScript reports an error for each case that reaches here.
-function unreadableAliasConfigText(aliasConfig: AliasConfig, ref: string): { what: string; fix: string } {
+// How many problems of one config a gap or a note names. A config can list many extends names, and
+// the rest are counted, so the text stays short.
+const SHOWN_PROBLEMS = 3;
+
+function problemList(problems: readonly string[]): string {
+  const shown = problems.slice(0, SHOWN_PROBLEMS).join('; ');
+  return problems.length > SHOWN_PROBLEMS ? `${shown}; and ${problems.length - SHOWN_PROBLEMS} more` : shown;
+}
+
+// What to do about a tsconfig usabl could not read, why, and what that means for its aliases. A
+// file whose extends usabl could not follow was read, and the configs it names were not, or not
+// in full. TypeScript reports an error for each case that reaches here, and the team can fix it in
+// the committed file. Every surface cuts the reason at 400 characters, so what to do comes first.
+function unreadableAliasConfigText(aliasConfig: AliasConfig, ref: string): { fix: string; what: string } {
   const problems = aliasConfig.unfollowedExtends?.find((entry) => entry.ref === ref)?.problems ?? [];
   if (problems.length === 0) {
     return {
+      fix: `Fix the error in ${ref}, then run usabl again.`,
       what: `usabl could not read ${ref}: TypeScript would report an error in it. So usabl read no path aliases from it`,
-      fix: `Fix the error in ${ref} and run usabl again.`,
     };
   }
   return {
+    fix: `Fix the extends in ${ref}, then run usabl again.`,
     what:
-      `usabl could not follow the extends in ${ref}: ${problems.join('; ')}. TypeScript would report an error for it too. ` +
+      `usabl could not follow the extends in ${ref}: ${problemList(problems)}. TypeScript would report an error for it too. ` +
       'So usabl may not have read every path alias the chain sets',
-    fix: `Fix the extends in ${ref}. If it names a file that a build step writes, run that step first. Then run usabl again.`,
   };
 }
 
@@ -311,10 +321,9 @@ function unreadableAliasConfigGaps(aliasConfig: AliasConfig): CoverageGap[] {
       ref,
       state: 'not-covered',
       reason:
-        `${what}, and an import through an alias usabl did not read is not followed. ` +
+        `${fix} ${what}, and an import through an alias usabl did not read is not followed. ` +
         'A screen that reaches a changed file only through such an import may be left out of the plan, ' +
-        'so this run cannot show that every screen the change reaches was checked. ' +
-        fix,
+        'so this run cannot show that every screen the change reaches was checked.',
     };
   });
 }
@@ -327,11 +336,33 @@ function unreadableAliasConfigNotes(aliasConfig: AliasConfig): DiscoveryNote[] {
     return {
       ref,
       reason:
-        `${what}. This run checks every screen for a dependency change, ` +
-        'so no screen was left out because of it. A run that changes a UI file reports it as a gap. ' +
-        fix,
+        `${fix} ${what}. This run checks every screen for a dependency change, ` +
+        'so no screen was left out because of it. A run that changes a UI file reports it as a gap.',
     };
   });
+}
+
+/**
+ * Why a screen is checked when usabl checks every screen because it could not follow a tsconfig
+ * extends. The discovery notes name each config and what usabl could not follow in it.
+ */
+export const UNFOLLOWED_ALIAS_CONFIG_REASON =
+  'usabl could not follow a tsconfig extends that may set path aliases, so it checks every screen. The discovery notes name the config.';
+
+// One note per tsconfig whose extends usabl did not follow for a reason no committed file can fix,
+// sorted by file. usabl may not know every path alias then, and a screen that reaches a changed
+// file only through one would drop out of a plan of the screens usabl traced. So a run that
+// changes a UI file checks every screen, and the note says why. A run with no changed UI file
+// checks every screen for a dependency change anyway.
+function notFollowedAliasConfigNotes(aliasConfig: AliasConfig, changesUi: boolean): DiscoveryNote[] {
+  return (aliasConfig.notFollowed ?? []).map(({ ref, problems }) => ({
+    ref,
+    reason: changesUi
+      ? `usabl checks every screen because it could not follow the extends in ${ref}: ${problemList(problems)}. ` +
+        'It may miss a path alias, so a narrower plan could leave a screen out. Checking every screen takes more scan time.'
+      : `usabl could not follow the extends in ${ref}: ${problemList(problems)}. ` +
+        'This run checks every screen for a dependency change, so no screen was left out because of it.',
+  }));
 }
 
 interface RouteGraph {
@@ -597,9 +628,19 @@ export async function computeCoverage(
     return { changedFiles, affected: [], unresolvedFiles, gaps, nothingToCheck: false, ...excluded };
   }
   const affectedByScreen = new Map<string, AffectedScreen>();
-  const wideBlastReason = dependencyReason === null ? {} : { reason: dependencyReason };
+  // The route graph is read before the plan, because its alias config can decide that every screen
+  // is checked.
+  const { graph, aliasConfig, closures: routeClosures, unreadOnPath } = await loadRouteGraph();
+  // usabl could not follow a tsconfig extends for a reason no committed file can fix, such as a
+  // config a framework writes when it sets up, which the CI check never runs. It does not know
+  // every path alias then, and a screen that reaches a changed UI file only through one would drop
+  // out of a narrow plan. It does not guess and it does not block: it checks every screen, and a
+  // discovery note says why. See notFollowedAliasConfigNotes.
+  const aliasEveryScreen = uiFiles.length > 0 && (aliasConfig.notFollowed?.length ?? 0) > 0;
+  const everyScreenReason = dependencyReason ?? (aliasEveryScreen ? UNFOLLOWED_ALIAS_CONFIG_REASON : null);
+  const wideBlastReason = everyScreenReason === null ? {} : { reason: everyScreenReason };
 
-  const hasWideBlast = dependencyReason !== null || uiFiles.some((file) => isWideBlastFile(file));
+  const hasWideBlast = everyScreenReason !== null || uiFiles.some((file) => isWideBlastFile(file));
   let wideBlastAttributedAnyScreen = false;
   if (hasWideBlast) {
     // A shell or global file can influence any route, so queue every discovered
@@ -638,18 +679,20 @@ export async function computeCoverage(
     }
   }
 
-  if (dependencyReason !== null) {
-    // A dependency change reaches every screen, so every configured surface is queued too, not
-    // only the ones that list a changed file. Each is queued by its screen id, never skipped for a
-    // url a route or another surface already has: a surface carries its own readiness signal and
-    // requirements, and a url does not determine which screen renders. A surface that overrides a
-    // discovered route has that route's id, so addAffected keeps one entry for the two.
+  if (everyScreenReason !== null) {
+    // A dependency change reaches every screen, and so may an alias usabl could not read, so every
+    // configured surface is queued too, not only the ones that list a changed file. Each is queued
+    // by its screen id, never skipped for a url a route or another surface already has: a surface
+    // carries its own readiness signal and requirements, and a url does not determine which screen
+    // renders. A surface that overrides a discovered route has that route's id, so addAffected
+    // keeps one entry for the two.
     for (const surface of config.surfaces) {
-      addAffected(affectedByScreen, { screenId: surface.id, url: surface.url, provenance: 'wide-blast', reason: dependencyReason });
+      addAffected(affectedByScreen, { screenId: surface.id, url: surface.url, provenance: 'wide-blast', reason: everyScreenReason });
     }
     // With no route and no surface there is no screen to check, which is not the same as nothing
-    // to check. Each file is written down as a gap.
-    if (affectedByScreen.size === 0) {
+    // to check. Each dependency file is written down as a gap. A changed UI file with no screen is
+    // a gap below.
+    if (dependencyReason !== null && affectedByScreen.size === 0) {
       for (const change of dependencies) {
         unresolvedFiles.push(change.file);
         gaps.push({
@@ -667,7 +710,6 @@ export async function computeCoverage(
   // They are not coverage gaps unless a changed UI file maps to no screen. A file usabl did not
   // read for imports is the one exception: it may load any file, so the screen whose closure holds
   // it reaches every changed UI file. See unreadOnPath.
-  const { graph, aliasConfig, closures: routeClosures, unreadOnPath } = await loadRouteGraph();
   // A tsconfig usabl could not read may hide a screen from the plan for any changed UI file. See
   // unreadableAliasConfigGaps.
   if (uiFiles.length > 0) gaps.push(...unreadableAliasConfigGaps(aliasConfig));
@@ -779,7 +821,11 @@ export async function computeCoverage(
     }
   }
 
-  const discoveryNotes = [...(uiFiles.length > 0 ? [] : unreadableAliasConfigNotes(aliasConfig)), ...aliasConflictNotes(graph, uiFiles)];
+  const discoveryNotes = [
+    ...(uiFiles.length > 0 ? [] : unreadableAliasConfigNotes(aliasConfig)),
+    ...notFollowedAliasConfigNotes(aliasConfig, uiFiles.length > 0),
+    ...aliasConflictNotes(graph, uiFiles),
+  ];
   return {
     changedFiles,
     affected: [...affectedByScreen.values()],
