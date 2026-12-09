@@ -173,12 +173,12 @@ describe('usabl verify calibration with recorded files', () => {
   });
 
   it('refuses files made for an earlier corpus with exit 2, names both corpora, and writes nothing', async () => {
-    const old = { corpusVersion: 1, corpusHash: 'deadbeef' };
+    const old = { corpusVersion: 1, corpusHash: 'deadbeef'.repeat(8) };
     const h = harness({ 'run-1.json': syntheticFile(1, null, old), 'run-2.json': syntheticFile(2, null, old) });
     expect(await runVerifyCalibration({ transcripts: ['run-1.json', 'run-2.json'], json: false }, h.ports)).toBe(2);
     const text = h.err.join('');
     expect(text).toContain('run-1.json');
-    expect(text).toContain('made for corpus version 1, hash deadbeef');
+    expect(text).toContain('made for corpus version 1, hash deadbeefdead');
     expect(text).toContain(`the current corpus is version ${CALIBRATION_CORPUS_VERSION}, hash ${corpusHash(CALIBRATION_CORPUS).slice(0, 12)}`);
     expect(h.written.size).toBe(0);
     expect(h.usablCalls).toEqual([]);

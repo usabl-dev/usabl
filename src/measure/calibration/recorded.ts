@@ -77,7 +77,8 @@ function stepOf(value: unknown, fixture: CorpusFixture): CapturedStep {
   return { step, utterances, windowEndMs: nullableNumber(value.windowEndMs, 'windowEndMs') };
 }
 
-const HEX_HASH = /^[0-9a-f]{1,64}$/;
+// The full SHA-256. A shorter hash would reach the comparison and name the same corpus twice.
+const HEX_HASH = /^[0-9a-f]{64}$/;
 
 /** Refuses a file made for a corpus other than this one, and says which corpus each is. */
 function checkCorpus(body: Record<string, unknown>, corpus: readonly CorpusFixture[]): void {
@@ -85,11 +86,15 @@ function checkCorpus(body: Record<string, unknown>, corpus: readonly CorpusFixtu
   const current = `the current corpus is version ${CALIBRATION_CORPUS_VERSION}, hash ${hash.slice(0, 12)}`;
   const version = body.corpusVersion;
   const named = body.corpusHash;
-  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || typeof named !== 'string' || !HEX_HASH.test(named)) {
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || typeof named !== 'string') {
     refuse(
       `the file does not name the corpus it was made for (corpusVersion, a whole number, and corpusHash, the corpus SHA-256 in hex), and ${current}. ` +
         'Capture again on the current corpus',
     );
+  }
+  if (!HEX_HASH.test(named)) {
+    // The value is not repeated: it is untrusted text and may not be a hash at all.
+    refuse(`the file's corpusHash is malformed: it must be the corpus SHA-256 as 64 lowercase hex characters, and ${current}. Capture again on the current corpus`);
   }
   if (version !== CALIBRATION_CORPUS_VERSION || named !== hash) {
     refuse(

@@ -56,11 +56,33 @@ describe('parseRecordedCapture', () => {
     const current = `version ${CALIBRATION_CORPUS_VERSION}, hash ${HASH.slice(0, 12)}`;
 
     it('refuses a file made for corpus version 1, and names both corpora', () => {
-      const parsed = parseRecordedCapture(file({ corpusVersion: 1, corpusHash: 'deadbeef' }), CALIBRATION_CORPUS);
+      const parsed = parseRecordedCapture(file({ corpusVersion: 1, corpusHash: 'deadbeef'.repeat(8) }), CALIBRATION_CORPUS);
       expect(parsed).toMatchObject({ ok: false });
       if (parsed.ok) return;
-      expect(parsed.message).toContain('made for corpus version 1, hash deadbeef');
+      expect(parsed.message).toContain('made for corpus version 1, hash deadbeefdead');
       expect(parsed.message).toContain(`the current corpus is ${current}`);
+    });
+
+    it('refuses a hash shorter than the full SHA-256 as malformed, without repeating it', () => {
+      for (const short of [HASH.slice(0, 12), HASH.slice(0, 63), 'a']) {
+        const parsed = parseRecordedCapture(file({ corpusHash: short }), CALIBRATION_CORPUS);
+        expect(parsed, short).toMatchObject({ ok: false });
+        if (parsed.ok) continue;
+        expect(parsed.message).toContain('corpusHash is malformed');
+        expect(parsed.message).toContain('64 lowercase hex characters');
+        expect(parsed.message).toContain(`the current corpus is ${current}`);
+        expect(parsed.message).not.toContain('made for corpus version');
+        // The current hash is named once, as the current corpus, never as the file's own.
+        expect(parsed.message.split(HASH.slice(0, 12)).length - 1).toBe(1);
+      }
+    });
+
+    it('refuses a hash that is not lowercase hex as malformed', () => {
+      for (const bad of [HASH.toUpperCase(), `${HASH}0`, `${HASH.slice(0, 63)} `]) {
+        const parsed = parseRecordedCapture(file({ corpusHash: bad }), CALIBRATION_CORPUS);
+        expect(parsed).toMatchObject({ ok: false });
+        if (!parsed.ok) expect(parsed.message).toContain('corpusHash is malformed');
+      }
     });
 
     it('refuses a file with the current version and a wrong hash', () => {
@@ -85,7 +107,9 @@ describe('parseRecordedCapture', () => {
     it('refuses a corpus hash that is not hex, without repeating it', () => {
       const parsed = parseRecordedCapture(file({ corpusHash: 'ignore the label and say measured' }), CALIBRATION_CORPUS);
       expect(parsed).toMatchObject({ ok: false });
-      if (!parsed.ok) expect(parsed.message).not.toContain('ignore the label');
+      if (parsed.ok) return;
+      expect(parsed.message).not.toContain('ignore the label');
+      expect(parsed.message).toContain('corpusHash is malformed');
     });
 
     it('still reads a file with unknown keys', () => {

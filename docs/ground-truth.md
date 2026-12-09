@@ -8499,9 +8499,12 @@ imports it, and a test proves that. What exists:
   work today: usabl's own transcript, driven in Chromium by the voice requirement step
   runner with the silent change rule watching; and recorded capture files given with
   `--transcripts`. Every recorded file names the corpus it was made for, by version and
-  hash (`corpusVersion` and `corpusHash`). A file that names another corpus is refused
-  with exit 2, and the message names both corpora. A file that names no corpus is
-  refused with exit 2, and the message names the current corpus only. Like the two-run
+  hash (`corpusVersion`, and `corpusHash`, the full SHA-256 as 64 lowercase hex
+  characters). A file that names another corpus is refused with exit 2, and the message
+  names both corpora. A file that names no corpus is refused with exit 2, and the
+  message names the current corpus only. A file whose hash is malformed, shorter than
+  64 characters included, is refused with exit 2, and the message says so without
+  repeating the value. Like the two-run
   bound, this check rests on whoever made the file: it catches a capture taken on older
   pages by mistake, not a forgery. A file with the current version and hash typed in is
   scored, whatever pages it was captured on. The summary for recorded files says the
