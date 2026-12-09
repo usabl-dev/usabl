@@ -362,10 +362,16 @@ jobs:
       # nothing in this workflow sets a tag in npm's config. The manifest check above refuses
       # publishConfig.tag and a tag field, which would also set the tag.
       #
-      # npm also reads config this workflow does not write: a global or user config file, or an
-      # environment variable, that the runner image may supply. Such config could set the tag,
-      # and npm would stage a plain version under it. So the step first asks npm which tag its
-      # config gives, and stages nothing unless it is latest, npm's default.
+      # npm also reads config this workflow does not write: a global, user, or project config
+      # file, or an environment variable, that the runner image may supply. Such config could
+      # set the tag, and npm would stage a plain version under it. Config that sets the tag to
+      # latest is a problem too: npm skips its check against a lower version when any config
+      # sets the tag, and npm config get tag gives latest either way. So the step stages
+      # nothing unless the tag npm's config gives is latest, and nothing if any config layer
+      # sets the tag at all. npm config list shows every layer but npm's defaults. --no-json
+      # keeps that list in text form: config can set json, and the JSON form shows the default
+      # tag too, but on no line this check reads. A setting such as usage, which prints help in
+      # place of the config, fails the first check.
       - name: Stage
         id: stage
         working-directory: ${{ runner.temp }}/usabl-package
@@ -375,6 +381,11 @@ jobs:
           config_tag="$(npm config get tag)"
           if [ "${config_tag}" != "latest" ]; then
             echo "On this runner, npm's config sets the dist-tag to \"${config_tag}\", not latest, so nothing is staged. This workflow sets no such config itself, so the runner image or its environment supplies the setting. Find and remove it, then run the release again."
+            exit 1
+          fi
+          config_list="$(npm config list --no-json)"
+          if grep -Eq '^;? ?tag =' <<< "${config_list}"; then
+            echo "On this runner, npm's config sets the dist-tag, so nothing is staged. A tag setting, even latest, turns off npm's check against a version lower than one already published. This workflow sets no such config itself, so the runner image or its environment supplies the setting. Find and remove it, then run the release again."
             exit 1
           fi
           if [[ "${GITHUB_REF_NAME#v}" == *-* ]]; then

@@ -848,10 +848,12 @@ describe("publish workflow", () => {
       for (const key of Object.keys(step.env ?? {})) {
         expect(key, where).not.toMatch(/^npm_config_|registry/i);
       }
-      // A write to GITHUB_ENV or GITHUB_PATH changes what later steps run with. The one npm
-      // config command allowed is a read of the tag, which sets nothing.
+      // A write to GITHUB_ENV or GITHUB_PATH changes what later steps run with. The npm config
+      // commands allowed are two reads, of the tag and of the config list, which set nothing.
       expect(
-        (step.run ?? "").replaceAll("$(npm config get tag)", ""),
+        (step.run ?? "")
+          .replaceAll("$(npm config get tag)", "")
+          .replaceAll("$(npm config list --no-json)", ""),
         where,
       ).not.toMatch(/\.npmrc|npm\s+config|GITHUB_ENV|GITHUB_PATH/);
     }
@@ -909,8 +911,10 @@ describe("publish workflow", () => {
   ]);
   const stageNpmForms = [
     /^npm --version$/,
-    // A read of the dist-tag npm's config gives. It sets nothing.
+    // A read of the dist-tag npm's config gives, and a text list of every config layer, to
+    // find a tag setting. They set nothing.
     /^npm config get tag$/,
+    /^npm config list --no-json$/,
     /^npm pack --ignore-scripts --pack-destination STR npm@\d+\.\d+\.\d+$/,
     /^npm install --global --ignore-scripts STR$/,
     // Two exact forms: --tag next for a prerelease, and no --tag for a plain version.
@@ -1459,11 +1463,13 @@ const REAL_NPM = spawnSync("bash", ["--noprofile", "--norc", "-c", "command -v n
 }).stdout.trim();
 
 // npm config the runner, not the workflow, could supply: environment variables, a user config
-// file in the home folder, and a global config file.
+// file in the home folder, a global config file, and a project config file in the folder npm
+// runs in.
 type RunnerConfig = {
   env?: Record<string, string>;
   userConfig?: string;
   globalConfig?: string;
+  projectConfig?: string;
 };
 
 // Runs the Stage step with a stand-in npm that records its arguments and prints an empty
@@ -1488,6 +1494,11 @@ function runStageCommand(
   }
   if (config.globalConfig !== undefined) {
     writeFileSync(join(root, "global-npmrc"), config.globalConfig);
+  }
+  // No folder above this one holds a package.json or node_modules, so npm reads this file as
+  // the project config.
+  if (config.projectConfig !== undefined) {
+    writeFileSync(join(folder, ".npmrc"), config.projectConfig);
   }
   writeFileSync(
     join(bin, "npm"),
@@ -1556,6 +1567,7 @@ describe("publish workflow: the npm dist-tag", { timeout: 30_000 }, () => {
     ["v1.0.0-0", "next", ["stage", "publish", "./usabl-1.2.3.tgz", "--tag", "next", ...tail]],
   ];
 
+  // These runs plant no npm config, so they also show that a runner with no tag setting stages.
   it.each(cases)("stages %s under %s", (refName, tag, args) => {
     const result = runStageCommand(refName);
     expect(result.status, result.output).toBe(0);
@@ -1565,22 +1577,49 @@ describe("publish workflow: the npm dist-tag", { timeout: 30_000 }, () => {
   });
 
   // npm also reads config this workflow does not write: an environment variable, a user config
-  // file, or a global config file that the runner image could supply. Any of them can set the
-  // tag, and npm would then stage a plain version under it. So the step asks npm which tag its
-  // config gives and stages nothing unless it is latest. The real npm reads the config here.
+  // file, a global config file, or a project config file in the folder npm runs in. The runner
+  // image could supply any of them. A tag other than latest there would stage a plain version
+  // under it. A tag of latest stages under the right tag, but npm then skips its check against
+  // a version lower than one already published (lib/commands/publish.js in npm 11.21.3 skips it
+  // when any config sets the tag). So the step stages nothing when any config sets the tag. The
+  // real npm reads the config here.
+  const layers: Array<[string, (tag: string) => RunnerConfig]> = [
+    ["an NPM_CONFIG_TAG environment variable", (tag) => ({ env: { NPM_CONFIG_TAG: tag } })],
+    ["a lower case npm_config_tag environment variable", (tag) => ({ env: { npm_config_tag: tag } })],
+    ["a user config file", (tag) => ({ userConfig: `tag=${tag}\n` })],
+    ["a global config file", (tag) => ({ globalConfig: `tag=${tag}\n` })],
+    ["a project config file in the package folder", (tag) => ({ projectConfig: `tag=${tag}\n` })],
+  ];
   const runnerConfigs: Array<[string, RunnerConfig]> = [
-    ["an NPM_CONFIG_TAG environment variable", { env: { NPM_CONFIG_TAG: "crafted" } }],
-    ["a lower case npm_config_tag environment variable", { env: { npm_config_tag: "crafted" } }],
-    ["a user config file", { userConfig: "tag=crafted\n" }],
-    ["a global config file", { globalConfig: "tag=crafted\n" }],
-    ["an empty tag in a user config file", { userConfig: "tag=\n" }],
+    ...layers.flatMap(([where, make]) =>
+      ["latest", "next", "crafted"].map((tag): [string, RunnerConfig] => [
+        `tag "${tag}" in ${where}`,
+        make(tag),
+      ]),
+    ),
+    // npm skips an environment variable with an empty value, so only a file sets an empty tag.
+    ...layers
+      .filter(([where]) => !where.includes("environment"))
+      .map(([where, make]): [string, RunnerConfig] => [`tag "" in ${where}`, make("")]),
+    // With json set, npm config list prints every setting, the default tag among them, as JSON,
+    // where a check for a tag line finds none. So the step asks for the text form.
+    [
+      'json "true" in the environment and tag "latest" in a user config file',
+      { env: { NPM_CONFIG_JSON: "true" }, userConfig: "tag=latest\n" },
+    ],
+    // With usage set, npm prints its help in place of any config. The read of the tag then
+    // does not give latest, so the step stops.
+    [
+      'usage "true" in the environment, which prints help in place of the config',
+      { env: { NPM_CONFIG_USAGE: "true" } },
+    ],
   ];
 
   const configCases = runnerConfigs.flatMap(([label, config]) =>
     ["v1.2.3", "v1.2.3-rc.1"].map((refName): [string, string, RunnerConfig] => [refName, label, config]),
   );
 
-  it.each(configCases)("stages nothing for %s when %s sets the tag", (refName, _label, config) => {
+  it.each(configCases)("stages nothing for %s with %s", (refName, _label, config) => {
     expect(REAL_NPM).not.toBe("");
     const result = runStageCommand(refName, config);
     expect(result.status, result.output).toBe(1);
