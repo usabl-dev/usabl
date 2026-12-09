@@ -978,3 +978,268 @@ describe('runBaseline refuses an identity with a credential-like URL query key',
     expect(parseWrittenFloor(writer).entries.map((e) => e['screenId'])).toEqual([screen]);
   });
 });
+
+// Helpers for the refusal tests below: one screen with one recorded entry, one link with a URL in
+// its markup, and one link entry carried from the existing floor.
+function screenConfig(id: string): UsablConfig {
+  return testConfig({ surfaces: [{ id, url: 'http://127.0.0.1:5173/orders', files: ['fixtures/app/src/ClustersPage.tsx'] }] });
+}
+
+async function baselineScreenId(id: string): Promise<{ outcome: Awaited<ReturnType<typeof runBaseline>>; writer: MemoryBaselineFs }> {
+  const deps = makeFakeDeps({
+    ...withPolicyFiles({}),
+    scans: { [id]: scanFor(id, 'http://127.0.0.1:5173/orders', [draft({ screenId: id })]) },
+  });
+  const writer = new MemoryBaselineFs();
+  return { outcome: await runBaseline(deps, screenConfig(id), writer), writer };
+}
+
+function linkDraft(elementPath: string): Draft {
+  return draft({ rule: 'link-name', role: 'link', elementName: null, evidence: {}, elementPath });
+}
+
+async function baselineLink(elementPath: string): Promise<{ outcome: Awaited<ReturnType<typeof runBaseline>>; writer: MemoryBaselineFs }> {
+  const deps = makeFakeDeps({ ...withPolicyFiles({}), scans: { clusters: scanWith([linkDraft(elementPath)]) } });
+  const writer = new MemoryBaselineFs();
+  return { outcome: await runBaseline(deps, testConfig(), writer), writer };
+}
+
+function carriedLinkEntry(path: string): Record<string, unknown> {
+  return {
+    screenId: 'clusters', layer: 'axe', rule: 'link-name',
+    elementKey: `clusters|link-name|struct:link:${path}`, identityBasis: 'structural', count: 1,
+  };
+}
+
+async function baselineCarried(
+  entries: object[],
+  scan: ScreenScan = scanWith([]),
+  floorInTree?: object[],
+): Promise<{ outcome: Awaited<ReturnType<typeof runBaseline>>; writer: MemoryBaselineFs }> {
+  const committed = JSON.stringify({ version: 3, entries });
+  const working = floorInTree === undefined ? committed : JSON.stringify({ version: 3, entries: floorInTree });
+  const deps = makeFakeDeps({
+    ...withPolicyFiles({ '.usabl-evidence.json': working }, { '.usabl-evidence.json': committed }),
+    scans: { clusters: scan },
+  });
+  const writer = new MemoryBaselineFs();
+  return { outcome: await runBaseline(deps, testConfig(), writer), writer };
+}
+
+/**
+ * The refusal names the field, the screen with its URL parameters removed, and the word of the rule
+ * that matched. Nothing else from the URL reaches the message, whatever form the URL takes.
+ */
+describe('the credential key refusal never prints a URL parameter value', () => {
+  it('prints the matched word, not the key, when the key holds an escaped equals sign', async () => {
+    const { outcome, writer } = await baselineScreenId('orders?token%3DSECRETPOISON');
+
+    expect(outcome.exitCode).toBe(2);
+    expect(writer.writes).toHaveLength(0);
+    expect(outcome.message).toContain('screenId of screen orders');
+    expect(outcome.message).toContain('"token"');
+    expect(outcome.message).not.toContain('SECRETPOISON');
+  });
+
+  it('prints the matched word, not the key, when a link has no equals sign after its key', async () => {
+    const { outcome, writer } = await baselineLink('main > a[href="/r?api_key/SECRETPOISON"]');
+
+    expect(outcome.exitCode).toBe(2);
+    expect(writer.writes).toHaveLength(0);
+    expect(outcome.message).toContain('elementKey on screen clusters');
+    expect(outcome.message).toContain('"apikey"');
+    expect(outcome.message).not.toContain('SECRETPOISON');
+  });
+
+  it('prints no part of a value that is itself a URL', async () => {
+    const screen = await baselineScreenId('orders?token%3Dhttps%3A%2F%2Fidp.example%2Fcb%3FSECRETPOISON');
+    expect(screen.outcome.exitCode).toBe(2);
+    expect(screen.outcome.message).not.toContain('SECRETPOISON');
+    expect(screen.outcome.message).not.toContain('idp.example');
+
+    const link = await baselineLink('main > a[href="/r?token=https://idp.example/cb?session_SECRETPOISON"]');
+    expect(link.outcome.exitCode).toBe(2);
+    expect(link.outcome.message).not.toContain('SECRETPOISON');
+    expect(link.outcome.message).not.toContain('idp.example');
+  });
+
+  it('removes the screen from its first URL parameter mark, escaped or not', async () => {
+    const { outcome } = await baselineScreenId('orders%3Ftoken%3DSECRETPOISON');
+
+    expect(outcome.exitCode).toBe(2);
+    expect(outcome.message).toContain('screenId of screen orders');
+    expect(outcome.message).not.toContain('SECRETPOISON');
+  });
+
+  const hostileScreenIds = [
+    'orders?token=SECRETPOISON',
+    'orders?token%3DSECRETPOISON',
+    'orders?token:SECRETPOISON',
+    'orders?api_key/SECRETPOISON',
+    'orders?SECRETPOISON_token',
+    'orders?tokenSECRETPOISON',
+    'orders?q=SECRETPOISON&token',
+    'orders?token=SECRETPOISON&SECRETPOISON',
+    'orders#access_token=SECRETPOISON',
+    'orders?view=1#access_token=SECRETPOISON',
+    'app;jsessionid=SECRETPOISON',
+    'app;jsessionid=SECRETPOISON?view=1',
+    'orders?%2574oken=SECRETPOISON',
+    'orders?%54OKEN=SECRETPOISON',
+    'orders%3Ftoken%3DSECRETPOISON',
+    'orders%253Ftoken%253DSECRETPOISON',
+    'login?next=%2Fcb%3Ftoken%3DSECRETPOISON',
+    'login?next=/cb?token=SECRETPOISON',
+    'orders?token[]=SECRETPOISON',
+    'orders?access+token=SECRETPOISON',
+    'orders?token=https://idp.example/cb?SECRETPOISON',
+    'http://127.0.0.1:5173/#/jobs?token=SECRETPOISON',
+    'http://127.0.0.1:5173/orders?token=SECRETPOISON',
+  ];
+
+  const hostileLinks = [
+    'main > a[href="/r?token=SECRETPOISON"]',
+    'main > a[href="/r?token%3DSECRETPOISON"]',
+    'main > a[href="/r?api_key/SECRETPOISON"]',
+    'main > a[href="/r?SECRETPOISON_session"]',
+    'main > a[href="/cb#access_token=SECRETPOISON&state=1"]',
+    'main > a[href="/app;jsessionid=SECRETPOISON"]',
+    'main > a[href="/r?next=%2Fcb%3Ftoken%3DSECRETPOISON"]',
+    'main > a[href="/r%3Ftoken%3DSECRETPOISON"]',
+    'main > a[href="/r?token=https://idp.example/cb?session_SECRETPOISON"]',
+    'main > a#cb\\?token\\=SECRETPOISON',
+  ];
+
+  it('refuses every hostile screen id and never prints SECRETPOISON', async () => {
+    for (const id of hostileScreenIds) {
+      const { outcome, writer } = await baselineScreenId(id);
+      expect({ id, exitCode: outcome.exitCode, writes: writer.writes.length }).toEqual({ id, exitCode: 2, writes: 0 });
+      expect({ id, leaked: outcome.message.includes('SECRETPOISON') }).toEqual({ id, leaked: false });
+    }
+  });
+
+  it('refuses every hostile link and never prints SECRETPOISON', async () => {
+    for (const path of hostileLinks) {
+      const { outcome, writer } = await baselineLink(path);
+      expect({ path, exitCode: outcome.exitCode, writes: writer.writes.length }).toEqual({ path, exitCode: 2, writes: 0 });
+      expect({ path, leaked: outcome.message.includes('SECRETPOISON') }).toEqual({ path, leaked: false });
+    }
+  });
+
+  it('refuses every hostile link carried from the existing floor and never prints SECRETPOISON', async () => {
+    for (const path of hostileLinks) {
+      const { outcome, writer } = await baselineCarried([carriedLinkEntry(path.replace(/\s*>\s*/g, '>'))]);
+      expect({ path, exitCode: outcome.exitCode, writes: writer.writes.length }).toEqual({ path, exitCode: 2, writes: 0 });
+      expect({ path, leaked: outcome.message.includes('SECRETPOISON') }).toEqual({ path, leaked: false });
+    }
+  });
+});
+
+/**
+ * Screen ids are written by the team in its own config, so the full rule applies. Element keys come
+ * from page markup through axe selectors, so only the long words apply: the short words there
+ * mostly match ordinary links, and a refusal would force a markup change before any baseline.
+ */
+describe('which credential-like keys the baseline refuses', () => {
+  for (const key of ['sort_key', 'sortKey', 'keyId', 'promo_code']) {
+    it(`refuses a screen id with the key ${key}`, async () => {
+      const { outcome, writer } = await baselineScreenId(`list?${key}=name`);
+
+      expect(outcome.exitCode).toBe(2);
+      expect(writer.writes).toHaveLength(0);
+    });
+
+    it(`writes an element key with the key ${key}`, async () => {
+      const { outcome } = await baselineLink(`main > a[href="/list?${key}=name"]`);
+
+      expect(outcome.exitCode).toBe(0);
+    });
+  }
+
+  it('writes an element key with a short word such as code, and refuses one with a long word', async () => {
+    expect((await baselineLink('main > a[href="/p?code=AB12"]')).outcome.exitCode).toBe(0);
+    expect((await baselineLink('main > a[href="/p?access_token=SECRETPOISON"]')).outcome.exitCode).toBe(2);
+  });
+});
+
+/**
+ * An entry this run recorded is cleared by a change to the page or the config. An entry carried
+ * from the existing floor is one this run did not see, so a change to the page does not clear it.
+ */
+describe('the credential key refusal gives advice that clears it', () => {
+  const credentialPath = 'main>a[href="/r?token=SECRETPOISON"]';
+  const otherDebt = {
+    screenId: 'clusters', layer: 'axe', rule: 'aria-input-field-name',
+    elementKey: 'clusters|aria-input-field-name|name:search', identityBasis: 'name', count: 2,
+  };
+
+  it('tells the person to change the page for an element key this run recorded', async () => {
+    const { outcome } = await baselineLink('main > a[href="/r?token=SECRETPOISON"]');
+
+    expect(outcome.message).toContain('recorded by this run');
+    expect(outcome.message).toContain('Fix that accessibility barrier');
+    expect(outcome.message).not.toContain('carried from the existing floor');
+  });
+
+  it('tells the person how to clear an element key carried from the existing floor', async () => {
+    const { outcome } = await baselineCarried([carriedLinkEntry(credentialPath), otherDebt]);
+
+    expect(outcome.exitCode).toBe(2);
+    expect(outcome.message).toContain('carried from the existing floor');
+    expect(outcome.message).toContain('reachedWhen');
+    expect(outcome.message).toContain('delete that one entry from .usabl-evidence.json');
+    expect(outcome.message).not.toContain('Fix that accessibility barrier');
+    expect(outcome.message).not.toContain('floor prune --unconfirmed');
+    expect(outcome.message).not.toContain('SECRETPOISON');
+  });
+
+  it('clears when that one entry is deleted from the floor, and keeps the other debt', async () => {
+    const { outcome, writer } = await baselineCarried([carriedLinkEntry(credentialPath), otherDebt], scanWith([]), [otherDebt]);
+
+    expect(outcome.exitCode).toBe(0);
+    expect(parseWrittenFloor(writer).entries).toEqual([otherDebt]);
+  });
+
+  it('clears when a reachedWhen signal shows the screen rendered and the barrier is gone', async () => {
+    const { outcome, writer } = await baselineCarried(
+      [carriedLinkEntry(credentialPath)],
+      { ...scanWith([]), reachedSelectorPresent: true },
+    );
+
+    expect(outcome.exitCode).toBe(0);
+    expect(writer.read('.usabl-evidence.json')).not.toContain('SECRETPOISON');
+  });
+
+  it('tells the person to rename a screen id in the floor too, so its carried debt is kept', async () => {
+    const id = 'orders?token=SECRETPOISON';
+    const entry = { screenId: id, layer: 'axe', rule: 'aria-input-field-name', elementKey: `${id}|aria-input-field-name|name:search`, identityBasis: 'name', count: 2 };
+    const deps = makeFakeDeps({
+      ...withPolicyFiles({ '.usabl-evidence.json': JSON.stringify({ version: 3, entries: [entry] }) }),
+      scans: { [id]: scanFor(id, 'http://127.0.0.1:5173/orders', []) },
+    });
+
+    const outcome = await runBaseline(deps, screenConfig(id), new MemoryBaselineFs());
+
+    expect(outcome.exitCode).toBe(2);
+    expect(outcome.message).toContain('replace the old id with the new one');
+    expect(outcome.message).not.toContain('SECRETPOISON');
+  });
+
+  it('clears when the screen id is renamed in the config and the floor together, and keeps the debt', async () => {
+    const renamed = { screenId: 'orders', layer: 'axe', rule: 'aria-input-field-name', elementKey: 'orders|aria-input-field-name|name:search', identityBasis: 'name', count: 2 };
+    const old = { ...renamed, screenId: 'orders?token=SECRETPOISON', elementKey: 'orders?token=SECRETPOISON|aria-input-field-name|name:search' };
+    const deps = makeFakeDeps({
+      ...withPolicyFiles(
+        { '.usabl-evidence.json': JSON.stringify({ version: 3, entries: [renamed] }) },
+        { '.usabl-evidence.json': JSON.stringify({ version: 3, entries: [old] }) },
+      ),
+      scans: { orders: scanFor('orders', 'http://127.0.0.1:5173/orders', []) },
+    });
+    const writer = new MemoryBaselineFs();
+
+    const outcome = await runBaseline(deps, screenConfig('orders'), writer);
+
+    expect(outcome.exitCode).toBe(0);
+    expect(parseWrittenFloor(writer).entries).toEqual([renamed]);
+  });
+});
