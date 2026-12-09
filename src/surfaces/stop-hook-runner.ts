@@ -449,9 +449,10 @@ function driftMessage(
  * stop: a commit id, or NO_HISTORY when there was no ref. Every other name, and every read of a
  * commit by id, goes to the reader as before. With no head the pins can give back, which happens
  * only when a guarded path has the history pin's name, the ref cannot be read, so the run fails
- * and gives no verdict. Every optional method of the reader is passed on: without isShallow, a stop in
- * a shallow clone read the history cut at the shallow line as complete and verified a change a full
- * clone blocks. test/deps/reader-wrappers.test.ts fails when a method of the interface is not passed on.
+ * and gives no verdict. Every optional method of the reader is passed on. A wrapper that drops
+ * isShallow makes a stop in a shallow clone read the cut history as complete and verify a change a
+ * full clone blocks. test/deps/reader-wrappers.test.ts fails when a method of the interface is not
+ * passed on.
  */
 export function historyAtHead(history: HistoryReader, head: string | null): HistoryReader {
   const { ancestorsAmong, commitParents, listCommits, commitsAfter, isShallow } = history;

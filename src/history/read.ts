@@ -69,8 +69,9 @@ export async function readHistory(reader: HistoryReader | undefined, baseRef: st
   // is checked before the base, because a shallow clone can also lack the base. The run does not
   // fall back to the committed floor quietly: the gate gets a gap for any finding that floor
   // accepts (see historyUnappliedReason in tracking.ts). CI checks out with fetch-depth 0. A reader
-  // that cannot answer is read as shallow, never as a full clone: a wrapper that dropped the method
-  // made the CI judge and the Stop hook read a cut history as complete. A failed answer is unreadable.
+  // that cannot answer is read as shallow, never as a full clone: a wrapper that drops the method
+  // makes the CI judge or the Stop hook read a shallow clone's cut history as complete and verify a
+  // change a full clone blocks. A failed answer is unreadable.
   if (reader.isShallow === undefined) return off('shallow', head, SHALLOW_UNKNOWN_DETAIL);
   try {
     if ((await reader.isShallow()) === true) return off('shallow', head, SHALLOW_DETAIL);

@@ -2,8 +2,8 @@
  * The wrappers that build a git or history reader from another one pass on every method of the
  * reader, the optional ones included. A run reads a missing optional method as a weaker reader, and
  * a wrapper that forwards methods by hand drops the next one added to the interface without a word.
- * The CI judge and the Stop hook each wrapped the history reader and dropped isShallow, so a shallow
- * clone's cut history read as complete and a change a full clone blocks verified.
+ * A wrapper that drops isShallow makes the CI judge or the Stop hook read a shallow clone's cut
+ * history as complete and verify a change a full clone blocks.
  *
  * The member lists below are checked against the interfaces by the type checker: a member added to
  * GitReader or HistoryReader fails `tsc` here until it is listed, and then fails this test until

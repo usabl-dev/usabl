@@ -2597,9 +2597,8 @@ that marks a fixed identity intermittent, each still give a slot back before the
 does: git then reports the clone as shallow, tracking is off with cause `shallow`, and a change that
 shows an accessibility barrier the committed floor accepts is a coverage gap, not a pass. That
 holds in the Stop hook and in `usabl check --trusted-ref` too. Both read the history through a
-reader that wraps the git one, and both wrappers once dropped `isShallow`, so each read the cut
-history as complete and verified the change with a receipt. Each wrapper now passes every reader
-method on, a test fails when one is not, and a reader that cannot answer is read as shallow. What the pin cannot catch: a
+reader that wraps the git one. Each wrapper passes every reader method on, a test fails when one is
+not, and a reader that cannot answer is read as shallow. What the pin cannot catch: a
 change before the first stop of a session that leaves the history readable, since the first stop
 then pins the raised debt; `usabl check`, which keeps no pins; and pins an older usabl wrote, or a
 session whose first stop ended before its run (a stop that blocked on a scope gap, or the exit for a

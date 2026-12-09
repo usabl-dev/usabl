@@ -316,6 +316,12 @@ gap, "This clone is shallow", until the full history is there. Set `fetch-depth:
 checkout, or run `git fetch --unshallow` before `usabl check`. The Stop hook in a shallow local
 clone gives the same gap, with the same fix.
 
+If the base branch was force-pushed after the pull request event, the base commit can be on no
+branch, so the judge's full checkout does not hold it. The judge then fetches that one commit with
+its full history, so its clone stays complete. If that fetch fails, the judge job fails and
+`usabl-required` blocks; update the pull request from its base branch, or push to it, so the next
+run names a base commit on the branch.
+
 ## Time limits
 
 Every job in the workflows usabl writes has a time limit, set with `timeout-minutes` on the

@@ -4176,16 +4176,16 @@ before, with no gap. The generated workflows check out with `fetch-depth: 0`.
 This holds on every path that reads the history: a plain run, the CI judge (`usabl check
 --trusted-ref`), and the Stop hook. The judge and the Stop hook read the history through readers
 that wrap the git one, and each passes every method of the reader on, `isShallow` included; a test
-fails when a method added to the reader is not passed on. Before, both dropped `isShallow`, read the
-history cut at the shallow line as complete, and verified, with a receipt, a change a full clone
-blocks. A history reader that cannot say whether the clone is shallow is read as shallow, never as
-a full clone; one whose answer fails makes the history unreadable. So two setups now end as this
+fails when a method added to the reader is not passed on. A history reader that cannot say whether
+the clone is shallow is read as shallow, never as a full clone, and the gap then says the reader
+does not answer `isShallow` and to give `run()` one that does; a reader whose answer fails makes
+the history unreadable. So two setups now end as this
 gap until the full history is fetched: the Stop hook in a shallow clone, and a hand-written CI
 workflow that checks out with a short depth (`actions/checkout` defaults to depth 1) and fetches
 `usabl/history`. The gap tells each to run `git fetch --unshallow`, or to check out with
-`fetch-depth: 0`. The generated judge fetches the base commit with depth 1 only when its full
-clone lacks it, as when the base branch was rewritten after the event. That fetch makes the clone
-shallow, so such a run ends as this gap too.
+`fetch-depth: 0`. The generated judge fetches the base commit only when its full clone lacks it,
+as when the base branch was rewritten after the event. That fetch has no depth, so the clone stays
+complete.
 
 A branch that exists and cannot be read fails the run: no verdict, exit 4, and a summary that names
 the cause and says to run `git fsck` and fetch the history again. Before, it turned tracking off,
@@ -4318,10 +4318,10 @@ after the current screen's findings.
 **On main.** `usabl debt overdue` lists overdue debt on the trusted branch. It exits 0 when the
 policy is off or nothing is overdue, 1 when something is overdue, and 4 when the history cannot
 be read. The history workflow runs it in its `overdue-debt` job after each append, as its own
-check. It decides no pull request. With `maxAgeDays` set, it and `usabl debt` say when some accepted
-debt has no first-seen date: with tracking off, that only due dates were checked; with tracking on,
-how many accessibility barriers no full scan of main has seen on their screen, and that
-`maxAgeDays` was not checked for them.
+check. It decides no pull request. With `maxAgeDays` set and tracking off, it and `usabl debt` say
+that only due dates were checked, even when the floor holds no debt. With `maxAgeDays` set and
+tracking on, they say how many accessibility barriers no full scan of main has seen on their
+screen, and that `maxAgeDays` was not checked for them.
 
 **What this still cannot catch.** Tracking issues for overdue debt are not built: they need the
 `issues: write` permission in the history workflow. A deadline from `maxAgeDays` moves when the
