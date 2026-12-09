@@ -25,7 +25,7 @@ import { formatSummary } from '../../src/output/summary.js';
 import { projectCli } from '../../src/surfaces/cli.js';
 import { overlayClientSource } from '../../src/surfaces/overlay-client.js';
 import { projectOverlay } from '../../src/surfaces/overlay-host.js';
-import { projectPrComment } from '../../src/surfaces/pr-comment.js';
+import { COMMENT_BODY_LIMIT, projectPrComment, projectPrCommentWithin } from '../../src/surfaces/pr-comment.js';
 import { UNTRUSTED_FRAME_END, UNTRUSTED_FRAME_START } from '../../src/surfaces/scrub.js';
 import { advisoryAllowNotice, evaluateStopDecision } from '../../src/surfaces/stop-hook.js';
 import {
@@ -155,6 +155,37 @@ function expectSameBlockingList(blocking: Finding[], advisory: Finding[], config
   expect(withoutAdvisoryLines(both.message)).toBe(withoutAdvisoryLines(alone.message));
   expect(blockingLeftOut(both.message)).toEqual(blockingLeftOut(alone.message));
   expect(both.message.length).toBeLessThanOrEqual(AGENT_MESSAGE_BUDGET);
+}
+
+/**
+ * A pull request comment with its advisory section taken out, from its heading up to the blank
+ * line before the next section. Every other line stays: the cut note under the verdict, every
+ * blocking finding and its frame, recorded debt, gaps, notes, and announcements. The one other
+ * line that depends on advisory findings is the conformance line that counts them, which main
+ * prints the same way; its counts are blanked, so callers keep them to the same number of digits.
+ */
+function withoutAdvisorySection(markdown: string): string {
+  const lines = markdown.split('\n');
+  const start = lines.indexOf(`### ${ADVISORY_HEADING}`);
+  expect(start).toBeGreaterThan(0);
+  const next = lines.findIndex((line, index) => index > start && line.startsWith('### '));
+  const end = next < 0 ? lines.length : next - 1;
+  return [...lines.slice(0, start), ...lines.slice(end)]
+    .map((line) => (line.startsWith('- judged: ') ? line.replace(/\d/g, 'N') : line))
+    .join('\n');
+}
+
+/** The lines of a pull request comment's advisory section, from its heading to the next section. */
+function advisorySection(markdown: string): string[] {
+  const lines = markdown.split('\n');
+  const start = lines.indexOf(`### ${ADVISORY_HEADING}`);
+  const next = lines.findIndex((line, index) => index > start && line.startsWith('### '));
+  return lines.slice(start, next < 0 ? lines.length : next - 1);
+}
+
+/** The comment body's size as the size bound counts it: UTF-8 bytes plus the newline the CLI writes. */
+function commentSize(markdown: string): number {
+  return Buffer.byteLength(markdown, 'utf8') + 1;
 }
 
 const verifiedOver: Partial<Result> = {
@@ -427,6 +458,79 @@ describe('the pull request comment lists advisory findings under its advisory he
     expect(markdown).toContain('### Findings (collapsed by rule)');
     expect(prGroupOf(markdown, RULES.preview)).toBe('Advisory (non-gating)');
   });
+
+  it('keeps every blocking finding and its frame at the real size limit, for the input that once lost one', () => {
+    // A raised noise budget lists 54 gating findings one by one, each with a long fix, so the
+    // comment is cut near COMMENT_BODY_LIMIT. The advisory note once took room that the frame
+    // under one gating finding needed.
+    const blocking = Array.from({ length: 54 }, (_, index) =>
+      finding({
+        rule: `rule-${index}`,
+        elementKey: `b${index}`,
+        elementPath: `#b${index}`,
+        fix: `FIXMARK${index}X ${'f'.repeat(600)}`,
+        whatUserExperiences: 'e'.repeat(380),
+      }),
+    );
+    const recorded = Array.from({ length: 3 }, (_, index) => recordedFinding({ rule: `rec-${index}`, elementKey: `r${index}` }));
+    const advisory = Array.from({ length: 4 }, (_, index) =>
+      previewVoiceFinding({ rule: `intake:adv-${index}/x`, elementKey: `a${index}` }),
+    );
+    const config = { noiseBudget: { default: 1000 } } as never;
+    const alone = projectPrComment(resultWith([...blocking, ...recorded]), config);
+    const both = projectPrComment(resultWith([...blocking, ...recorded, ...advisory]), config);
+    expect(alone).toContain('7 gating findings show only their first line');
+    expect(both).toContain('FIXMARK46X');
+    expect(withoutAdvisorySection(both)).toBe(withoutAdvisorySection(alone));
+    expect(commentSize(both)).toBeLessThanOrEqual(COMMENT_BODY_LIMIT);
+  });
+
+  it('never costs a blocking item or its detail any room, at any size limit', () => {
+    // Every limit from one that cuts gating first lines to one that cuts nothing. At each, the
+    // comment with advisory findings must say exactly what it says without them about everything
+    // else, and its advisory section must be one of the four states the room allows.
+    const blocking = Array.from({ length: 6 }, (_, index) => finding({ rule: `rule-${index}`, elementKey: `b${index}`, fix: 'f'.repeat(200) }));
+    const recorded = Array.from({ length: 3 }, (_, index) => recordedFinding({ rule: `rec-${index}`, elementKey: `r${index}` }));
+    const advisory = Array.from({ length: 2 }, (_, index) =>
+      previewVoiceFinding({ rule: `intake:c-${index}/x`, elementKey: `a${index}` }),
+    );
+    const leftOutLine = '- 2 advisory findings not shown here, to keep this comment under the size usabl posts.';
+    const states = { all: 0, some: 0, leftOutLine: 0, headingOnly: 0 };
+    const failures: string[] = [];
+    for (const config of [undefined, { noiseBudget: { default: 1000 } }] as never[]) {
+      const whole = projectPrCommentWithin(resultWith([...blocking, ...recorded, ...advisory]), config, 1_000_000);
+      for (let limit = 1500; limit <= commentSize(whole) + 50; limit += 1) {
+        const alone = projectPrCommentWithin(resultWith([...blocking, ...recorded]), config, limit);
+        const both = projectPrCommentWithin(resultWith([...blocking, ...recorded, ...advisory]), config, limit);
+        if (withoutAdvisorySection(both) !== withoutAdvisorySection(alone)) {
+          failures.push(`limit ${limit}: the comment outside the advisory section differs`);
+        }
+        if (commentSize(alone) <= limit && commentSize(both) > limit) {
+          failures.push(`limit ${limit}: over the limit only with advisory findings`);
+        }
+        const section = advisorySection(both);
+        const shown = section.filter((line) => line.startsWith('- ') && line.includes('intake:c-')).length;
+        const note = section.includes(`_${ADVISORY_NOTE}_`);
+        if (note !== shown > 0) {
+          failures.push(`limit ${limit}: the note is ${note ? 'shown' : 'missing'} with ${shown} advisory findings`);
+        }
+        if (shown > 0 && alone.includes('_This comment was shortened')) {
+          failures.push(`limit ${limit}: advisory findings shown in a comment already shortened`);
+        }
+        if (shown === 2) states.all += 1;
+        else if (shown === 1) states.some += 1;
+        else if (section.includes(leftOutLine)) states.leftOutLine += 1;
+        else if (section.length === 1) states.headingOnly += 1;
+        else failures.push(`limit ${limit}: unexpected advisory section ${JSON.stringify(section)}`);
+      }
+    }
+    expect(failures.length, failures.slice(0, 5).join('\n')).toBe(0);
+    for (const [state, count] of Object.entries(states)) {
+      expect(count, state).toBeGreaterThan(0);
+    }
+    // About six thousand limits, each rendered twice, so this sweep needs more than the default
+    // five seconds.
+  }, 120_000);
 });
 
 // ---- promoted voice findings ----
