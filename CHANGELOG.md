@@ -360,9 +360,10 @@
 
 ### Changed
 
-- Each accessibility tree lookup for a selector now fetches only the document node from the
-  browser, not the whole document tree. On a test page of 7,206 elements a lookup fell from about
-  540 ms and 1.7 MB to about 50 ms and 0.14 MB. It finds the same element as before.
+- Each accessibility tree lookup for a selector now fetches only the document node and its direct
+  children from the browser, not the whole document tree. On a test page of 7,206 elements the
+  data a lookup receives fell from 1.7 MB to 0.14 MB. On that one test page, on a loaded machine,
+  a lookup took about 205 ms before and 29 ms after. It finds the same element as before.
 - `usabl install --ci` and `usabl install --docs-ci` set up submodules in the CI checkouts usabl
   reads or builds from when the repository has a `.gitmodules` file at install time. The build
   checkout ("Checkout pull request head" in `build-app`) and the judge's head checkout ("Checkout
