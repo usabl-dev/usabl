@@ -1326,21 +1326,70 @@ words of that stop, the focused control's name, role, and states and the live te
 counts only as whole words: the text on each side of it must be the start or end of the words,
 or a space. So "unchecked" does not meet "checked", "undeleted" does not meet "deleted", and
 "unsaved" does not meet "saved". A phrase can still run across two announcements, such as the
-name and the role. A match right after the word "not" does not count, so "not checked" does not
-meet "checked", while it does meet "not checked". Only the one word before is read, and only in
-English: "not yet checked" still meets "checked". Missing a match there is the safe side, since
-it gives a finding, never a pass. One limit: Han, Hiragana, Katakana, Thai, Lao, Khmer, and Myanmar are written
-without spaces between words, so where a character in one of those scripts meets the phrase, on
-either side of the edge, that edge counts as a word edge. A longer word in those scripts still
-meets a shorter one inside it: "未削除" (not deleted) still meets "削除" (deleted).
+name and the role.
 
-The states in a stop are words a screen reader says. A checkbox or switch says "checked", "not
-checked", or "mixed"; a toggle button says "pressed", "not pressed", or "mixed"; a control that
-can expand says "expanded" or "collapsed". Any other state is said by its name only when it is
-true, such as "selected", "required", or "disabled", along with "focusable" and "focused". A
-false "selected" is not said, because no reader capture shows a reader saying it. The browser
-gives checked and pressed as the text "true", "false", or "mixed", not as true or false, and
-the transcript reads that text. Two checks prove
+Negation. A match right after a negating word does not count. The negating words are "not",
+"partially", and "cannot", and a contraction of "not", such as "isn't", "wasn't", or "can't",
+with any apostrophe. So "not checked" does not meet "checked", while it does meet "not checked";
+"Cannot save" does not meet "save"; and "Partially saved" does not meet "saved". A negating
+prefix, "un" or "non", joined by a hyphen to the word after it makes one word with it: "un-checked"
+compares as "unchecked", so it does not meet "checked", and "Non-compliant" does not meet
+"compliant". A prefix that does not negate splits at the hyphen as before, so "pre-checked" still
+meets "checked". The voice lane and calibration read this one list, `NEGATION` in
+`src/voicing/normalize.ts`, for every phrase. Only what comes right before the match is read,
+and only in English: "not yet checked" still meets "checked", "couldn't be saved" still meets
+"saved", and "nicht gespeichert" still meets "gespeichert". Missing a match there is the safe
+side, since it gives a finding, never a pass.
+
+Write each required word whole, as the reader says it. Whole-word matching and the negation
+rule refuse some matches a requirement author might expect. Each one gives a finding, never a
+pass, but a promoted class blocks on it:
+
+- Another form of a word does not meet it: "delete" does not meet "deleted", "item" does not
+  meet "items", and "success" does not meet "successfully".
+- A word right after a negating word in a name or live text does not count, even when the
+  negation is part of a name: "Do not disturb" does not meet "disturb", and "Not now" does not
+  meet "now". Require the whole phrase, such as "do not disturb". A negating word at the end of
+  one announcement counts against the next one, so a toggle named "NOT", as in a query builder,
+  does not meet "button", because the role follows the name. Required "not available" and
+  "cannot save" still meet.
+- A hyphenated word with a negating prefix is one word: require "non-compliant" or
+  "noncompliant", since "non compliant" with a space does not meet it.
+- A rare text where a word ending in "n" is followed by the single letter "t", such as "Plan T
+  saved", reads as a contraction, so it does not meet "saved".
+- Korean is written with spaces, but its endings attach to the word, so "삭제" (delete) does not
+  meet "파일이 삭제되었습니다" (the file was deleted). Require the form the page says.
+
+Scripts written without spaces. Han, Hiragana, Katakana, Thai, Lao, Khmer, and Myanmar are
+written without spaces between words, so where a character in one of those scripts meets the
+phrase, on either side of the edge, that edge counts as a word edge. A longer word in those
+scripts still meets a shorter one inside it: "未削除" (not deleted) still meets "削除" (deleted),
+and the negation rule never reads inside such a run. Other scripts written without spaces, such
+as Javanese, Balinese, Yi, Tai Tham, New Tai Lue, and Tai Le, are not in that list, so they
+match by whole words: a phrase inside a longer run of one of them does not meet, which gives a
+finding, never a pass.
+
+The states in a stop are the words usabl says for the browser's states. They follow what a
+screen reader says where usabl knows it, but they are not a reader's exact words. A checkbox
+says "checked", "not checked", or "mixed", and so does any other control with a checked state,
+such as a radio button or a menu item checkbox, except a switch. A switch, which is any control
+the browser gives the role switch, a checkbox input with `role="switch"` included, says "on" or
+"off", the words screen readers use for a switch; no reader capture in the corpus covers a
+switch yet. A switch has no mixed state. Chromium gives `aria-checked="mixed"` on a switch as
+"false", so it says "off". The browser gives "mixed" only for a checkbox input with role switch
+that a script made indeterminate, and usabl says nothing for it, because no reader capture shows
+what a reader says there. A toggle button says "pressed", "not pressed", or
+"mixed". A control that can expand says "expanded" or "collapsed". A field the browser marks
+invalid says "invalid". Chromium gives invalid as the text "true" for `aria-invalid` true,
+spelling, grammar, or any other word, and for a native field that fails its own check, so each
+of these says "invalid"; a valid field says nothing. Any other state is said by its name only
+when it is true, such as "selected", "required", or "disabled". Some of those are the browser's
+names and not words a reader says that way: "focusable", "focused", "settable", "multiline", and
+"readonly". A false "selected" is not said, because no reader capture in the corpus shows a
+reader saying it. The browser gives checked, pressed, and invalid as text, not as true or false,
+and the transcript reads that text. The keyboard walk uses the same words, so every keyboard
+walk stop in the result, the announcements in the pull request comment, and the announcement
+snippets in the docs output show them too. Two checks prove
 less than their names suggest. Because there is always one stop per step, the "focus did not
 reach the window" draft never fires on a scan; it fires only for a hand-built transcript. And
 `maxTabPath` is compared with the number of stops, which is the number of steps the contract
@@ -8844,11 +8893,13 @@ imports it, and a test proves that. What exists:
   labeled so in the file and on every line of output. A capture file is read only when
   it is a regular file of at most 5 MB, so a pipe or a device is refused at once.
 - The token comparison: both sides normalized with `normalizeToken`, phrases matched on
-  word boundaries, `checked`, `pressed`, and `expanded` not counted right after "not" or
-  "partially", and role words read through a fixed word list per reader (Orca's today; a
-  reader with no list is read literally and the report says so). Only the one word
-  before a state word is read, so "not yet checked" still counts as checked, and only
-  English is handled. Per class and per reader it counts, in cases,
+  word boundaries, no phrase counted where the voice lane's negation rule (`NEGATION` in
+  `src/voicing/normalize.ts`, section 7.5) says it is negated, and role words read through a
+  fixed word list per reader (Orca's today; a reader with no list is read literally and the
+  report says so). Only what comes right before a phrase is read, so "not yet checked" still
+  counts as checked, and only English is handled. The matcher is still calibration's own: it
+  reads scripts written without spaces more strictly than the voice lane, so "USBメモリ" does
+  not count as "メモリ" here while it meets it in the lane. Per class and per reader it counts, in cases,
   both directions: the reader said it and usabl did not, and usabl said it and the
   reader did not (the false green). A usabl gap or a missing reader step never counts
   as agreement. For the rule classes, usabl's side is the rule's outcome. The JSON
