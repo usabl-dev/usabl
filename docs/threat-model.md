@@ -1296,6 +1296,10 @@ awareness.
   fix in its browser line.
 - Dependabot bumps require explicit maintainer review for policy impact.
 
+- The source parser, `@babel/parser`, reads route files and import edges, so its output decides
+  which screens a change touches. Its version is joined into the engine identity in
+  `runnerVersion`, so a receipt made with one parser version fails `verifyReceipt` under another.
+  A parser version usabl cannot read stops the run before it scans, with no receipt.
 - When an optional commercial engine is on, its installed package version is recorded in
   `scannerVersions.engines`, so a vendor upgrade, or an engine turned on or off, fails
   `verifyReceipt` the same way. usabl cannot pin a vendor package; the operator installs it.
@@ -1368,7 +1372,31 @@ comments.
   the userinfo, the query, and the fragment of every URL in the Result, as `checkPage` output
   already did. A preview token in a configured screen URL no longer reaches a pull request. The
   overlay and the stop hook keep the URL as written, because the overlay matches a gap to its
-  screen by the exact URL, and the config loader warns about that.
+  screen by the exact URL, and the config loader warns about that. The CI judge gives the same
+  warning for the config it reads from the trusted ref, which is the config it runs on in CI.
+- Screen ids and element keys are an exception to that rule: they keep URL queries as written, so
+  floor keys match byte for byte, and hashing the query would break every existing floor. The
+  floor is a committed file, so `usabl baseline` refuses, writing nothing, to record an identity
+  with a URL parameter whose name looks like a credential (`token`, `session`, `secret`, `api_key`,
+  and, in a screen id only, `code`, `sig`, and the other short words the ground truth lists). It
+  reads the query, the fragment, and path parameters, after up to four passes of percent decoding,
+  and inside a value that is itself a URL. The message prints the field, the screen cut at its first
+  URL parameter mark, and the words of the rule that matched. It never prints a parameter name as
+  written or any value. The gate does not change, so a floor that already holds such a name keeps
+  working in a check run; the refusal applies when a baseline is written, so that floor blocks
+  every later baseline until the entry is removed or renamed.
+- What the baseline refusal still does not catch, so a credential in these places is still written
+  into the floor:
+  - a credential under a parameter with an ordinary name, such as `?q=...` or `?state=...`;
+  - a credential in the path itself, such as `/reset/<token>`, or in an accessible name that keys
+    an element;
+  - in an element key, a credential under a short name such as `?code=...` or `?sig=...`, which the
+    element key rule leaves alone so ordinary links do not block every baseline;
+  - a fragment or path parameter with no `=` after its name, such as `#<token>`;
+  - an identity encoded more than four times, or in a form other than percent escapes and
+    backslashes, such as a CSS hex escape (`\3F`) or base64.
+  A credential that is already in a committed floor or config stays in the git history; the refusal
+  does not remove it. Revoke it.
 - Redaction and URL stripping take time in proportion to the length of the text on the shapes
   measured: a page dense with credential-shaped strings, and near misses built to make a pattern
   or the URL search reread the text. The dense 1 MB page in the time test took 0.6 to 0.9 s through
@@ -1403,6 +1431,13 @@ the tool errored, not because the page is accessible.
   deterministic failure, the failure outranks the gap and the verdict is `regression`. Both
   block, and the summary reports the gap count under either one, so incomplete proof is never
   presented as proof.
+- A baseline taken while a screen's content failed to mount carries that screen's floored entries
+  at their recorded counts, so a render failure never pays debt down. It does not carry an entry
+  from a version 1 or 2 floor into version 3: that entry may count accessibility barriers in table
+  rows, and version 3 would read it as accepting the same number outside table rows, which nobody
+  recorded. Baseline refuses with exit 3 and names the screens, the rules, and the two ways
+  forward instead. It prints each screen cut at its first URL parameter mark, as the credential
+  key refusal does, because this refusal runs before that check.
 
 - A scan that reached the wrong page, such as a sign-in page served in place of a screen with
   a dead session, is a coverage gap, never a measurement of that screen. Three heuristics catch
@@ -2432,7 +2467,13 @@ client and, for webpack, to the refresh event stream.
 (`src/surfaces/overlay-host.ts`), so the rules cannot differ between bundlers. A request must
 carry exactly one Host header that names a local host or the configured bind host on the server's
 own port, and any Origin must be a browser's exact serialization matching that origin. Anything
-else gets 403. The Result is scrubbed before it is projected, and a failed run's reason stays in
+else gets 403. A read of the result can start an engine run, so it must also carry the header
+`x-usabl-overlay: 1`, which the overlay client sends. A cross-site GET with no Origin header, from an
+image tag, a link, a form, or a no-cors fetch, cannot add a header, and a cross-site request that
+adds one is a CORS request, which always carries an Origin header and is refused. Such a GET used to
+start a scan on each request; its response was opaque to the other site, so nothing leaked, but the
+cost was a scan each time. It now gets 403 and starts nothing. The Result is scrubbed before it
+is projected, and a failed run's reason stays in
 the dev server log. The webpack event stream carries only the event name, never a result, path,
 or page text. Neither plugin puts anything in a production build. The webpack plugin does nothing
 outside development mode. The Vite plugin adds the overlay loader and source attributes only when
@@ -2440,7 +2481,8 @@ Vite resolves its config with the `serve` command: `vite build`, an SSR build, a
 `vite build --watch` run with `build`, and a tool that never resolves the config gets nothing. So
 a production bundle has no overlay loader, no endpoints, and no source attributes.
 
-**Tests:** `test/surfaces/vite-plugin.test.ts` (Host, Origin, duplicate Host, IPv6, live port),
+**Tests:** `test/surfaces/vite-plugin.test.ts` (Host, Origin, duplicate Host, IPv6, live port, a
+result read without the overlay header starts no run; the webpack test covers the same),
 `test/surfaces/vite-plugin-build.test.ts` (a real `vite build` carries no overlay loader, the dev
 server still serves it, and nothing is added before Vite resolves its config; this test does not
 check source attributes), `test/surfaces/webpack-plugin.test.ts` (foreign Host, foreign Origin, and

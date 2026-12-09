@@ -500,6 +500,38 @@
 
 ### Fixed
 
+- `usabl baseline` refuses, with exit 2 and no file written, to record a screen id or element key
+  with a URL parameter whose name looks like a credential, such as `token`, `session`, or
+  `api_key`, in the query, the fragment, or a path parameter. A screen id is also refused for a
+  short word such as `code` or `key`; an element key, which comes from page markup, is not. The
+  message names the field, the screen without its URL parameters, and the word that matched,
+  never the key as written or its value, and says how to clear an entry carried from the old
+  floor. Gate effect: none. A floor that already holds such a key is read as before in a check
+  run, but it blocks every later baseline until that entry is removed or renamed.
+
+- The dev overlay starts no engine run for a request from another site. A read of
+  `/__usabl/result` must now carry the `x-usabl-overlay: 1` header, which the overlay client
+  sends. Before, an image tag or a link on another site could start a scan on each request. A
+  script or `curl` that reads the result must now send the header. Gate effect: none; the overlay
+  is advisory.
+
+- `usabl baseline` refuses, with exit 3, to carry an entry of a version 1 or 2 floor into a
+  version 3 floor when the run could not confirm the entry's screen rendered. Such an entry may
+  count accessibility barriers in table rows, and version 3 read it as accepting the same number
+  outside table rows. The message names the screens and rules and the two ways forward. It and
+  the version 1 placeholder refusal print each screen without its URL parameters, so a token in
+  a screen id is not printed. Gate effect: an accessibility barrier outside table rows that an old
+  carried entry used to accept is now never written as accepted.
+
+- The source parser's version is now part of the engine identity in `runnerVersion`, so a
+  receipt made with one parser version is not reused with another. Gate effect: existing receipts
+  stop matching once after the upgrade, and the next run checks again. A parser version usabl
+  cannot read stops the run, and the message says to reinstall the dependencies.
+
+- The CI judge now warns about a URL with a query string or a fragment in the config it reads
+  from the trusted ref, as the working-tree loader already did. The warning names the field,
+  never the value. Gate effect: none; a warning never changes the verdict.
+
 - A page with a long run of JWT-like text, such as `eyJa-eyJa-eyJa` with no dot, or a long run
   like `a.a.a` with no `://`, no longer stalls a scan: scrubbing it took time that grew with the
   square of its length, and now grows in proportion to it. Redaction and URL stripping output are
