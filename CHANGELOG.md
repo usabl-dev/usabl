@@ -492,12 +492,24 @@
 
 ### Fixed
 
-- usabl reads a `tsconfig.json`, `tsconfig.app.json`, or `jsconfig.json` that holds comments or
-  trailing commas, in every config of an `extends` chain. Before, such a file gave no path aliases,
-  so a screen that reached a changed file only through an alias was left out of the plan, and when
-  another screen reached the same file, the run said nothing about it. A config that still does
-  not parse now adds a discovery note that names it. Gate effect: such a run can now plan more
+- usabl reads a `tsconfig.json`, `tsconfig.app.json`, or `jsconfig.json` the way TypeScript
+  reads it, in every config of an `extends` chain: with comments and trailing commas, a line
+  comment that ends at any line break (U+2028 and U+2029 included), every space TypeScript skips
+  (a no-break space or a form feed, for example), TypeScript's string escapes such as `\x41`, its
+  number forms such as `0x1F`, and an empty or comment-only file as an empty object. Before, such
+  a file gave no path aliases, or a line comment hid the alias after it, so a screen that reached
+  a changed file only through an alias was left out of the plan, and when another screen reached
+  the same file, the run said nothing about it. Gate effect: such a run can now plan more
   screens, never fewer.
+- A tsconfig that TypeScript would report an error in is now a `not-covered` gap that names it,
+  in any run that changes a UI file, so the run ends `not_covered`. Before, a screen that reached
+  a changed file only through its aliases could drop out of the plan, and the run could end
+  `verified` while that screen was never checked. A run that changes no UI file checks every
+  screen for a dependency change, so there the file is a discovery note. Gate effect: a run with
+  an unreadable tsconfig that was `verified` is now `not_covered`.
+- `usabl check --help` and the docs said `--self-check` and the stop hook always exit 0. They now
+  say self-check exits 0 for any result it reaches, 2 with no `usabl.config.json`, and 4 when
+  another error stops it first, and that both exit 2 when the command line is refused.
 - `usabl doctor` and `usabl drift routes` no longer tell you to run `usabl init` for a
   `usabl.routes.json` that init would not write. When the router file gives no route, they say how
   to map screens by hand and name the new guide, `docs/guides/map-screens.md`.
