@@ -4,7 +4,7 @@
  * gate decides exactly as it did before the policy existed.
  */
 import { describe, expect, it } from 'vitest';
-import type { DebtDeadline, Draft, GateInput } from '../../src/contracts/index.js';
+import type { DebtAgeUnknown, DebtDeadline, Draft, GateInput } from '../../src/contracts/index.js';
 import { gate } from '../../src/gate/index.js';
 import { InputRefusedError } from '../../src/intake/input-refusal.js';
 import { coverageFor, dialogAt, entryFor, floorOf, gateInputFor } from '../history/helpers.js';
@@ -107,6 +107,23 @@ describe('the gate with the overdue debt policy', () => {
     expect(out.verdict).toBe('verified');
     expect(out.overdueDebt?.blocking).toEqual([]);
     expect(out.overdueDebt?.elsewhere).toEqual([]);
+    // When the waiver ends the debt blocks again, so that is the time a receipt must bind.
+    expect(out.overdueDebt?.nextDue).toBe('2026-11-15T00:00:00.000Z');
+  });
+
+  it('names the end of the earliest live waiver over debt on a checked screen, not one that already ended', () => {
+    const waiver = (expires: string) => ({
+      rule: DIALOG.rule, surface: 'clusters', scope: '*', reason: 'r', owner: 'o', approvedBy: 'a', created: '2026-10-01T00:00:00.000Z', expires,
+    });
+    const base = input([], ['clusters'], [deadline(PAST)]);
+    const out = gate({
+      ...base,
+      renderEvidence: new Map(),
+      waivers: [waiver('2026-10-20T00:00:00.000Z'), waiver('2026-12-15T00:00:00.000Z'), waiver('2026-11-15T00:00:00.000Z')],
+    });
+
+    expect(out.verdict).toBe('verified');
+    expect(out.overdueDebt?.nextDue).toBe('2026-11-15T00:00:00.000Z');
   });
 
   it('ignores a deadline for an identity the floor does not hold, so a deadline never accepts anything', () => {
@@ -180,5 +197,93 @@ describe('the gate with the overdue debt policy', () => {
     const out = gate({ ...input([dialogAt(1)], ['clusters'], [deadline(FUTURE)]), now: '2026-12-02T00:00:00.000Z' });
     expect(out.verdict).toBe('regression');
     expect(NOW < FUTURE).toBe(true);
+  });
+});
+
+describe('the gate with accepted debt whose age is unknown', () => {
+  const WHY = 'There is no usabl/history branch. Start one.';
+  const UNKNOWN: DebtAgeUnknown = {
+    reason: WHY,
+    identities: [{ screenId: DIALOG.screenId, rule: DIALOG.rule, elementKey: DIALOG.elementKey }],
+  };
+
+  function withUnknown(drafts: Draft[], screens: string[], deadlines: DebtDeadline[] = [], unknown: unknown = UNKNOWN): GateInput {
+    return { ...input(drafts, screens, deadlines), debtAgeUnknown: unknown as DebtAgeUnknown };
+  }
+
+  it('is not covered on a screen the run checked, with a gap that names the policy, the cause, and what to do', () => {
+    const out = gate(withUnknown([dialogAt(1)], ['clusters']));
+
+    expect(out.verdict).toBe('not_covered');
+    expect(out.exitCode).toBe(3);
+    expect(out.floorGaps).toEqual([{
+      ref: '.usabl-evidence.json',
+      state: 'not-covered',
+      reason:
+        'The overdue debt policy is on with debtPolicy.maxAgeDays, but usabl could not tell how old the accepted debt is ' +
+        'for 1 accessibility barrier on a screen this change touches, so this run cannot tell whether that debt is overdue. ' +
+        `${WHY} Or fix those accessibility barriers in this change, or waive the rule on that screen with an expiry in a reviewed commit.`,
+    }]);
+    expect(out.summary).toBe('not_covered: nothing blocking, 1 recorded, 1 gap(s)');
+  });
+
+  it('is not covered when a due date is still ahead, because the age could set an earlier deadline', () => {
+    const out = gate(withUnknown([dialogAt(1)], ['clusters'], [deadline(FUTURE)]));
+
+    expect(out.verdict).toBe('not_covered');
+  });
+
+  it('blocks on a due date that has passed, with no gap', () => {
+    const out = gate(withUnknown([dialogAt(1)], ['clusters'], [deadline(PAST)]));
+
+    expect(out.verdict).toBe('regression');
+    expect(out.floorGaps).toEqual([]);
+  });
+
+  it('gives no gap and no warning on a screen the run did not check', () => {
+    const out = gate({ ...withUnknown([], ['jobs']), coverage: coverageFor(['jobs']) });
+
+    expect(out.verdict).toBe('verified');
+    expect(out.floorGaps).toEqual([]);
+    expect(out.summary).toBe('verified: nothing blocking');
+  });
+
+  it('gives no gap on a run with nothing to check', () => {
+    const idle = withUnknown([], []);
+    const out = gate({ ...idle, coverage: { ...idle.coverage, affected: [], nothingToCheck: true } });
+
+    expect(out.verdict).toBeNull();
+    expect(out.exitCode).toBe(0);
+  });
+
+  it('gives no gap when the run shows the accessibility barrier fixed', () => {
+    const out = gate(withUnknown([], ['clusters']));
+
+    expect(out.verdict).toBe('verified');
+    expect(out.floorGaps).toEqual([]);
+  });
+
+  it('ignores an identity the floor does not hold', () => {
+    const stray: DebtAgeUnknown = { reason: WHY, identities: [{ screenId: 'clusters', rule: DIALOG.rule, elementKey: 'clusters|other' }] };
+    const out = gate(withUnknown([dialogAt(1)], ['clusters'], [], stray));
+
+    expect(out.verdict).toBe('verified');
+  });
+
+  it.each([
+    [{ reason: '', identities: [] }, 'debtAgeUnknown.reason'],
+    [{ reason: WHY, identities: {} }, 'debtAgeUnknown.identities'],
+    [{ reason: WHY, identities: [{ screenId: 'Clusters Page', rule: 'r', elementKey: null }] }, 'debtAgeUnknown.identities[0].screenId'],
+    [{ reason: WHY, identities: [{ screenId: 'clusters', rule: 7, elementKey: null }] }, 'debtAgeUnknown.identities[0].rule'],
+    [{ reason: WHY, identities: [{ screenId: 'clusters', rule: 'r', elementKey: 7 }] }, 'debtAgeUnknown.identities[0].elementKey'],
+  ])('refuses %j, naming the field', (unknown, field) => {
+    let error: unknown;
+    try {
+      gate(withUnknown([dialogAt(1)], ['clusters'], [], unknown));
+    } catch (err) {
+      error = err;
+    }
+    expect(error).toBeInstanceOf(InputRefusedError);
+    expect((error as InputRefusedError).field).toBe(field);
   });
 });

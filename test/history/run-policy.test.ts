@@ -16,7 +16,7 @@ import { formatSummary } from '../../src/output/summary.js';
 import { projectPrComment } from '../../src/surfaces/pr-comment.js';
 import { parseResultDocument } from '../../src/intake/result-document.js';
 import { serializeRecord, type HistoryRecord } from '../../src/history/record.js';
-import type { DebtPolicyConfig, Deps, Draft, EvidenceFloor, HistoryReader, ScreenScan, UsablConfig } from '../../src/contracts/index.js';
+import type { CoverageGap, DebtPolicyConfig, Deps, Draft, EvidenceFloor, HistoryReader, Result, ScreenScan, UsablConfig } from '../../src/contracts/index.js';
 import { COMMIT_A, COMMIT_B, dialogAt, entryFor, floorOf, fullScreen, makeFakeHistory, recordOf, scanOf } from './helpers.js';
 
 const NOW = '2026-10-28T00:00:00.000Z';
@@ -38,27 +38,41 @@ function withPolicy(debtPolicy: DebtPolicyConfig): UsablConfig {
 
 const DIALOG = entryFor(dialogAt(1), 1);
 
-function depsFor(opts: { floor: EvidenceFloor; drafts: Draft[]; changed?: string; history?: HistoryReader; now?: string }): Deps {
-  const policy = { 'usabl.config.json': '{}', '.usabl-evidence.json': JSON.stringify(opts.floor) };
+function depsFor(opts: {
+  floor: EvidenceFloor;
+  drafts: Draft[];
+  changed?: string;
+  history?: HistoryReader;
+  now?: string;
+  waivers?: unknown;
+  reached?: boolean | null;
+}): Deps {
+  const policy: Record<string, string> = { 'usabl.config.json': '{}', '.usabl-evidence.json': JSON.stringify(opts.floor) };
+  if (opts.waivers !== undefined) policy['.usabl-waivers.json'] = JSON.stringify(opts.waivers);
   const deps = makeFakeDeps({
     files: policy,
     headContents: policy,
     changed: [{ code: 'M', path: opts.changed ?? 'fixtures/app/src/ClustersPage.tsx' }],
     now: opts.now ?? NOW,
     scans: {
-      clusters: scanOf('clusters', opts.drafts.filter((draft) => draft.screenId === 'clusters')),
+      clusters: scanOf(
+        'clusters',
+        opts.drafts.filter((draft) => draft.screenId === 'clusters'),
+        opts.reached === undefined ? {} : { reachedSelectorPresent: opts.reached },
+      ),
       jobs: scanOf('jobs', []),
     },
   });
   return opts.history === undefined ? deps : { ...deps, history: opts.history };
 }
 
-function historyOf(records: HistoryRecord[]) {
-  return makeFakeHistory({
-    refs: { 'origin/usabl/history': 'h1', HEAD: COMMIT_B },
+function historyOf(records: HistoryRecord[], over: { shallow?: boolean; refs?: Record<string, string> } = {}): HistoryReader {
+  const writer = makeFakeHistory({
+    refs: over.refs ?? { 'origin/usabl/history': 'h1', HEAD: COMMIT_B },
     main: { [COMMIT_B]: [COMMIT_A] },
     commits: { h1: { '2026-09.jsonl': records.map((record) => `${serializeRecord(record)}\n`).join('') } },
   }).writer;
+  return over.shallow === undefined ? writer : { ...writer, isShallow: async () => over.shallow === true };
 }
 
 const DUE_PAST = floorOf([{ ...DIALOG, due: '2026-10-01T00:00:00.000Z' }]);
@@ -233,5 +247,158 @@ describe('with the overdue debt policy on', () => {
 
     expect(result.verdict).toBe('approval_required');
     expect(result.accessibilityVerdict).toBe('regression');
+  });
+});
+
+describe('a live waiver over overdue debt the run did not see', () => {
+  const ON = withPolicy({ enforce: true });
+  const WAIVER_END = '2026-11-15T00:00:00.000Z';
+  const WAIVERS = {
+    version: 1,
+    waivers: [{
+      rule: DIALOG.rule, surface: 'clusters', scope: '*', reason: 'vendor fix due', owner: 'team', approvedBy: 'lead',
+      created: '2026-10-01T00:00:00.000Z', expires: WAIVER_END,
+    }],
+  };
+  const LATER = '2026-11-20T00:00:00.000Z';
+
+  it('binds the waiver end in the receipt, so the receipt stops verifying when a fresh run would block', async () => {
+    // Due 2026-10-01, so overdue now. The accessibility barrier is absent with nothing to show its
+    // part of the page rendered, so it is not claimed fixed, and only the waiver keeps it from blocking.
+    const deps = depsFor({ floor: DUE_PAST, drafts: [], waivers: WAIVERS, reached: null });
+    const result = await run(deps, ON);
+    const receipt = result.receipt!;
+
+    expect(result.verdict).toBe('verified');
+    expect(receipt.debtDueAt).toBe(WAIVER_END);
+    expect((await verifyReceipt(deps, ON, receipt, receipt.sourceTree)).valid).toBe(true);
+    const after = await verifyReceipt({ ...deps, clock: () => LATER }, ON, receipt, receipt.sourceTree);
+    expect(after.failedFields).toContain('debtDueAt');
+    const fresh = await run(depsFor({ floor: DUE_PAST, drafts: [], waivers: WAIVERS, reached: null, now: LATER }), ON);
+    expect(fresh.verdict).toBe('regression');
+  });
+
+  it('binds the waiver end for debt of unknown age as well', async () => {
+    const maxAge = withPolicy({ enforce: true, maxAgeDays: 30 });
+    const deps = depsFor({ floor: floorOf([DIALOG]), drafts: [], waivers: WAIVERS, reached: null });
+    const result = await run(deps, maxAge);
+
+    expect(result.verdict).toBe('verified');
+    expect(result.receipt?.debtDueAt).toBe(WAIVER_END);
+    const fresh = await run(depsFor({ floor: floorOf([DIALOG]), drafts: [], waivers: WAIVERS, reached: null, now: LATER }), maxAge);
+    expect(fresh.verdict).toBe('not_covered');
+  });
+});
+
+describe('with maxAgeDays and accepted debt whose age usabl cannot tell', () => {
+  const MAX_AGE = withPolicy({ enforce: true, maxAgeDays: 30 });
+  const SEEN = recordOf(floorOf([DIALOG]), [fullScreen('clusters', [[DIALOG, 1]])], { time: '2026-09-01T00:00:00.000Z' });
+  const LEAD =
+    'The overdue debt policy is on with debtPolicy.maxAgeDays, but usabl could not tell how old the accepted debt is ' +
+    'for 1 accessibility barrier on a screen this change touches, so this run cannot tell whether that debt is overdue. ';
+  const TAIL = ' Or fix those accessibility barriers in this change, or waive the rule on that screen with an expiry in a reviewed commit.';
+
+  function ageGap(result: Result): CoverageGap | undefined {
+    return result.coverage.gaps.find((gap) => gap.reason.startsWith('The overdue debt policy is on'));
+  }
+
+  it('is a coverage gap in a shallow clone, where a full clone blocks', async () => {
+    const full = await run(depsFor({ floor: floorOf([DIALOG]), drafts: [dialogAt(1)], history: historyOf([SEEN]) }), MAX_AGE);
+    const shallow = await run(depsFor({ floor: floorOf([DIALOG]), drafts: [dialogAt(1)], history: historyOf([SEEN], { shallow: true }) }), MAX_AGE);
+
+    expect(full.verdict).toBe('regression');
+    expect(shallow.verdict).toBe('not_covered');
+    expect(shallow.exitCode).toBe(3);
+    expect(shallow.receipt).toBeNull();
+    expect(ageGap(shallow)).toEqual({
+      ref: '.usabl-evidence.json',
+      state: 'not-covered',
+      reason:
+        `${LEAD}This clone is shallow, so usabl cannot tell which debt history records apply. Fetch the full history ` +
+        `with git fetch --unshallow, or check out with fetch-depth: 0, then run usabl again.${TAIL}`,
+    });
+  });
+
+  it('is a coverage gap with no history branch, and says how to start one', async () => {
+    const none = historyOf([], { refs: { HEAD: COMMIT_B } });
+    const result = await run(depsFor({ floor: floorOf([DIALOG]), drafts: [dialogAt(1)], history: none }), MAX_AGE);
+
+    expect(result.verdict).toBe('not_covered');
+    expect(result.receipt).toBeNull();
+    expect(ageGap(result)?.reason).toBe(
+      `${LEAD}There is no usabl/history branch, and the age comes from the debt history, which records when main first ` +
+        'saw each accessibility barrier. Run usabl install --ci and merge the usabl-history workflow it writes, or fetch ' +
+        `the branch with git fetch origin usabl/history if it exists on the remote.${TAIL}`,
+    );
+    expect(result.summary).toContain('1 gap(s)');
+  });
+
+  it.each([
+    ['no history reader', () => depsFor({ floor: floorOf([DIALOG]), drafts: [dialogAt(1)] }), 'This run was not given a debt history reader'],
+    [
+      'a floor from before row keys',
+      () => depsFor({ floor: floorOf([DIALOG], 2), drafts: [dialogAt(1)], history: historyOf([SEEN]) }),
+      'The evidence floor predates row keys',
+    ],
+    [
+      'a base usabl cannot resolve',
+      () => depsFor({ floor: floorOf([DIALOG]), drafts: [dialogAt(1)], history: historyOf([SEEN], { refs: { 'origin/usabl/history': 'h1' } }) }),
+      'usabl could not resolve the base commit',
+    ],
+    [
+      'a history in which main never fully scanned the screen',
+      () =>
+        depsFor({
+          floor: floorOf([DIALOG]),
+          drafts: [dialogAt(1)],
+          history: historyOf([recordOf(floorOf([DIALOG]), [fullScreen('jobs', [])], { time: '2026-01-01T00:00:00.000Z' })]),
+        }),
+      'No full scan of main in the debt history has seen that accessibility debt on its screen',
+    ],
+  ])('is a coverage gap with %s, naming that cause', async (_name, deps, cause) => {
+    const result = await run(deps(), MAX_AGE);
+
+    expect(result.verdict).toBe('not_covered');
+    expect(ageGap(result)?.reason).toContain(`${LEAD}${cause}`);
+  });
+
+  it('still blocks on a due date that has passed, whatever the age', async () => {
+    const result = await run(depsFor({ floor: DUE_PAST, drafts: [dialogAt(1)] }), MAX_AGE);
+
+    expect(result.verdict).toBe('regression');
+    expect(ageGap(result)).toBeUndefined();
+  });
+
+  it('needs no history with due dates only', async () => {
+    const result = await run(depsFor({ floor: DUE_FUTURE, drafts: [dialogAt(1)] }), withPolicy({ enforce: true }));
+
+    expect(result.verdict).toBe('verified');
+    expect(result.coverage.gaps).toEqual([]);
+    expect(result.receipt?.debtDueAt).toBe('2026-12-01T00:00:00.000Z');
+  });
+
+  it('gives no gap and no warning for a screen the change does not touch', async () => {
+    // Debt on a screen nobody touched never blocks. Its unknown age is not said again here: the
+    // tracking line already says tracking is off and why.
+    const result = await run(depsFor({ floor: floorOf([DIALOG]), drafts: [], changed: 'fixtures/app/src/JobsPage.tsx' }), MAX_AGE);
+
+    expect(result.verdict).toBe('verified');
+    expect(result.coverage.gaps).toEqual([]);
+    expect(result.summary).toBe('verified: nothing blocking');
+  });
+
+  it('gives no gap when the change fixes the accessibility barrier', async () => {
+    const result = await run(depsFor({ floor: floorOf([DIALOG]), drafts: [] }), MAX_AGE);
+
+    expect(result.verdict).toBe('verified');
+    expect(result.coverage.gaps).toEqual([]);
+  });
+
+  it('changes nothing with the policy off', async () => {
+    for (const changed of ['fixtures/app/src/ClustersPage.tsx', 'fixtures/app/src/JobsPage.tsx']) {
+      const plain = await run(depsFor({ floor: floorOf([DIALOG]), drafts: [dialogAt(1)], changed }), config);
+      const off = await run(depsFor({ floor: floorOf([DIALOG]), drafts: [dialogAt(1)], changed }), withPolicy({ enforce: false, maxAgeDays: 30 }));
+      expect(canonicalize(off)).toBe(canonicalize(plain));
+    }
   });
 });
