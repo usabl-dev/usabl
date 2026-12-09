@@ -490,6 +490,77 @@ describe('the pull request comment lists advisory findings under its advisory he
     expect(commentSize(both)).toBeLessThanOrEqual(COMMENT_BODY_LIMIT);
   });
 
+  it('keeps the frame the comment keeps before advisory findings had their own room, with 12 advisory findings', () => {
+    // 60 gating findings with a long fix and multi-byte text, a long why on the first, 3 recorded,
+    // and 12 advisory findings (10 preview). The comment is cut near COMMENT_BODY_LIMIT. The
+    // advisory section once counted a "none" line while the rest was fitted, though the comment
+    // shows the advisory count line there instead, and those bytes cost the frame under rule-58.
+    // The lines pinned here are what the comment printed for this same Result before advisory
+    // findings were given only the room that is left.
+    const blocking = Array.from({ length: 60 }, (_, index) =>
+      finding({
+        rule: `rule-${index}`,
+        elementKey: `b${index}`,
+        elementPath: `#b${index}`,
+        elementName: `Kn${index} 🔘 é`,
+        fix: `FIXMARK${index}X ${'f'.repeat(560)}`,
+        whatUserExperiences: `${'e'.repeat(360)} ü漢😀`,
+        why: index === 0 ? 'w'.repeat(519) : 'why',
+        confidence: index % 7 === 3 ? 'unverified' : 'fail',
+      }),
+    );
+    const recorded = Array.from({ length: 3 }, (_, index) => recordedFinding({ rule: `rec-${index}`, elementKey: `r${index}` }));
+    const advisory = Array.from({ length: 12 }, (_, index) =>
+      previewVoiceFinding({
+        rule: `intake:adv-${index}/x`,
+        elementKey: `a${index}`,
+        whatUserExperiences: `${'v'.repeat(80 + (index % 5) * 60)} 声音 ✓`,
+        ...(index % 6 === 5 ? { evidenceClass: 'model-judgment' as const } : {}),
+      }),
+    );
+    const markdown = projectPrComment(resultWith([...blocking, ...recorded, ...advisory]), {
+      noiseBudget: { default: 1000 },
+    } as never);
+    expect(markdown).toContain('\n- judged: model-judgment 2, preview 10\n');
+    expect(markdown).toContain(
+      '\n_This comment was shortened to stay under the size usabl posts, so 15 items are not shown, and 9 gating findings show only their first line. Each section says what it left out.',
+    );
+    expect(markdown).toContain('FIXMARK58X');
+    expect(advisorySection(markdown)).toEqual([
+      `### ${ADVISORY_HEADING}`,
+      '- 12 more findings not shown here, to keep this comment under the size usabl posts.',
+    ]);
+    expect(commentSize(markdown)).toBeLessThanOrEqual(COMMENT_BODY_LIMIT);
+  });
+
+  it('shows the advisory heading only with an advisory finding or the count line under it', () => {
+    // A comment that was not cut, a little under the limit, once showed the heading alone.
+    const blocking = Array.from({ length: 6 }, (_, index) =>
+      finding({ rule: `rule-${index}`, elementKey: `b${index}`, fix: '修'.repeat(150), elementName: `😀${index}` }),
+    );
+    const recorded = Array.from({ length: 2 }, (_, index) => recordedFinding({ rule: `rec-${index}`, elementKey: `r${index}` }));
+    const advisory = Array.from({ length: 3 }, (_, index) =>
+      previewVoiceFinding({
+        rule: `intake:c-${index}/x`,
+        elementKey: `a${index}`,
+        elementName: '🔊'.repeat(30),
+        whatUserExperiences: 'Ünïcödé 声音 😀'.repeat(20),
+      }),
+    );
+    const result = resultWith([...blocking, ...recorded, ...advisory]);
+    expect(advisorySection(projectPrCommentWithin(result, undefined, 4312)).length).toBeGreaterThan(1);
+    const failures: string[] = [];
+    for (const config of [undefined, { noiseBudget: { default: 1000 } }, { noiseBudget: { default: 0 } }] as never[]) {
+      const whole = projectPrCommentWithin(result, config, 1_000_000);
+      for (let limit = 1200; limit <= commentSize(whole) + 20; limit += 1) {
+        const markdown = projectPrCommentWithin(result, config, limit);
+        if (advisorySection(markdown).length < 2) failures.push(`${JSON.stringify(config)} limit ${limit}`);
+        if (commentSize(markdown) > limit) failures.push(`${JSON.stringify(config)} limit ${limit}: over the limit`);
+      }
+    }
+    expect(failures.length, failures.slice(0, 5).join('\n')).toBe(0);
+  }, 120_000);
+
   it('never costs a blocking item or its detail any room, at any size limit', () => {
     // Every limit from one that cuts gating first lines to one that cuts nothing. At each, the
     // comment with advisory findings must say exactly what it says without them about everything
