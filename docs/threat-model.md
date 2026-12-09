@@ -1369,6 +1369,14 @@ comments.
   already did. A preview token in a configured screen URL no longer reaches a pull request. The
   overlay and the stop hook keep the URL as written, because the overlay matches a gap to its
   screen by the exact URL, and the config loader warns about that.
+- Screen ids and element keys are an exception to that rule: they keep URL queries as written, so
+  floor keys match byte for byte, and hashing the query would break every existing floor. The
+  floor is a committed file, so `usabl baseline` refuses, writing nothing, to record an identity
+  whose URL query has a key that looks like a credential (`token`, `session`, `secret`, `api_key`,
+  `code`, `sig`, and the other words the ground truth lists). The message names the field and the
+  key and never the value. The gate does not change, so a floor that already holds such a key keeps
+  working; the refusal applies when a baseline is written. The residual: a credential under a key
+  with an ordinary name, such as `?q=...`, is still written into the floor.
 
 **Status:** [x] Local-first; egress redaction and neutralization ship, with anchors matched
 through invisible characters and redaction on both sides of the strip. [ ] Telemetry decision

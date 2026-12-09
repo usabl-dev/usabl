@@ -826,7 +826,9 @@ describe('runBaseline refuses what it cannot carry honestly', () => {
   });
 
   it('redacts a token-shaped screen id and rule in what it prints', async () => {
-    const id = 'orders?token=SECRETPOISON';
+    // No "?" here: a screen id whose URL query has a credential-like key is refused before any
+    // line is printed. This one is token-shaped text the scrub must still redact.
+    const id = 'orders-token=SECRETPOISON';
     const entry = { screenId: id, layer: 'axe', rule: 'rule-token=SECRETPOISONRULE', elementKey: null, identityBasis: 'count', count: 1 };
     const deps = makeFakeDeps({
       ...withPolicyFiles({ '.usabl-evidence.json': JSON.stringify({ version: 2, entries: [entry] }) }),

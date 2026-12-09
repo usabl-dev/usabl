@@ -3772,6 +3772,30 @@ exits 4 before it scans, names the file and the reason without quoting it, and s
 delete it first, because replacing it would lose its debt. `usabl doctor` names every screen that
 holds floored debt and declares no `reachedWhen` signal.
 
+**A credential-like URL query key in an identity is refused when a baseline is written.** Screen
+ids and element keys keep URL queries as written, so floor keys match byte for byte; hashing the
+query would break every existing floor. The floor is a committed file, so `usabl baseline`
+(with or without `--partial`) refuses to write any entry, recorded or carried, whose `screenId`, or
+whose `elementKey` after its screen id and rule, holds a URL query with a key that looks like a
+credential. The refusal is whole: no floor is written, the exit code is 2, as for the other
+refusals the operator clears by changing an input, and the message names the field, the screen
+without its query, the rule for an element key, and the key in quotes, all through `scrub.ts`. It
+never prints a query value. It says what to do: give the screen an id with no query and reach a
+protected screen with a storage state, or, for an element key, fix that accessibility barrier or
+give the element an accessible name or an id so its key no longer holds the URL. The match rule
+(`src/primitives/credential-query.ts`) is case-insensitive and reads the key as written and
+percent-decoded. A key matches when it contains `token`, `session`, `secret`, `password`,
+`passwd`, `apikey`, `signature`, or `credential` anywhere (`access_token`, `sessionid`), or when
+`key`, `sig`, `code`, `auth`, `sid`, or `jwt` is a whole word of it, with words split at any
+character other than a letter or digit and at a lower-to-upper case change (`key`, `api_key`,
+`apiKey`, `auth.code`). The short words do not match inside a longer word, so `keyboard`,
+`zipcode`, and `design` are not refused. `code` and `key` are ordinary parameters in some
+applications; the refusal is the safe side, and the way out is the change above. A query starts at
+each `?` and ends at `#`, a quote, a closing bracket or parenthesis, white space, `|`, `>`, or a
+comma, so a query inside a selector such as `a[href$="x?token=1"]` is read to its closing quote.
+The gate does not change: an existing floor that holds such a key is still read and compared as
+before. The refusal applies only when a baseline writes a floor.
+
 **The blind spot, stated plainly.** A screen whose content fails to mount reads `verified` until it
 declares a signal. With floored debt on it, the run shows the notice and claims nothing fixed. With
 no floored debt, there is nothing to compare and nothing to say, the same as before this rule. A

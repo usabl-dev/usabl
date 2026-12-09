@@ -87,7 +87,10 @@ each stage matters; this section is what a team actually types, in order.
    intermittent, by screen and rule, and are not recorded; see
    [Screens that show live data](#screens-that-show-live-data). It refuses when other
    guarded paths are dirty, when either scan crashed or had coverage gaps, or when nothing
-   matched the interface globs.
+   matched the interface globs. It also refuses, with exit 2, to write a screen id or element
+   key whose URL query has a key that looks like a credential, such as `token`, `session`,
+   `api_key`, or `code`. The message names the field and the key, never the value, and says
+   what to change.
 9. (human) Review and merge the floor as an `approval_required` accept. After it lands,
    carried debt does not gate. New, unwaived barriers above the floor still do, and so do
     unconfirmed coverage and later edits to the guarded policy files. When barriers are fixed,
