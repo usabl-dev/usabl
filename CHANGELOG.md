@@ -17,9 +17,11 @@
   that covers such debt, as `debtDueAt` and stops verifying when it passes. With the policy
   absent or off, every output is unchanged. The Stop hook and the overlay list the overdue debt
   that blocks a change and say how a person accepts it again. `usabl baseline --due` refuses a
-  date that has already passed. `usabl debt overdue` lists overdue debt on main, and the
-  generated history workflow runs it in a new read-only `overdue-debt` job as its own check; do
-  not make that check required. `usabl install --ci` still recognises every earlier history
+  date that has already passed. It compares dates in UTC, and the refusal says so. `usabl debt
+  overdue` lists overdue debt on main. With `maxAgeDays` set, it also says how many accessibility
+  barriers it could not check against `maxAgeDays`, because no full scan of main has seen them
+  yet. The generated history workflow runs it in a new read-only `overdue-debt` job as its own
+  check; do not make that check required. `usabl install --ci` still recognises every earlier history
   draft and adds the job, keeping the engine pin. Tracking issues for overdue debt are not built.
 - `usabl doctor` reports the git version, as `git (<version>; usabl needs 2.30 or later)`. usabl
   needs git 2.30 or later, because it runs `git rev-parse --end-of-options`, which git learned in
@@ -513,7 +515,14 @@
   an accessibility barrier the committed floor accepts is a coverage gap that says to fetch the
   full history (`git fetch --unshallow`, or `fetch-depth: 0` in CI), because main may have
   confirmed a fix there. Before, a shallow clone read part of the history, and a `.git/shallow`
-  file could cut it. With no history branch, nothing changes.
+  file could cut it. This holds on every path that reads the history: a plain `usabl check`, the
+  CI judge (`usabl check --trusted-ref`), and the Stop hook. A history reader that cannot say
+  whether the clone is shallow is read as shallow. Newly blocked until the full history is
+  fetched: the Stop hook in a shallow clone, and a hand-written CI workflow that checks out with
+  a short depth (`actions/checkout` defaults to depth 1) and fetches `usabl/history`. The
+  generated workflows check out with `fetch-depth: 0`. The generated judge fetches the base
+  commit with depth 1 only when its clone lacks it, and that fetch makes the clone shallow, so
+  such a run ends as this gap too. With no history branch, nothing changes.
 - When `usabl init` cannot read the dev server's port, it tells you to update both `appBaseUrl`
   and each generated `surfaces[].url` in `usabl.config.json`. The CI setup instructions also
   tell you to keep each route path when changing the server address.
