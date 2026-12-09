@@ -249,6 +249,10 @@ describe('the Stop hook in a shallow clone with a debt history branch', { timeou
       const stopped = await stop();
       expect(stopped.decision, stopped.text).toBe('block');
       expect(stopped.text).not.toMatch(/^VERIFIED/mu);
+      // A gap blocks too, so this proves the full clone read the history: the block is the
+      // regression, not the shallow clone gap, nor the gap for a reader that cannot say whether
+      // the clone is shallow.
+      expect(stopped.reason).not.toMatch(/clone is shallow/iu);
     });
 
     it(`ends as the shallow clone gap at the first stop, with no receipt (${name})`, async () => {
