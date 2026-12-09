@@ -1,3 +1,4 @@
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { parseJsonWithComments } from '../../src/primitives/json-with-comments.js';
 
@@ -75,6 +76,67 @@ describe('parseJsonWithComments', () => {
     ]) {
       expect(parseJsonWithComments(text)).toBeNull();
     }
+  });
+
+  // Each text below is a valid tsconfig: TypeScript reads it with no error. The reader must give
+  // the value TypeScript gives. A config it cannot read is a coverage gap, so a false error blocks a
+  // team whose config is fine.
+  describe('reads what TypeScript reads', () => {
+    const typescriptReads = (text: string): unknown => {
+      const read = ts.parseConfigFileTextToJson('tsconfig.json', text);
+      expect(read.error).toBeUndefined();
+      return read.config;
+    };
+    const readsAsTypescript = (text: string): void => {
+      expect(parseJsonWithComments(text)).toEqual({ value: typescriptReads(text) });
+    };
+
+    it('an empty file, or one that holds only white space', () => {
+      readsAsTypescript('');
+      readsAsTypescript(' \n\t\r\n');
+    });
+
+    it('a file that holds only comments', () => {
+      readsAsTypescript('// only a comment');
+      readsAsTypescript('/* only a comment */\n// and another\n');
+    });
+
+    it('a no-break space between tokens', () => {
+      readsAsTypescript('{ "compilerOptions": {"baseUrl": "."}}');
+    });
+
+    it('a form feed between tokens', () => {
+      readsAsTypescript('{\f"compilerOptions": {"baseUrl": "."}\f}');
+    });
+
+    it('a \\x41 style escape in a string', () => {
+      readsAsTypescript(String.raw`{"compilerOptions": {"paths": {"@\x41/*": ["src/\x41/*"]}}}`);
+    });
+
+    it('the other spaces and escapes TypeScript reads', () => {
+      readsAsTypescript('{\v"a": 　﻿"b"\u0085}');
+      readsAsTypescript(String.raw`{"a": "\v \' \q \0 \u{41} \u{1F600} 😀 \ud83d"}`);
+      readsAsTypescript('{"a": "line \\\ncontinued \\\r\nand \\ here"}');
+      readsAsTypescript('{"a": "a raw\ttab and a raw line separator"}');
+    });
+
+    it('gives an error where TypeScript reports one', () => {
+      for (const text of [
+        String.raw`{"a": "\1"}`,
+        String.raw`{"a": "\8"}`,
+        String.raw`{"a": "\x4"}`,
+        String.raw`{"a": "\u12"}`,
+        String.raw`{"a": "\u{110000}"}`,
+        String.raw`{"a": "\u{41"}`,
+        String.raw`{"a": "\u{}"}`,
+        '{"a": "ends with a backslash \\',
+        '{"a": "a raw\nline feed"}',
+        "{'a': 1}",
+      ]) {
+        expect(ts.parseConfigFileTextToJson('tsconfig.json', text).error).toBeDefined();
+        expect(parseJsonWithComments(text)).toBeNull();
+      }
+    });
   });
 
   it('reads a large file of many comments, strings, and commas', () => {
