@@ -1760,11 +1760,11 @@ Measurement so far. The Phase 0 spike measured token agreement on contract oblig
 rule: `focus-name` on nine fixtures with one failing case, and `focus-role` on nine fixtures with
 none in the failing direction. So this rule is unmeasured, and those numbers do not stand for it.
 
-Do not promote `stop-role` yet. Once the class is promoted, a stop that ends as a gap marks its
-screen not covered on every run: an editable region, a scroller without overflow, a read that
-failed, or `role not re-read`. The evidence floor cannot accept a gap, so that screen blocks
-until the page changes. This fails closed. It never passes a screen the rule could not judge.
-It is to be fixed before the class is calibrated.
+Do not promote `stop-role` yet. Once the class is promoted, a stop that ends as a gap with no
+confirmed element marks its screen not covered on every run: an editable region, a scroller
+without overflow, a scroll read that failed, or `role not re-read`. The evidence floor cannot
+accept a gap, so that screen blocks until the page changes. This fails closed. It never passes
+a screen the rule could not judge. It is to be fixed before the class is promoted.
 
 What it never does. It never blocks while its class is not promoted. It promotes through
 `promotedObligations` under its own class, `stop-role`, not the contract class `focus-role`,
