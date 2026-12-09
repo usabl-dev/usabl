@@ -488,6 +488,16 @@
 
 ### Fixed
 
+- A finding's table row is now read on the page the check judged, before the PatternFly probes or
+  a flow change the page. Before this, every row was read after the probes. A probe that opened a
+  row disclosure, which inserted a detail row, moved the rows below it, and axe's selector then
+  named the control one row up. A new accessibility barrier in one row could take the key of one
+  the floor accepted in another row and read as carried, so the run read `verified`. The same
+  page could also not be baselined: the moved selector named no element, so `usabl baseline`
+  refused. Gate effect: a finding that read as carried on a page that changed during the scan can
+  now block. Floor keys are unchanged for a page that holds still. A draft from a flow, a voice
+  contract, or a library provider that changes the page is still read after every provider.
+
 - When `usabl init` cannot read the dev server's port, it tells you to update both `appBaseUrl`
   and each generated `surfaces[].url` in `usabl.config.json`. The CI setup instructions also
   tell you to keep each route path when changing the server address.
