@@ -20,7 +20,7 @@ import { NOT_A_LIST, ownEntry, wholeNumberText } from '../output/carried.js';
 import { listFileNotes } from '../output/file-notes.js';
 import { computeConformance } from '../output/conformance.js';
 import { fixOrAbsence, isBlockingBarrier, UNRECOGNIZED_GAP_STATE } from '../output/disclosure.js';
-import { ADVISORY_HEADING, ADVISORY_NOTE } from '../output/disclosure.js';
+import { ADVISORY_HEADING, ADVISORY_NOTE, isAdvisoryFinding } from '../output/disclosure.js';
 import { unconfirmedNotice } from '../output/floor-notice.js';
 import { hasKnownLimits, screenNotes } from '../output/notes.js';
 import { debtSentence, trackingOffSentence } from '../output/debt.js';
@@ -1105,9 +1105,7 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
       finding.evidenceClass === 'deterministic' &&
       (finding.status === 'carried' || finding.status === 'waived'),
   );
-  const advisory = safe.findings.filter(
-    (finding) => finding.evidenceClass === 'preview' || finding.evidenceClass === 'model-judgment',
-  );
+  const advisory = safe.findings.filter(isAdvisoryFinding);
   // Collapse only the deterministic lane. Advisory findings never gate, so they keep their own
   // labeled section and are never mixed into the collapsed barrier list. Each collapsed group
   // names its status, so recorded debt in it still reads as recorded.
