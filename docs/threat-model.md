@@ -2803,23 +2803,28 @@ block pull requests on evidence that does not exist.
   commits to `promotedObligations`.
 - A capture file is untrusted input: checked against the corpus, size bounded, and its reader name
   limited to a plain id, and it is read only when it is a regular file, so a pipe or a device cannot
-  block the command or fill memory. A file that claims a real reader must name the reader version,
-  when it ran, the operating system, and the browser, and carry a speech-dispatcher field (null
-  when there was none). usabl's own side is never read from a file. Each file's SHA-256 is in the
+  block the command or fill memory. Every file must name the corpus version and hash it was made
+  for, and a file made for another corpus is refused, so an old capture cannot be scored against
+  changed pages. A file that claims a real reader must name the reader version, when it ran, the
+  operating system, and the browser, and carry a speech-dispatcher field (null when there was
+  none). usabl's own side is never read from a file. Each file's SHA-256 is in the
   report, and a reference line built on recorded files names them by the start of their hash.
 - Synthetic captures are labeled on every summary line and never get a reference line. A class gets
   a number only when every case was decided on both sides in every run, a should-fail case was
-  decided, no case has both sides agreeing against the label, and at most one case changed between
-  the two runs. A third run is refused, never dropped. The bound uses the case count, not the run
-  count, and the summary says it treats cases as independent although some share a page.
+  decided, no case has both sides agreeing against the label in any run, and at most one case
+  changed between the two runs. A recorded file must be run 1 or run 2, so a third run is refused,
+  never dropped, and a file that copies another apart from its run number is refused. The bound
+  uses the case count, not the run count, and the summary says it treats cases as independent
+  although some share a page.
 - Report text and printed lines go through `scrubOutboundData` and `scrubString`. The report holds
   verdicts and phrase labels from the corpus, not the reader's words.
 
 **Tests:** `test/measure/calibration/isolation.test.ts`, `report.test.ts`, `recorded.test.ts`,
-`command.test.ts`, `read-capture.test.ts`, `cli.test.ts`.
+`command.test.ts`, `read-capture.test.ts`, `cli.test.ts`, `usabl-runs.test.ts`.
 
 **What stays open:** a capture file that lies about its basis cannot be detected; the hash lets a
-reviewer trace it to the run that wrote it. Live Orca capture, the only source that would produce
+reviewer trace it to the run that wrote it. For recorded files the two-run bound rests on whoever
+made them: a copy with its timing edited is not caught, and the summary says so. Live Orca capture, the only source that would produce
 real reader data inside the product, is not built yet.
 
 ---
