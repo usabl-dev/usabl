@@ -175,4 +175,44 @@ describe('parseJsonWithComments', () => {
     expect(parseJsonWithComments(`{"a": 1 ${'/*'.repeat(200000)}`)).toBeNull();
     expect(parseJsonWithComments(`{"a": "${'\\"'.repeat(200000)}`)).toBeNull();
   });
+
+  // A tsconfig is text a pull request can write. The reader once checked a number's form with a
+  // pattern that ran out of stack on a number of some millions of digits, so the run stopped with
+  // an unhandled error. Each text here must give a value or null, never an exception.
+  describe('never throws on a very long text', () => {
+    // 16 million digits ran out of stack in plain Node, and 8 million in a test worker.
+    const LONG = 16_000_000;
+    const reads = (text: string): ReturnType<typeof parseJsonWithComments> => {
+      let read: ReturnType<typeof parseJsonWithComments> = null;
+      expect(() => {
+        read = parseJsonWithComments(text);
+      }).not.toThrow();
+      return read;
+    };
+    // Each case is its own test, so no one test holds the worker for long on a busy machine.
+    const cases: Array<[string, () => string, unknown]> = [
+      ['a number of 16 million digits', () => `{"a":${'1'.repeat(LONG)}}`, { value: { a: Infinity } }],
+      ['a number of 8 million digits', () => `{"a":${'1'.repeat(LONG / 2)}}`, { value: { a: Infinity } }],
+      ['a long number with underscores', () => `{"a":1${'_1'.repeat(LONG / 4)}}`, { value: { a: Infinity } }],
+      ['a long hex number', () => `{"a":0x${'f'.repeat(LONG / 2)}}`, { value: { a: Infinity } }],
+      ['a long fraction', () => `{"a":1.${'1'.repeat(LONG / 2)}}`, { value: { a: 1.1111111111111112 } }],
+      ['a long fraction that starts with a dot', () => `{"a":.${'5'.repeat(LONG / 2)}}`, { value: { a: 0.5555555555555556 } }],
+      ['a long exponent', () => `{"a":1e${'1'.repeat(LONG / 2)}}`, { value: { a: Infinity } }],
+      ['a long run of underscores in a number', () => `{"a":1${'_'.repeat(LONG / 2)}1}`, null],
+      ['a long number with a leading zero', () => `{"a":0${'1'.repeat(LONG / 2)}}`, null],
+      ['a long string', () => `{"a":"${'x'.repeat(LONG / 4)}"}`, { value: { a: 'x'.repeat(LONG / 4) } }],
+      ['a long string of escapes', () => `{"a":"${'\\x41'.repeat(LONG / 16)}"}`, { value: { a: 'A'.repeat(LONG / 16) } }],
+      ['a long block comment', () => `{/*${'x'.repeat(LONG / 4)}*/"a":1}`, { value: { a: 1 } }],
+      ['a long line comment', () => `{"a":1}//${'x'.repeat(LONG / 4)}`, { value: { a: 1 } }],
+      ['a long run of spaces', () => `{${' '.repeat(LONG / 4)}"a":${'\u00a0'.repeat(LONG / 8)}1}`, { value: { a: 1 } }],
+      ['a deeply nested array', () => `${'['.repeat(LONG / 8)}${']'.repeat(LONG / 8)}`, 'some value'],
+    ];
+    for (const [name, text, expected] of cases) {
+      it(name, () => {
+        const read = reads(text());
+        if (expected === 'some value') expect(read).not.toBeNull();
+        else expect(read).toEqual(expected);
+      }, 120_000);
+    }
+  });
 });

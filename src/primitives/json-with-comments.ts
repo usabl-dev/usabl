@@ -9,15 +9,18 @@
  * byte order mark, or U+2028, as a space. Each string is read with TypeScript's escapes, such as
  * \x41, \v, and \u{41}, and written back as JSON, so "@app/*", "http://host" and ",}" inside a
  * string stay as they are. A text that holds no value, only spaces and comments, reads as an empty
- * object, as TypeScript reads an empty config. The work grows with the length of the text.
+ * object, as TypeScript reads an empty config. The work grows with the length of the text, and no
+ * step uses a pattern or a call that goes deeper as the text grows.
  *
  * Returns the value, or null when TypeScript would report an error for the text. It never throws.
+ * A text too large for this process to hold as plain JSON, such as one of near a hundred million
+ * control characters in a string, each written back as six, reads as null too.
  */
 export function parseJsonWithComments(text: string): { value: unknown } | null {
-  const json = toPlainJson(text);
-  if (json === null) return null;
-  if (json.trim() === '') return { value: {} };
   try {
+    const json = toPlainJson(text);
+    if (json === null) return null;
+    if (json.trim() === '') return { value: {} };
     return { value: JSON.parse(json) as unknown };
   } catch {
     return null;
@@ -137,20 +140,67 @@ function readString(text: string, start: number): { value: string; end: number }
 
 // The number forms TypeScript reads with no error: hex, octal, and binary, and a decimal that may
 // start or end with a dot, with single underscores between digits. A decimal with a leading zero,
-// such as 01, is an error to TypeScript, and so is a BigInt such as 1n.
-const DIGITS = String.raw`\d(?:_?\d)*`;
-const NUMBER_FORM = new RegExp(
-  '^(?:' +
-    [
-      '0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*',
-      '0[oO][0-7](?:_?[0-7])*',
-      '0[bB][01](?:_?[01])*',
-      String.raw`(?:0|[1-9](?:_?\d)*)(?:\.(?:${DIGITS})?)?(?:[eE][+-]?${DIGITS})?`,
-      String.raw`\.${DIGITS}(?:[eE][+-]?${DIGITS})?`,
-    ].join('|') +
-    ')$',
-  'u',
-);
+// such as 01, is an error to TypeScript, and so is a BigInt such as 1n. The form is checked one
+// character at a time. A pattern did this once, and it ran out of stack on a number of some
+// millions of digits.
+function isDecimalDigit(char: string): boolean {
+  return char >= '0' && char <= '9';
+}
+
+function isHexDigit(char: string): boolean {
+  return isDecimalDigit(char) || (char >= 'a' && char <= 'f') || (char >= 'A' && char <= 'F');
+}
+
+function isOctalDigit(char: string): boolean {
+  return char >= '0' && char <= '7';
+}
+
+function isBinaryDigit(char: string): boolean {
+  return char === '0' || char === '1';
+}
+
+// Where a run of digits that starts at `at` ends, with one underscore allowed between two digits.
+// -1 when no digit is at `at`.
+function digitRunEnd(form: string, at: number, isDigit: (char: string) => boolean): number {
+  if (!isDigit(form.charAt(at))) return -1;
+  let index = at + 1;
+  while (index < form.length) {
+    if (isDigit(form.charAt(index))) index += 1;
+    else if (form.charAt(index) === '_' && isDigit(form.charAt(index + 1))) index += 2;
+    else break;
+  }
+  return index;
+}
+
+const RADIX_DIGITS = new Map<string, (char: string) => boolean>([
+  ['x', isHexDigit],
+  ['o', isOctalDigit],
+  ['b', isBinaryDigit],
+]);
+
+function isNumberForm(form: string): boolean {
+  const radixDigit = form.charAt(0) === '0' ? RADIX_DIGITS.get(form.charAt(1).toLowerCase()) : undefined;
+  if (radixDigit !== undefined) return digitRunEnd(form, 2, radixDigit) === form.length;
+  let index: number;
+  if (form.charAt(0) === '0') index = 1;
+  else if (form.charAt(0) === '.') index = 0;
+  else index = digitRunEnd(form, 0, isDecimalDigit);
+  if (index === -1) return false;
+  if (form.charAt(index) === '.') {
+    const fraction = digitRunEnd(form, index + 1, isDecimalDigit);
+    // A number that starts with a dot needs a digit after it. One that starts with a digit may end
+    // with the dot, as 1. does.
+    if (fraction === -1 && index === 0) return false;
+    index = fraction === -1 ? index + 1 : fraction;
+  }
+  if (form.charAt(index) === 'e' || form.charAt(index) === 'E') {
+    index += 1;
+    if (form.charAt(index) === '+' || form.charAt(index) === '-') index += 1;
+    index = digitRunEnd(form, index, isDecimalDigit);
+    if (index === -1) return false;
+  }
+  return index === form.length;
+}
 
 // The number that starts at `start`, as JSON: its text and where it ends. Null when TypeScript
 // reports an error for it. A number too large for a double is written as 1e999, which JSON.parse
@@ -165,7 +215,7 @@ function readNumber(text: string, start: number): { json: string; end: number } 
     end += 1;
   }
   const form = text.slice(start, end);
-  if (!NUMBER_FORM.test(form)) return null;
+  if (!isNumberForm(form)) return null;
   const value = Number(form.replace(/_/gu, ''));
   return { json: Number.isFinite(value) ? String(value) : '1e999', end };
 }
