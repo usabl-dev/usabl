@@ -65,6 +65,8 @@ const PAGES: Record<string, string> = {
         <button type="submit" class="act" data-k="submit">Search</button></form>
       <ul data-k="list"><li data-k="li-1">One</li><li data-k="li-2">Two</li><li data-k="li-3">Three</li></ul>
       <button type="button" class="act" data-k="second-act">Export</button>
+      <template id="row" data-k="template"><p data-k="template-p">Row</p></template>
+      <svg data-k="svg" width="10" height="10" aria-hidden="true"><circle data-k="circle" cx="5" cy="5" r="4"></circle></svg>
     </main></body></html>`,
   '/shadow': `<!doctype html><html lang="en"><head><title>Shadow</title></head><body>
     <div id="open-host" data-k="open-host"><span class="slotted" data-k="slotted">Light child</span></div>
@@ -154,7 +156,21 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('selector lookup against 
 
   it('finds the same node on a plain page, the first of several matches, and nothing for no match', async () => {
     const { pw, cdp } = await open('/plain');
-    const results = await compareAll(cdp, ['#title', 'li', 'ul > li:nth-child(2)', '.act', 'button[type="button"]', 'body', 'html', '#nope', 'table td']);
+    const results = await compareAll(cdp, [
+      '#title',
+      'li',
+      'ul > li:nth-child(2)',
+      '.act',
+      'button[type="button"]',
+      'body',
+      'html',
+      '#nope',
+      'table td',
+      'template',
+      'template p',
+      'svg',
+      'svg circle',
+    ]);
     expect(results['#title']).toMatchObject(node('title'));
     expect(results['li']).toMatchObject(node('li-1'));
     expect(results['ul > li:nth-child(2)']).toMatchObject(node('li-2'));
@@ -164,6 +180,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('selector lookup against 
     expect(results['html']).toMatchObject({ kind: 'node' });
     expect(results['#nope']).toEqual({ kind: 'none' });
     expect(results['table td']).toEqual({ kind: 'none' });
+    // A template's content is a separate fragment, so a document query finds the template but
+    // never the nodes inside it. Inline SVG is part of the light DOM.
+    expect(results['template']).toMatchObject(node('template'));
+    expect(results['template p']).toEqual({ kind: 'none' });
+    expect(results['svg']).toMatchObject(node('svg'));
+    expect(results['svg circle']).toMatchObject(node('circle'));
     await pw.close();
   });
 
