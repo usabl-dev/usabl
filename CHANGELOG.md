@@ -10,14 +10,15 @@
   a lower bound from the case count, and a two-run bound. usabl's side runs in Chromium; reader
   words come from recorded capture files. Live Orca capture, and NVDA and VoiceOver capture, are
   not built yet, so no screen reader has been measured. With no capture the command says so,
-  writes nothing, and exits 3. A capture file must name the corpus version and hash it was made
-  for, and must be run 1 or run 2; a file made for another corpus, or a copy of another file
+  writes nothing, and exits 3. A capture file must name the corpus version and full hash it was
+  made for, and must be run 1 or run 2; a file made for another corpus, or a copy of another file
   apart from its run number, is refused with exit 2. A class gets a number only on complete,
   decided evidence: every case decided on both sides in both runs, a should-fail case among them,
   no case where both sides agree against the label in any run, and at most one case changed
   between runs. Otherwise its status says why. Synthetic captures are labeled on every line, and
   a reference line from recorded files carries the start of each file's hash. For recorded files
-  the summary says the two-run bound rests on whoever made them. Measurement only: no verdict, no
+  the summary says the corpus check and the two-run bound rest on whoever made them: they catch a
+  mistake, not a forgery. Measurement only: no verdict, no
   receipt, and nothing is promoted. Gate effect: none.
 - `usabl doctor` reports the git version, as `git (<version>; usabl needs 2.30 or later)`. usabl
   needs git 2.30 or later, because it runs `git rev-parse --end-of-options`, which git learned in
