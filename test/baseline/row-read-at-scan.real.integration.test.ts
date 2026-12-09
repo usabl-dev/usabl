@@ -88,6 +88,47 @@ function pageHtml(toggle: Toggle, broken: { alpha: boolean; beta: boolean; gamma
 </html>`;
 }
 
+/**
+ * A page where each row's Edit button opens a dialog. The dialog of the broken row takes no focus.
+ * Escape closes the dialog, returns focus to its button, and moves that row to the top of the
+ * table, so the place the button had now holds another row's button.
+ */
+function dialogPageHtml(broken: 'beta' | 'gamma'): string {
+  const row = (name: string): string =>
+    `<tr><td></td><th scope="row">${name}</th><td><button type="button" aria-haspopup="dialog" onclick="openEdit(this)">Edit</button></td></tr>`;
+  const script = `
+function openEdit(button) {
+  const row = button.closest('tr');
+  const dialog = document.createElement('div');
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-label', 'Edit job');
+  dialog.innerHTML = '<button type="button">Done</button>';
+  document.body.append(dialog);
+  if (row.querySelector('th').textContent !== '${broken}') dialog.querySelector('button').focus();
+  const close = (event) => {
+    if (event.key !== 'Escape') return;
+    document.removeEventListener('keydown', close);
+    dialog.remove();
+    row.parentElement.prepend(row);
+    button.focus();
+  };
+  document.addEventListener('keydown', close);
+}`;
+  return `<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Jobs</title><script>${script}</script></head>
+  <body>
+    <main class="pf-v6-c-page__main">
+      <h1>Jobs</h1>
+      <table aria-label="Jobs">
+        <thead><tr><th scope="col">Details</th><th scope="col">Name</th><th scope="col">Actions</th></tr></thead>
+        <tbody>${row('alpha')}${row('beta')}${row('gamma')}</tbody>
+      </table>
+    </main>
+  </body>
+</html>`;
+}
+
 interface Fixture {
   origin: string;
   set(path: string, html: string): string;
@@ -127,8 +168,8 @@ const PAGE_FILE = 'src/JobsPage.tsx';
 
 // Hashes of the table name and of the row headers alpha and beta. No page text.
 const TABLE = '982e4eb4a024fe28';
-const ALPHA = 'b05076e115281a27';
-const BETA = 'fac7fc6a9585a659';
+const ALPHA = 'fac7fc6a9585a659';
+const BETA = 'b05076e115281a27';
 const rowEntry = (layer: string, rule: string, row: string) => ({
   screenId: 'jobs',
   layer,
@@ -137,11 +178,12 @@ const rowEntry = (layer: string, rule: string, row: string) => ({
   identityBasis: 'row',
   count: 1,
 });
+// The floor sorts its entries by key, and beta's hash sorts before alpha's.
 const STABLE_FLOOR_ENTRIES = [
-  rowEntry('axe', 'button-name', ALPHA),
   rowEntry('axe', 'button-name', BETA),
-  rowEntry('pf', 'pf-icon-button-name', ALPHA),
+  rowEntry('axe', 'button-name', ALPHA),
   rowEntry('pf', 'pf-icon-button-name', BETA),
+  rowEntry('pf', 'pf-icon-button-name', ALPHA),
 ];
 
 describe.skipIf(process.env.USABL_INTEGRATION !== '1')('row read at scan time on real Chromium', () => {
@@ -256,6 +298,38 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('row read at scan time on
     }, 180_000);
   }
 
+  it('blocks a dialog that takes no focus in gamma when closing each dialog moves its row to the top', async () => {
+    // The floor accepts the broken dialog in beta. The change fixes beta and breaks gamma. Closing
+    // gamma's dialog moves gamma's row to the top, so the place its button had holds alpha's
+    // button by then, and a row read after the probe would key gamma's dialog as alpha's.
+    const floorUrl = fixture.set('/dialog-floor', dialogPageHtml('beta'));
+    const floorConfig = configFor(floorUrl);
+    let floorJson = '';
+    const outcome = await runBaseline(depsFor(floorConfig, null), floorConfig, {
+      writeFile: async (_path, contents) => {
+        floorJson = contents;
+      },
+    });
+    expect(outcome.exitCode).toBe(0);
+    const accepted = parseEvidenceFloor(JSON.parse(floorJson)).entries.filter((e) => e.rule === 'pf-focus-into-dialog');
+    expect(accepted.map((e) => [e.identityBasis, e.count])).toEqual([['row', 1]]);
+    expect(accepted[0]!.elementKey).toContain(`"${BETA}"`);
+
+    const url = fixture.set('/dialog', dialogPageHtml('gamma'));
+    const config = configFor(url);
+    const result = await run(depsFor(config, floorJson), config);
+    const status = (rule: string, status: string) => result.findings.filter((f) => f.rule === rule && f.status === status).length;
+    expect(result.verdict).toBe('regression');
+    expect(result.coverage.gaps).toEqual([]);
+    expect(status('pf-focus-into-dialog', 'new')).toBe(1);
+    expect(status('pf-focus-into-dialog', 'carried')).toBe(0);
+    // The probe checks that focus returned by the trigger's place. A row that moved to the top when
+    // its dialog closed is not at that place any more, so the check fails for the second and third
+    // triggers on both pages: beta and gamma, each keyed by its own row, so both are carried.
+    expect(status('pf-modal-focus-return', 'new')).toBe(0);
+    expect(status('pf-modal-focus-return', 'carried')).toBe(2);
+  }, 180_000);
+
   it('reads each finding row once per scan, on this page and on a sixty-row page', async () => {
     let calls = 0;
     const counting: BrowserDriver = {
@@ -290,10 +364,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('row read at scan time on
     const sixtyCalls = calls;
 
     // One read per finding a row can key, as when every row was read after the providers: two
-    // buttons and two PatternFly drafts here, thirty of each on the sixty-row page.
+    // buttons and two PatternFly drafts here, thirty of each on the sixty-row page. The dialog
+    // probe also reads the row of each control before it clicks it: one, alpha's disclosure, here,
+    // and none on the sixty-row page, which has no such control.
     const rowFindings = (result: Result): number => result.findings.filter((f) => f.identityBasis === 'row').length;
     expect(rowFindings(jobsResult)).toBe(4);
-    expect(jobsCalls).toBe(4);
+    expect(jobsCalls).toBe(5);
     expect(rowFindings(sixtyResult)).toBe(60);
     expect(sixtyCalls).toBe(60);
   }, 240_000);
