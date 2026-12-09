@@ -20,6 +20,15 @@
   the summary says the corpus check and the two-run bound rest on whoever made them: they catch a
   mistake, not a forgery. Measurement only: no verdict, no
   receipt, and nothing is promoted. Gate effect: none.
+
+- The keyboard walk now checks that each Tab stop has a role a screen reader can say. A stop
+  whose role is `generic`, `none`, or `presentation`, such as a `div` with `tabindex="0"`, is a
+  `voicing/stop-no-role` finding; scroll containers and frames are left out, and a stop the check
+  cannot judge, such as an editable region with no role, is a gap. The check adds no wait between
+  presses of Tab: once the walk ends, it waits 300 ms and reads each failing stop again, and a role
+  that arrived by then is a gap, never a pass. Its findings are preview, so they never change a
+  verdict unless the trusted config lists `stop-role` in `promotedObligations`, and `checkPage`
+  lists them as advisory.
 - `usabl doctor` reports the git version, as `git (<version>; usabl needs 2.30 or later)`. usabl
   needs git 2.30 or later, because it runs `git rev-parse --end-of-options`, which git learned in
   2.30, so a ref that starts with a dash is never read as an option. An older git is reported as
@@ -113,11 +122,11 @@
   cover or clip anywhere else, at a corner or between the points, is not seen. The check measures
   the control alone, not a label that makes it larger, and a limit name it has no words for still
   asks for review. The tree read has no time limit, only the node limit, so no clock decides a
-  check; nothing in usabl bounds a read that never returns, and in CI the job's time limit cancels
-  it, which is never a pass. The design checks on one screen share one read, read again after a
-  focus order or target size check. Known limit: an element in a closed shadow root inside a
-  child frame is seen by neither count, so on a page with child frames a second match there can go
-  unseen. `checkPage` runs them too.
+  check; nothing in usabl bounds a read that never returns, and in CI the judge job's time limit
+  ends it, which is never a pass. The design checks on one screen share one read, read
+  again after a focus order or target size check. Known limit: an element in a closed shadow
+  root inside a child frame is seen by neither count, so on a page with child frames a second
+  match there can go unseen. `checkPage` runs them too.
 - `usabl debt ledger`, the ledger of how long accessibility barriers stay open. For every
   identity that was ever in the evidence floor on the trusted ref (default `HEAD`), it shows when
   it was first seen, its state, and its days open, from the floor file's first-parent history and
@@ -376,6 +385,10 @@
 
 ### Changed
 
+- Each accessibility tree lookup for a selector now fetches only the document node and its direct
+  children from the browser, not the whole document tree. On a test page of 7,206 elements the
+  data a lookup receives fell from 1.7 MB to 0.14 MB. On that one test page, on a loaded machine,
+  a lookup took about 205 ms before and 29 ms after. It finds the same element as before.
 - `usabl install --ci` and `usabl install --docs-ci` set up submodules in the CI checkouts usabl
   reads or builds from when the repository has a `.gitmodules` file at install time. The build
   checkout ("Checkout pull request head" in `build-app`) and the judge's head checkout ("Checkout
@@ -504,6 +517,10 @@
 
 ### Fixed
 
+- A page with a long run of JWT-like text, such as `eyJa-eyJa-eyJa` with no dot, or a long run
+  like `a.a.a` with no `://`, no longer stalls a scan: scrubbing it took time that grew with the
+  square of its length, and now grows in proportion to it. Redaction and URL stripping output are
+  unchanged.
 - When `usabl init` cannot read the dev server's port, it tells you to update both `appBaseUrl`
   and each generated `surfaces[].url` in `usabl.config.json`. The CI setup instructions also
   tell you to keep each route path when changing the server address.
@@ -546,6 +563,15 @@
   chain 1,500 folders deep under 5 entries, take 3 to 4 s locally and 1 to 1.4 s in CI.
 - CI downloads write every byte of each artifact. Running the installer again updates earlier
   generated workflows and keeps their engine pins.
+- Every job in the workflows `usabl install --ci` and `usabl install --docs-ci` write now has a
+  time limit, so a hung scan ends after 60 minutes in the gate or 90 in the history workflow
+  instead of holding a runner for hours. GitHub cancels a job that hits its limit, and
+  `usabl-required` blocks on it. Each limit comes from a repository variable, such as
+  `USABL_SCAN_TIMEOUT_MINUTES`, so a team changes a limit in its settings and keeps later
+  upgrades. A value that does not start with a digit from 1 to 9, or is not a whole number from 1
+  to 360, is ignored, and the job uses its default. Run the installer again to get the limits;
+  it keeps your engine pin, and "Time limits" in `docs/guides/ci-gate.md` lists each variable
+  and default.
 - The gate `usabl install --ci` and `usabl install --docs-ci` write says what holds the merge
   when the accessibility verdict is not a pass. Its "Enforce accessibility" step said
   `see the usabl comment for the accessibility barriers` for every such result, also when only a
