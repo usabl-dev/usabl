@@ -2814,10 +2814,13 @@ GitHub token can at worst stage a package that a person must still approve.
   sha256.
 - The `stage` job is the only job with `id-token: write`. It runs no repository code: no
   checkout, no `npm ci`, no `npm run`. Its inline programs read files as data and run nothing
-  from the tarball. It fails unless the version in the tag name has the form `verify` accepts:
-  three numbers, then an optional prerelease part after a hyphen, and no build metadata after a
-  `+`. So in a staged version a hyphen means a prerelease, and only then. npm drops build
-  metadata when it stages, so a version with a `+` would be staged as another version. It
+  from the tarball. It fails unless the version in the tag name has the strict form `verify`
+  also accepts: three numbers, then an optional prerelease part after a hyphen, with no leading
+  zero in a number or in a numeric prerelease part, no empty prerelease part, and no build
+  metadata after a `+`. So in a staged version a hyphen means a prerelease, and only then. npm
+  drops build metadata and leading zeros when it stages, so `1.2.3+b` and `01.2.3` would both be
+  staged as `1.2.3`, and the run would fail after the upload. With the strict form, npm stages
+  every accepted version under the name in the tag. It
   also fails unless the downloaded tarball's sha256 equals the build's, and
   the tarball holds only what `npm pack` writes: gzip data with no bytes after it, plain ustar
   file entries, each name in plain form under `package/` (no empty, `.`, or `..` segment, no
@@ -2840,17 +2843,23 @@ GitHub token can at worst stage a package that a person must still approve.
   with provenance and `--ignore-scripts`; staging a tarball file runs no lifecycle script. The
   step picks the tag from the version in the tag name. It passes `--tag next` for a version
   with a hyphen, such as `0.3.0-rc.1`, and no `--tag` for any other, so npm applies `latest`
-  itself. It never passes `--force`. No input, no npm config the workflow writes or reads,
-  and no package.json field sets the tag. It fails unless npm reports the staged integrity
-  as the tarball's sha512, then writes the tag, commit, version, dist-tag, sha256, sha512, stage
-  id, and the release checklist's six steps, in the checklist's order, to the run summary. A
-  test fails if the summary's steps and the checklist's steps differ.
+  itself. It never passes `--force`. Neither an input nor a package.json field sets the tag.
+  The workflow sets no npm config, and no config from the repository reaches npm. npm also
+  reads config the runner image may supply: a global or user config file, or an environment
+  variable. So before it stages, the step asks npm which tag its config gives
+  (`npm config get tag`) and stops unless it is `latest`. That check has a limit, given below
+  with npm's check against a lower version. The job then fails unless npm reports the staged
+  integrity as the tarball's sha512, then writes the tag, commit, version, dist-tag, sha256,
+  sha512, stage id, and the release checklist's six steps, in the checklist's order, to the run
+  summary. A test fails if the summary's steps and the checklist's steps differ.
 - The file contains no direct publish command. A test pins that, the job conditions as exact
   strings, `--ignore-scripts` on every npm install, pack, publish, and stage except the build
   job's `npm ci`, no expression inside any `run` script, and an allowlist of the stage job's
-  commands. The tests also run the manifest step on crafted tarballs and the `verify` program on
-  crafted certificates. They fail on `continue-on-error`, an `exit` other than `exit 1`, a
-  workflow or job `env`, a registry setting, an `.npmrc` write, or a write to `GITHUB_ENV`.
+  commands. The tests also run the manifest step on crafted tarballs, the `verify` program on
+  crafted certificates, and the stage step with a tag planted in each kind of npm config, read
+  by the real npm. They fail on `continue-on-error`, an `exit` other than `exit 1`, a workflow
+  or job `env`, a registry setting, an `.npmrc` write, any npm config command but the read of
+  the tag, or a write to `GITHUB_ENV`.
 - The `verify` run, after approval, fails unless the live integrity equals the value from the
   staging run's summary, the provenance signature verifies, and the signing certificate names
   this repository, `.github/workflows/publish.yml` at the tag, the commit the tag points at now, a
@@ -2937,7 +2946,12 @@ prerelease and not deprecated (`lib/commands/publish.js` lines 176 to 188 and 25
 not run). It does not compare with where `latest` points. An explicit `--tag`, even
 `--tag latest`, turns that check off, and so do `tag` in any npm config and `publishConfig.tag`.
 That is why the workflow passes no `--tag` for a plain version and sets no npm config, and why
-the manifest check refuses every `publishConfig` key but `access`. A limit: npm skips the check
+the manifest check refuses every `publishConfig` key but `access`. The stage step's config
+check stops a tag other than `latest` that npm config on the runner sets. It does not stop
+config that sets the tag to `latest` itself. npm then stages under the right tag, but with the
+lower-version check off: `npm config get tag` gives `latest` either way (run here with npm
+10.9.7 and 11.21.3), and `lib/commands/publish.js` line 126 turns the check off when any config
+sets the tag (read, not run). Another limit: npm skips the check
 without a word when it cannot read the package from the registry, for example on a registry or
 network error, because it then sees no published versions (lines 277 to 279). It also ignores a
 deprecated higher version. So the check is not a guarantee, and the checklist still tells the
@@ -2967,7 +2981,8 @@ the workflow file at the ref it is started on, and GitHub's documentation does n
 branch or a tag wins when both have that name. The checklist names main and the tag by full ref
 names in its git commands, it starts `verify` with `--ref refs/heads/main`, and `verify` compares
 with `refs/heads/main`, so such a tag does not get past them. A test fails if the workflow, the
-checklist, or this file names any other `--ref`. A moved tag still gets past them.
+checklist, or this file names any other `--ref`, or any other `-r` in a `gh` command, also after
+a line continued with a backslash. A moved tag still gets past them.
 Before approval, only the local build in the checklist catches a moved tag, so that step is
 required until the tag rule exists. After approval, `verify` catches it, because the certificate
 names the commit the staging run really used, but by then the package is public. The `build` job
