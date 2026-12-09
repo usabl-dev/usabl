@@ -1397,6 +1397,11 @@ comments.
     backslashes, such as a CSS hex escape (`\3F`) or base64.
   A credential that is already in a committed floor or config stays in the git history; the refusal
   does not remove it. Revoke it.
+- Redaction and URL stripping take time in proportion to the length of the text on the shapes
+  measured: a page dense with credential-shaped strings, and near misses built to make a pattern
+  or the URL search reread the text. The dense 1 MB page in the time test took 0.6 to 0.9 s through
+  `scrubString` under a load of 11 to 19 on eight cores. The shapes, the functions, the numbers,
+  and the tests that hold them are under Threat 9, "Credential-dense input".
 
 **Status:** [x] Local-first; egress redaction and neutralization ship, with anchors matched
 through invisible characters and redaction on both sides of the strip. [ ] Telemetry decision
@@ -1788,6 +1793,25 @@ blocking CI merge forever or holding the assistant in an infinite check loop.
   (exit 3), not an infinite block.
 - `not_covered` is a blocking verdict, so a pathological page fails the gate closed rather
   than passing as green. There is no warn-only mode; usabl is on or off.
+- In CI, every job of the workflows `usabl install --ci` and `--docs-ci` write has a time limit,
+  so a browser call that never returns ends with its job instead of holding a runner for hours.
+  GitHub cancels a job at its limit, and `usabl-required` takes only the exact success shape, so
+  a job that ran out of time blocks. Each limit comes from a repository variable such as
+  `USABL_SCAN_TIMEOUT_MINUTES`, with usabl's number as the default when it is unset or invalid.
+  Variables live in the repository's settings, not in the tree: a pull request cannot set one,
+  and no code-owner review covers them. GitHub lets a person with write access to an organization
+  repository, or a collaborator on a personal one, create them, and a variable set for the
+  organization applies when the repository sets none. A longer limit only costs runner time, up
+  to the six hours GitHub allows a job on its own runners. A shorter one can only end a job
+  sooner, which blocks. GitHub does not document what a job does with a limit that is not a
+  positive whole number, and a skipped `usabl-required` would count as a passed check. So the
+  expression passes the variable on only when it starts with a digit from 1 to 9 and is a whole
+  number from 1 to 360, and the default otherwise. That holds by the rules GitHub documents and
+  by the source of GitHub's open-source runner; it has not run on a real GitHub runner. A
+  workflow started from a fork gets no secrets. GitHub's documentation does not say whether a
+  pull request from a fork sees repository variables; when a variable is not visible, the
+  default applies. Either way the value is the base repository's setting or the default, never
+  something the pull request chose.
 - On a stop, the checks run in a worker thread and the deadline in the hook's own thread, and no
   working-tree read waits on a named pipe, so no input the agent writes can hold the stop past the
   host's limit, apart from the limits stated under the timeout rule above: a stop held by the
@@ -2170,23 +2194,93 @@ Every other field on the endpoint is unframed, and each is listed here with its 
   `importChain`, and a finding's `appSource` hold file paths from the repository, and
   `workspaceRoot` is the folder the dev server runs in.
 
-**Not handled:** credential-dense hostile input costs more than it did. About three million
-characters of back-to-back credentials take roughly 0.7 s to redact, and roughly 1.5 s with
-a 100 MiB peak when a look-through character is present, against about 0.1 s before the
-value-split fix. Ordinary large text got faster. This is a denial-of-service hardening item
-for later, not a correctness defect: every span is still redacted, and the surface-level
-field caps limit what reaches an agent. Addresses with userinfo are now redacted spans too.
-Measured on one machine, 2.8 million characters made of nothing but `http://u:p@h/ ` took 1.6 to
-2.8 s to scrub, about 0.6 to 1.0 microseconds per character, against 66 to 92 ms (about 0.03
-microseconds per character) before. Ordinary text with plain URLs, 2.9 million characters, took 98
-to 344 ms against 78 to 270 ms before.
+**Credential-dense input:** redaction and URL stripping take time in proportion to the length of
+the text on the input shapes listed below, measured through the functions listed below. That is a
+measured result on those shapes, not a proof for every input. Page text is chosen by whoever
+controls the page, so a pattern whose cost grew with the square of the text would let one page
+stall a scan.
+
+That was true of the two JWT patterns until 2026-12-08. A run such as `eyJa-eyJa-eyJa` gave them a
+fresh start after every hyphen, and each start reread the rest of the run looking for a dot. As one
+run with no dot, 100 KB took 9 s to redact once and 28 s to scrub, and the time grew about a hundred
+times when the text grew ten times, so 1 MB would have taken many minutes. The search now resumes at
+the end of the run after a miss. Every later start in that run would fail the same way, so it finds
+exactly the same matches. Text is never cut to a length to get there.
+
+The URL search had the same flaw until 2026-12-09. It finds a URL by its scheme: a letter at a word
+boundary, then letters, digits, plus signs, dots, and hyphens, then `://`. A plus sign, a dot, or a
+hyphen makes a word boundary, so a run like `a.a.a` gave a fresh start after each one, and each
+start reread the rest of the run looking for a colon. `scrubOutboundData` and `scrubPublishedResult`
+run it on page text through `stripUrlSecrets`. Measured on 2026-12-09 on a shared eight-core machine
+under a load of 10 to 21: through `scrubOutboundData`, `a.` repeated to 10 KB took 0.37 s and to
+100 KB took 31 s, about a hundred times longer for ten times the text. A run of JWT near misses is
+a scheme near miss too: through `scrubPublishedResult`, 100 KB of `eyJa-` repeated took 16 s. The
+URL search now skips the rest of the run after a miss in the same way, and finds exactly the same
+URLs. After the change, under a load of 11 to 19, the scheme near misses took about 50 ms at 1 MB
+through `scrubOutboundData`.
+
+Measured on 2026-12-08 on a shared eight-core machine under a load of 15 to 21, `scrubString`,
+median of five runs, at 1 MB: back-to-back credentials of every shape the scrubber redacts, about
+0.47 s; the same with a zero width space between every character, about 0.25 s; a JWT near-miss
+run, about 0.19 s, or 0.43 s with an invisible character in each unit; quoted values that never
+close, about 0.57 s; ordinary prose, about 40 ms.
+
+Measured on 2026-12-09 under a load of 11 to 19: the dense 1 MB page in
+`test/surfaces/scrub-redaction-time.test.ts` (every credential shape and JWT near miss in that
+file, one after another) took 0.6 to 0.9 s through `scrubString` over five runs, and 0.6 to 0.7 s
+through `scrubOutboundData`. Under a load of 34 the same page took 1.2 to 1.9 s through
+`scrubString`.
+
+The shapes measured on 2026-12-09, each at 10 KB and 100 KB: ordinary prose; back-to-back
+credentials; `authorization:` and `authorization: bearer` before a long run of spaces; a token or
+password key before a long run of spaces, and short token values; password and secret values with a quote that never closes;
+JWT near-miss runs of several kinds, with and without invisible characters; userinfo with no `@`;
+runs of slashes and backslashes; GitHub prefixes one character short; `storageState` before spaces;
+a frame marker that never ends and a run of `[`; unterminated terminal escape sequences; URL scheme
+near misses made of dots, hyphens, plus signs, mixed case, and colons with no `//`; and one URL with
+a long query. The functions: `removeFrameMarkers`, `redactSecrets`, `scrubString`,
+`stripUrlSecrets`, `scrubOutboundData`, `scrubResult`, `scrubPublishedResult`, `frameUntrusted`,
+and `frameUntrustedBlock`, under a load of 15 to 21. Before the change, through `stripUrlSecrets`,
+`scrubOutboundData`, and `scrubPublishedResult`, a scheme near miss made of one long run of dots,
+hyphens, or plus signs grew 63 to 152 times for ten times the text, and `eyJa-` repeated grew 86 to
+177 times. Through `stripUrlSecrets` alone, three more JWT near-miss shapes grew 107 to 145 times.
+After the change, no pair grew more than 42 times, and a ratio above 15 came only from
+pairs that took a few milliseconds, where one pause of the machine moves the ratio. Each pair above
+15 was timed again from 100 KB to 1 MB, and those still above 15 from 250 KB to 1 MB to 4 MB. Those
+grew 3.4 to 4.6 times for each 4 times the text. Unterminated escape sequences varied most between
+runs: 4.5 to 5.2 times on repeated runs, with single runs of 2.6 to 9.7 times. A search that
+rereads its run grows about 16 times for 4 times the text.
+
+`test/surfaces/scrub-redaction-time.test.ts` holds this: one long text against ten short pieces of
+the same total length, a ratio near 1 when the cost is linear and near 10 when it is not, with the
+test failing at 4. It runs the credential shapes through `scrubString` and the URL shapes through
+`scrubOutboundData` and `scrubPublishedResult`, and it holds a dense 1 MB page under 10 s. The old
+JWT search measured a ratio of 11.2 on that test, and the old URL search 10.5.
+`test/surfaces/scrub-redaction-agreement.test.ts` requires output equal to the old searches: 12,000
+generated inputs for redaction, 6,000 for URL stripping through `stripUrlSecrets` and
+`scrubOutboundData`, and 1,500 whole Results through `scrubPublishedResult`, plus fixed cases. So no
+redaction was lost. `test/surfaces/scrub-skip-pins.test.ts` pins each pattern beside the start and
+the run its skip uses, so an edit to one of them alone fails.
+
+The constant cost of dense input is still higher than it once was. About three million characters
+of back-to-back credentials take roughly 0.7 s to redact, and roughly 1.5 s with a 100 MiB peak
+when a look-through character is present, against about 0.1 s before the value-split fix. Ordinary
+large text got faster. Every span is still redacted, and the surface-level field caps limit what
+reaches an agent. Addresses with userinfo are redacted spans too. Measured on one machine, 2.8
+million characters made of nothing but `http://u:p@h/ ` took 1.6 to 2.8 s to scrub, about 0.6 to 1.0
+microseconds per character, against 66 to 92 ms (about 0.03 microseconds per character) before.
+Ordinary text with plain URLs, 2.9 million characters, took 98 to 344 ms against 78 to 270 ms
+before. The figures in this paragraph come from an earlier change, and the machine load was not
+recorded for them.
 
 **Status:** [x] All three controls ship. The bidirectional controls are the full Unicode
 `Bidi_Control` set. Eleven splitters, every split position, the reordering payload, eight
 renderer forgeries, and the block-markup and autolink forms are covered by tests. [x]
 Post-render autolinks are mitigated by the code spans, as above. [ ] usabl does not report
 that a page attempted a forgery; it removes them silently. [ ] Compatibility-normalized
-markers are out of scope, as above. [ ] Credential-dense input cost is open, as above.
+markers are out of scope, as above. [x] On the shapes measured, credential-dense input is
+scrubbed in time that grows in proportion to its length, as above. [ ] That is not proven for
+every input.
 
 ---
 
@@ -2327,6 +2421,15 @@ outside every table as the control in an accepted row. Either way a new barrier 
   browser computes over CDP and resolves a click step's control in an isolated world, and shows no
   values and no removed node's name, so page script cannot answer for it and a deleted row's data
   does not reach output.
+
+- Voicing lane: the stop role rule (`voicing/stop-no-role`) drives no step of its own. It reads the
+  accessibility tree the browser computes over CDP at each keyboard walk stop, and its scroll facts
+  in an isolated world. After the walk it finds each failing stop's element again by its path in
+  the same isolated world and reads its node over CDP, without moving focus. When the class is
+  promoted, it reads the table row of each element it confirmed by key from that same element, in
+  the isolated row world, before later providers run. Its evidence holds only
+  the stop number and the role, so page script cannot answer for it and a name or value does not
+  reach output.
 
 **Not handled:** the interaction contract tiers drain through the keyboard step runner, which does
 not run the closed shadow root check, so a change outside a modal there can still count as heard.
