@@ -14,6 +14,7 @@
 import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeRealBrowserDriver } from '../../src/deps/real.js';
+import { BROWSER_HOOK_LIMIT_MS } from '../support/timing.js';
 
 const LATE_FETCH_DELAY_MS = 800; // starts after load, past the networkidle quiet window
 const FETCH_DURATION_MS = 2_000;
@@ -137,14 +138,16 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('waitForRendered against 
   let fixture: Fixture;
   const driver = makeRealBrowserDriver();
 
+  // Hook limits follow the rule in test/support/timing.ts. The test limits below are explained at
+  // the first test.
   beforeAll(async () => {
     fixture = await makeServer();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await driver.close();
     await fixture.close();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   // An explicit budget well above the real work. Healthy readiness waits about 5s here, which is
   // right at vitest's 5000ms default, so the default cannot tell healthy code from a tracker that

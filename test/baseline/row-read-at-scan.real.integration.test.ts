@@ -25,6 +25,7 @@ import { makeCheckRunner } from '../../src/providers/check-runner.js';
 import { makeCoreProviders } from '../../src/providers/core-stack.js';
 import { makeStepRunner } from '../../src/providers/keyboard-walk/steps.js';
 import { run } from '../../src/run.js';
+import { BROWSER_HOOK_LIMIT_MS } from '../support/timing.js';
 
 const BROKEN = '<button type="button"><svg aria-hidden="true" width="12" height="12"></svg></button>';
 const named = (name: string): string => `<button type="button" aria-label="Open ${name}">Open</button>`;
@@ -192,12 +193,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('row read at scan time on
 
   beforeAll(async () => {
     fixture = await makeServer();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await driver.close();
     await fixture.close();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   function configFor(url: string): UsablConfig {
     return {

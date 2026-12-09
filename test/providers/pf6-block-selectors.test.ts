@@ -17,7 +17,7 @@
  */
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { chromium, type Browser, type CDPSession, type Page as PwPage } from 'playwright';
 import type { AxNode, Draft, Page, ProviderContext } from '../../src/contracts/index.js';
 import { makeFakePage } from '../../src/deps/fakes.js';
@@ -31,6 +31,11 @@ import { checkPfToastLiveRegion } from '../../src/providers/rulepack/pf-toast-li
 import { checkPfToolbarLabeledWhenRepeated } from '../../src/providers/rulepack/pf-toolbar-labeled-when-repeated.js';
 import { SEL } from '../../src/providers/rulepack/selectors.js';
 import { testConfig } from '../helpers.js';
+import { BROWSER_HOOK_LIMIT_MS, ONE_SCAN_LIMIT_MS } from '../support/timing.js';
+
+// Time limits follow the rule in test/support/timing.ts. Every test reads one page in a launched
+// Chromium, and every hook launches or closes one.
+vi.setConfig({ testTimeout: ONE_SCAN_LIMIT_MS, hookTimeout: BROWSER_HOOK_LIMIT_MS });
 
 const FIXTURE = fileURLToPath(new URL('../../fixtures/pf6/rendered-markup.html', import.meta.url));
 

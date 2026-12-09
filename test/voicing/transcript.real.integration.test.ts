@@ -14,6 +14,7 @@ import { makeRealBrowserDriver } from '../../src/deps/real.js';
 import { makeStepRunner } from '../../src/providers/keyboard-walk/steps.js';
 import { runStructuralTier } from '../../src/voicing/structural.js';
 import { runVoicingTier } from '../../src/voicing/voicing.js';
+import { BROWSER_HOOK_LIMIT_MS } from '../support/timing.js';
 
 const CONTRACT: InteractionContract = {
   contractId: 'delete-row-announces',
@@ -27,7 +28,8 @@ const CONTRACT: InteractionContract = {
 };
 
 // Each run opens a fresh page, waits for it to load, and waits up to the settle cap after the step.
-// The budget is set well above that, so machine load cannot decide the outcome.
+// The budget is set well above that, so machine load cannot decide the outcome. The hooks follow
+// the rule in test/support/timing.ts.
 const BROWSER_BUDGET_MS = 60_000;
 
 describe.skipIf(process.env.USABL_INTEGRATION !== '1')('a voice contract transcript in Chromium', { timeout: BROWSER_BUDGET_MS }, () => {
@@ -48,12 +50,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('a voice contract transcr
     }
     baseUrl = `http://127.0.0.1:${address.port}/voice-delete-row.html`;
     driver = makeRealBrowserDriver();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await driver.close();
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   async function transcript(delayMs: number): Promise<TranscriptStop[]> {
     return transcriptAt(`delay=${delayMs}`, CONTRACT);
