@@ -138,6 +138,65 @@ describe('judging one watched action', () => {
     expect(outcome).toEqual({ kind: 'quiet' });
   });
 
+  it('counts what the control names through aria-describedby when a key made the action, since a key has no hover', () => {
+    const before = savePage().map((entry) => (entry.nodeId === 3 ? { ...entry, describedBy: [8] } : entry));
+    const after = tree([...before, node(8, 2, 'generic', ''), node(9, 8, 'StaticText', 'Name is required')]);
+    const outcome = judgeWatchedAction(clickFacts([], {}, { step: { do: 'activate' }, before: tree(before), after }));
+    expect(outcome.kind).toBe('finding');
+  });
+
+  it('counts a node the control names through aria-describedby when it changed after the press of a click', () => {
+    const before = savePage().map((entry) => (entry.nodeId === 3 ? { ...entry, describedBy: [8, 12] } : entry));
+    const after = tree([...before, node(8, 2, 'generic', ''), node(9, 8, 'StaticText', 'Name is required'), node(12, 2, 'generic', ''), node(13, 12, 'StaticText', 'Saves the form')]);
+    // Node 8 changed after the press; node 12, the hint the hover opened, did not.
+    const outcome = judgeWatchedAction(clickFacts([], { describedChanged: [8] }, { before: tree(before), after }));
+    expect(outcome).toMatchObject({ kind: 'finding', change: { added: { generic: 1, StaticText: 1 } } });
+    // With no change after the press, both are what the hover opened.
+    expect(judgeWatchedAction(clickFacts([], { describedChanged: [] }, { before: tree(before), after }))).toEqual({ kind: 'quiet' });
+  });
+
+  it('keeps the tooltip exemption for a key press', () => {
+    const outcome = judgeWatchedAction(
+      clickFacts([node(8, 2, 'tooltip', 'Saves the form'), node(9, 8, 'StaticText', 'Saves the form')], {}, { step: { do: 'activate' } }),
+    );
+    expect(outcome).toEqual({ kind: 'quiet' });
+  });
+
+  // The body (10) holds main (2), which holds Copy (20) with its hint (21), and Save (3). The hint
+  // is shown before the action and hidden after it, as when the pointer leaves Copy for Save.
+  function leavingHint(hintAfter: 'hidden' | 'shown' | 'changed'): { before: AxTreeRead; after: AxTreeRead } {
+    const page = [...savePage(), node(20, 2, 'button', 'Copy', { describedBy: [21] })];
+    const hint = [node(21, 2, 'generic', ''), node(22, 21, 'StaticText', 'Copies the link')];
+    const after =
+      hintAfter === 'hidden' ? page : hintAfter === 'shown' ? [...page, ...hint] : [...page, node(21, 2, 'generic', ''), node(22, 21, 'StaticText', 'Copied')];
+    return { before: tree([...page, ...hint]), after: tree(after) };
+  }
+
+  it('does not count the hint of the control the pointer just left when it closes in a click\'s window', () => {
+    const reads = leavingHint('hidden');
+    expect(judgeWatchedAction(clickFacts([], { leftHints: [21] }, reads))).toEqual({ kind: 'quiet' });
+    // Without the fact that the pointer just left Copy, the hint closing is a change.
+    expect(judgeWatchedAction(clickFacts([], {}, reads)).kind).toBe('finding');
+  });
+
+  it('still counts the hint of the control the pointer left when it changes rather than closes, or under a key press', () => {
+    expect(judgeWatchedAction(clickFacts([], { leftHints: [21] }, leavingHint('changed'))).kind).toBe('finding');
+    expect(judgeWatchedAction(clickFacts([], { leftHints: [21] }, { ...leavingHint('hidden'), step: { do: 'activate' } })).kind).toBe('finding');
+  });
+
+  it('still counts other changes in the window when the hint of the control the pointer left closes', () => {
+    const reads = leavingHint('hidden');
+    const after = reads.after.kind === 'tree' ? tree([...reads.after.nodes, ...savedText]) : reads.after;
+    const outcome = judgeWatchedAction(clickFacts([], { leftHints: [21] }, { before: reads.before, after }));
+    expect(outcome).toMatchObject({ kind: 'finding', change: { added: { StaticText: 1 }, removed: {} } });
+  });
+
+  it('does not exempt a closing landmark that the control the pointer left names', () => {
+    const page = [...savePage(), node(20, 2, 'button', 'Copy', { describedBy: [30] })];
+    const before = tree([...page, node(30, 1, 'complementary', ''), node(31, 30, 'StaticText', 'Related links')]);
+    expect(judgeWatchedAction(clickFacts([], { leftHints: [30] }, { before, after: tree(page) })).kind).toBe('finding');
+  });
+
   it('still counts a change that is neither a tooltip nor named by aria-describedby', () => {
     const before = savePage().map((entry) => (entry.nodeId === 3 ? { ...entry, describedBy: [8] } : entry));
     const outcome = judgeWatchedAction(

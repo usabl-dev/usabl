@@ -298,10 +298,12 @@ export async function startActionWatch(pw: PwPage): Promise<ActionWatchSession> 
   };
   const held = (contextId: number, seq: number, which: 'control' | 'first' | 'focus'): Promise<HeldElement | null> =>
     describeIn(contextId, `__usablWatch.element(${String(seq)}, ${JSON.stringify(which)})`);
-  // The elements the acted control's aria-controls names, found in the control's own tree. The
-  // browser does not give that relation for ids inside a shadow root, so the world reads it.
-  const controlledBy = async (contextId: number, seq: number): Promise<number[]> => {
-    const list = `__usablWatch.controlled(${String(seq)})`;
+  // The node ids of a list of elements the world gives for an action. The world reads them from the
+  // DOM: the elements the acted control's aria-controls names, which the browser does not give for
+  // ids inside a shadow root; the elements it names through aria-describedby that changed after the
+  // press; and those the control the pointer left names.
+  const heldList = async (contextId: number, seq: number, which: 'controlled' | 'describedChanged' | 'leftHints'): Promise<number[]> => {
+    const list = `__usablWatch.${which}(${String(seq)})`;
     const count = readNumber(await evaluate(contextId, `${list}.length`)) ?? 0;
     const ids: number[] = [];
     for (let index = 0; index < count; index += 1) {
@@ -453,6 +455,9 @@ export async function startActionWatch(pw: PwPage): Promise<ActionWatchSession> 
     const settle = await windowEnd(contextId, seq, gen);
     if (gen !== generation || (settle === null && !(await alive(contextId)))) {
       navigatedGap(first);
+      // After document.open() the world stays, so the window must close, or no read at rest of the
+      // new page would ever run.
+      await evaluate(contextId, `__usablWatch.close(${String(seq)})`).catch(() => undefined);
       return;
     }
 
@@ -469,7 +474,7 @@ export async function startActionWatch(pw: PwPage): Promise<ActionWatchSession> 
     const control = facts.hasControl ? await read(null, () => held(contextId, seq, 'control')) : null;
     const reached = facts.input === 'click' ? await read(null, () => held(contextId, seq, 'first')) : null;
     const focusHeld = facts.hasFocus ? await read(null, () => held(contextId, seq, 'focus')) : null;
-    const controls = facts.hasControl ? await read<number[]>([], () => controlledBy(contextId, seq)) : [];
+    const controls = facts.hasControl ? await read<number[]>([], () => heldList(contextId, seq, 'controlled')) : [];
     const drain = await read<AnnouncementSourcesDrain | null>(null, async () => {
       const drained = await drainCapture(cdp, WATCH_WORLD);
       return drained.undecidable === null && (await closedShadowModalOpen(cdp, WATCH_WORLD)) ? { ...drained, undecidable: 'closed-shadow-modal' } : drained;
@@ -488,6 +493,10 @@ export async function startActionWatch(pw: PwPage): Promise<ActionWatchSession> 
     const started = await read(null, async () => countsOf(await evaluate(contextId, '__usablWatch.beginRead(true)')));
     const acted = facts.input !== 'click' && (facts.focusUnreadable !== null || focusHeld?.closedRoot === true || focusHeld?.frameNotEntered === true) ? null : (control?.backendNodeId ?? null);
     const after = await read(EMPTY_TREE, () => readFullAxTree(send, Date.now, acted));
+    // What the hover rules for a click need, read after the read they apply to, so a change to a
+    // described element made in between takes its exemption away.
+    const describedChanged = facts.input === 'click' && facts.hasControl ? await read<number[]>([], () => heldList(contextId, seq, 'describedChanged')) : [];
+    const leftHints = facts.input === 'click' ? await read<number[]>([], () => heldList(contextId, seq, 'leftHints')) : [];
     const ended = started === null ? null : await read(null, () => evaluate(contextId, `__usablWatch.endRead(${JSON.stringify(started)})`));
     const overlappedAtClose = await read(true, async () => (await evaluate(contextId, `__usablWatch.close(${String(seq)})`)) !== false);
     // A document that went away during the reads is a navigation, never a failed read.
@@ -529,6 +538,8 @@ export async function startActionWatch(pw: PwPage): Promise<ActionWatchSession> 
       baseline: baselineState,
       controlUnreadable: reached?.closedRoot === true,
       controls,
+      describedChanged,
+      leftHints,
       background,
       observation: {
         step,

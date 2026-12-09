@@ -24,9 +24,12 @@
  * the first pointerover, pointermove, or pointerdown on the control since the last read at rest,
  * because a menu, a select, or a ripple can change the page on pointerdown, and Playwright hovers
  * before it presses; for a key, the keydown. At that moment the world records the control and its
- * path, the element that has focus, both counters, which read at rest was current, and the address,
- * and drains its capture, so speech from before the action is never credited to it. Regions that
- * wrote outside every window are kept as background regions.
+ * path, the element that has focus, both counters, which read at rest was current, the address, and
+ * the control the pointer left to reach this one, and drains its capture, so speech from before the
+ * action is never credited to it. Regions that wrote outside every window are kept as background
+ * regions. A key, typed text, or a wheel between a hover and its click ends the hover's snapshot,
+ * so the click takes a new one at its press. From the press on, the world notes which elements the
+ * control names through aria-describedby change: those are the action's own, not the hover's.
  *
  * A pointer event at the same screen position as the one before is not input: the browser sends
  * such events when the page changes under a pointer that did not move.
@@ -145,12 +148,19 @@ export function watchWorldSource(quietMs: number): string {
   const openWindows = new Set();
   let pointerSnap = null;
   let pointerPressed = false;
+  // The control under the pointer at its last move, so a click knows which control the pointer
+  // left to reach it.
+  let pointerControl = null;
+  // From a press until its click: the elements the pressed control names through aria-describedby,
+  // and the ones among them that changed after the press.
+  let press = null;
   let keyGroup = null;
   let forwardedClick = false;
   const lastPointer = { x: null, y: null };
   let background = new Set();
   let backgroundUnknown = false;
   let quietTimer = null;
+  let installed = null;
 
   const armQuiet = () => {
     if (quietTimer !== null) {
@@ -166,6 +176,73 @@ export function watchWorldSource(quietMs: number): string {
   const countInput = () => {
     inputs += 1;
     armQuiet();
+  };
+  // A change no mutation record shows: an open shadow root attached to an element already on the
+  // page, as a custom element's upgrade does. A scan finds such roots, observes them from then on,
+  // and counts each one as a change, so an action is never judged against a read without it.
+  const scanRoots = () => {
+    const found = installed === null ? 0 : installed.scan();
+    if (found > 0) {
+      mutations += found;
+      lastMutationAt = performance.now();
+      armQuiet();
+    }
+  };
+  // The elements a control names through an id list attribute, in the control's own tree, and the
+  // ones it sets through element reflection.
+  const relatedBy = (control, attribute, reflected) => {
+    const found = [];
+    if (!control) {
+      return found;
+    }
+    const root = control.getRootNode();
+    const ids = (control.getAttribute(attribute) || '').trim().split(/\\s+/).filter((id) => id.length > 0);
+    for (const id of ids) {
+      const element = typeof root.getElementById === 'function' ? root.getElementById(id) : null;
+      if (element && !found.includes(element)) {
+        found.push(element);
+      }
+    }
+    const elements = control[reflected];
+    if (Array.isArray(elements)) {
+      for (const element of elements) {
+        if (element instanceof Element && !found.includes(element)) {
+          found.push(element);
+        }
+      }
+    }
+    return found.slice(0, 16);
+  };
+  const describedOf = (control) => relatedBy(control, 'aria-describedby', 'ariaDescribedByElements');
+  // Whether a node is the element or sits under it, through open shadow roots too.
+  const holds = (element, node) => {
+    for (let current = node, depth = 0; current && depth < 4096; depth += 1) {
+      if (current === element) {
+        return true;
+      }
+      current = current.parentNode ?? (current instanceof ShadowRoot ? current.host : null);
+    }
+    return false;
+  };
+  // Marks each described element a mutation touched since the press it was read at.
+  const noteDescribedChanges = (records) => {
+    const trackers = new Set();
+    if (press !== null) {
+      trackers.add(press);
+    }
+    for (const seq of openWindows) {
+      const row = rows.get(seq);
+      if (row && row.press) {
+        trackers.add(row.press);
+      }
+    }
+    for (const tracker of trackers) {
+      for (const element of tracker.elements) {
+        if (!tracker.changed.has(element) && records.some((record) => holds(element, record.target))) {
+          tracker.changed.add(element);
+        }
+      }
+    }
   };
   // Speech from before an action is never credited to it. What the capture holds when an action
   // begins outside every window was written outside every window, so its regions are background.
@@ -208,6 +285,7 @@ export function watchWorldSource(quietMs: number): string {
     return texts.slice(0, 4);
   };
   const snapshot = (control, first) => {
+    scanRoots();
     const focus = paths.deepFocus();
     drainToBackground();
     return {
@@ -243,12 +321,12 @@ export function watchWorldSource(quietMs: number): string {
     }
     keyGroup = null;
   };
-  const begin = (input, snap, groupOpen) => {
+  const begin = (input, snap, groupOpen, extra = {}) => {
     const seq = nextSeq;
     nextSeq += 1;
     const overlapped = openWindows.size > 0;
     if (rows.size < ROW_LIMIT) {
-      rows.set(seq, { seq, input, ...snap, overlapped, groupOpen });
+      rows.set(seq, { seq, input, ...snap, ...extra, overlapped, groupOpen });
     }
     openWindows.add(seq);
     notify(seq);
@@ -260,11 +338,21 @@ export function watchWorldSource(quietMs: number): string {
     lastPointer.y = event.screenY;
     return moved;
   };
+  // The pointer reached a control. The snapshot taken then also records the control the pointer
+  // left to reach it, whose hint may close inside this action's window.
   const pointerOn = (event) => {
     const { control, first } = controlOf(event);
+    const left = pointerControl !== null && pointerControl !== control ? pointerControl : null;
+    pointerControl = control;
     if (pointerSnap === null || pointerSnap.control !== control) {
-      pointerSnap = { control, snap: snapshot(control, first) };
+      pointerSnap = { control, snap: { ...snapshot(control, first), left } };
     }
+    return control;
+  };
+  // A snapshot from a hover belongs to the click that follows it only while no other input comes
+  // between them. A key, typed text, or a wheel ends it, so the click takes a new one.
+  const endPointerSnap = () => {
+    pointerSnap = null;
   };
   const onPointerMove = (event) => {
     if (!event.isTrusted || !movedPointer(event)) {
@@ -285,7 +373,10 @@ export function watchWorldSource(quietMs: number): string {
       pointerSnap = null;
     }
     pointerPressed = true;
-    pointerOn(event);
+    const control = pointerOn(event);
+    // What the hover opened is done now. A change to a described element after this is the
+    // action's own.
+    press = { control, elements: describedOf(control), changed: new Set() };
     countInput();
   };
   const onClick = (event) => {
@@ -311,10 +402,13 @@ export function watchWorldSource(quietMs: number): string {
     foreignInput();
     const { control, first } = controlOf(event);
     const snap = pointerSnap !== null && pointerSnap.control === control ? pointerSnap.snap : snapshot(control, first);
+    // With no press seen on this control, nothing tells the hover from the action.
+    const pressed = press !== null && press.control === control ? press : null;
     pointerSnap = null;
     pointerPressed = false;
+    press = null;
     countInput();
-    begin('click', snap, false);
+    begin('click', snap, false, { press: pressed });
     forwardedClick = true;
     setTimeout(() => {
       forwardedClick = false;
@@ -324,6 +418,7 @@ export function watchWorldSource(quietMs: number): string {
     if (!event.isTrusted) {
       return;
     }
+    endPointerSnap();
     if (keyGroup !== null && event.repeat && event.key === keyGroup.key) {
       countInput();
       return;
@@ -345,6 +440,7 @@ export function watchWorldSource(quietMs: number): string {
     if (!event.isTrusted) {
       return;
     }
+    endPointerSnap();
     if (keyGroup !== null && event.key === keyGroup.key && !keyGroup.ending) {
       // Space fires its click after this keyup, in the same task, so the group ends when the task does.
       keyGroup.ending = true;
@@ -364,6 +460,7 @@ export function watchWorldSource(quietMs: number): string {
     if (!event.isTrusted) {
       return;
     }
+    endPointerSnap();
     // The text the group's own key puts in, such as a line break, belongs to the group.
     if (keyGroup === null) {
       foreignInput();
@@ -374,6 +471,7 @@ export function watchWorldSource(quietMs: number): string {
     if (!event.isTrusted) {
       return;
     }
+    endPointerSnap();
     foreignInput();
     countInput();
   };
@@ -395,6 +493,7 @@ export function watchWorldSource(quietMs: number): string {
       mutations += records.length;
       lastMutationAt = performance.now();
       armQuiet();
+      noteDescribedChanges(records);
       for (const record of records) {
         if (record.type === 'childList') {
           for (const node of record.addedNodes) {
@@ -413,8 +512,10 @@ export function watchWorldSource(quietMs: number): string {
       }
     };
     // An observer on the document does not see inside a shadow root, so every open root is observed
-    // too: those found now, at each read at rest, and inside every subtree the page adds.
+    // too: those found now, inside every subtree the page adds, and at each scan. A scan runs at
+    // each snapshot, each count, and each read at rest. Returns how many roots were new.
     const observeRootsIn = (start) => {
+      let found = 0;
       const scopes = [start];
       for (let scope = scopes.pop(); scope !== undefined; scope = scopes.pop()) {
         const elements = scope instanceof Element ? [scope, ...scope.querySelectorAll('*')] : [...scope.querySelectorAll('*')];
@@ -422,9 +523,11 @@ export function watchWorldSource(quietMs: number): string {
           if (element.shadowRoot && !observed.has(element.shadowRoot)) {
             observeRoot(element.shadowRoot);
             scopes.push(element.shadowRoot);
+            found += 1;
           }
         }
       }
+      return found;
     };
     observeRoot(document);
     observeRootsIn(document);
@@ -449,7 +552,7 @@ export function watchWorldSource(quietMs: number): string {
       },
     };
   };
-  let installed = install();
+  installed = install();
 
   const rowFacts = (row) => ({
     input: row.input,
@@ -468,7 +571,11 @@ export function watchWorldSource(quietMs: number): string {
   });
 
   window.__usablWatch = {
-    counts: () => ({ mutations, inputs, epoch, open: openWindows.size }),
+    // The counters, after a scan for open shadow roots, so a wait for rest sees a late root too.
+    counts: () => {
+      scanRoots();
+      return { mutations, inputs, epoch, open: openWindows.size };
+    },
     // What the window after an action is waiting on, read in one call.
     state: (seq, windowMs) => {
       const row = rows.get(seq);
@@ -481,13 +588,14 @@ export function watchWorldSource(quietMs: number): string {
       };
     },
     elements: () => document.getElementsByTagName('*').length,
-    // A read at rest begins: new open shadow roots are observed first, and the counters are read.
-    // A read that starts while a window is open is refused, so a read at rest never lands inside one.
+    // A read at rest begins: new open shadow roots are observed and counted first, and the counters
+    // are read. A read that starts while a window is open is refused, so a read at rest never lands
+    // inside one.
     beginRead: (allowOpen) => {
       if (!allowOpen && openWindows.size > 0) {
         return null;
       }
-      installed.scan();
+      scanRoots();
       return { mutations, inputs };
     },
     // A read at rest ends. It is clean only when both counters held across it. A clean read starts
@@ -513,28 +621,35 @@ export function watchWorldSource(quietMs: number): string {
     // shadow root, so it is read here.
     controlled: (seq) => {
       const row = rows.get(seq);
+      return relatedBy(row ? row.control : null, 'aria-controls', 'ariaControlsElements');
+    },
+    // For a click: the elements the control names through aria-describedby that changed after the
+    // press, or that it names now and did not name at the press, or named then and does not now.
+    // What the hover opened before the press is not among them. With no press seen, every element
+    // the control names is among them.
+    describedChanged: (seq) => {
+      const row = rows.get(seq);
       const control = row ? row.control : null;
       if (!control) {
         return [];
       }
-      const found = [];
-      const root = control.getRootNode();
-      const ids = (control.getAttribute('aria-controls') || '').trim().split(/\\s+/).filter((id) => id.length > 0);
-      for (const id of ids) {
-        const element = typeof root.getElementById === 'function' ? root.getElementById(id) : null;
-        if (element && !found.includes(element)) {
+      const now = describedOf(control);
+      if (!row.press) {
+        return now;
+      }
+      const found = [...row.press.changed];
+      for (const element of [...now, ...row.press.elements]) {
+        if (!found.includes(element) && !(now.includes(element) && row.press.elements.includes(element))) {
           found.push(element);
         }
       }
-      const reflected = control.ariaControlsElements;
-      if (Array.isArray(reflected)) {
-        for (const element of reflected) {
-          if (element instanceof Element && !found.includes(element)) {
-            found.push(element);
-          }
-        }
-      }
-      return found.slice(0, 16);
+      return found.slice(0, 32);
+    },
+    // For a click: the elements that the control the pointer left to reach this one names through
+    // aria-describedby.
+    leftHints: (seq) => {
+      const row = rows.get(seq);
+      return row && row.left ? describedOf(row.left) : [];
     },
     background: () => ({ regions: [...background], unknown: backgroundUnknown }),
     href: () => String(location.href),
@@ -546,8 +661,20 @@ export function watchWorldSource(quietMs: number): string {
       armQuiet();
       return row ? row.overlapped : true;
     },
+    // document.open() erased every listener and replaced the page. Every open window and every row
+    // belongs to the page that went, so they end here: the client gives those actions a navigated
+    // gap, and a read at rest of the new page is no longer refused.
     reinstall: () => {
       installed.remove();
+      rows.clear();
+      openWindows.clear();
+      keyGroup = null;
+      pointerSnap = null;
+      pointerPressed = false;
+      pointerControl = null;
+      press = null;
+      lastPointer.x = null;
+      lastPointer.y = null;
       installed = install();
     },
     shutdown: () => {

@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import type { Draft } from '../../src/contracts/index.js';
 import { checkPage, watchActions, type ActionWatch } from '../../src/surfaces/playwright-helper.js';
-import { watchSessionOf } from '../../src/voicing/action-watch.js';
+import { SETTLED_WAIT_CAP_MS, watchSessionOf } from '../../src/voicing/action-watch.js';
 import { observedActions, watchedActionDrafts, type WatchRecords } from '../../src/voicing/watched-actions.js';
 import { BROWSER_HOOK_LIMIT_MS, SCAN_WITH_WAIT_LIMIT_MS } from '../support/timing.js';
 
@@ -241,13 +241,19 @@ const SUPPRESS = page(
    }`,
 );
 
-// A button that replaces the document with document.open().
+// The script of a Save button that adds text no live region announces.
+const SAVE_SILENT = `document.getElementById('save').addEventListener('click', () => { const p = document.createElement('p'); p.textContent = 'Saved'; document.getElementById('out').appendChild(p); });`;
+
+// A button that replaces the document with document.open(). The page it writes has a silent Save.
+const REPLACED =
+  '<!doctype html><html lang="en"><head><title>Replaced</title></head><body><main><h1>Replaced</h1><button type="button" id="save">Save</button><div id="out"></div></main>' +
+  `<script>${SAVE_SILENT}</script></body></html>`;
 const DOC_OPEN = page(
   'Open',
   '<button type="button" id="replace">Replace</button>',
   `document.getElementById('replace').addEventListener('click', () => {
      document.open();
-     document.write('<!doctype html><html lang="en"><head><title>Replaced</title></head><body><main><h1>Replaced</h1></main></body></html>');
+     document.write(${JSON.stringify(REPLACED).split('</').join('<\\/')});
      document.close();
    });`,
 );
@@ -300,6 +306,82 @@ const HINTS = page(
    });`,
 );
 
+// A filter that writes its count of results into a polite region on each input, and shows a busy
+// dot that blinks for one and a half seconds after the last key, so the page is not at rest then. A
+// Save button adds silent text.
+const FILTER_BUSY = page(
+  'Filter',
+  `<label>Filter <input id="filter" type="text" /></label>
+   <ul id="list"><li>Alpha</li><li>Beta</li><li>Gamma</li><li>Delta</li></ul>
+   <div role="status" id="results"></div><span id="dot"></span>
+   <button type="button" id="save">Save</button><div id="out"></div>`,
+  `let blink = null;
+   let stopAt = 0;
+   document.getElementById('filter').addEventListener('input', (event) => {
+     const query = event.target.value.toLowerCase();
+     let shown = 0;
+     for (const item of document.querySelectorAll('#list li')) {
+       const keep = item.textContent.toLowerCase().includes(query);
+       item.hidden = !keep;
+       if (keep) shown += 1;
+     }
+     document.getElementById('results').textContent = shown + ' results';
+     stopAt = performance.now() + 1500;
+     if (blink === null) {
+       blink = setInterval(() => {
+         const dot = document.getElementById('dot');
+         dot.dataset.on = dot.dataset.on === '1' ? '0' : '1';
+         if (performance.now() > stopAt) { clearInterval(blink); blink = null; }
+       }, 100);
+     }
+   });
+   ${SAVE_SILENT}`,
+);
+
+// A web component defined only when the test calls defineLater(). Its upgrade attaches an open
+// shadow root with text and a button to an element already on the page, which changes nothing in
+// the light tree. A Tap button changes nothing.
+const LATE_ROOT = page(
+  'Late',
+  '<x-late id="late"></x-late><button type="button" id="tap">Tap</button>',
+  `window.defineLater = () => customElements.define('x-late', class extends HTMLElement {
+     constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<p>Three new messages</p><button type="button">Open inbox</button>'; }
+   });`,
+);
+
+// A Save button that writes an error into the element it names through aria-describedby, with no
+// live region.
+const DESCRIBED_ERROR = page(
+  'Form',
+  '<label>Name <input id="name" /></label><button type="button" id="save" aria-describedby="save-error">Save</button><div id="save-error"></div>',
+  `document.getElementById('save').addEventListener('click', () => {
+     const p = document.createElement('p');
+     p.textContent = 'Name is required';
+     document.getElementById('save-error').replaceChildren(p);
+   });`,
+);
+
+// Copy and Pin, each with a hint shown on mouseenter and hidden on mouseleave, named through
+// aria-describedby and placed so it does not move the buttons. Copy changes nothing. Pin changes
+// nothing, or, with pinWrites, adds text no live region announces.
+function hintPair(pinWrites: boolean): string {
+  return page(
+    'Hints',
+    `<button type="button" id="copy" aria-describedby="copy-hint">Copy</button>
+     <div id="copy-hint" hidden style="position: absolute; top: 300px; left: 10px">Copies the link</div>
+     <button type="button" id="pin" aria-describedby="pin-hint">Pin</button>
+     <div id="pin-hint" hidden style="position: absolute; top: 300px; left: 10px">Pins the item</div>
+     <div id="out"></div>`,
+    `for (const [id, hintId] of [['copy', 'copy-hint'], ['pin', 'pin-hint']]) {
+       const button = document.getElementById(id);
+       const hint = document.getElementById(hintId);
+       button.addEventListener('mouseenter', () => { hint.hidden = false; });
+       button.addEventListener('mouseleave', () => { hint.hidden = true; });
+     }
+     ${pinWrites ? "document.getElementById('pin').addEventListener('click', () => { const p = document.createElement('p'); p.textContent = 'Pinned'; document.getElementById('out').appendChild(p); });" : ''}`,
+  );
+}
+
 const PAGES: Record<string, string> = {
   '/silent': SILENT,
   '/announcing': ANNOUNCING,
@@ -326,6 +408,11 @@ const PAGES: Record<string, string> = {
   '/push-state': PUSH_STATE,
   '/value-rows': VALUE_ROWS,
   '/hints': HINTS,
+  '/filter-busy': FILTER_BUSY,
+  '/late-root': LATE_ROOT,
+  '/described-error': DESCRIBED_ERROR,
+  '/hint-pair': hintPair(false),
+  '/hint-pair-writes': hintPair(true),
 };
 
 function silentChange(drafts: readonly Draft[]): Draft[] {
@@ -817,12 +904,104 @@ requirements:
     });
   });
 
-  it('gives a click that calls document.open() a navigated gap', async () => {
+  it('gives a click that calls document.open() a navigated gap, reads the replaced page at rest, and finds a silent Save on it', async () => {
     await use('/doc-open', async (pwPage, watch) => {
       await pwPage.click('#replace');
       await expect.poll(() => pwPage.textContent('h1')).toBe('Replaced');
+      // The window of the action that replaced the document closes, so the watch reads the new
+      // page at rest well before settled() gives up.
+      const started = Date.now();
+      expect(await watch.settled()).toBe(true);
+      expect(Date.now() - started).toBeLessThan(SETTLED_WAIT_CAP_MS);
+      await pwPage.click('#save');
+      await expect.poll(() => pwPage.textContent('#out')).toBe('Saved');
       const { drafts } = await judged(watch);
-      expect(outcomes(drafts)).toEqual(['navigated']);
+      expect(outcomes(drafts)).toEqual(['navigated', 'finding']);
+      expect(drafts[1]?.elementPath).toBe('#save');
+    });
+  });
+
+  it('does not credit an announcement made after a hover and before the click: the click is a stale baseline, as with no hover', async () => {
+    await use('/filter-busy', async (pwPage, watch) => {
+      await pwPage.hover('#save');
+      await pwPage.focus('#filter');
+      await pwPage.keyboard.type('a');
+      await expect.poll(() => pwPage.textContent('#results')).toBe('4 results');
+      await pwPage.click('#save');
+      await expect.poll(() => pwPage.textContent('#out')).toBe('Saved');
+      const { drafts } = await judged(watch);
+      expect(outcomes(drafts)).toEqual(['stale baseline']);
+    });
+  });
+
+  it('sees an open shadow root attached to an element already on the page after the read at rest, so a Tap right after it is a gap', async () => {
+    // The root is a change the read at rest did not see, so the action cannot be judged against it.
+    await use('/late-root', async (pwPage, watch) => {
+      await pwPage.evaluate(() => (window as unknown as { defineLater: () => void }).defineLater());
+      await pwPage.click('#tap');
+      expect(await watch.settled()).toBe(true);
+      const { drafts } = await judged(watch);
+      expect(outcomes(drafts)).toEqual(['stale baseline']);
+    });
+  });
+
+  it('reads the page again once a late open shadow root is attached, so a Tap after settled() is judged quiet', async () => {
+    await use('/late-root', async (pwPage, watch) => {
+      await pwPage.evaluate(() => (window as unknown as { defineLater: () => void }).defineLater());
+      expect(await watch.settled()).toBe(true);
+      await pwPage.click('#tap');
+      expect(await watch.settled()).toBe(true);
+      const { drafts, records } = await judged(watch);
+      // The Tap has no draft. The test's own evaluate changed the page with no input, which is the
+      // one page-level gap.
+      expect(observedActions(records)).toEqual({ actions: 1, judged: 1, gaps: 0 });
+      expect(records.actions.map((entry) => entry.outcome.kind)).toEqual(['quiet']);
+      expect(outcomes(drafts)).toEqual(['unobserved change']);
+    });
+  });
+
+  for (const act of ['click', 'Enter', 'Space'] as const) {
+    it(`finds an error written into the element Save names through aria-describedby, for ${act}`, async () => {
+      await use('/described-error', async (pwPage, watch) => {
+        if (act === 'click') {
+          await pwPage.click('#save');
+        } else {
+          await pwPage.focus('#save');
+          await pwPage.keyboard.press(act === 'Enter' ? 'Enter' : ' ');
+        }
+        await expect.poll(() => pwPage.textContent('#save-error')).toBe('Name is required');
+        expect(await watch.settled()).toBe(true);
+        const { drafts } = await judged(watch);
+        expect(outcomes(drafts)).toEqual(['finding']);
+        expect(drafts[0]?.evidence.extra).toMatchObject({ action: { number: 1, input: act, control: '#save' } });
+      });
+    });
+  }
+
+  it('does not count the hint of the control the pointer just left closing in the next click\'s window', async () => {
+    await use('/hint-pair', async (pwPage, watch) => {
+      await pwPage.click('#copy');
+      expect(await watch.settled()).toBe(true);
+      await pwPage.click('#pin');
+      expect(await watch.settled()).toBe(true);
+      const { drafts, records } = await judged(watch);
+      expect(drafts).toEqual([]);
+      expect(observedActions(records)).toEqual({ actions: 2, judged: 2, gaps: 0 });
+    });
+  });
+
+  it('still finds a silent change on the next control, without the closing hint in its counts', async () => {
+    await use('/hint-pair-writes', async (pwPage, watch) => {
+      await pwPage.click('#copy');
+      expect(await watch.settled()).toBe(true);
+      await pwPage.click('#pin');
+      await expect.poll(() => pwPage.textContent('#out')).toBe('Pinned');
+      expect(await watch.settled()).toBe(true);
+      const { drafts } = await judged(watch);
+      expect(outcomes(drafts)).toEqual(['finding']);
+      expect(drafts[0]?.elementPath).toBe('#pin');
+      expect(drafts[0]?.evidence.extra?.added).toEqual({ paragraph: 1, StaticText: 1 });
+      expect(drafts[0]?.evidence.extra?.removed).toEqual({});
     });
   });
 

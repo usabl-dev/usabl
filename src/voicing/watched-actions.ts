@@ -96,6 +96,13 @@ export interface WatchedActionFacts {
   // world. The browser does not give that relation for ids inside a shadow root, so a disclosure in
   // a web component would otherwise not be the control speaking for itself. Absent means none.
   controls?: readonly number[];
+  // For a click: the nodes the acted control names through aria-describedby that changed after the
+  // press, or that the control named only after it. Such a node is judged like any other node. When
+  // the watch saw no press for the click, every node the control names is here. Absent means none.
+  describedChanged?: readonly number[];
+  // For a click: the nodes the control the pointer just left names through aria-describedby, as
+  // when the pointer moves from one control with a hint straight to the next. Absent means none.
+  leftHints?: readonly number[];
   observation: ActionStepObservation;
   background: BackgroundRegions;
 }
@@ -142,22 +149,39 @@ function subtreesOf(nodes: readonly AxTreeNode[], roots: ReadonlySet<number>): S
   return inside;
 }
 
+// What the watch read about the pointer around a click, for the hover rules.
+interface PointerFacts {
+  click: boolean;
+  describedChanged: readonly number[];
+  leftHints: readonly number[];
+}
+
+// Whether a node, or a node under it, is in a read and not ignored.
+function shownIn(nodes: readonly AxTreeNode[], nodeId: number): boolean {
+  const inside = subtreesOf(nodes, new Set([nodeId]));
+  return nodes.some((entry) => inside.has(entry.nodeId) && !entry.ignored);
+}
+
 /**
  * The two reads around a watched action, with the hover rules applied. Playwright hovers before it
- * clicks, which can open a tooltip, so a node with role tooltip, and a node the acted control names
- * through aria-describedby, are left out of both reads with everything under them: neither counts
- * as a change for this action. The acted control's aria-controls, as the watch read it from the
+ * clicks, which can open a hint. A node with role tooltip is left out of both reads with everything
+ * under it, for every action. The other hover rules cover a click only, since a key has no hover:
+ * a node the acted control names through aria-describedby is left out, unless it changed after the
+ * press, which is no longer the hover; and a node the control the pointer just left names through
+ * aria-describedby is left out when it closes in the window, as a hint does when the pointer leaves
+ * its control for the next one. The acted control's aria-controls, as the watch read it from the
  * DOM, joins the relation the browser gives, which leaves out ids inside a shadow root. No hover
- * exemption covers the page around the control: a tooltip or a described node that holds the
- * control, or is the control, stays in, and so does a described node that is a landmark.
- * And aria-controls that names an element holding the node, or a landmark, is dropped from that
- * node's list, so the rule's own exemption for a controlled panel cannot cover the page around it.
+ * rule covers the page around the control: a tooltip or a described node that holds the control,
+ * or is the control, stays in, and so does a described node that is a landmark. And aria-controls
+ * that names an element holding the node, or a landmark, is dropped from that node's list, so the
+ * rule's own exemption for a controlled panel cannot cover the page around it.
  */
 function watchedTrees(
   before: AxTreeRead,
   after: AxTreeRead,
   acted: number | null,
   domControls: readonly number[],
+  pointer: PointerFacts,
 ): { before: AxTreeRead; after: AxTreeRead } {
   if (before.kind !== 'tree' || after.kind !== 'tree') {
     return { before, after };
@@ -178,17 +202,21 @@ function watchedTrees(
   };
   // The acted control and every node that holds it, which no hover exemption may leave out.
   const aroundActed = acted === null ? new Set<number>() : new Set([acted, ...holders(acted)]);
-  const describes = new Set<number>();
-  if (acted !== null) {
+  const hints = new Set<number>();
+  if (acted !== null && pointer.click) {
     for (const read of [before, after]) {
-      for (const id of read.nodes.find((entry) => entry.nodeId === acted)?.describedBy ?? []) describes.add(id);
+      for (const id of read.nodes.find((entry) => entry.nodeId === acted)?.describedBy ?? []) hints.add(id);
     }
+    for (const id of pointer.leftHints) {
+      if (shownIn(before.nodes, id) && !shownIn(after.nodes, id)) hints.add(id);
+    }
+    for (const id of pointer.describedChanged) hints.delete(id);
   }
-  for (const id of describes) {
-    if (aroundActed.has(id) || landmarks.has(id)) describes.delete(id);
+  for (const id of hints) {
+    if (aroundActed.has(id) || landmarks.has(id)) hints.delete(id);
   }
   const filtered = (read: { documentNodeId: number | null; nodes: AxTreeNode[] }): AxTreeRead => {
-    const roots = new Set(describes);
+    const roots = new Set(hints);
     for (const entry of read.nodes) {
       if (!entry.ignored && entry.role === 'tooltip' && !aroundActed.has(entry.nodeId)) roots.add(entry.nodeId);
     }
@@ -226,7 +254,11 @@ export function judgeWatchedAction(facts: WatchedActionFacts): WatchedOutcome {
   if (observation.acted === null && observation.readError === null) {
     return gap(observation.step.do === 'activate' && observation.focusUnreadableBefore !== null ? 'focus unreadable' : 'unreadable control');
   }
-  const trees = watchedTrees(observation.before, observation.after, observation.acted, facts.controls ?? []);
+  const trees = watchedTrees(observation.before, observation.after, observation.acted, facts.controls ?? [], {
+    click: observation.step.do === 'click',
+    describedChanged: facts.describedChanged ?? [],
+    leftHints: facts.leftHints ?? [],
+  });
   const judged = judgeActionStep({ ...observation, ...trees }, facts.background);
   if (judged.kind === 'gap') {
     return { kind: 'gap', reason: judged.reason, detail: judged.reason === 'read failed' ? observation.readError : null };
