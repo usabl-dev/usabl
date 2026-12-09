@@ -455,6 +455,8 @@ function carriedWord(value: unknown, cap: TextCap): string {
 // note under the verdict says how many in all and where the full Result is.
 //
 // The order, lowest priority first:
+//   0. advisory findings: preview and model judgment never gate, so they go before anything else
+//      (see renderWithAdvisory for how they take the room that is left);
 //   1. announcements: current state from the transcript, not part of any verdict;
 //   2. disclosed notes: what a check did not read, which never changes the verdict;
 //   3. excluded files: changed files the planner left out on purpose, which never change the
@@ -467,9 +469,6 @@ function carriedWord(value: unknown, cap: TextCap): string {
 //   7. the framed detail under a gating finding, which keeps its first line;
 //   8. a gating finding's first line.
 //
-// Advisory findings are not in this order. The comment is fitted without them, and they take only
-// the room that is left (see fillAdvisorySlot).
-//
 // Tier 8 is reached only when the first lines of the gating findings alone pass the bound. Each
 // first line is cut to a few hundred characters, so at the default noise budget it never is: the
 // noise budget collapses a long list into a handful of rule groups. It can be reached when an
@@ -478,6 +477,7 @@ function carriedWord(value: unknown, cap: TextCap): string {
 // says how many it left out. That is the one place a gating finding's first line is cut, because
 // a body over GitHub's limit posts no comment at all.
 const CUT_ORDER = [
+  'advisory',
   'announcement',
   'note',
   'excluded',
@@ -529,7 +529,8 @@ interface CommentSection {
 const FINDINGS: ItemNoun = { one: 'finding', many: 'findings' };
 const GAPS: ItemNoun = { one: 'gap', many: 'gaps' };
 
-type CommentPart = { kind: 'fixed'; lines: string[] } | { kind: 'cut-note' } | CommentSection;
+// `leftOut` on the cut note counts items left out of a section the comment no longer prints.
+type CommentPart = { kind: 'fixed'; lines: string[] } | { kind: 'cut-note'; leftOut?: number } | CommentSection;
 
 function item(head: string[], detail: string[], tier: ItemTier, detailTier?: CutTier): CommentItem {
   return { head, detail, tier, ...(detailTier === undefined ? {} : { detailTier }), cut: false, detailCut: false };
@@ -578,7 +579,11 @@ function cutNote(cutItems: number, cutDetails: number): string {
 
 function renderParts(parts: CommentPart[]): string {
   const sections = parts.filter((part): part is CommentSection => part.kind === 'section');
-  const cutItems = sections.reduce((total, part) => total + part.items.filter((entry) => entry.cut).length, 0);
+  const leftOut = parts.reduce((total, part) => total + (part.kind === 'cut-note' ? (part.leftOut ?? 0) : 0), 0);
+  const cutItems = sections.reduce(
+    (total, part) => total + part.items.filter((entry) => entry.cut).length,
+    leftOut,
+  );
   const cutDetails = sections.reduce(
     (total, part) => total + part.items.filter((entry) => !entry.cut && entry.detailCut).length,
     0,
@@ -728,10 +733,33 @@ function renderFindingGroup(
   );
 }
 
-// The advisory section as the rest of the comment is fitted: the plain "none" section, exactly as
-// a comment with no advisory finding prints it. The cut never reaches it, because it holds no item.
-function advisorySlot(): CommentSection {
-  return section([`### ${ADVISORY_HEADING}`], [], ['- none'], FINDINGS);
+// The advisory section. Each advisory finding is an item cut at the advisory tier, the first tier
+// the cut reaches. The note goes with the first of them, so it is cut with the last one to go and
+// never shows alone. When some are cut, the section's count line says how many, and the note under
+// the verdict counts them with every other item left out. With no advisory finding, the section is
+// the plain "none" section, as for any other empty group.
+function renderAdvisorySection(findings: Finding[]): CommentSection {
+  if (findings.length === 0) {
+    return renderFindingGroup(ADVISORY_HEADING, [], 'advisory');
+  }
+  const note = ['', `_${ADVISORY_NOTE}_`, ''];
+  return section(
+    [`### ${ADVISORY_HEADING}`],
+    findings.map((finding, index) =>
+      item([...(index === 0 ? note : []), ...formatFinding(finding, false)], [], 'advisory'),
+    ),
+    [],
+    FINDINGS,
+  );
+}
+
+// The parts with the advisory section left out whole, with the blank line before it.
+function withoutSection(parts: CommentPart[], advisory: CommentSection): CommentPart[] {
+  const at = parts.indexOf(advisory);
+  const before = parts[at - 1];
+  const dropBlank =
+    before !== undefined && before.kind === 'fixed' && before.lines.length === 1 && before.lines[0] === '';
+  return parts.filter((part, index) => index !== at && !(dropBlank && index === at - 1));
 }
 
 function utf8LinesSize(lines: string[]): number {
@@ -739,62 +767,78 @@ function utf8LinesSize(lines: string[]): number {
 }
 
 /**
- * Fills the advisory section of a comment that is already fitted to `limit`, and renders it.
+ * Renders a comment that holds advisory findings within `limit`.
  *
- * usabl never blocks on an advisory finding, so one must never cost a blocking finding, its frame,
- * or any other line its room. The rest of the comment is fitted first with the plain "none"
- * section in this place, exactly as if the Result had no advisory finding. The one line outside
- * this section that depends on them is the conformance line that counts them, which is never cut
- * and reads as it always did. The advisory findings
- * and their note then take only the room that is left: all of them when they fit, else as many
- * from the front as fit and a line that counts the rest. The note goes with the last of them and
- * is not counted as an item. A comment that was already shortened has no room for them. When no
- * advisory finding fits, one line says how many were left out, if it fits; otherwise the section
- * is its heading alone. A "none" there would be false.
+ * usabl never blocks on an advisory finding, so one must never cost a blocking finding or its
+ * frame any room. There are three cases.
  *
- * The section replaces the slot as fixed lines, so the note under the verdict, which counts the
- * items the cut removed from the rest of the comment, is the same as without advisory findings.
+ *   - The rest of the comment fits as it is. Nothing else is cut, and the advisory section takes
+ *     the room that is left, exactly: as many advisory findings from the front as fit, with the
+ *     note before them and a line that counts the rest. When none fits, the section is its heading
+ *     and that line. When even those two lines do not fit, the section is left out whole. The note
+ *     under the verdict is not printed, since nothing outside the advisory section was cut.
+ *   - The rest does not fit as it is. Every advisory finding is left out, as the first tier of the
+ *     cut, and the cut goes on through the other tiers in order, as for any comment. The advisory
+ *     section is then its heading and the line that counts them, and the note under the verdict
+ *     counts them with every other item left out. The cut reaches each later tier at the same point
+ *     as it would with advisory findings cut after announcements, notes, and excluded files.
+ *   - The last resort, for a limit so small that the comment is over it even with everything cut:
+ *     the section is left out whole, and the note under the verdict still counts its findings.
+ *
+ * The advisory heading never shows alone.
  */
-function fillAdvisorySlot(parts: CommentPart[], slot: CommentSection, findings: Finding[], limit: number): string {
-  const heading = slot.before;
-  const shortened = parts.some(
-    (part) => part.kind === 'section' && part.items.some((entry) => entry.cut || entry.detailCut),
-  );
-  const withSection = (lines: string[]): CommentPart[] =>
-    parts.map((part) => (part === slot ? fixed([...heading, ...lines]) : part));
-  // The lines below the heading cost exactly their bytes and a newline each, so the size of every
-  // candidate section follows from the size of the comment with the heading alone.
-  const base = utf8Length(renderParts(withSection([]))) + 1;
-  const fits = (lines: string[]): boolean => base + utf8LinesSize(lines) <= limit;
-  if (!shortened) {
-    const items = findings.map((finding) => formatFinding(finding, false));
-    const note = ['', `_${ADVISORY_NOTE}_`, ''];
-    let size = utf8LinesSize(note);
-    let shown = 0;
-    while (shown < items.length) {
-      const next = size + utf8LinesSize(items[shown]!);
-      const rest = items.length - shown - 1;
-      const countLine = rest === 0 ? [] : [cutLine(rest, 0, FINDINGS)];
-      if (base + next + utf8LinesSize(countLine) > limit) {
-        break;
+function renderWithAdvisory(parts: CommentPart[], advisory: CommentSection, limit: number): string {
+  const fits = (text: string): boolean => utf8Length(text) + 1 <= limit;
+  const whole = renderParts(parts);
+  if (fits(whole)) {
+    return whole;
+  }
+  const rest = withoutSection(parts, advisory);
+  const restOnly = renderParts(rest);
+  if (fits(restOnly)) {
+    const withLines = (lines: string[]): CommentPart[] =>
+      parts.map((part) => (part === advisory ? fixed([...advisory.before, ...lines]) : part));
+    const total = advisory.items.length;
+    const linesFor = (shown: number): string[] => [
+      ...advisory.items.slice(0, shown).flatMap((entry) => [...entry.head, ...entry.detail]),
+      ...(shown === total ? [] : [cutLine(total - shown, 0, FINDINGS)]),
+    ];
+    // Lines below the heading cost exactly their bytes and a newline each, so the size of every
+    // candidate follows from the size of the comment with the heading alone.
+    const base = utf8Length(renderParts(withLines([]))) + 1;
+    const before: number[] = [0];
+    advisory.items.forEach((entry, index) => {
+      before.push(before[index]! + utf8LinesSize(entry.head) + utf8LinesSize(entry.detail));
+    });
+    const sizeOf = (shown: number): number =>
+      base + before[shown]! + (shown === total ? 0 : utf8LinesSize([cutLine(total - shown, 0, FINDINGS)]));
+    for (let shown = total - 1; shown >= 0; shown -= 1) {
+      if (sizeOf(shown) <= limit) {
+        // A guard: the size above is exact, but the limit must hold even if it were not.
+        const body = renderParts(withLines(linesFor(shown)));
+        if (fits(body)) {
+          return body;
+        }
       }
-      size = next;
-      shown += 1;
     }
-    if (shown > 0) {
-      const rest = items.length - shown;
-      return renderParts(
-        withSection([...note, ...items.slice(0, shown).flat(), ...(rest === 0 ? [] : [cutLine(rest, 0, FINDINGS)])]),
-      );
+    return restOnly;
+  }
+  const fitted = renderWithinLimit(parts, limit);
+  if (fits(fitted)) {
+    return fitted;
+  }
+  for (const part of rest) {
+    if (part.kind === 'section') {
+      for (const entry of part.items) {
+        entry.cut = false;
+        entry.detailCut = false;
+      }
     }
   }
-  const leftOut = [advisoryLeftOutLine(findings.length)];
-  return renderParts(withSection(fits(leftOut) ? leftOut : []));
-}
-
-// The one line an advisory section holds when none of its findings fit.
-function advisoryLeftOutLine(count: number): string {
-  return `- ${wholeNumber(count)} advisory ${count === 1 ? 'finding' : 'findings'} not shown here, to keep this comment under the size usabl posts.`;
+  return renderWithinLimit(
+    rest.map((part) => (part.kind === 'cut-note' ? { kind: 'cut-note', leftOut: advisory.items.length } : part)),
+    limit,
+  );
 }
 
 // The headline is built from the group's fields rather than from one formatted string, so every
@@ -1174,11 +1218,10 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
   const deterministic = [...deterministicNew, ...deterministicRecorded];
   const collapsedGating = renderCollapsedFindings(deterministic, config);
   const blank = fixed(['']);
-  // The advisory section is filled only after the rest of the comment is fitted to the limit.
-  const slot = advisorySlot();
+  const advisorySection = renderAdvisorySection(advisory);
   const findingSections: CommentPart[] =
     collapsedGating !== null
-      ? [collapsedGating, blank, slot]
+      ? [collapsedGating, blank, advisorySection]
       : [
           // A new finding usabl could not decide blocks the run, but it is not an accessibility
           // barrier found, so it has its own heading. Failures first, as the terminal lists them.
@@ -1196,7 +1239,7 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
           blank,
           renderFindingGroup('Known (recorded debt)', deterministicRecorded, 'recorded', true),
           blank,
-          slot,
+          advisorySection,
         ];
   const optional = (part: CommentSection | null): CommentPart[] => (part === null ? [] : [part]);
 
@@ -1215,7 +1258,5 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
     blank,
     renderAnnouncements(safe),
   ];
-  // Fitting marks each item it cuts, so fillAdvisorySlot renders the same fitted parts again.
-  const fitted = renderWithinLimit(parts, limit);
-  return advisory.length === 0 ? fitted : fillAdvisorySlot(parts, slot, advisory, limit);
+  return advisory.length === 0 ? renderWithinLimit(parts, limit) : renderWithAdvisory(parts, advisorySection, limit);
 }
