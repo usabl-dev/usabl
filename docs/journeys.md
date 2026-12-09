@@ -42,8 +42,9 @@ hook), `usabl install --claude-skill` (the on-demand `/usabl-check` skill), `usa
 **Prevention:** Accurate findings on the fixture set; `not_covered` only with a reason; the
 evidence floor keeps carried debt from blocking, so what gates is a new, unwaived
 violation above the floor, unconfirmed coverage, or a guarded policy edit. The
-`stop-hook` command always exits 0 and blocks through a stdout decision, so a wedged
-hook can never freeze the assistant through an exit code.
+`stop-hook` command exits 0 for every stop it answers and blocks through a stdout decision,
+so a wedged hook can never freeze the assistant through an exit code. It exits 2 when its
+command line is refused, such as for an unknown flag.
 
 ---
 
