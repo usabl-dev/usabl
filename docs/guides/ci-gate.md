@@ -488,7 +488,7 @@ Each input is a plain environment variable or an argument. An argument wins over
 
 | Input                    | Variable              | Argument         | What it is                                                                                                       |
 | ------------------------ | --------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Base commit              | `USABL_BASE`          | `--base`         | The full commit id the change is compared against, such as the tip of the target branch when the run started.  |
+| Base commit              | `USABL_BASE`          | `--base`         | The full commit id the trusted ref names: the tip of the target branch as your CI fetched it. Never the merge base. |
 | Head commit              | `USABL_HEAD`          | `--head`         | The full commit id under test. The checkout must be at this commit.                                              |
 | Trusted ref              | `USABL_TRUSTED_REF`   | `--trusted-ref`  | The protected target branch as your CI fetched it from the server, such as `refs/remotes/origin/main`.          |
 | Engine                   | `USABL_ENGINE`        | `--engine`       | The absolute path of a usabl engine folder built from a commit you pin, outside the checkout.                    |
@@ -498,20 +498,45 @@ Each input is a plain environment variable or an argument. An argument wins over
 
 What each input means for the judge:
 
-- **The checkout.** The script runs at the top of a full clone, not a shallow one, with the head
-  commit checked out and nothing changed in it: no edited file and no untracked file. Files git
-  ignores are fine. The clone must hold the base commit and the trusted ref. With submodules,
-  clone each one with full history, as the GitHub judge does. Node.js 22 and git 2.30 or later
-  must be on `PATH`, and neither may come from a folder inside the checkout.
-- **The base commit.** usabl reads `usabl.config.json`, the requirements, the evidence floor,
-  the waivers, and `appBaseUrl` at this commit, never from the head. The change is every file
-  that differs between the head and the commit the head shares with the base, which is what a
-  pull request shows. Write it as 40 or 64 lowercase hex characters.
-- **The trusted ref.** It tells the script which commits it may read policy from: the base must
-  be the commit the trusted ref names, or a commit before it on that branch. Write it as a full
-  ref name that starts with `refs/`, or as a full commit id. A short name such as `origin/main` is
-  refused, because git reads a tag or a local branch of that name first, and either could name
-  another commit.
+- **The checkout.** Run the script with `sh` at the top of a fresh, full clone: not a shallow
+  clone and not a sparse checkout, with no file marked skip-worktree or assume-unchanged. The head
+  commit is checked out and nothing in the checkout differs from it: no edited file, no untracked
+  file, and no file git ignores, such as a cache or a file another job left. `usabl check` reads
+  guarded files from the checkout, so the checkout must hold exactly the head commit's files. Keep
+  caches outside the checkout. If your CI puts files passed between jobs, such as the build
+  archive, into the workspace, move them outside the checkout before the step. The clone must hold
+  the base commit and the trusted ref. With submodules, clone each one with full history, as the
+  GitHub judge does.
+- **PATH, node, and git.** Node.js 22 and git 2.30 or later must be on `PATH`. Every `PATH` entry
+  must be an absolute folder outside the checkout and outside the folder for the result, also
+  when followed through links. Before it runs any program, the script checks each entry with shell
+  builtins and exits 4 on an empty entry, a relative entry, or an entry inside either folder,
+  because git and usabl find programs through the same `PATH`. It then asks `node` for its own
+  path once, from the root folder, and runs that program by its full path for every later step.
+  So a version manager shim, such as asdf, mise, or Volta, picks its version from your own
+  settings and the root folder, never from a file in the checkout. A node that is not a shim is
+  simpler still. The script runs git by its real path too. Its own git calls read no settings
+  from your home folder: if git says the checkout's owner is not you, run the script as the user
+  that owns the clone, or add the folder to `safe.directory` in git's system config.
+- **The base commit.** It must be the commit the trusted ref names: the tip of the target branch
+  as your CI fetched it. The script exits 4 for any other commit. usabl reads
+  `usabl.config.json`, the requirements, the evidence floor, the waivers, and `appBaseUrl` at this
+  commit, never from the head. On GitHub the base is the target branch's tip, and the change's
+  author cannot choose it. The merge base is different: the author chooses it by choosing where
+  to fork, and an older commit could miss a policy change made on the target branch since. Many
+  CIs give a "diff base" variable that is the merge base, so do not pass that. The change is every
+  file that differs between the head and the commit the head shares with the base, which is what
+  a pull request shows; usabl finds that commit itself. Write the base as a full commit id of the
+  repository's hash length: 40 lowercase hex characters for SHA-1, or 64 for SHA-256. A value of
+  the other length is refused, because git reads it as a tag or a branch name.
+- **The trusted ref.** It tells the script which commit it may read policy from. Write it as a
+  full ref name that starts with `refs/`, or as a full commit id. A ref name must name a ref of
+  exactly that name in the clone. git reads a full ref name that does not exist as a tag of the
+  same name, so the script checks the name with `git show-ref --verify`, and a missing ref exits
+  4. A short name such as `origin/main` is refused, because git reads a tag or a local branch of
+  that name first, and either could name another commit. A commit id as the trusted ref checks
+  nothing when it comes from the same place as the base, since the base must equal it. Use a ref
+  name your CI fetched from the server.
 - **The engine.** Build it in a step that runs no code from the change, from a full commit id of
   `usabl-dev/usabl` you trust, never a branch or a tag. It must sit outside the checkout, so
   nothing the change commits, such as a `node_modules` folder, can be loaded by it.
@@ -537,11 +562,11 @@ sandbox cannot start, the run is not a pass.
 | 1    | Regression. The change adds accessibility barriers.                                                                                                             | Block: the step fails           |
 | 2    | Accessibility passes, but a guarded file changed or the requirements could not be loaded, so a code owner must approve. The script cannot see that approval. | Block: the step fails           |
 | 3    | Not covered. usabl could not check or decide all of this change.                                                                                                | Block: the step fails           |
-| 4    | Could not run. An input is missing or wrong, the clone is shallow, a commit or the trusted ref is missing, the build or its server failed, or no valid Result. | Could not run: the step fails   |
+| 4    | Could not run. An input is missing or wrong, `PATH` has an entry in the checkout, the clone is shallow or sparse, the checkout is not the head as it is, a commit or the trusted ref is missing, the base is not the trusted ref's commit, the build or its server failed, or no valid Result. | Could not run: the step fails   |
 
 Any exit other than 0 must fail the step. A wrong guess is never a pass: when the script cannot
-find the base commit or the trusted ref, or cannot confirm the base is on the trusted ref, it
-exits 4. When accessibility fails and a guarded file changed too, it exits 1 or 3, never 2, so
+find the base commit or the trusted ref, or cannot confirm the base is the commit the trusted ref
+names, it exits 4. When accessibility fails and a guarded file changed too, it exits 1 or 3, never 2, so
 exit 2 always means accessibility passed. These are the exit codes `usabl check` uses, with one
 difference: `usabl check` exits 2 for a guarded change whatever the accessibility verdict is.
 
@@ -552,10 +577,13 @@ what a GitHub runner and the pull request event give the judge. Steps 11 and 12 
 `gate-comment` and `usabl-required` jobs.
 
 1. It checks every input. A missing or malformed one exits 4 before anything else runs.
-2. It checks the checkout: the top of a full clone, at the head commit, with nothing changed,
-   with `git` and `node` from outside it.
-3. It checks the trusted ref names a commit, the base commit is in the clone, and the base is
-   that commit or a commit before it.
+2. With shell builtins only, it checks it runs at the top of the checkout and that every `PATH`
+   entry is absolute and outside the checkout and the folder for the result. Then it finds `node`
+   and `git` once, by their real paths, and checks the checkout: a full clone, not shallow or
+   sparse, no marked file, at the head commit, with nothing changed and nothing ignored.
+3. It checks the trusted ref is a ref of exactly that name, or a commit id, that it names a
+   commit, that the base commit is in the clone, and that the base is the commit the trusted ref
+   names.
 4. It checks the engine and the folder for the result are outside the checkout, and makes that
    folder.
 5. It checks the build archive against the digest you gave, if you gave one, and records the
@@ -577,9 +605,20 @@ to set up in your own CI to keep it.
 
 - **Approval of a guarded change.** On GitHub, `usabl-policy` passes a guarded change only after
   a code owner who is not the author, and who has write access, approved the current head. The
-  script cannot read approvals, so it exits 2. If your forge can require a code owner's approval
-  for the guarded paths, you can let exit 2 through and rely on that approval. Never let exit 1,
-  3, or 4 through.
+  script cannot read approvals, so it exits 2. Let exit 2 through only as
+  [When you may let exit 2 through](#when-you-may-let-exit-2-through) says. Never let exit 1, 3, or
+  4 through.
+- **The forge's choice of base.** On GitHub, the forge sets the base to the target branch's tip,
+  and the change's author cannot choose it. Here your CI passes the base. The script refuses any
+  base but the commit the trusted ref names, but it cannot tell where a commit id came from. So
+  give the trusted ref as a ref name your CI fetched from the server, and never pass a value the
+  change can set.
+- **A policy check on the commits.** On GitHub, `usabl-policy` compares the guarded files of the
+  head commit with the trusted ref from git's objects, and never reads the checkout. Here the
+  policy answer comes from `usabl check`, which reads guarded files from the checkout. So the
+  script refuses a checkout that may not hold exactly the head commit's files: a shallow clone, a
+  sparse checkout, a file marked skip-worktree or assume-unchanged, a changed file, or a file git
+  ignores.
 - **The protection on the pipeline file.** Any change can edit the pipeline file that runs it, or
   a copy of this script, and make the step pass on its own run. So the verdict on a change that
   edits the pipeline file is not evidence. On GitHub, `usabl install --branch-rule` and
@@ -593,14 +632,27 @@ to set up in your own CI to keep it.
 - **A required check that cannot be skipped.** On GitHub, `usabl-required` always runs and checks
   the result of every job. Here the step's exit code is the whole decision. Make sure your CI does
   not count a skipped or cancelled step as passed.
-- **Job isolation and checked artifacts.** On GitHub, the build runs in its own machine with no
-  secret, no trusted job runs the change's code, and each job checks the engine and the build
-  against a digest that only the job that made them could set. Here the script checks that the
-  engine is outside the checkout, and checks the build's digest only when you pass one. So: build
-  in a separate job with no secret and no write token. Never run the change's code in the job
-  that runs the script: no install scripts, no build, no tests. Pass the build's sha256 to the
-  judge by a channel the build job cannot write, if your CI has one. Share no cache with a job
-  that runs the change's code.
+- **Job isolation and checked artifacts.** On GitHub, every job runs on a fresh machine, the
+  build runs with no secret, no trusted job runs the change's code, and each job checks the engine
+  and the build against a digest that only the job that made them could set. Here the script
+  checks that the engine is outside the checkout, and checks the build's digest only when you pass
+  one. So run the job that builds the engine and runs the script on a fresh machine or container
+  that no job running the change's code has used, with a fresh home folder and no process left
+  from another job. A separate job is not enough on runners where jobs share a host, a user, or a
+  home folder. The build job runs the change's code, and it can leave files there that the judge
+  job then uses: a `script-shell` line in `~/.npmrc` runs a program of its choice during the
+  engine's `npm run build`, a setting in `~/.gitconfig` can name a program git runs, Playwright
+  keeps Chromium in the home folder by default (`~/.cache/ms-playwright` on Linux), and a
+  process left running can rewrite the engine after it is built or answer on the app's port. If
+  your runners share hosts, give the judge job a host of its own, or a fresh container with its
+  own home folder. Build the engine with a fresh home folder and an empty npm config, as the
+  example below does. Build the app in a separate job with no secret and no write token, with
+  `npm ci --ignore-scripts` where your app allows it. Never run the change's code in the job that
+  runs the script: no install scripts, no build, no tests. Pass the build's sha256 to the judge by
+  a channel the build job cannot write, if your CI has one. Share no cache with a job that runs
+  the change's code. The script runs no npm, and neither does the engine. The script's own git
+  calls read no settings from the home folder, and its `PATH` check keeps any program in the
+  checkout from running. That covers the script's own steps only, not a shared host.
 - **The engine pin.** On GitHub, `usabl install --ci` writes the pin and `usabl doctor` reports a
   missing one. Here you write a full commit id into your pipeline by hand.
 - **The Chromium sandbox setting.** The GitHub judge turns off an Ubuntu setting that stops the
@@ -610,12 +662,36 @@ to set up in your own CI to keep it.
 - **Debt history.** The history workflow is GitHub only. Without a `usabl/history` branch, every
   run says tracking is off.
 
+### When you may let exit 2 through
+
+The script exits 2 when accessibility passes but usabl's verdict is `approval_required`: a
+guarded file changed, or the requirements could not be loaded. It cannot see approvals, so exit 2
+blocks unless you let it through. Let it through only when your forge enforces all of these for
+the protected branch:
+
+- A code owner rule covers every path usabl guards at the base: each entry in `guardedPaths` in
+  `usabl.config.json` at the base, every file each glob entry matches, and the files usabl always
+  guards: `usabl.config.json`, `usabl.routes.json`, `usabl.docs.json`, `.usabl-evidence.json`, and
+  `.usabl-waivers.json`.
+- The forge requires a code owner's approval before a change merges, and the approval must come
+  from someone other than the change's author.
+- The forge drops approvals when new commits are pushed, so an approval is always of the current
+  head.
+- The step still fails on exit 1, 3, and 4.
+
+On GitHub, `usabl enforce policy` checks the owners, the author, and the head itself. Here your
+forge is the only check, so check its rules when `guardedPaths` changes.
+
+Exit 2 also covers a run whose requirements could not be loaded. In that run no guarded file may
+have changed, so no forge rule asks for an approval. A team that lets exit 2 through then passes
+a run with no requirements loaded. The usabl report says which case it is. If that matters to
+you, read the report before you merge, or do not let exit 2 through.
+
 ### An example in plain shell steps
 
 This example is plain shell. It names no CI and uses no CI feature. The words in angle brackets
-come from your CI: most CIs give a job the target branch and both commits as variables, so check
-the names in your CI's documentation. `$HOME` stands for any folder outside the checkout of your
-repository.
+come from your CI: most CIs give a job the target branch and the head commit as variables, so
+check the names in your CI's documentation.
 
 The build job runs the change's code, so give it no secret. Pass the archive it makes to the
 judge job the way your CI passes files between jobs:
@@ -626,34 +702,47 @@ npm run build
 tar --create --exclude=./.usabl --file "<artifacts folder>/usabl-app-build.tar" --directory dist .
 ```
 
-The judge job runs no code from the change. Build the engine first, outside the checkout:
+The judge job runs on a fresh machine or container and runs no code from the change. It works in
+a new folder that `mktemp -d` makes, so a second run never finds the first run's folders. That
+folder is under `TMPDIR`, which must be outside the checkout. Build the engine there first, with
+a fresh home folder and an empty npm config, so no file another job left can change the build:
 
 ```sh
-git clone --quiet https://github.com/usabl-dev/usabl.git "$HOME/usabl-engine"
-git -C "$HOME/usabl-engine" checkout --quiet <a full commit id you trust>
-(cd "$HOME/usabl-engine" && npm ci && npm run build && npm prune --omit=dev)
-(cd "$HOME/usabl-engine" && node node_modules/playwright/cli.js install --with-deps chromium)
+work=$(mktemp -d)
+mkdir "$work/home"
+: > "$work/npmrc"
+git clone --quiet https://github.com/usabl-dev/usabl.git "$work/engine"
+git -C "$work/engine" checkout --quiet <a full commit id you trust>
+(
+  cd "$work/engine" &&
+    export HOME="$work/home" npm_config_userconfig="$work/npmrc" npm_config_globalconfig="$work/npmrc" &&
+    npm ci && npm run build && npm prune --omit=dev
+)
+(cd "$work/engine" && node node_modules/playwright/cli.js install --with-deps chromium)
 ```
 
 `--with-deps` installs system packages and needs root. If your runner has no root, use an image
 that already has Chromium's libraries, and drop `--with-deps`.
 
-Then, in a full clone of your repository at the head commit, fetch the target branch and run
-the script:
+Then, in a fresh, full clone of your repository at the head commit, move the build archive
+outside the checkout if your CI put it inside, fetch the target branch, take the base from the
+ref you fetched, and run the script:
 
 ```sh
+mv "<where your CI put the archive>/usabl-app-build.tar" "$work/usabl-app-build.tar"
 git fetch --no-tags origin "+refs/heads/<target branch>:refs/remotes/origin/<target branch>"
-USABL_BASE="<base commit id>" \
+base=$(git rev-parse --verify "refs/remotes/origin/<target branch>^{commit}")
+USABL_BASE="$base" \
 USABL_HEAD="<head commit id>" \
 USABL_TRUSTED_REF="refs/remotes/origin/<target branch>" \
-USABL_ENGINE="$HOME/usabl-engine" \
-USABL_BUILD_ARCHIVE="<artifacts folder>/usabl-app-build.tar" \
-USABL_OUT="$HOME/usabl-out" \
-sh "$HOME/usabl-engine/ci/usabl-gate.sh"
+USABL_ENGINE="$work/engine" \
+USABL_BUILD_ARCHIVE="$work/usabl-app-build.tar" \
+USABL_OUT="$work/out" \
+sh "$work/engine/ci/usabl-gate.sh"
 ```
 
-The step fails unless the script exits 0. Keep `$HOME/usabl-out/usabl-comment.md` and
-`$HOME/usabl-out/usabl-result.json` as the job's files, the way your CI keeps them.
+The step fails unless the script exits 0. Keep `$work/out/usabl-comment.md` and
+`$work/out/usabl-result.json` as the job's files, the way your CI keeps them.
 
 ### The script
 
@@ -678,12 +767,13 @@ This is `ci/usabl-gate.sh`, as it is in the engine's repository.
 # exits 1 or 3, never 2, so exit 2 always means accessibility passed.
 #
 # Inputs. Each is a plain environment variable or an argument, and an argument wins.
-#   USABL_BASE           --base          The full commit id the change is compared against. usabl
-#                                        reads its config and policy at this commit, never the head.
+#   USABL_BASE           --base          The full commit id the trusted ref names: the tip of the
+#                                        target branch, never the merge base. usabl reads its config
+#                                        and policy at this commit, never the head.
 #   USABL_HEAD           --head          The full commit id under test. The checkout must be at it.
 #   USABL_TRUSTED_REF    --trusted-ref   The protected branch as the CI fetched it from the server,
 #                                        as a full ref name such as refs/remotes/origin/main, or a
-#                                        full commit id. The base must be on it.
+#                                        full commit id. The base must be the commit it names.
 #   USABL_ENGINE         --engine        The absolute path of a usabl engine folder built from a
 #                                        commit you pin, outside the checkout.
 #   USABL_BUILD_ARCHIVE  --build         The absolute path of a tar archive of the head's build output.
@@ -691,9 +781,15 @@ This is `ci/usabl-gate.sh`, as it is in the engine's repository.
 #                                        usabl-result.json and usabl-comment.md.
 #   USABL_BUILD_SHA256   --build-sha256  Optional. The sha256 the build job gave for the archive.
 #
-# Run it at the top of a full clone, at the head commit, with nothing changed. It runs no code from
-# the checkout. It prints no page text of its own: the report it prints is usabl's, scrubbed.
+# Run it with sh at the top of a fresh, full clone, at the head commit, with nothing changed. Every
+# PATH entry must be absolute and outside the checkout and the folder for the result, and node and
+# git are each run by their full path, so it runs no program the change chose. It prints no page
+# text of its own: the report it prints is usabl's, scrubbed.
 # See "Run the gate in another CI" in docs/guides/ci-gate.md.
+
+# A shell such as bash takes functions from the environment, and one named like a command runs in
+# its place. None of these is a function here.
+unset -f '[' cat cd command git grep kill mkdir node printf pwd sleep test wait 2>/dev/null || :
 
 set -u
 
@@ -716,8 +812,8 @@ could_not_run() {
   exit 4
 }
 
-# A full commit id: exactly 40 or 64 lowercase hex characters. A shorter value can also be a branch
-# name, which git would read as that branch.
+# A full commit id: 40 or 64 lowercase hex characters. A shorter value can also be a branch name,
+# which git would read as that branch. Step 2 checks the length against the repository's own hash.
 is_commit_id() {
   case $1 in
     '' | *[!0123456789abcdef]*) return 1 ;;
@@ -725,17 +821,34 @@ is_commit_id() {
   [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]
 }
 
-# True when the program $1 that PATH finds is in a folder outside $2. A program found in a folder
-# inside the checkout would be code the change chose.
-found_outside() {
-  found=$(command -v "$1" 2>/dev/null) || return 1
-  case $found in
-    /*) ;;
-    *) return 1 ;;
+# Where the absolute path $1 is on disk, with every link followed, for a path that may not exist
+# yet: the real path of the deepest part of it that exists, then the rest as written. It uses shell
+# builtins only, so it runs before any program is trusted. It fails for a path through a link that
+# leads nowhere, and for a .. part after a part that does not exist, because either could later
+# lead anywhere.
+place_of() {
+  place_known=$1
+  place_rest=
+  until place_real=$(cd -P "$place_known" 2>/dev/null && pwd -P); do
+    if [ -h "$place_known" ] || [ "$place_known" = / ]; then
+      return 1
+    fi
+    place_rest=/${place_known##*/}$place_rest
+    place_known=${place_known%/*}
+    [ -n "$place_known" ] || place_known=/
+  done
+  case $place_rest/ in
+    */../*) return 1 ;;
   esac
-  found_dir=$(cd "$(dirname "$found")" 2>/dev/null && pwd -P) || return 1
-  case $found_dir/ in
-    "$2"/*) return 1 ;;
+  place=${place_real%/}$place_rest
+  printf '%s\n' "${place:-/}"
+}
+
+# True when the absolute path $1 is outside the checkout and outside the folder for the result.
+outside() {
+  outside_place=$(place_of "$1") || return 1
+  case $outside_place/ in
+    "$here"/* | "$out_place"/*) return 1 ;;
   esac
   return 0
 }
@@ -796,6 +909,9 @@ if ! is_commit_id "$trusted"; then
   esac
 fi
 
+# The folder for the result, without a slash at the end.
+out=${out%"${out##*[!/]}"}
+
 for path_input in "$engine" "$archive" "$out"; do
   case $path_input in
     /*) ;;
@@ -810,58 +926,144 @@ if [ -n "$expected_digest" ]; then
   [ "${#expected_digest}" -eq 64 ] || could_not_run "USABL_BUILD_SHA256 must be 64 lowercase hex characters"
 fi
 
-# 2. The checkout: the top of a full clone, at the head commit, with nothing changed, and git and
-# node from outside it.
+# 2. Where it runs, PATH, node and git, and the checkout. Until PATH is checked, only shell builtins
+# run: a program found through PATH in the checkout or in the folder for the result would be one
+# the change chose, and git and usabl look programs up through the same PATH.
 here=$(pwd -P) || could_not_run "it cannot read the folder it runs in"
-found_outside git "$here" || could_not_run "git must be on PATH, in a folder outside the checkout"
-found_outside node "$here" || could_not_run "node must be on PATH, in a folder outside the checkout"
+[ -e "$here/.git" ] || could_not_run "run it at the top of the checkout. The folder it runs in, $here, holds no .git"
+out_place=$(place_of "$out") ||
+  could_not_run "it cannot tell where the folder for the result, $out, would be: a part of it is a link that leads nowhere, or a .. part follows a part that does not exist"
+case $out_place/ in
+  "$here"/*) could_not_run "the folder for the result is inside the checkout, where every file usabl writes would read as part of the change. Give a folder outside it, and copy the result in afterwards if your CI keeps files only from there" ;;
+esac
 
-top=$(git rev-parse --show-toplevel 2>/dev/null) || could_not_run "the folder it runs in, $here, is not in a git checkout"
+path_rest=${PATH-}:
+while [ -n "$path_rest" ]; do
+  path_entry=${path_rest%%:*}
+  path_rest=${path_rest#*:}
+  case $path_entry in
+    /*) ;;
+    '') could_not_run "PATH has an empty entry, which stands for the folder a program runs in, such as the checkout. Remove it" ;;
+    *) could_not_run "PATH has the relative entry $path_entry, which names a folder inside the checkout when a program runs there. Give only absolute entries" ;;
+  esac
+  outside "$path_entry" ||
+    could_not_run "PATH has the entry $path_entry, which is inside the checkout or the folder for the result, or could lead there through a link that leads nowhere or a .. part, so a program found there could be one the change chose. Take it off PATH"
+done
+
+# node and git are each found once, by their real paths, and run by that path from then on. node is
+# asked for its own path from the root folder, so a version manager shim picks its version from no
+# file in the checkout.
+command -v node > /dev/null 2>&1 || could_not_run "node must be on PATH"
+node_bin=$(cd / && node -p process.execPath) || could_not_run "node on PATH did not say where its program is"
+case $node_bin in
+  /*/*) node_folder=${node_bin%/*} ;;
+  /*) node_folder=/ ;;
+  *) could_not_run "node on PATH did not say where its program is" ;;
+esac
+outside "$node_folder" || could_not_run "node runs the program $node_bin, which is inside the checkout or the folder for the result"
+git_found=$(command -v git) || could_not_run "git must be on PATH"
+git_bin=$(cd / && "$node_bin" -e 'process.stdout.write(require("node:fs").realpathSync(process.argv[1]))' "$git_found") ||
+  could_not_run "git on PATH, $git_found, is not a program file"
+case $git_bin in
+  /*/*) git_folder=${git_bin%/*} ;;
+  /*) git_folder=/ ;;
+  *) could_not_run "git on PATH, $git_found, is not a program file" ;;
+esac
+outside "$git_folder" || could_not_run "git on PATH is the program $git_bin, which is inside the checkout or the folder for the result"
+
+# Every git this script runs reads no settings from the home folder, where a job that shares the
+# host could leave a filter program, and starts no fsmonitor or hook program and no fetch.
+run_git() {
+  HOME=/dev/null XDG_CONFIG_HOME=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=none GIT_NO_LAZY_FETCH=1 \
+    "$git_bin" -c core.fsmonitor= -c core.hooksPath=/dev/null "$@"
+}
+
+# The checkout: the top of a full clone, not shallow or sparse, at the head commit, with nothing
+# changed and nothing ignored in it. usabl check reads guarded files from the checkout, so it must
+# hold exactly the head commit's files.
+top=$(run_git rev-parse --show-toplevel) ||
+  could_not_run "git cannot read the checkout in $here. If git says its owner is not you, run the script as the user that owns the clone, or add the folder to safe.directory in git's system config: the script reads no git settings from the home folder"
 [ "$top" = "$here" ] || could_not_run "run it at the top of the checkout, $top, not in $here"
 
-shallow=$(git rev-parse --is-shallow-repository 2>/dev/null) || could_not_run "git could not say whether this clone is shallow. usabl needs git 2.30 or later"
+format=$(run_git rev-parse --show-object-format 2>/dev/null) ||
+  could_not_run "git could not say which hash this repository uses. usabl needs git 2.30 or later"
+case $format in
+  sha1) id_length=40 ;;
+  sha256) id_length=64 ;;
+  *) could_not_run "this repository uses the hash $format, which this script does not know" ;;
+esac
+# A value of the other length is no commit id in this repository, so git would read it as a name.
+for id_input in "$base" "$head" "$trusted"; do
+  if is_commit_id "$id_input" && [ "${#id_input}" -ne "$id_length" ]; then
+    could_not_run "$id_input must be a full commit id of $id_length characters, the length of this repository's hash, $format. git reads a value of the other length as a tag or a branch name"
+  fi
+done
+
+shallow=$(run_git rev-parse --is-shallow-repository 2>/dev/null) || could_not_run "git could not say whether this clone is shallow. usabl needs git 2.30 or later"
 [ "$shallow" = false ] || could_not_run "this clone is shallow, so usabl cannot read the history it compares. Clone with full history, or run git fetch --unshallow first"
 
-at=$(git rev-parse --verify --quiet --end-of-options 'HEAD^{commit}') || could_not_run "the checkout has no commit checked out"
+sparse=$(run_git config --type=bool --get core.sparseCheckout 2>/dev/null)
+case $? in
+  0) [ "$sparse" = false ] || could_not_run "this checkout is sparse, so files of the head commit may be missing from it, and usabl check reads guarded files from the checkout. Run it in a full checkout, or run git sparse-checkout disable first" ;;
+  1) ;;
+  *) could_not_run "git could not read core.sparseCheckout" ;;
+esac
+tracked=$(run_git ls-files -v) || could_not_run "git could not list the files in the checkout"
+newline='
+'
+case $newline$tracked in
+  *"$newline"[!H]*)
+    could_not_run "a file in the checkout has a mark that keeps git from comparing it with the head commit, such as skip-worktree or assume-unchanged, so the file on disk may not be the head's. Run it in a fresh clone"
+    ;;
+esac
+
+at=$(run_git rev-parse --verify --quiet --end-of-options 'HEAD^{commit}') || could_not_run "the checkout has no commit checked out"
 [ "$at" = "$head" ] || could_not_run "the checkout is at $at, not at the head commit $head"
 
-changes=$(git -c core.fsmonitor=false status --porcelain --untracked-files=all 2>/dev/null) ||
+changes=$(run_git status --porcelain --untracked-files=all 2>/dev/null) ||
   could_not_run "git could not list the changes in the checkout"
 [ -z "$changes" ] ||
   could_not_run "the checkout has changes git does not ignore: an edited, staged, or untracked file. The judge reads the head commit as it is, so run it in a fresh clone and build the app elsewhere"
+ignored=$(run_git status --porcelain --untracked-files=all --ignored 2>/dev/null) ||
+  could_not_run "git could not list the files git ignores in the checkout"
+[ -z "$ignored" ] ||
+  could_not_run "the checkout holds a file git ignores, such as a cache or a file left by another job. The judge reads the checkout as the head commit, so run it in a fresh clone, and keep caches and archives outside the checkout"
 
-# 3. The trusted ref names a commit, the base commit is in the clone, and the base is that commit
-# or a commit before it on that branch. usabl reads policy at the base, so a base the trusted
-# branch never held could carry policy no one approved.
-trusted_commit=$(git rev-parse --verify --quiet --end-of-options "$trusted^{commit}") ||
+# 3. The trusted ref names a commit, and the base is that commit. git reads a full ref name that
+# does not exist as a tag of the same name, so a ref name must be a ref of exactly that name. usabl
+# reads policy at the base. On GitHub the base is the target branch's tip, and the change's author
+# cannot choose it. An older commit, such as the merge base, could miss a policy change made since.
+if is_commit_id "$trusted"; then
+  trusted_object=$trusted
+else
+  trusted_object=$(run_git show-ref --verify --hash "$trusted" 2>/dev/null) ||
+    could_not_run "the trusted ref $trusted names no commit in this clone: there is no ref of that exact name. Fetch the protected branch from the server first"
+fi
+trusted_commit=$(run_git rev-parse --verify --quiet --end-of-options "$trusted_object^{commit}") ||
   could_not_run "the trusted ref $trusted names no commit in this clone. Fetch the protected branch from the server first"
-git rev-parse --verify --quiet --end-of-options "$base^{commit}" > /dev/null ||
+run_git rev-parse --verify --quiet --end-of-options "$base^{commit}" > /dev/null ||
   could_not_run "the base commit $base is not in this clone. Fetch it first"
-git merge-base --is-ancestor "$base" "$trusted_commit" 2>/dev/null ||
-  could_not_run "the base commit $base is not on the trusted ref $trusted: it is neither the commit the trusted ref names nor a commit before it, so the policy at it is not trusted"
+[ "$base" = "$trusted_commit" ] ||
+  could_not_run "the base commit $base is not the commit the trusted ref $trusted names, $trusted_commit. usabl reads policy at the base, so give the trusted ref's commit as the base, never the merge base: an older commit could miss a policy change made since"
 printf 'usabl gate: judging head %s against base %s, on the trusted ref %s\n' "$head" "$base" "$trusted"
 
 # 4. The engine is outside the checkout, so nothing the change commits, such as a node_modules
 # folder, is code the engine loads.
-engine_real=$(cd "$engine" 2>/dev/null && pwd -P) || could_not_run "the engine folder $engine does not exist"
+engine_real=$(cd -P "$engine" 2>/dev/null && pwd -P) || could_not_run "the engine folder $engine does not exist"
 case $engine_real/ in
   "$here"/*) could_not_run "the engine is inside the checkout, so the change could choose the code that judges it. Build the engine in a folder outside the checkout" ;;
 esac
 cli=$engine_real/dist/cli.js
 [ -f "$cli" ] || could_not_run "the engine folder $engine has no dist/cli.js. Build the engine with npm run build"
 
-# The folder for the result is outside the checkout too. Every file written inside it would read
-# as part of the change.
-out_parent=$(cd "$(dirname "$out")" 2>/dev/null && pwd -P) || could_not_run "the folder that would hold $out does not exist"
-case $out_parent/ in
-  "$here"/*) could_not_run "the folder for the result is inside the checkout, where every file usabl writes would read as part of the change. Give a folder outside it, and copy the result in afterwards if your CI keeps files only from there" ;;
-esac
+# The folder for the result is outside the checkout too, as step 2 checked. Every file written
+# inside the checkout would read as part of the change.
 [ -f "$archive" ] || could_not_run "the build archive $archive is not a file"
 mkdir "$out" 2>/dev/null || could_not_run "could not make the folder for the result, $out. It must not exist yet, and the folder that holds it must"
 
 # 5. The build archive matches the digest the build job gave, when it gave one. The digest of the
 # archive this script reads is what the Result records, so the verdict names the bytes it judged.
-digest=$(cd "$out" && node -e '
+digest=$(cd "$out" && "$node_bin" -e '
 const hash = require("node:crypto").createHash("sha256");
 require("node:fs").createReadStream(process.argv[1])
   .on("error", () => process.exit(1))
@@ -876,13 +1078,13 @@ export USABL_BUILD_DIGEST
 
 # 6. Unpack the build: regular files and folders only, no absolute path, no .. part, into a new
 # folder, within usabl's size bounds.
-(cd "$out" && node "$cli" extract-build --archive "$archive" --into "$out/build") ||
+(cd "$out" && "$node_bin" "$cli" extract-build --archive "$archive" --into "$out/build") ||
   could_not_run "usabl extract-build refused the build archive. Its reason is above"
 
 # 7. Serve the build on the origin of appBaseUrl in usabl.config.json at the base commit. The
 # server binds only a loopback host with an explicit port, so the change cannot move the judge to
 # a server of its own.
-node "$cli" serve-build --dir "$out/build" --trusted-ref "$base" > "$out/serve.log" 2>&1 &
+"$node_bin" "$cli" serve-build --dir "$out/build" --trusted-ref "$base" > "$out/serve.log" 2>&1 &
 server_pid=$!
 tries=0
 until grep -q 'usabl: serving' "$out/serve.log" 2>/dev/null; do
@@ -897,14 +1099,14 @@ done
 # 8. The judge. The trusted ref is the base commit, so the change cannot rewrite the policy it is
 # judged by. The browser reaches only the trusted origins, with Chromium's sandbox on.
 code=0
-node "$cli" check --ci --trusted-ref "$base" --isolated-browser --json > "$out/usabl-result.json" || code=$?
+"$node_bin" "$cli" check --ci --trusted-ref "$base" --isolated-browser --json > "$out/usabl-result.json" || code=$?
 
 # 9. Stop the build server.
 stop_server
 
 # 10. Check the Result before anything reads it: the schema, an exit code that matches the process,
 # the isolated browser, and the build digest. Node builtins only, run outside the checkout.
-policy=$(cd "$out" && USABL_EXIT=$code USABL_RESULT="$out/usabl-result.json" node <<'NODE'
+policy=$(cd "$out" && USABL_EXIT=$code USABL_RESULT="$out/usabl-result.json" "$node_bin" <<'NODE'
 const fs = require('node:fs');
 const refuse = (why) => {
   process.stderr.write('usabl gate: the Result is not valid: ' + why + '\n');
@@ -928,14 +1130,18 @@ if (judge.buildDigest !== process.env.USABL_BUILD_DIGEST) refuse('the Result doe
 process.stdout.write(result.verdict === 'approval_required' ? 'hold' : 'clear');
 NODE
 ) || could_not_run "the judge produced no valid Result, so there is no usabl report. The reason is above"
+case $policy in
+  hold | clear) ;;
+  *) could_not_run "the check of the Result gave no policy answer, so the script cannot tell whether a guarded file changed" ;;
+esac
 
 enforce_exit=0
-(cd "$out" && node "$cli" enforce accessibility < "$out/usabl-result.json") || enforce_exit=$?
+(cd "$out" && "$node_bin" "$cli" enforce accessibility < "$out/usabl-result.json") || enforce_exit=$?
 
 # 11. The report a pull request comment would carry, with the noise budget from the config at the
 # base commit. A base with no config gets the default budget. Page text in it is scrubbed.
-git cat-file blob "$base:usabl.config.json" > "$out/base-usabl.config.json" 2>/dev/null || :
-(cd "$out" && node "$cli" comment --config "$out/base-usabl.config.json" < "$out/usabl-result.json" > "$out/usabl-comment.md") || :
+run_git cat-file blob "$base:usabl.config.json" > "$out/base-usabl.config.json" 2>/dev/null || :
+(cd "$out" && "$node_bin" "$cli" comment --config "$out/base-usabl.config.json" < "$out/usabl-result.json" > "$out/usabl-comment.md") || :
 report=no
 if [ -s "$out/usabl-comment.md" ] && grep -q -F '<!-- usabl-report -->' "$out/usabl-comment.md"; then
   report=yes
@@ -957,7 +1163,7 @@ case $enforce_exit in
     if [ "$policy" = hold ]; then
       printf 'usabl gate: block (exit 2). Accessibility passes, but a code owner must approve this change.\n'
       printf '  - a guarded file changed, or the requirements could not be loaded; the usabl report says which\n'
-      printf '  - this script cannot see approvals. Let exit 2 through only where your forge requires a code owner to approve this change\n'
+      printf '  - this script cannot see approvals. Let exit 2 through only as "When you may let exit 2 through" in docs/guides/ci-gate.md says\n'
       exit 2
     fi
     printf 'usabl gate: pass. Accessibility and policy both pass for this head.\n'
@@ -1003,11 +1209,24 @@ documents for expressions.
 an engine bundled from the source. They give exit 0 for a change with no UI file, from variables
 and from arguments, exit 2 for a guarded change, exit 3 for a UI file no screen covers, and exit 4
 for a base commit not in the clone, a trusted ref that names no commit, a shallow clone, a missing
-input, a checkout not at the head, a base not on the trusted ref, a short trusted ref name, a
-checkout with an untracked file, an engine inside the checkout (which never runs), a result folder
-inside the checkout or one that exists, a build that does not match its digest, and a Result that
-does not record the isolated browser. A real-browser test runs it on the self-gate screen for exit 0
-(verified) and on the same screen with a field's label taken away for exit 1 (a regression). The
-script passes shellcheck as POSIX sh, and a test checks that the copy in this guide is the file. It
-has not run on any hosted CI, GitHub's included. In the example above, the tests run the script
-call the way the last block does; the build job and the engine build have not been run as written.
+input, a checkout not at the head, a base that is not the trusted ref's commit, a short trusted
+ref name, a trusted ref with a character a branch name cannot hold, a checkout with an untracked
+file, an engine inside the checkout (which never runs), a result folder inside the checkout or one
+that exists, a build that does not match its digest, an archive `usabl extract-build` refuses, a
+build server that does not start, an engine that writes no Result or half of one, and a Result
+that does not record the isolated browser or gives no policy answer. Four cases that once passed
+now exit 4: a program the change commits in a folder on `PATH` (it never runs), a tag named like
+the trusted ref when the ref is absent, the merge base given as the base (the same change exits 2
+with the trusted ref's commit as the base), and a sparse checkout that leaves out a guarded folder
+the change adds (the same change exits 2 in a full checkout). Tests also give exit 4, with no
+planted program run, for a relative or empty `PATH` entry, a `PATH` entry that reaches the
+checkout through a link or lies in the folder for the result, `git` and `node` in the checkout, a
+run outside the top of the checkout, a commit id of the other hash's length, a file marked
+skip-worktree or assume-unchanged, and a file git ignores. Other tests show that a version manager
+shim cannot pick a node from the checkout, that a git filter program in the home folder does not
+run, and that a shell function from the environment does not run in place of a command under
+bash. A real-browser test runs it on the self-gate screen for exit 0 (verified) and on the same
+screen with a field's label taken away for exit 1 (a regression). The script passes shellcheck as
+POSIX sh, and a test checks that the copy in this guide is the file. It has not run on any hosted
+CI, GitHub's included. In the example above, the tests run the script call
+the way the last block does; the build job and the engine build have not been run as written.
