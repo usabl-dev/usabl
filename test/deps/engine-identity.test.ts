@@ -44,4 +44,10 @@ describe('the engine identity and the source parser', () => {
     await expect(readCoreVersions()).rejects.toThrow(/@babel\/parser/);
     state.parserVersion = '7.29.11';
   });
+
+  it('says what to do when the parser version cannot be read', async () => {
+    state.parserVersion = 'unknown';
+    await expect(readCoreVersions()).rejects.toThrow(/reinstall the dependencies/);
+    state.parserVersion = '7.29.11';
+  });
 });
