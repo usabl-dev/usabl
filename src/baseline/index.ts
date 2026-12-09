@@ -249,11 +249,35 @@ function placeholderCarry(previous: PreviousFloor, carried: FloorEntry[]): Floor
   return carried.filter((entry) => entry.identityBasis !== 'count');
 }
 
+// What a refusal prints in place of a rule id it does not show, and the one line that says why.
+const HIDDEN_RULE_ID = 'a rule id that is not shown';
+const HIDDEN_RULE_ID_REASON =
+  `${HIDDEN_RULE_ID}: it has characters a rule id does not use, such as URL parameter marks, ` +
+  'a credential-like word, or more than 120 characters, so it could hold a value.';
+const MAX_SHOWN_RULE_ID = 120;
+// Letters and digits, with -, _, ., / or : between them.
+const RULE_ID_SHAPE = /^[A-Za-z0-9]+(?:[-_./:]+[A-Za-z0-9]+)*$/;
+
+/**
+ * The rule id as every refusal in this file prints it, or null when it is not shown. A rule id comes
+ * from the committed floor, so a floor edited by hand or written by another engine can put a token
+ * there. It is shown only when it has the shape of a rule id and the credential key check finds no
+ * credential-like word in it. Each part between `/` and `:` is read as a URL parameter name, so
+ * `api_key/SECRETVALUE` reads as the name `api_key` and is not shown.
+ */
+function shownRuleId(rule: string): string | null {
+  if (rule.length > MAX_SHOWN_RULE_ID || !RULE_ID_SHAPE.test(rule)) return null;
+  const asParameterNames = `?${rule.split(/[/:]/).join('&')}`;
+  if (credentialKeyWords(asParameterNames, SCREEN_ID_KEY_RULE).length > 0) return null;
+  return scrubString(rule);
+}
+
 /**
  * The lines of an older floor refusal: each screen without its URL parameters, its rules, and how
  * many entries it holds. These refusals run before the credential key check, so a screen id here can
  * still hold a token. Screen ids that differ only in their parameters share one line, which says how
- * many ids it stands for, so the person still knows how many screens to look at.
+ * many ids it stands for, so the person still knows how many screens to look at. Rules are grouped
+ * by their real id, and those that are not shown are counted.
  */
 function unseenOldEntryLines(entries: FloorEntry[]): string[] {
   const byShown = new Map<string, { ids: Set<string>; rules: Set<string>; entries: number }>();
@@ -265,17 +289,22 @@ function unseenOldEntryLines(entries: FloorEntry[]): string[] {
     line.entries += 1;
     byShown.set(shown, line);
   }
+  let anyHidden = false;
+  const lines = [...byShown.keys()].sort().map((shown) => {
+    const line = byShown.get(shown)!;
+    const screen = shown.length > 0 ? scrubString(shown) : '(the id starts with a URL parameter)';
+    const ids = line.ids.size > 1 ? `, ${line.ids.size} screen ids that differ only in their URL parameters` : '';
+    const rules = [...line.rules].sort().map(shownRuleId);
+    const printed = rules.filter((rule): rule is string => rule !== null);
+    const hidden = rules.length - printed.length;
+    if (hidden > 0) anyHidden = true;
+    const names = hidden === 0 ? printed : [...printed, hidden === 1 ? HIDDEN_RULE_ID : `${hidden} rule ids that are not shown`];
+    return `  - screen ${screen}${ids} (${names.join(', ')}): ${line.entries} entr${line.entries === 1 ? 'y' : 'ies'}`;
+  });
   return [
     'each screen is shown without its URL parameters, so no parameter value is printed. It is the start of a screen id in usabl.config.json:',
-    ...[...byShown.keys()].sort().map((shown) => {
-      const line = byShown.get(shown)!;
-      const screen = shown.length > 0 ? scrubString(shown) : '(the id starts with a URL parameter)';
-      const ids = line.ids.size > 1 ? `, ${line.ids.size} screen ids that differ only in their URL parameters` : '';
-      return (
-        `  - screen ${screen}${ids} (${[...line.rules].sort().map((rule) => scrubString(rule)).join(', ')}): ` +
-        `${line.entries} entr${line.entries === 1 ? 'y' : 'ies'}`
-      );
-    }),
+    ...lines,
+    ...(anyHidden ? [HIDDEN_RULE_ID_REASON] : []),
   ];
 }
 
@@ -343,12 +372,16 @@ function credentialKeysIn(entries: readonly FloorEntry[], carriedKeys: ReadonlyS
 }
 
 function formatCredentialKeyRefusal(found: CredentialKeyFound[]): string {
+  let anyHidden = false;
+  // Items are grouped by the real rule id, so two rule ids that are not shown print two lines.
   const lines = found.map((item) => {
     const screen = item.screen.length > 0 ? scrubString(item.screen) : '(the id starts with a URL parameter)';
     const words = [...item.words].sort().map((word) => `"${word}"`).join(', ');
     if (item.place === 'screenId') return `  - screenId of screen ${screen}: ${words}`;
     const source = item.place === 'carriedElementKey' ? 'carried from the existing floor' : 'recorded by this run';
-    return `  - elementKey on screen ${screen}, rule ${scrubString(item.rule)}, ${source}: ${words}`;
+    const rule = shownRuleId(item.rule);
+    if (rule === null) anyHidden = true;
+    return `  - elementKey on screen ${screen}, ${rule === null ? HIDDEN_RULE_ID : `rule ${rule}`}, ${source}: ${words}`;
   });
   const places = new Set(found.map((item) => item.place));
   return [
@@ -356,6 +389,7 @@ function formatCredentialKeyRefusal(found: CredentialKeyFound[]): string {
     `the floor would record an identity with a URL parameter whose name looks like a credential, and ${EVIDENCE_FLOOR_PATH} is committed.`,
     'each line names the field, the screen without its URL parameters, and the words that matched. No value is printed:',
     ...lines,
+    ...(anyHidden ? [HIDDEN_RULE_ID_REASON] : []),
     ...(places.has('screenId')
       ? [
           'for a screenId: give the screen an id with no URL parameters in usabl.config.json. If its URL needs a token,',
