@@ -94,6 +94,35 @@ describe('usabl debt overdue', () => {
     expect(outcome.text).toContain('maxAgeDays needs the debt history');
   });
 
+  // Tracking is on, but main never fully scanned the jobs screen, so its accepted debt has no
+  // first-seen date and maxAgeDays sets it no deadline. Saying "none overdue" with no word would
+  // read as if its age had been checked.
+  it('says maxAgeDays was not checked for debt on a screen main never fully scanned', async () => {
+    const jobs = entryFor(dialogAt(1, { screenId: 'jobs' }), 2);
+    const floor = JSON.stringify(floorOf([DIALOG, jobs]));
+    const expected =
+      '2 accessibility barriers have no first-seen date, because no full scan of main in the debt history has seen ' +
+      'them on their screen, so debtPolicy.maxAgeDays was not checked for them. Only their due dates were. The ' +
+      'history workflow records the date the next time it scans main with that screen fully checked.';
+
+    const overdue = await runOverdue(history(), async () => floor, 'HEAD', NOW, { policy: { enforce: true, maxAgeDays: 90 }, waivers: [] });
+    expect(overdue.exitCode).toBe(0);
+    expect(overdue.text).toContain('usabl debt overdue: no accessibility debt is overdue on main.');
+    expect(overdue.text).toContain(expected);
+
+    const debt = await runDebt(history(), async () => floor, 'HEAD', NOW, { policy: { enforce: true, maxAgeDays: 90 }, waivers: [] });
+    expect(debt.text).toContain(expected);
+  });
+
+  it('gives no such note when main has seen all its accepted accessibility debt, or the policy sets no maxAgeDays', async () => {
+    const seen = await runOverdue(history(), async () => JSON.stringify(FLOOR), 'HEAD', NOW, { policy: { enforce: true, maxAgeDays: 90 }, waivers: [] });
+    expect(seen.text).not.toContain('no first-seen date');
+
+    const jobs = entryFor(dialogAt(1, { screenId: 'jobs' }), 2);
+    const dueOnly = await runOverdue(history(), async () => JSON.stringify(floorOf([DIALOG, jobs])), 'HEAD', NOW, { policy: { enforce: true }, waivers: [] });
+    expect(dueOnly.text).not.toContain('no first-seen date');
+  });
+
   it('fails with exit 4 when the history exists and cannot be read, rather than report nothing overdue', async () => {
     const outcome = await runOverdue(history('{ not a record\n'), async () => JSON.stringify(FLOOR), 'HEAD', NOW, { policy: { enforce: true, maxAgeDays: 30 }, waivers: [] });
 

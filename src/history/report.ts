@@ -23,7 +23,7 @@ import { EMPTY_FLOOR, parseEvidenceFloor } from '../evidence/floor.js';
 import { TRUNCATED_WALK_RULE, waiverMatchesFinding } from '../gate/index.js';
 import { overdueDebtOf } from '../gate/overdue.js';
 import { overdueFacts } from '../output/debt.js';
-import { debtDeadlines, policyOn, policySentence } from './policy.js';
+import { debtAgeUnknown, debtDeadlines, policyOn, policySentence } from './policy.js';
 import { identityKey } from '../primitives/identity.js';
 import { compareCodeUnits } from '../primitives/sortKey.js';
 import { trackingOffSentence } from '../output/debt.js';
@@ -47,7 +47,10 @@ export interface DebtReport {
   rows: DebtRow[];
   // Only when the overdue debt policy is on: what it says, and the overdue debt on main. Absent
   // otherwise, so a report without the policy is the report usabl printed before it.
-  policy?: { sentence: string; overdue: OverdueDebt; maxAgeWithoutHistory: boolean };
+  // `ageUnknown` counts the accepted accessibility barriers that have no first-seen date while
+  // tracking is on and maxAgeDays is set: main never fully scanned their screen, so maxAgeDays sets
+  // them no deadline.
+  policy?: { sentence: string; overdue: OverdueDebt; maxAgeWithoutHistory: boolean; ageUnknown: number };
 }
 
 /** What `usabl debt` reads beside the floor and the history: the policy and the waivers. */
@@ -81,7 +84,28 @@ function policyReport(tracking: DebtTracking, inputs: DebtPolicyInputs, now: str
     sentence: policySentence(inputs.policy, dueDates),
     overdue,
     maxAgeWithoutHistory: inputs.policy.maxAgeDays !== undefined && tracking.read.kind === 'off',
+    ageUnknown: tracking.read.kind === 'on' ? barriersWithNoAge(inputs.policy, tracking) : 0,
   };
+}
+
+// The accepted accessibility barriers on main whose age is unknown with tracking on: no full scan
+// of main has seen them, so maxAgeDays sets them no deadline. Zero without maxAgeDays.
+function barriersWithNoAge(policy: DebtPolicyConfig, tracking: DebtTracking): number {
+  const open = tracking.effectiveFloor.entries.filter((entry) => entry.count > 0 && entry.rule !== TRUNCATED_WALK_RULE);
+  const unknown = debtAgeUnknown(policy, { ...tracking.effectiveFloor, entries: open }, tracking);
+  if (unknown === undefined) return 0;
+  const keys = new Set(unknown.identities.map((identity) => identityKey(identity)));
+  return open.filter((entry) => keys.has(identityKey(entry))).reduce((sum, entry) => sum + entry.count, 0);
+}
+
+function ageUnknownNote(barriers: number): string {
+  const subject = barriers === 1 ? '1 accessibility barrier has' : `${barriers} accessibility barriers have`;
+  return (
+    `${subject} no first-seen date, because no full scan of main in the debt history has seen ` +
+    `${barriers === 1 ? 'it on its screen' : 'them on their screen'}, so debtPolicy.maxAgeDays was not checked for ` +
+    `${barriers === 1 ? 'it' : 'them'}. Only ${barriers === 1 ? 'its due date was' : 'their due dates were'}. The ` +
+    'history workflow records the date the next time it scans main with that screen fully checked.'
+  );
 }
 
 // The lines that list overdue debt by screen and rule. Screen ids and rules are scrubbed; the rest
@@ -175,6 +199,7 @@ export function formatDebtReport(report: DebtReport): string {
     const overdue = report.policy.overdue.elsewhere;
     lines.push('', report.policy.sentence);
     if (report.policy.maxAgeWithoutHistory) lines.push(MAX_AGE_WITHOUT_HISTORY);
+    if (report.policy.ageUnknown > 0) lines.push(ageUnknownNote(report.policy.ageUnknown));
     if (overdue.length === 0) {
       lines.push('Overdue: none.');
     } else {
@@ -272,6 +297,7 @@ export async function runOverdue(
     '',
     policy.sentence,
     ...(policy.maxAgeWithoutHistory ? [MAX_AGE_WITHOUT_HISTORY] : []),
+    ...(policy.ageUnknown > 0 ? [ageUnknownNote(policy.ageUnknown)] : []),
     'This report decides no pull request. The gate blocks a pull request that touches a screen with overdue debt, by the same rule.',
     ...(count === 0 ? [] : ['Next: fix the oldest first, or accept them again in a reviewed change (usabl baseline --due <date>, debtPolicy.maxAgeDays, or a waiver with an expiry).']),
   ];
