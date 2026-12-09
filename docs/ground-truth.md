@@ -2711,8 +2711,10 @@ excluded files, the idle line says "Every changed file usabl would check was lef
 in place of "No UI files changed", and the pull request comment and the Stop hook add a sentence
 that says how many files usabl left out and that a screen that renders one was not checked, so the
 run does not read as plain nothing to check. Near the comment's size bound, the excluded files are
-cut before any gap or finding, one group at a time, and a line counts the groups cut. A separate
-line counts the files past the list of 20, and says that is what it counts.
+cut before any gap or finding, one group at a time, and a line counts the groups cut. The one
+exception is a comment that does not fit even with its advisory section left out: its advisory
+findings are then cut first (section 16). A separate line counts the files past the list of 20,
+and says that is what it counts.
 
 This rule has limits. usabl does not try to detect these loaders, and a test file loaded only
 through one of them is excluded:
@@ -6521,12 +6523,14 @@ than code units, or fewer code units than characters, so the body is under 65,53
 Every carried value is cut to a fixed length, marked `[shortened, N characters omitted]`.
 Coverage gaps are named up to 20 per state, and one line counts the rest of each state, as the
 transcript names up to 20 stops per screen. When the body is still over the bound, whole items
-are cut, lowest priority first: advisory findings, announcements, disclosed notes, excluded
-files (one group of files that share a reason at a time), recorded debt and other findings that
+are cut, lowest priority first: announcements, disclosed notes, excluded files (one group of
+files that share a reason at a time), advisory findings, recorded debt and other findings that
 do not gate, notices for floored accessibility barriers not seen, gaps after the first of each
-state, the framed detail under a gating finding, and last a gating finding's first line. When the
-rest of the comment fits as it is, nothing else is cut, and advisory findings take the room that
-is left (section 16). The marker, the verdict
+state, the framed detail under a gating finding, and last a gating finding's first line. A
+comment with advisory findings follows that order only while the rest of it fits without its
+advisory section: the cut then stops before recorded debt, and the advisory findings take the
+room that is left. When the rest does not fit even without them, the advisory findings are cut
+first (section 16). The marker, the verdict
 line, the approval line, the judge line, the receipt, the conformance counts, the debt lines,
 and the first coverage gap of each state are never cut, so every gap state the run had stays
 named. Each section that lost items says how
@@ -8165,12 +8169,17 @@ existed.
   on a verified run no longer calls them recorded.
 - **PR comment:** grouped under `### Advisory (non-gating)` below the gating sections, with the
   note in italics under the heading when the section holds a finding. Near the size bound there
-  are two cases. When the rest of the comment fits as it is, nothing else is cut, and the section
-  takes the room that is left: all of the advisory findings when they fit, else as many from the
-  front as fit and a line that counts the rest. The note goes with the last of them and is not
+  are two cases. When the rest of the comment fits as it is, the items outside the section are
+  cut as they were for the same Result before advisory findings carried the note:
+  announcements, disclosed notes, and excluded files, in that order, as many as went then. The
+  cut never goes on to recorded debt or anything above it, and if those cuts cannot bring the
+  comment under the bound, nothing outside the section is cut. The section then takes the room
+  that is left: all of the advisory findings when they fit, else as many from the front as fit
+  and a line that counts the rest. The note shows while at least one of them shows and is not
   counted as an item. When none fits, the section is its heading and that line; when those two
-  lines do not fit either, the section is left out whole. Nothing outside the section is cut, so
-  the note under the verdict is not printed. When the rest does not fit as it is, every advisory
+  lines do not fit either, the section is left out whole. When nothing outside the section was
+  cut, the note under the verdict is not printed; when something was, it counts the advisory
+  findings left out with every other item. When the rest does not fit as it is, every advisory
   finding is left out first, as the lowest tier, and the cut goes on through the other tiers in
   order. The section is then its heading and the line that counts them, and the note under the
   verdict counts them with every other item left out. The cut then reaches each later tier at the
