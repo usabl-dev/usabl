@@ -12,6 +12,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Page as PwPage } from 'playwright';
 import type { Page } from '../../src/contracts/index.js';
 import { makeFakePage } from '../../src/deps/fakes.js';
+import { actionWatchFor, type ActionWatchSession } from '../../src/voicing/action-watch.js';
+import type { WatchRecords } from '../../src/voicing/watched-actions.js';
 
 const adopted = vi.hoisted((): { page: Page | null; adoptions: number } => ({ page: null, adoptions: 0 }));
 
@@ -135,5 +137,125 @@ describe('checkPage without a watch gives the result it gave before the watch ex
     const result = await checkPage(pwPage('http://127.0.0.1:5173/login'), { screenId: 'clusters', projectRoot: root, tabCap: 10 });
 
     expect(asText(result, root)).toMatchInlineSnapshot(`"{"verdict":"not_covered","failures":[],"needsReview":[],"gaps":[{"ref":"landing:clusters","state":"not-covered","reason":"checkPage was told this page is screen clusters, at http://127.0.0.1:5173/clusters, and the page is at http://127.0.0.1:5173/login. Only the path and the fragment are compared, so a test on another host or port still matches. The page is not that screen, so usabl did not check it and reports no findings for it. If the session expired, sign in again before the check. If the screen moved, correct its url in usabl.config.json or pass expectedUrl. Addresses are shown without their sign-in credentials, query string, or fragment, because any of them can carry a token, so two addresses that differ only in the fragment look the same here."}],"drafts":[],"summary":"not_covered: 0 blocking, 0 needs review, 1 gap(s)","notes":[],"project":{"root":"<root>","configFound":true}}"`);
+  });
+});
+
+const FINDING_CHANGE = { added: { StaticText: 1 }, removed: {}, changed: {}, addedNames: ['Saved'] };
+
+// One silent action and one the watch could not judge.
+const TWO_ACTIONS: WatchRecords = {
+  actions: [
+    { number: 1, input: 'click', path: '#save', role: 'button', controlLeftPage: false, outcome: { kind: 'finding', change: FINDING_CHANGE } },
+    { number: 2, input: 'Enter', path: '#next', role: 'button', controlLeftPage: false, outcome: { kind: 'gap', reason: 'stale baseline', detail: null } },
+  ],
+  overflow: 0,
+  unobservedChanges: 0,
+};
+
+// A watch session that records when it was stopped, with fixed records.
+function fakeSession(page: PwPage, records: WatchRecords, order: string[] = []): ActionWatchSession & { stops: number } {
+  const session = {
+    page,
+    stops: 0,
+    settled: async () => true,
+    stop: async () => {
+      session.stops += 1;
+      order.push('stop');
+      return records;
+    },
+  };
+  return session;
+}
+
+describe('checkPage with a watch of the test\'s own actions', () => {
+  it('throws for a watch started on a different page, before it reads the project or touches the page', async () => {
+    adopted.page = scriptedPage([{ path: '#save', name: 'Save', role: 'button' }]);
+    const session = fakeSession(pwPage(), TWO_ACTIONS);
+
+    await expect(checkPage(pwPage(), { projectRoot: await project(), watch: actionWatchFor(session) })).rejects.toThrow(/different page/);
+    expect(session.stops).toBe(0);
+    expect(adopted.adoptions).toBe(0);
+  });
+
+  it('throws for a watch that watchActions did not return', async () => {
+    adopted.page = scriptedPage([{ path: '#save', name: 'Save', role: 'button' }]);
+    const page = pwPage();
+    const forged = { settled: async () => true, stop: async () => undefined };
+
+    await expect(checkPage(page, { projectRoot: await project(), watch: forged })).rejects.toThrow(/watchActions/);
+    expect(adopted.adoptions).toBe(0);
+  });
+
+  it('stops the watch before it adopts the page and before any provider presses a key', async () => {
+    const order: string[] = [];
+    adopted.page = scriptedPage([{ path: '#save', name: 'Save', role: 'button' }], {
+      tab: async () => {
+        order.push('tab');
+      },
+    });
+    const page = pwPage();
+    const session = fakeSession(page, TWO_ACTIONS, order);
+
+    await checkPage(page, { projectRoot: await project(), tabCap: 3, watch: actionWatchFor(session) });
+
+    expect(order[0]).toBe('stop');
+    expect(order.filter((entry) => entry === 'stop')).toHaveLength(1);
+    expect(order).toContain('tab');
+  });
+
+  it('adds one preview draft per action it could not call quiet, as advisory, and reports what it observed', async () => {
+    adopted.page = scriptedPage([{ path: '#save', name: 'Save', role: 'button' }]);
+    const page = pwPage();
+
+    const result = await checkPage(page, { screenId: 'clusters', projectRoot: await project(), tabCap: 10, watch: actionWatchFor(fakeSession(page, TWO_ACTIONS)) });
+
+    // Preview drafts never decide: the page reads as its deterministic checks found it.
+    expect(result.verdict).toBe('verified');
+    expect(result.failures).toEqual([]);
+    expect(result.needsReview).toEqual([]);
+    expect(result.advisory?.map((draft) => [draft.rule, draft.confidence, draft.elementPath, draft.screenId])).toEqual([
+      ['voicing/silent-change', 'fail', '#save', 'clusters'],
+      ['voicing/silent-change', 'unverified', '#next', 'clusters'],
+    ]);
+    expect(result.observed).toEqual({ actions: 2, judged: 1, gaps: 1 });
+    // checkPage's scrub puts the summary on one line, as it does the advisory line today.
+    expect(result.summary).toBe(
+      [
+        'verified: 0 blocking, 0 needs review, 0 gap(s)',
+        'advisory: 1 preview finding(s) and 1 preview check(s) usabl could not judge, shown for review and never counted in the verdict',
+        'watched actions: 2 action(s) observed, 1 judged, 1 not judged; preview, never counted in the verdict',
+      ].join(' '),
+    );
+  });
+
+  it('reads 0 actions observed, never clean, when the test performed none', async () => {
+    adopted.page = scriptedPage([{ path: '#save', name: 'Save', role: 'button' }]);
+    const page = pwPage();
+
+    const result = await checkPage(page, {
+      projectRoot: await project(),
+      tabCap: 10,
+      watch: actionWatchFor(fakeSession(page, { actions: [], overflow: 0, unobservedChanges: 0 })),
+    });
+
+    expect(result.observed).toEqual({ actions: 0, judged: 0, gaps: 0 });
+    expect(result.advisory).toBeUndefined();
+    expect(result.summary).toContain('0 actions observed');
+  });
+
+  it('drops the watch drafts with every other draft on a page that is not its screen, and still reports what it observed', async () => {
+    adopted.page = scriptedPage([{ path: '#save', name: 'Save', role: 'button' }], {
+      currentUrl: async () => 'http://127.0.0.1:5173/login',
+    });
+    const page = pwPage('http://127.0.0.1:5173/login');
+
+    const result = await checkPage(page, { screenId: 'clusters', projectRoot: await project(), tabCap: 10, watch: actionWatchFor(fakeSession(page, TWO_ACTIONS)) });
+
+    expect(result.verdict).toBe('not_covered');
+    expect(result.drafts).toEqual([]);
+    expect(result.advisory).toBeUndefined();
+    expect(result.gaps.map((gap) => gap.ref)).toEqual(['landing:clusters']);
+    expect(result.observed).toEqual({ actions: 2, judged: 1, gaps: 1 });
+    expect(result.summary).toContain('dropped');
   });
 });

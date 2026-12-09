@@ -1,0 +1,365 @@
+/**
+ * The silent change rule on the actions a Playwright test performs, without a browser. The watch
+ * in the browser records each action; these tests feed the judgment and the drafts what it read.
+ * The rule is the one the flow loop applies. The watch adds its own gaps, the hover rules, and
+ * evidence that never carries page text.
+ */
+import { describe, expect, it } from 'vitest';
+import type { AxTreeNode, AxTreeRead, Draft } from '../../src/contracts/index.js';
+import { runProviders } from '../../src/providers/index.js';
+import { SILENT_CHANGE_RULE, type ActionStepObservation, type BackgroundRegions } from '../../src/voicing/silent-change.js';
+import {
+  judgeWatchedAction,
+  observedActions,
+  WATCHED_ACTION_LIMIT,
+  watchedActionDrafts,
+  watchedActionsProvider,
+  watchSummaryLine,
+  type WatchedAction,
+  type WatchedActionFacts,
+  type WatchRecords,
+} from '../../src/voicing/watched-actions.js';
+import { draftsOf, testConfig } from '../helpers.js';
+import { makeFakePage } from '../../src/deps/fakes.js';
+
+function node(nodeId: number, parentId: number | null, role: string, name: string | null, extra: Partial<AxTreeNode> = {}): AxTreeNode {
+  return { nodeId, parentId, role, name, ignored: false, states: {}, busy: false, controls: [], ...extra };
+}
+
+// The body (10) holds a main landmark (2) with a Save button (3) and an empty region for results (6).
+function savePage(): AxTreeNode[] {
+  return [
+    node(1, null, 'RootWebArea', 'Rows'),
+    node(10, 1, 'generic', null, { ignored: true }),
+    node(2, 10, 'main', ''),
+    node(3, 2, 'button', 'Save'),
+    node(4, 3, 'StaticText', 'Save'),
+    node(6, 2, 'generic', ''),
+  ];
+}
+
+function tree(nodes: AxTreeNode[]): AxTreeRead {
+  return { kind: 'tree', documentNodeId: 1, nodes };
+}
+
+const NO_BACKGROUND: BackgroundRegions = { regions: new Set(), unknown: false };
+
+// A mouse click on Save that added the given nodes. Focus lands on Save, the acted control, as a
+// mouse click does.
+function clickFacts(added: AxTreeNode[], overrides: Partial<WatchedActionFacts> = {}, observation: Partial<ActionStepObservation> = {}): WatchedActionFacts {
+  return {
+    navigated: false,
+    overlapped: false,
+    baseline: 'current',
+    controlUnreadable: false,
+    background: NO_BACKGROUND,
+    observation: {
+      step: { do: 'click', selector: '#save' },
+      acted: 3,
+      focusBefore: null,
+      focusUnreadableBefore: null,
+      focusAfter: 3,
+      focusUnreadableAfter: null,
+      urlBefore: 'http://127.0.0.1:5173/clusters',
+      urlAfter: 'http://127.0.0.1:5173/clusters',
+      before: tree(savePage()),
+      after: tree([...savePage(), ...added]),
+      settle: { settled: true, waitedMs: 2000 },
+      drain: { texts: [], undecidable: null, sources: [] },
+      readError: null,
+      ...observation,
+    },
+    ...overrides,
+  };
+}
+
+const savedText = [node(7, 6, 'StaticText', 'Saved')];
+
+describe('judging one watched action', () => {
+  it('is a finding when the action changed the page, nothing was heard, and focus stayed on the clicked control', () => {
+    const outcome = judgeWatchedAction(clickFacts(savedText));
+    expect(outcome.kind).toBe('finding');
+  });
+
+  it('is quiet when a live region announced the change', () => {
+    const outcome = judgeWatchedAction(
+      clickFacts(savedText, {}, { drain: { texts: ['Saved'], undecidable: null, sources: [{ region: 1, removalOnly: false }] } }),
+    );
+    expect(outcome).toEqual({ kind: 'quiet' });
+  });
+
+  it('is a background announcements gap when the only speech came from a region that wrote outside every window', () => {
+    const outcome = judgeWatchedAction(
+      clickFacts(savedText, { background: { regions: new Set([1]), unknown: false } }, {
+        drain: { texts: ['Updated 3 s ago'], undecidable: null, sources: [{ region: 1, removalOnly: false }] },
+      }),
+    );
+    expect(outcome).toEqual({ kind: 'gap', reason: 'background announcements', detail: null });
+  });
+
+  it('names the watch gaps in a fixed order, before anything is compared', () => {
+    const all = { navigated: true, overlapped: true, baseline: 'stale' as const, controlUnreadable: true };
+    expect(judgeWatchedAction(clickFacts(savedText, all))).toEqual({ kind: 'gap', reason: 'navigated', detail: null });
+    expect(judgeWatchedAction(clickFacts(savedText, { ...all, navigated: false }))).toEqual({ kind: 'gap', reason: 'overlapping actions', detail: null });
+    expect(judgeWatchedAction(clickFacts(savedText, { baseline: 'never quiet', controlUnreadable: true }))).toEqual({
+      kind: 'gap',
+      reason: 'page never quiet',
+      detail: null,
+    });
+    expect(judgeWatchedAction(clickFacts(savedText, { baseline: 'none', controlUnreadable: true }))).toEqual({ kind: 'gap', reason: 'no baseline', detail: null });
+    expect(judgeWatchedAction(clickFacts(savedText, { baseline: 'stale', controlUnreadable: true }))).toEqual({ kind: 'gap', reason: 'stale baseline', detail: null });
+    expect(judgeWatchedAction(clickFacts(savedText, { controlUnreadable: true }))).toEqual({ kind: 'gap', reason: 'unreadable control', detail: null });
+  });
+
+  it('is a gap, never quiet, when the control cannot be read, even when nothing changed', () => {
+    expect(judgeWatchedAction(clickFacts([], { controlUnreadable: true }))).toEqual({ kind: 'gap', reason: 'unreadable control', detail: null });
+  });
+
+  it('is a focus unreadable gap, never quiet, for a key press whose focus could not be read before it', () => {
+    const outcome = judgeWatchedAction(
+      clickFacts([], {}, { step: { do: 'activate' }, acted: null, focusUnreadableBefore: 'closed-shadow-root' }),
+    );
+    expect(outcome).toEqual({ kind: 'gap', reason: 'focus unreadable', detail: null });
+  });
+
+  it('does not count a tooltip that the hover before the click opened', () => {
+    const outcome = judgeWatchedAction(clickFacts([node(8, 2, 'tooltip', 'Saves the form'), node(9, 8, 'StaticText', 'Saves the form')]));
+    expect(outcome).toEqual({ kind: 'quiet' });
+  });
+
+  it('does not count what the control names through aria-describedby', () => {
+    const before = savePage().map((entry) => (entry.nodeId === 3 ? { ...entry, describedBy: [8] } : entry));
+    const outcome = judgeWatchedAction(
+      clickFacts([], {}, {
+        before: tree(before),
+        after: tree([...before, node(8, 2, 'generic', ''), node(9, 8, 'StaticText', 'Opens in a new tab')]),
+      }),
+    );
+    expect(outcome).toEqual({ kind: 'quiet' });
+  });
+
+  it('still counts a change that is neither a tooltip nor named by aria-describedby', () => {
+    const before = savePage().map((entry) => (entry.nodeId === 3 ? { ...entry, describedBy: [8] } : entry));
+    const outcome = judgeWatchedAction(
+      clickFacts([], {}, {
+        before: tree(before),
+        after: tree([...before, node(8, 2, 'generic', ''), node(11, 6, 'StaticText', 'Saved')]),
+      }),
+    );
+    expect(outcome.kind).toBe('finding');
+  });
+
+  it('exempts nothing when aria-describedby names an element that holds the control, or a landmark', () => {
+    const describing = (id: number): AxTreeNode[] => savePage().map((entry) => (entry.nodeId === 3 ? { ...entry, describedBy: [id] } : entry));
+    const judged = (nodes: AxTreeNode[], added: AxTreeNode[]): string =>
+      judgeWatchedAction(clickFacts([], {}, { before: tree(nodes), after: tree([...nodes, ...added]) })).kind;
+    // The main landmark (2), which also holds the control.
+    expect(judged(describing(2), [node(11, 6, 'StaticText', 'Saved')])).toBe('finding');
+    // The body (10), which holds the control.
+    expect(judged(describing(10), [node(11, 6, 'StaticText', 'Saved')])).toBe('finding');
+    // A landmark that does not hold the control.
+    const aside = [...describing(20), node(20, 1, 'complementary', '')];
+    expect(judged(aside, [node(11, 20, 'StaticText', 'Saved')])).toBe('finding');
+  });
+
+  it('counts a change under a tooltip that holds the control', () => {
+    const inside = [
+      node(1, null, 'RootWebArea', 'Rows'),
+      node(2, 1, 'main', ''),
+      node(5, 2, 'tooltip', ''),
+      node(3, 5, 'button', 'Save'),
+      node(6, 5, 'generic', ''),
+    ];
+    const outcome = judgeWatchedAction(clickFacts([], {}, { before: tree(inside), after: tree([...inside, node(11, 6, 'StaticText', 'Saved')]) }));
+    expect(outcome.kind).toBe('finding');
+  });
+
+  it('exempts the panel a disclosure controls, as the flow rule does', () => {
+    const panel = (expanded: string): AxTreeNode[] => [
+      node(1, null, 'RootWebArea', 'Rows'),
+      node(2, 1, 'main', ''),
+      node(3, 2, 'button', 'Details', { states: { expanded }, controls: [12] }),
+      node(12, 2, 'generic', ''),
+    ];
+    const outcome = judgeWatchedAction(
+      clickFacts([], {}, { before: tree(panel('false')), after: tree([...panel('true'), node(13, 12, 'StaticText', 'More')]) }),
+    );
+    expect(outcome).toEqual({ kind: 'quiet' });
+  });
+
+  it('exempts the panel a disclosure in a shadow root controls, from the relation the watch read in the DOM', () => {
+    // The browser gives no controls relation for ids inside a shadow root, so the tree has none.
+    const panel = (expanded: string): AxTreeNode[] => [
+      node(1, null, 'RootWebArea', 'Rows'),
+      node(2, 1, 'main', ''),
+      node(20, 2, 'generic', ''),
+      node(3, 20, 'button', 'Shipping', { states: { expanded } }),
+    ];
+    const after = tree([...panel('true'), node(12, 20, 'generic', ''), node(13, 12, 'StaticText', 'Ships in two days')]);
+    expect(judgeWatchedAction(clickFacts([], { controls: [12] }, { before: tree(panel('false')), after }))).toEqual({ kind: 'quiet' });
+    // Without that read, the panel's content is a change.
+    expect(judgeWatchedAction(clickFacts([], {}, { before: tree(panel('false')), after })).kind).toBe('finding');
+    // A relation read in the DOM that names the element holding the control exempts nothing.
+    expect(judgeWatchedAction(clickFacts([], { controls: [20] }, { before: tree(panel('false')), after })).kind).toBe('finding');
+  });
+
+  it('exempts nothing when aria-controls names an element that holds the control', () => {
+    const page = (expanded: string): AxTreeNode[] => [
+      node(1, null, 'RootWebArea', 'Rows'),
+      node(2, 1, 'generic', ''),
+      node(3, 2, 'button', 'Details', { states: { expanded }, controls: [2] }),
+    ];
+    const outcome = judgeWatchedAction(
+      clickFacts([], {}, { before: tree(page('false')), after: tree([...page('true'), node(13, 2, 'StaticText', 'More')]) }),
+    );
+    expect(outcome.kind).toBe('finding');
+  });
+
+  it('exempts nothing when aria-controls names a landmark', () => {
+    const page = (expanded: string): AxTreeNode[] => [
+      node(1, null, 'RootWebArea', 'Rows'),
+      node(3, 1, 'button', 'Details', { states: { expanded }, controls: [2] }),
+      node(2, 1, 'main', ''),
+    ];
+    const outcome = judgeWatchedAction(
+      clickFacts([], {}, { before: tree(page('false')), after: tree([...page('true'), node(13, 2, 'StaticText', 'More')]) }),
+    );
+    expect(outcome.kind).toBe('finding');
+  });
+});
+
+function action(number: number, outcome: WatchedAction['outcome'], extra: Partial<WatchedAction> = {}): WatchedAction {
+  return { number, input: 'click', path: '#save', role: 'button', controlLeftPage: false, outcome, ...extra };
+}
+
+function records(actions: WatchedAction[], extra: Partial<WatchRecords> = {}): WatchRecords {
+  return { actions, overflow: 0, unobservedChanges: 0, ...extra };
+}
+
+const change = { added: { StaticText: 1, status: 1 }, removed: {}, changed: {}, addedNames: ['Invited alice@example.com'] };
+
+describe('the drafts of a watch', () => {
+  it('gives a finding as a preview fail draft on the control, with counts and no page text', () => {
+    const drafts = watchedActionDrafts(records([action(1, { kind: 'finding', change })]), 'clusters');
+    expect(drafts).toHaveLength(1);
+    const draft = drafts[0] as Draft;
+    expect(draft).toMatchObject({
+      rule: SILENT_CHANGE_RULE,
+      layer: 'voicing',
+      severity: 'serious',
+      evidenceClass: 'preview',
+      confidence: 'fail',
+      screenId: 'clusters',
+      elementPath: '#save',
+      elementName: null,
+      role: 'button',
+    });
+    expect(draft.evidence.extra).toEqual({
+      action: { number: 1, input: 'click', control: '#save' },
+      added: { StaticText: 1, status: 1 },
+      removed: {},
+      changed: {},
+    });
+    expect(draft.fix).toBe('Announce the outcome in a live region that is shown and inside the open modal, or move focus to a control whose name states it.');
+    // The scrubber removes credentials and tokens, not email addresses, so no added text is shown.
+    expect(JSON.stringify(drafts)).not.toContain('alice');
+    expect(JSON.stringify(drafts)).not.toContain('Invited');
+  });
+
+  it('says so when the control left the page during the action', () => {
+    const drafts = watchedActionDrafts(records([action(2, { kind: 'finding', change }, { input: 'Enter', controlLeftPage: true })]), 'page');
+    expect(drafts[0]?.evidence.extra).toMatchObject({ action: { number: 2, input: 'Enter', control: '#save' }, controlLeftPage: true });
+    expect(drafts[0]?.why).toContain('left the page');
+  });
+
+  it('gives a gap as an unverified preview draft that names the reason', () => {
+    const drafts = watchedActionDrafts(records([action(1, { kind: 'gap', reason: 'stale baseline', detail: null })]), 'page');
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0]).toMatchObject({ rule: SILENT_CHANGE_RULE, evidenceClass: 'preview', confidence: 'unverified', elementPath: '#save' });
+    expect(drafts[0]?.evidence.extra).toEqual({ action: { number: 1, input: 'click', control: '#save' }, reason: 'stale baseline' });
+    expect(drafts[0]?.why).toContain('changed');
+  });
+
+  it('gives a navigated gap with no path when the document unloaded before the control was read, and says so', () => {
+    const drafts = watchedActionDrafts(records([action(3, { kind: 'gap', reason: 'navigated', detail: null }, { path: null, role: null })]), 'page');
+    expect(drafts[0]?.elementPath).toBe('action-3');
+    expect(drafts[0]?.evidence.extra).toEqual({ action: { number: 3, input: 'click', control: null }, reason: 'navigated' });
+    expect(drafts[0]?.why).toContain('before usabl could read');
+  });
+
+  it('gives no draft for a quiet action', () => {
+    expect(watchedActionDrafts(records([action(1, { kind: 'quiet' })]), 'page')).toEqual([]);
+  });
+
+  it('gives one gap for every action past the limit together', () => {
+    const drafts = watchedActionDrafts(records([], { overflow: 7 }), 'page');
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0]).toMatchObject({ confidence: 'unverified', evidenceClass: 'preview', elementPath: 'page' });
+    expect(drafts[0]?.evidence.extra).toEqual({ reason: 'too many actions', limit: WATCHED_ACTION_LIMIT, notJudged: 7 });
+  });
+
+  it('reports a change no input explained once per page, with the count', () => {
+    const drafts = watchedActionDrafts(records([], { unobservedChanges: 3 }), 'page');
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0]?.evidence.extra).toEqual({ reason: 'unobserved change', count: 3 });
+    expect(drafts[0]?.confidence).toBe('unverified');
+  });
+
+  it('scrubs a token from the control path', () => {
+    const drafts = watchedActionDrafts(records([action(1, { kind: 'finding', change }, { path: '#token=SECRETPOISON' })]), 'page');
+    expect(JSON.stringify(drafts)).not.toContain('SECRETPOISON');
+  });
+
+  it('keeps actions in the order they were observed', () => {
+    const drafts = watchedActionDrafts(
+      records([action(1, { kind: 'gap', reason: 'overlapping actions', detail: null }), action(2, { kind: 'gap', reason: 'overlapping actions', detail: null }, { path: '#next' })]),
+      'page',
+    );
+    expect(drafts.map((draft) => draft.elementPath)).toEqual(['#save', '#next']);
+  });
+});
+
+describe('what a watch observed', () => {
+  it('counts actions, the ones judged, and the ones that were gaps, the actions past the limit among them', () => {
+    const observed = observedActions(
+      records([action(1, { kind: 'quiet' }), action(2, { kind: 'finding', change }), action(3, { kind: 'gap', reason: 'no baseline', detail: null })], { overflow: 2 }),
+    );
+    expect(observed).toEqual({ actions: 5, judged: 2, gaps: 3 });
+  });
+
+  it('says 0 actions observed when the test performed none, never a clean line', () => {
+    const line = watchSummaryLine({ actions: 0, judged: 0, gaps: 0 }, true);
+    expect(line).toContain('0 actions observed');
+  });
+
+  it('gives the counts in the line', () => {
+    const line = watchSummaryLine({ actions: 3, judged: 2, gaps: 1 }, true);
+    expect(line).toContain('3 action(s) observed');
+    expect(line).toContain('2 judged');
+    expect(line).toContain('1 not judged');
+  });
+
+  it('says the drafts were dropped when the screen was not confirmed', () => {
+    expect(watchSummaryLine({ actions: 2, judged: 2, gaps: 0 }, false)).toContain('dropped');
+    expect(watchSummaryLine({ actions: 2, judged: 2, gaps: 0 }, true)).not.toContain('dropped');
+  });
+});
+
+describe('the provider that carries a watch into checkPage', () => {
+  it('returns the drafts through the provider seam, which grants it the live capability', async () => {
+    const provider = watchedActionsProvider(records([action(1, { kind: 'finding', change })]));
+    const run = await runProviders([provider], { page: makeFakePage(), screen: { id: 'clusters', url: 'http://127.0.0.1/clusters' }, config: testConfig() }, ['live']);
+    expect(run.gaps).toEqual([]);
+    expect(run.drafts.map((draft) => draft.rule)).toEqual([SILENT_CHANGE_RULE]);
+    expect(provider.capabilities).toEqual(['live']);
+    expect(draftsOf(await provider.run({ page: makeFakePage(), screen: { id: 'clusters', url: '' }, config: testConfig() }))).toHaveLength(1);
+  });
+
+  it('is a capability gap, never a pass, when live is denied', async () => {
+    const provider = watchedActionsProvider(records([action(1, { kind: 'finding', change })]));
+    const run = await runProviders([provider], { page: makeFakePage(), screen: { id: 'clusters', url: '' }, config: testConfig() }, []);
+    expect(run.drafts).toEqual([]);
+    expect(run.gaps).toHaveLength(1);
+    expect(run.gaps[0]?.state).toBe('capability-denied');
+  });
+});

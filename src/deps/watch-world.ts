@@ -1,0 +1,563 @@
+/**
+ * The browser side of the watch of a test's own actions (see action-watch.ts). It runs in one
+ * isolated world of its own on the main frame, which shares the DOM with the page but not its
+ * globals, so page script cannot see, call, or replace it.
+ *
+ * It holds: a capture-phase listener on the window for the trusted input events, a mutation
+ * observer on the document and on every open shadow root, its own copy of the live-region capture,
+ * two counters (DOM changes and trusted inputs), and a table from an action's sequence number to
+ * what was read when the action began. One binding, exposed only in this world, carries an integer
+ * to the client: a sequence number when an action begins, or 0 when the page has had no change and
+ * no input for the quiet time. The client reads a row by number through this world, then clears it.
+ *
+ * What an action is. A trusted click, or a trusted Enter or Space keydown on a focused control that
+ * activates: not Space in a text field, which is typing, not Space on a link, which scrolls, not
+ * Enter in a text area or an editable element, which types a line, and not a repeat. The events one
+ * input causes are one action. Enter on a button fires its click during the keydown; Space fires its
+ * click right after the keyup, in the same task; Enter in a field fires a click on the form's
+ * submit button when the form has one, which becomes the control. A click on a label forwards a
+ * click to its control in the same task, and the control is the label's control. A key group ends
+ * at the keyup of its key, or at the next trusted input; a pointer group ends at its click, or at
+ * the next pointerdown. A click page script dispatches is not trusted and is not observed.
+ *
+ * When the action begins. At the first trusted event of the input, not at the click: for a pointer,
+ * the first pointerover, pointermove, or pointerdown on the control since the last read at rest,
+ * because a menu, a select, or a ripple can change the page on pointerdown, and Playwright hovers
+ * before it presses; for a key, the keydown. At that moment the world records the control and its
+ * path, the element that has focus, both counters, which read at rest was current, and the address,
+ * and drains its capture, so speech from before the action is never credited to it. Regions that
+ * wrote outside every window are kept as background regions.
+ *
+ * A pointer event at the same screen position as the one before is not input: the browser sends
+ * such events when the page changes under a pointer that did not move.
+ */
+import { DEEP_FOCUS_IMPL, LIVE_CAPTURE_IMPL } from './real.js';
+
+/** The isolated world the watch runs in. */
+export const WATCH_WORLD = 'usabl-watch';
+
+/** The binding the world calls with a sequence number. It exists only in the watch world. */
+export const WATCH_BINDING = '__usablWatchAction';
+
+/**
+ * The source of the world. It runs at the start of every new document of the main frame, and once
+ * in the document the page holds when the watch starts. It runs nothing in a child frame.
+ */
+export function watchWorldSource(quietMs: number): string {
+  return `(() => {
+  if (window !== window.top) {
+    return;
+  }
+  if (window.__usablWatch !== undefined) {
+    return;
+  }
+  const QUIET_MS = ${String(quietMs)};
+  // A bound on the rows the world keeps for actions the client has not read yet.
+  const ROW_LIMIT = 256;
+  const notify = (value) => {
+    const binding = globalThis[${JSON.stringify(WATCH_BINDING)}];
+    if (typeof binding === 'function') {
+      try {
+        binding(String(value));
+      } catch (_error) {
+        // The client went away. Nothing is waiting for the answer.
+      }
+    }
+  };
+  const paths = (() => {
+    ${DEEP_FOCUS_IMPL}
+    return { deepFocus, pathIn, pathFor };
+  })();
+  // The path of an element as the keyboard walk writes it: the path in its own tree, joined to the
+  // path of each shadow host above it by ' >> '. Null for an element outside the document.
+  const deepPath = (element) => {
+    const parts = [];
+    let current = element;
+    for (let depth = 0; current && depth < 1024; depth += 1) {
+      const root = current.getRootNode();
+      if (root === document) {
+        parts.unshift(paths.pathFor(current));
+        return parts.join(' >> ');
+      }
+      if (!(root instanceof ShadowRoot)) {
+        return null;
+      }
+      parts.unshift(paths.pathIn(current, root));
+      current = root.host;
+    }
+    return null;
+  };
+  const firstRole = (element) => (element.getAttribute('role') || '').trim().toLowerCase().split(/\\s+/)[0] || '';
+  const WIDGET_ROLES = new Set(['button', 'checkbox', 'combobox', 'gridcell', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'searchbox', 'slider', 'spinbutton', 'switch', 'tab', 'textbox', 'treeitem']);
+  const NATIVE_WIDGETS = new Set(['button', 'input', 'select', 'textarea', 'summary', 'option']);
+  const isLink = (element) => ((element.localName === 'a' || element.localName === 'area') && element.hasAttribute('href')) || firstRole(element) === 'link';
+  const isWidget = (element) => {
+    if (WIDGET_ROLES.has(firstRole(element))) {
+      return true;
+    }
+    if (NATIVE_WIDGETS.has(element.localName)) {
+      return !(element.localName === 'input' && element.type === 'hidden');
+    }
+    return isLink(element);
+  };
+  // The control an event reached: the nearest element on the composed path with a widget role or
+  // native activation, the control of a label on the way, or else the deepest element on the path.
+  // The first element of the path goes with it: a closed shadow root stops the path at its host with
+  // no sign, so the client checks that element for one.
+  const controlOf = (event) => {
+    const elements = event.composedPath().filter((node) => node instanceof Element);
+    const first = elements[0] ?? null;
+    for (const element of elements) {
+      if (isWidget(element)) {
+        return { control: element, first };
+      }
+      if (element.localName === 'label' && element.control) {
+        return { control: element.control, first };
+      }
+    }
+    return { control: first, first };
+  };
+  const TEXT_TYPES = new Set(['text', 'search', 'email', 'url', 'tel', 'password', 'number', 'date', 'datetime-local', 'month', 'time', 'week']);
+  const isTextField = (element) => {
+    if (element.isContentEditable || element.localName === 'textarea') {
+      return true;
+    }
+    if (element.localName === 'input') {
+      return TEXT_TYPES.has((element.getAttribute('type') || 'text').trim().toLowerCase());
+    }
+    const role = firstRole(element);
+    return role === 'textbox' || role === 'searchbox';
+  };
+  // Whether a key activates the focused element rather than typing or scrolling.
+  const keyActivates = (element, key) => {
+    if (key === ' ') {
+      return !isTextField(element) && !isLink(element);
+    }
+    return !(element.isContentEditable || element.localName === 'textarea');
+  };
+
+  let mutations = 0;
+  let inputs = 0;
+  let lastMutationAt = -Infinity;
+  let epoch = 0;
+  let nextSeq = 1;
+  const rows = new Map();
+  const openWindows = new Set();
+  let pointerSnap = null;
+  let pointerPressed = false;
+  let keyGroup = null;
+  let forwardedClick = false;
+  const lastPointer = { x: null, y: null };
+  let background = new Set();
+  let backgroundUnknown = false;
+  let quietTimer = null;
+
+  const armQuiet = () => {
+    if (quietTimer !== null) {
+      clearTimeout(quietTimer);
+    }
+    quietTimer = setTimeout(() => {
+      quietTimer = null;
+      if (openWindows.size === 0) {
+        notify(0);
+      }
+    }, QUIET_MS);
+  };
+  const countInput = () => {
+    inputs += 1;
+    armQuiet();
+  };
+  // Speech from before an action is never credited to it. What the capture holds when an action
+  // begins outside every window was written outside every window, so its regions are background.
+  const drainToBackground = () => {
+    if (openWindows.size > 0 || typeof window.__usablDrain !== 'function') {
+      return;
+    }
+    const drained = window.__usablDrain();
+    if (drained.undecidable !== null || !Array.isArray(drained.sources)) {
+      backgroundUnknown = drained.texts.length > 0 || backgroundUnknown || drained.undecidable !== null;
+      return;
+    }
+    for (const source of drained.sources) {
+      if (!source.removalOnly) {
+        background.add(source.region);
+      }
+    }
+  };
+  // The texts a value control's value may show as in a name built from contents, as they are when
+  // the action starts: aria-valuetext, the chosen option of a select, the value of a range or
+  // number input, and aria-valuenow. They are used only to take the value out of names in the read
+  // at rest the action is judged against, the way the read after it does, and are kept nowhere
+  // else. No other field's value is read.
+  const valueTextsOf = (control) => {
+    const texts = [];
+    const add = (text) => {
+      const trimmed = typeof text === 'string' ? text.trim() : '';
+      if (trimmed.length > 0 && trimmed.length <= 1000 && !texts.includes(trimmed)) {
+        texts.push(trimmed);
+      }
+    };
+    add(control.getAttribute('aria-valuetext'));
+    if (control instanceof HTMLSelectElement) {
+      const option = control.selectedOptions[0];
+      add(option ? option.label : null);
+    } else if (control instanceof HTMLInputElement && (control.type === 'range' || control.type === 'number')) {
+      add(control.value);
+    }
+    add(control.getAttribute('aria-valuenow'));
+    return texts.slice(0, 4);
+  };
+  const snapshot = (control, first) => {
+    const focus = paths.deepFocus();
+    drainToBackground();
+    return {
+      control,
+      first,
+      path: control ? deepPath(control) : null,
+      values: control ? valueTextsOf(control) : [],
+      focus: focus.element,
+      focusUnreadable: focus.unreadable,
+      mutations,
+      inputs,
+      epoch,
+      href: String(location.href),
+    };
+  };
+  // Any trusted input that is not part of the open key group ends that group, and marks every open
+  // window as overlapped: the changes of the two cannot be told apart.
+  const foreignInput = () => {
+    if (keyGroup !== null) {
+      endKeyGroup();
+    }
+    for (const seq of openWindows) {
+      const row = rows.get(seq);
+      if (row) {
+        row.overlapped = true;
+      }
+    }
+  };
+  const endKeyGroup = () => {
+    const row = rows.get(keyGroup.seq);
+    if (row) {
+      row.groupOpen = false;
+    }
+    keyGroup = null;
+  };
+  const begin = (input, snap, groupOpen) => {
+    const seq = nextSeq;
+    nextSeq += 1;
+    const overlapped = openWindows.size > 0;
+    if (rows.size < ROW_LIMIT) {
+      rows.set(seq, { seq, input, ...snap, overlapped, groupOpen });
+    }
+    openWindows.add(seq);
+    notify(seq);
+    return seq;
+  };
+  const movedPointer = (event) => {
+    const moved = lastPointer.x !== event.screenX || lastPointer.y !== event.screenY;
+    lastPointer.x = event.screenX;
+    lastPointer.y = event.screenY;
+    return moved;
+  };
+  const pointerOn = (event) => {
+    const { control, first } = controlOf(event);
+    if (pointerSnap === null || pointerSnap.control !== control) {
+      pointerSnap = { control, snap: snapshot(control, first) };
+    }
+  };
+  const onPointerMove = (event) => {
+    if (!event.isTrusted || !movedPointer(event)) {
+      return;
+    }
+    foreignInput();
+    pointerOn(event);
+    countInput();
+  };
+  const onPointerDown = (event) => {
+    if (!event.isTrusted) {
+      return;
+    }
+    movedPointer(event);
+    foreignInput();
+    // A second press with no click between ends the group the first one started.
+    if (pointerPressed) {
+      pointerSnap = null;
+    }
+    pointerPressed = true;
+    pointerOn(event);
+    countInput();
+  };
+  const onClick = (event) => {
+    if (!event.isTrusted) {
+      return;
+    }
+    // The click a key fires belongs to its key: Enter on a button, Space after its keyup, and Enter
+    // in a field, whose click lands on the form's submit button, which becomes the control.
+    if (keyGroup !== null && event.detail === 0) {
+      const { control, first } = controlOf(event);
+      const row = rows.get(keyGroup.seq);
+      if (row && control && control !== row.control) {
+        row.control = control;
+        row.first = first;
+        row.path = deepPath(control);
+      }
+      return;
+    }
+    // The click a label forwards to its control, in the same task as the click on the label.
+    if (forwardedClick) {
+      return;
+    }
+    foreignInput();
+    const { control, first } = controlOf(event);
+    const snap = pointerSnap !== null && pointerSnap.control === control ? pointerSnap.snap : snapshot(control, first);
+    pointerSnap = null;
+    pointerPressed = false;
+    countInput();
+    begin('click', snap, false);
+    forwardedClick = true;
+    setTimeout(() => {
+      forwardedClick = false;
+    }, 0);
+  };
+  const onKeyDown = (event) => {
+    if (!event.isTrusted) {
+      return;
+    }
+    if (keyGroup !== null && event.repeat && event.key === keyGroup.key) {
+      countInput();
+      return;
+    }
+    foreignInput();
+    const key = event.key;
+    if ((key === 'Enter' || key === ' ') && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const control = paths.deepFocus().element;
+      if (control && control !== document.body && control !== document.documentElement && keyActivates(control, key)) {
+        const snap = snapshot(control, control);
+        countInput();
+        keyGroup = { seq: begin(key === 'Enter' ? 'Enter' : 'Space', snap, true), key, ending: false };
+        return;
+      }
+    }
+    countInput();
+  };
+  const onKeyUp = (event) => {
+    if (!event.isTrusted) {
+      return;
+    }
+    if (keyGroup !== null && event.key === keyGroup.key && !keyGroup.ending) {
+      // Space fires its click after this keyup, in the same task, so the group ends when the task does.
+      keyGroup.ending = true;
+      const ending = keyGroup;
+      setTimeout(() => {
+        if (keyGroup === ending) {
+          endKeyGroup();
+        }
+      }, 0);
+      countInput();
+      return;
+    }
+    foreignInput();
+    countInput();
+  };
+  const onBeforeInput = (event) => {
+    if (!event.isTrusted) {
+      return;
+    }
+    // The text the group's own key puts in, such as a line break, belongs to the group.
+    if (keyGroup === null) {
+      foreignInput();
+    }
+    countInput();
+  };
+  const onWheel = (event) => {
+    if (!event.isTrusted) {
+      return;
+    }
+    foreignInput();
+    countInput();
+  };
+  const listeners = [
+    ['pointerover', onPointerMove],
+    ['pointermove', onPointerMove],
+    ['pointerdown', onPointerDown],
+    ['click', onClick],
+    ['keydown', onKeyDown],
+    ['keyup', onKeyUp],
+    ['beforeinput', onBeforeInput],
+    ['wheel', onWheel],
+  ];
+
+  // Everything that has to be added again after document.open(), which erases every listener.
+  const install = () => {
+    const observed = new WeakSet();
+    const counter = new MutationObserver((records) => {
+      mutations += records.length;
+      lastMutationAt = performance.now();
+      armQuiet();
+      for (const record of records) {
+        if (record.type === 'childList') {
+          for (const node of record.addedNodes) {
+            if (node instanceof Element) {
+              observeRootsIn(node);
+            }
+          }
+        }
+      }
+    });
+    const OPTIONS = { childList: true, subtree: true, attributes: true, characterData: true };
+    const observeRoot = (root) => {
+      if (!observed.has(root)) {
+        observed.add(root);
+        counter.observe(root, OPTIONS);
+      }
+    };
+    // An observer on the document does not see inside a shadow root, so every open root is observed
+    // too: those found now, at each read at rest, and inside every subtree the page adds.
+    const observeRootsIn = (start) => {
+      const scopes = [start];
+      for (let scope = scopes.pop(); scope !== undefined; scope = scopes.pop()) {
+        const elements = scope instanceof Element ? [scope, ...scope.querySelectorAll('*')] : [...scope.querySelectorAll('*')];
+        for (const element of elements) {
+          if (element.shadowRoot && !observed.has(element.shadowRoot)) {
+            observeRoot(element.shadowRoot);
+            scopes.push(element.shadowRoot);
+          }
+        }
+      }
+    };
+    observeRoot(document);
+    observeRootsIn(document);
+    // The watch's own copy of the live-region capture, separate from the one a check arms later.
+    const capture = (() => {
+      ${LIVE_CAPTURE_IMPL}
+      return observer;
+    })();
+    background = new Set();
+    backgroundUnknown = false;
+    for (const [type, listener] of listeners) {
+      window.addEventListener(type, listener, true);
+    }
+    return {
+      scan: () => observeRootsIn(document),
+      remove: () => {
+        for (const [type, listener] of listeners) {
+          window.removeEventListener(type, listener, true);
+        }
+        counter.disconnect();
+        capture.disconnect();
+      },
+    };
+  };
+  let installed = install();
+
+  const rowFacts = (row) => ({
+    input: row.input,
+    path: row.path,
+    hasControl: row.control !== null && row.control !== undefined,
+    controlConnected: row.control ? row.control.isConnected : false,
+    hasFocus: row.focus !== null && row.focus !== undefined,
+    focusUnreadable: row.focusUnreadable,
+    mutations: row.mutations,
+    inputs: row.inputs,
+    epoch: row.epoch,
+    href: row.href,
+    values: row.values,
+    overlapped: row.overlapped,
+    groupOpen: row.groupOpen,
+  });
+
+  window.__usablWatch = {
+    counts: () => ({ mutations, inputs, epoch, open: openWindows.size }),
+    // What the window after an action is waiting on, read in one call.
+    state: (seq, windowMs) => {
+      const row = rows.get(seq);
+      const quietFor = window.__usablLiveQuietFor;
+      return {
+        elements: document.getElementsByTagName('*').length,
+        groupOpen: row ? row.groupOpen : false,
+        mutationsQuiet: performance.now() - lastMutationAt >= windowMs,
+        liveQuiet: typeof quietFor === 'function' ? quietFor(windowMs) === true : false,
+      };
+    },
+    elements: () => document.getElementsByTagName('*').length,
+    // A read at rest begins: new open shadow roots are observed first, and the counters are read.
+    // A read that starts while a window is open is refused, so a read at rest never lands inside one.
+    beginRead: (allowOpen) => {
+      if (!allowOpen && openWindows.size > 0) {
+        return null;
+      }
+      installed.scan();
+      return { mutations, inputs };
+    },
+    // A read at rest ends. It is clean only when both counters held across it. A clean read starts
+    // a new epoch, and the pointer must reach the control again for an action to begin after it.
+    endRead: (started) => {
+      const clean = started !== null && started.mutations === mutations && started.inputs === inputs;
+      if (clean) {
+        epoch += 1;
+        pointerSnap = null;
+      }
+      return { clean, epoch, mutations, inputs };
+    },
+    row: (seq) => {
+      const row = rows.get(seq);
+      return row ? rowFacts(row) : null;
+    },
+    element: (seq, which) => {
+      const row = rows.get(seq);
+      return row ? (row[which] ?? null) : null;
+    },
+    // The elements the control's aria-controls names, in the control's own tree, and the ones it
+    // sets through element reflection. The browser does not give that relation for ids inside a
+    // shadow root, so it is read here.
+    controlled: (seq) => {
+      const row = rows.get(seq);
+      const control = row ? row.control : null;
+      if (!control) {
+        return [];
+      }
+      const found = [];
+      const root = control.getRootNode();
+      const ids = (control.getAttribute('aria-controls') || '').trim().split(/\\s+/).filter((id) => id.length > 0);
+      for (const id of ids) {
+        const element = typeof root.getElementById === 'function' ? root.getElementById(id) : null;
+        if (element && !found.includes(element)) {
+          found.push(element);
+        }
+      }
+      const reflected = control.ariaControlsElements;
+      if (Array.isArray(reflected)) {
+        for (const element of reflected) {
+          if (element instanceof Element && !found.includes(element)) {
+            found.push(element);
+          }
+        }
+      }
+      return found.slice(0, 16);
+    },
+    background: () => ({ regions: [...background], unknown: backgroundUnknown }),
+    href: () => String(location.href),
+    // The window after an action closes. Returns whether an input overlapped it, and clears the row.
+    close: (seq) => {
+      const row = rows.get(seq);
+      openWindows.delete(seq);
+      rows.delete(seq);
+      armQuiet();
+      return row ? row.overlapped : true;
+    },
+    reinstall: () => {
+      installed.remove();
+      installed = install();
+    },
+    shutdown: () => {
+      installed.remove();
+      if (quietTimer !== null) {
+        clearTimeout(quietTimer);
+      }
+      rows.clear();
+      openWindows.clear();
+    },
+  };
+})();`;
+}
