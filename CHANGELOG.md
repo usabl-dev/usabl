@@ -517,6 +517,27 @@
 
 ### Fixed
 
+- Voice requirements match `requiredTokens` as whole words. A substring match took "unchecked"
+  for "checked", "undeleted" for "deleted", and "unsaved" for "saved", so a page that said the
+  opposite passed. A phrase can still run across two announcements. Han, Hiragana, Katakana,
+  Thai, Lao, Khmer, and Myanmar are written without spaces, so where one of them meets a match
+  it counts as before: "未削除" still meets "削除". Gate effect: for a promoted class, an
+  obligation met only inside a longer word now fails and blocks; for a preview class, it now
+  shows a preview finding and the verdict does not change.
+
+- The voice transcript says the false and mixed states a screen reader says: "checked", "not
+  checked", or "mixed" for a checkbox, "pressed", "not pressed", or "mixed" for a toggle button,
+  and "expanded" or "collapsed". The browser gives checked and pressed as text, so before this
+  the transcript never said them, even for a checked box. A false "selected" is still not said.
+  Gate effect: for a promoted class, an obligation that names one of these words can now pass
+  where it always failed; for a preview class, those preview findings go away and the verdict
+  does not change.
+
+- A required word said right after "not" no longer counts, so "not checked" does not meet
+  "checked", while it meets "not checked". Gate effect: for a promoted class, such an obligation
+  now fails and blocks; for a preview class, it shows a preview finding and the verdict does not
+  change.
+
 - `usabl baseline` refuses, with exit 2 and no file written, to record a screen id or element key
   with a URL parameter whose name looks like a credential, such as `token`, `session`, or
   `api_key`, in the query, the fragment, or a path parameter. A screen id is also refused for a
