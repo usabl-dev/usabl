@@ -2,8 +2,9 @@
  * The agreement report: counts per class and reader in both directions, the two-run bound, and
  * the rules that keep a number off a class that has no real, repeatable reader data.
  *
- * Every reader capture in this file is synthetic and labeled so. No test here builds a capture
- * that claims to come from a real screen reader.
+ * Most reader captures in this file are synthetic and labeled so. To test the path that makes a
+ * reference line, some tests build captures in memory with basis "reader" (testReaderRun). They
+ * name a reader that does not exist, test-reader, and are never written to a file.
  */
 import { describe, expect, it } from 'vitest';
 import type { CalibrationCase, CorpusFixture } from '../../../src/measure/calibration/corpus.js';
@@ -240,6 +241,17 @@ describe('formatCalibrationSummary', () => {
     expect(live).not.toContain('whoever made the files');
   });
 
+  it('counts the cases with no usabl data on a rule class whose rule is not present', () => {
+    const report = build([usablRun(), usablRun()], [reader([syntheticRun(AGREEING), syntheticRun(AGREEING)])]);
+    expect(report.readers[0]?.classes.find((entry) => entry.class === 'stop-role')?.undecidedByCase).toEqual({
+      readerMissing: 0,
+      usablUndecided: 0,
+      usablAbsent: 1,
+    });
+    const line = formatCalibrationSummary(report, '.usabl/calibration.json').split('\n').find((entry) => entry.includes('stop-role')) ?? '';
+    expect(line).toContain('1 case not decided in every run (by case: reader missing 0, usabl undecided 0, no usabl data 1)');
+  });
+
   it('names each source that could not capture', () => {
     const report = build([usablRun(), usablRun()], [reader([syntheticRun(AGREEING), syntheticRun(AGREEING)])]);
     expect(formatCalibrationSummary(report, '.usabl/calibration.json')).toContain('orca: not implemented: not built yet');
@@ -308,7 +320,7 @@ describe('the measured path', () => {
     expect(name?.undecidedCases).toBe(1);
     const line = formatCalibrationSummary(report, '.usabl/calibration.json').split('\n').find((entry) => entry.includes('focus-name')) ?? '';
     expect(line).toContain('no number');
-    expect(line).toContain('1 case not decided in every run (reader missing 2, usabl undecided 0)');
+    expect(line).toContain('1 case not decided in every run (by case: reader missing 1, usabl undecided 0, no usabl data 0)');
   });
 
   it('refuses a class where usabl decided nothing, and never reads 0 of 0 as measured', () => {

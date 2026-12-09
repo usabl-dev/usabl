@@ -71,10 +71,14 @@ export interface ClassResult {
   };
   // Should-fail cases decided on both sides in every run.
   decidedShouldFail: number;
-  // Cases not decided on both sides in every run, and the (case, run) pairs behind them.
+  // Cases not decided on both sides in every run.
   undecidedCases: number;
+  // The (case, run) pairs behind them: a usabl gap, and a reader step missing.
   usablGaps: number;
   readerMissing: number;
+  // The same causes counted in cases, as the summary prints them. A case counts under a cause when
+  // it happened in any run. usablAbsent: the usabl rule for the case did not run.
+  undecidedByCase: { readerMissing: number; usablUndecided: number; usablAbsent: number };
   // Null unless status is measured or synthetic. Counts (case, run) pairs.
   directions: { both: number; readerOnly: number; usablOnly: number; neither: number } | null;
   // Null unless status is measured or synthetic. Counts cases that were one-sided in any run, the
@@ -245,6 +249,11 @@ function classResult(
     undecidedCases,
     usablGaps: flat.filter((comparison) => comparison.usabl === 'gap').length,
     readerMissing: flat.filter((comparison) => comparison.reader === 'missing').length,
+    undecidedByCase: {
+      readerMissing: byCase.filter((runs) => runs.some((comparison) => comparison.reader === 'missing')).length,
+      usablUndecided: byCase.filter((runs) => runs.some((comparison) => comparison.usabl === 'gap')).length,
+      usablAbsent: byCase.filter((runs) => runs.some((comparison) => comparison.usabl === 'absent')).length,
+    },
     directions: null,
     oneSidedCases: null,
     verdictAgreement: null,
@@ -376,6 +385,14 @@ function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
 }
 
+function undecidedText(result: ClassResult): string {
+  const by = result.undecidedByCase;
+  return (
+    `${plural(result.undecidedCases, 'case')} not decided in every run ` +
+    `(by case: reader missing ${by.readerMissing}, usabl undecided ${by.usablUndecided}, no usabl data ${by.usablAbsent})`
+  );
+}
+
 function noNumberReason(result: ClassResult): string {
   switch (result.status) {
     case 'no-reader-data':
@@ -387,7 +404,7 @@ function noNumberReason(result: ClassResult): string {
     case 'not-repeatable':
       return `two runs differ on ${plural(result.repeatability?.changedCases ?? 0, 'case')}, more than the stated bound of ${TWO_RUN_BOUND_CASES}`;
     case 'incomplete':
-      return `${plural(result.undecidedCases, 'case')} not decided in every run (reader missing ${result.readerMissing}, usabl undecided ${result.usablGaps})`;
+      return undecidedText(result);
     case 'no-should-fail-case':
       return 'no page in this class should fail, so a false green could not be seen';
     case 'agreement-against-label':
@@ -402,7 +419,7 @@ function classLine(result: ClassResult, synthetic: boolean): string {
   if (result.status !== 'measured' && result.status !== 'synthetic') {
     const parts = [`no number: ${noNumberReason(result)}`];
     if (result.status !== 'incomplete' && result.status !== 'no-reader-data' && result.undecidedCases > 0) {
-      parts.push(`${plural(result.undecidedCases, 'case')} not decided in every run (reader missing ${result.readerMissing}, usabl undecided ${result.usablGaps})`);
+      parts.push(undecidedText(result));
     }
     if (result.status !== 'agreement-against-label' && result.labels.agreedAgainstLabel.length > 0) {
       parts.push(`both sides agreed against the label on ${result.labels.agreedAgainstLabel.join(', ')}`);
