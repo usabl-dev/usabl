@@ -155,11 +155,34 @@ describe('runProviders reads rows before a provider changes the page', () => {
     expect(rowOf(result.drafts[0]!)).toEqual(rowOf(atScan!));
   });
 
-  it('leaves the drafts of a provider that changes the page to that provider or the late read', async () => {
+  it('reads the rows of a provider that changes the page when it returns, before a later provider runs', async () => {
+    // A flow judges the page as its last step left it. A later flow that moves the rows must not
+    // change which row the earlier flow's draft is keyed by.
     const { page, reads } = movingRows();
-    const changer: Provider = { id: 'changer', layer: 'flow', capabilities: ['live'], mutatesPageState: true, run: async () => [draft()] };
+    const flowA: Provider = { id: 'flow-a', layer: 'flow', capabilities: ['live'], mutatesPageState: true, navigatesOnPurpose: true, run: async () => [draft()] };
+    const flowB: Provider = {
+      id: 'flow-b',
+      layer: 'flow',
+      capabilities: ['live'],
+      mutatesPageState: true,
+      navigatesOnPurpose: true,
+      run: async (ctx) => {
+        await ctx.page.click('#sort');
+        return [];
+      },
+    };
+    const result = await runProviders([flowA, flowB], ctxFor(page), ['live']);
+    const [atScan] = await readDraftRowsNow(movingRows().page, [draft()]);
+    expect(rowOf(result.drafts[0]!)).toEqual(rowOf(atScan!));
+    expect(reads()).toBe(1);
+  });
+
+  it('does not read again a row a provider that changes the page already carries', async () => {
+    const { page, reads } = movingRows();
+    const carried = draft({ evidence: { extra: { [ROW_READ_KEY]: { kind: 'none' } } } });
+    const changer: Provider = { id: 'changer', layer: 'pf', capabilities: ['live'], mutatesPageState: true, run: async () => [carried] };
     const result = await runProviders([changer], ctxFor(page), ['live']);
-    expect(rowOf(result.drafts[0]!)).toBeUndefined();
+    expect(result.drafts).toEqual([carried]);
     expect(reads()).toBe(0);
   });
 });

@@ -206,11 +206,12 @@ export async function runProviders(
     const draftsBefore = drafts.length;
     try {
       const output = normalizeOutput(await provider.run(ctx));
-      // A provider that only reads the page judged it as it is now, and every provider before it
-      // only read it too. So each draft's table row is read here, before a probe or a flow can move
-      // the rows. A provider that changes the page reads its own rows as it goes, or leaves them to
-      // the read after every provider.
-      drafts.push(...(readsOnly(provider) ? await readDraftRowsNow(ctx.page, output.drafts) : output.drafts));
+      // Each draft's table row is read as soon as its provider returns, before a later provider can
+      // move the rows. A flow judges the page as its last step left it, so this read is never
+      // further from what it judged than a read after every provider. A provider that changes the
+      // page as it goes, such as the PatternFly probes or a voice contract, carries the row it read
+      // at each control, and such a draft is not read again here.
+      drafts.push(...(await readDraftRowsNow(ctx.page, output.drafts)));
       applicability.push(...output.applicability);
       notes.push(...output.notes);
       // A provider that isolates its own checks discloses each failed check as a scoped gap.
