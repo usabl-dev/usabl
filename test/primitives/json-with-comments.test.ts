@@ -15,6 +15,17 @@ describe('parseJsonWithComments', () => {
     expect(parseJsonWithComments(text)).toEqual({ value: { compilerOptions: { baseUrl: '.' } } });
   });
 
+  // TypeScript ends a line comment at a carriage return, U+2028, or U+2029 too, so the text after
+  // one of them is read. Reading it as part of the comment would drop the aliases it holds.
+  it('ends a line comment at every line break TypeScript knows', () => {
+    for (const lineBreak of ['\n', '\r', '\r\n', ' ', ' ']) {
+      const text = `{"compilerOptions":{"paths":{"@a/*":["src/a/*"], // old${lineBreak}"@b/*":["src/b/*"]\n}}}`;
+      expect(parseJsonWithComments(text)).toEqual({
+        value: { compilerOptions: { paths: { '@a/*': ['src/a/*'], '@b/*': ['src/b/*'] } } },
+      });
+    }
+  });
+
   it('drops block comments, on one line or many', () => {
     const text = '/* header\n * more\n */{"a": /* inline */ 1, /**/"b": 2}';
     expect(parseJsonWithComments(text)).toEqual({ value: { a: 1, b: 2 } });
