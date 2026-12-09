@@ -4,6 +4,17 @@
 
 ### Added
 
+- `ci/usabl-gate.sh`, a POSIX shell script that runs the gate in a CI other than GitHub
+  Actions. A team runs it from the engine checkout at the commit it pins, so it matches the
+  engine and a change cannot edit it. It takes the base commit, the head commit, the trusted ref,
+  the engine folder, the build archive, and a new folder for the result, as plain environment
+  variables or arguments. It runs the judge's steps in the judge's order and exits 0 on a pass, 1
+  on a regression, 2 when accessibility passes but a guarded file changed, 3 when not covered, and
+  4 when it could not run. A missing base commit or trusted ref, a shallow clone, a short trusted
+  ref name, a checkout not at the head or with changes, and an engine or result folder inside the
+  checkout all exit 4, never 0. It cannot read approvals, post a comment, or check the branch
+  rule. The CI gate guide lists each protection the generic recipe loses and what to set up in
+  its place. Not yet run on a hosted CI. Gate effect: none for the GitHub workflows.
 - `usabl verify calibration [--transcripts <file> ...] [--json]`: compares usabl's voice
   transcript of a fixed corpus of 22 pages with screen reader captures and writes
   `.usabl/calibration.json`, with agreement per obligation class and reader in both directions,
