@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { matchGlob } from '../../src/primitives/match-glob.js';
 import type { InstallFs } from '../../src/install/index.js';
-import { earlierForm, pinEngineRef, PREVIOUS_DOWNLOAD_TEXT } from '../../src/install/ci.js';
+import { earlierForm, pinEngineRef, PREVIOUS_DOWNLOAD_TEXT, TIMEOUT_TEXT } from '../../src/install/ci.js';
 import {
   classifyHistoryWorkflow,
   historyWorkflow,
@@ -100,9 +100,10 @@ describe('the overdue-debt job', () => {
 
   it('pins the bytes of the draft before this job, which earlier installs wrote', () => {
     // The digests the previous build recorded for its history drafts with the earlier download
-    // script, so this change cannot move the text usabl recognises.
+    // script, so this change cannot move the text usabl recognises. That draft also had no time
+    // limits, which are taken out after the job.
     const before = (branch: string, submodules: boolean): string =>
-      earlierForm(earlierForm(historyWorkflow(branch, submodules), LATEST_HISTORY_TEXT), PREVIOUS_DOWNLOAD_TEXT);
+      earlierForm(earlierForm(earlierForm(historyWorkflow(branch, submodules), LATEST_HISTORY_TEXT), TIMEOUT_TEXT), PREVIOUS_DOWNLOAD_TEXT);
     expect(sha256(before('trunk', false))).toBe('3d2ddc38df25911ecff221bd929a066825ec6e6b95ab52e679b706b684b075a9');
     expect(sha256(before('trunk', true))).toBe('2bcf3110e3f0ac9ad9345d71f493ef26816ffaae790bf8f44e99b32a262c379c');
   });
@@ -123,7 +124,10 @@ describe('the overdue-debt job', () => {
   it('still recognises each older draft, with or without the earlier download script', () => {
     const current = historyWorkflow('trunk');
     const before = earlierForm(current, LATEST_HISTORY_TEXT);
-    expect(classifyHistoryWorkflow(pinEngineRef(earlierForm(before, PREVIOUS_DOWNLOAD_TEXT), SHA))).toBe('wired');
+    const beforeLimits = earlierForm(before, TIMEOUT_TEXT);
+    expect(beforeLimits).not.toBe(before);
+    expect(classifyHistoryWorkflow(pinEngineRef(beforeLimits, SHA))).toBe('wired');
+    expect(classifyHistoryWorkflow(pinEngineRef(earlierForm(beforeLimits, PREVIOUS_DOWNLOAD_TEXT), SHA))).toBe('wired');
     // A file that kept the job but took back only part of it is someone's edit, not usabl's draft.
     expect(classifyHistoryWorkflow(pinEngineRef(current.replace('debt overdue', 'debt'), SHA))).toBe('drifted');
   });
