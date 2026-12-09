@@ -277,7 +277,7 @@ src/
     axe/              axe-core (section 7.1)
     rulepack/         the PatternFly rulepack, one pf-*.ts file per rule (section 7.2)
     rhds/             the Red Hat Design System rulepack, one rhds-*.ts file per rule (section 7.2.1)
-    keyboard-walk/    the keyboard walk (section 7.3)
+    keyboard-walk/    the keyboard walk and its stop role rule (sections 7.3 and 7.5.2)
     docs-rulepack/    checks for rendered documentation (section 7.6)
     engines/          the optional Deque and Evinced engines, preview (section 7.7)
   coverage/           maps changed files to screens: import graph, aliases, routes, docs manifests, and completeness (section 8)
@@ -1014,7 +1014,8 @@ Runs a small set of data-step kinds passed as data: `tab`, `press-escape`, `acti
 and `assert-announced(region, contains)`.
 
 Marks any focus it cannot confirm as `unverified` rather than passing. Does not hang
-on a focus trap.
+on a focus trap. On every live scan it also runs the stop role rule, `voicing/stop-no-role`, on
+each stop: a preview check that the stop has a role a screen reader can say (section 7.5.2).
 
 **How the walk ends.** The walk starts on the body. Only focus on the body can complete it: a
 browser moves focus there after the last control on the page. A script that blurs a control
@@ -1100,8 +1101,9 @@ barrier not seen. A walk that ends exactly at its stop cap with the end confirme
 the extra Tab that confirms the end is not a stop. The trap draft (`keyboard-walk-trap`) stays a
 draft beside the gap.
 
-An open modal dialog is read at each stop, by `Page.activeModalDialogs`, from the element
-that has focus up the flat tree: a slotted element climbs through its slot, a shadow root
+An open modal dialog is read at each stop, by `Page.activeModalDialogs`, or by
+`Page.activeStopFacts` when the stop role rule runs, which returns the same paths in the same call
+as the facts that rule needs. The read goes from the element that has focus up the flat tree: a slotted element climbs through its slot, a shadow root
 climbs to its host, and a same-origin frame climbs to its frame element. A `dialog` element
 counts only in the browser's own `:modal` state, which only `showModal()` gives it, so a
 dialog opened with `show()` or the `open` attribute is not modal. An element whose first
@@ -1628,6 +1630,160 @@ What it never does. It never minds the words: "Saved" after Delete passes this r
 contract that requires "deleted". It never blocks: the class is preview, so the gate ignores it
 and `checkPage` lists it as advisory, until calibration (section 26) measures it in both
 directions. It never reads page text as instructions.
+
+#### 7.5.2 A role on every keyboard stop (no contract needed)
+
+The stop role rule is an additional check in the voicing lane. It runs on every live scan, so a
+team that writes no flow requirement and no contract still gets one voice check on every screen.
+Its rule id is `voicing/stop-no-role`, and it lives in `src/providers/keyboard-walk/stop-role.ts`.
+
+What it checks. A screen reader speaks the focused control's name and role at a Tab stop. The
+name half was already checked: the keyboard walk reports `keyboard-walk-unnamed-interactive` for
+a stop with an interactive role and no name, and axe reports its name rules for widget roles. The
+role half was not: a stop whose role is `generic`, `none`, or `presentation` tells the user
+nothing about what the element does. The walk's name rule skips such a stop, because `generic` is
+not in its list of interactive roles, and axe's `focus-order-semantics` rule is experimental and
+off. This rule checks that the role of the focused node is none of those three.
+
+Where it runs. Inside the keyboard walk's own stop loop (section 7.3), on the node the walk
+already reads at each stop. It adds no Tab and needs only the `live` capability. The core provider
+stack turns it on, so the CLI, the stop hook, the overlay, CI, and `checkPage` all run it. It
+emits nothing for a stop the walk itself judges: a null node (the walk's unconfirmed-focus draft),
+an unnamed interactive role (the walk's own rule), the body, and focus the walk cannot read or a
+trap, where the walk ends with its cut short gap before any node read. A stop is named by the
+walk's own path for it.
+
+A stop that fails is a finding: rule `voicing/stop-no-role`, layer `voicing`, evidence class
+`preview`, severity `serious`, confidence `fail`. Its element path is the walk's path for the stop.
+Its evidence is the stop, counted from 1 (`evidence.extra.stop`), and the role that was read
+(`evidence.role`). It never holds the name, a value, or nearby text, so an `aria-label` that holds
+an email address cannot reach a pull request comment. The role goes through the scrubber. The fix
+text reads: use a native control, or give the element the role it acts as, so a screen reader can
+say what it is.
+
+Late roles. The rule reads the stop with no wait, and it adds nothing between two presses of Tab:
+no wait, no read of its own. A wait at the stop would let a page timer move focus or add controls
+before the next Tab, so the walk could skip stops, lose one of its own findings, or read a revisit
+as a trap. During the walk the rule only records each stop that fails, with its stop number, its
+walk path, and the role it had. Once the walk has ended (its loop, its deadline, and its own drafts
+are done), the rule waits once, 300 ms (`STOP_ROLE_REREAD_WAIT_MS`), and then reads each recorded
+element again by its path through `Page.axAtTarget`, without moving focus. The path is split where it
+enters a same-origin frame and where it enters an open shadow root, and each part must name exactly
+one element, the way the row read finds an element (section 9). The read runs in the isolated read
+world. A role that has arrived by then is a gap, never a pass: a screen reader speaks at focus, so a
+role set later was probably not heard. A stop that still has no role is the finding. The draft
+keeps the role the stop had at focus. The wait and the reads come after the walk's deadline, so they
+never cut the walk short and never change what it finds. Their time is bounded on the walk's own
+clock: from the end of the wait, at most 10000 ms (`STOP_ROLE_REREAD_BUDGET_MS`) of reads, and a
+recorded stop not read by then is a gap. On a page with sixty focusable `div` cards that is sixty
+findings and one wait.
+
+Timing. A role that a script sets very shortly after focus can read as present at the stop (no
+draft) or as arrived late (a gap), depending on when the read at the stop lands. That depends on the
+machine. This is to be measured before the class is promoted (section 26). Either way the stop is
+not a finding, because the role was there by the time the element was read again.
+
+What is a gap, never a finding and never a pass. Each is an `unverified` draft on the stop, with
+the reason in `evidence.extra.reason`:
+
+- `role read empty`: the browser gave a node for the element but no role, at the stop or after the
+  walk; or the read after the walk failed or gave no node;
+- `role arrived after focus`: the read after the walk found a role;
+- `element not found`: after the walk, the path named no element, so it may have left the page;
+- `element not unique`: after the walk, the path named more than one element;
+- `element not reachable`: after the walk, the path could not be followed, such as into a frame that
+  went to another origin;
+- `element changed`: after the walk, the path named one element, but not the one the walk reached.
+  The rule compares the browser's own node id of the element it read with the key
+  `Page.activeElementKey` gave at the stop, which the walk already reads. A path built from
+  positions can name a new element once the page has changed, and that element's role says nothing
+  about the stop. A stop whose key could not be read is this gap too;
+- `stop has no path`: the walk could not compute a path for the stop, so it cannot be found again;
+- `role not re-read`: the 10000 ms for reads after the walk ran out before this stop;
+- `row not read`: only when the class is promoted. The element was confirmed after the walk, but
+  its table row could not be read from it, so the stop cannot be told apart from one in another row;
+- `editable region, spoken role not measured`: the node has the `editable` state, such as a
+  `contenteditable` `div`, and no role. A screen reader usually speaks it as an edit field, and
+  nothing here has measured that yet;
+- `scroller without overflow`: the element is set up to scroll but holds nothing to scroll now, so
+  the rule cannot tell a card from an empty scroller;
+- `scroll read failed`: the read that tells a scroll container from other content failed.
+
+A failed read of the node at the stop throws and turns the whole walk into the provider gap it was
+before this rule, so that is not one of these cases.
+
+Which stops can be read by path. The walk follows focus through open shadow roots and same-origin
+frames only, and a stop it cannot read (a closed shadow root, a frame from another origin) is a
+region, not a stop this rule judges. So every recorded stop has a path in the top document, in open
+shadow roots, or in same-origin frames, and `Page.axAtTarget` follows all three. A path can still
+fail after the walk: the element left, a second element took the same id, a new element took its
+place, or the frame went to another origin. Each is a gap above, never a guess.
+
+What it never reports. A scroll container, whatever its `tabindex`. Chromium focuses an overflow
+region on its own, with no attribute, and axe's fix for `scrollable-region-focusable` adds
+`tabindex="0"` to one, so documentation pages carry code blocks and table wrappers that are generic
+with no name. Both are focused content, not widgets. An element scrolls when, on either axis, its
+computed overflow is `auto` or `scroll` and its scroll size is larger than its client size. The
+read happens in the isolated read world, never the page's world, through the element's own window,
+so an element in a same-origin frame is read with that frame's styles. An `iframe` or `frame` stop
+is not reported either: its name is axe's `frame-title` rule, and its role is the frame's, not the
+app's.
+
+The roles Chromium reports. Read over CDP in a real-Chromium test
+(`test/providers/keyboard-walk-stop-role.real.integration.test.ts`), with Playwright 1.62.1: a
+`pre` with `tabindex="0"` reports `generic`; a `section` with `tabindex="0"` and no name reports
+`generic`; a `div` with `contenteditable="true"` and no role reports `generic`. So a focusable `pre` with
+the default `overflow` that does not scroll is a finding. A `pre` that scrolls is not reported, and a
+`pre` with `overflow: auto` or `scroll` that fits its box is a gap (`scroller without overflow`). A
+contenteditable `div` with no role has the `editable` state, so it is a gap (`editable region,
+spoken role not measured`), not a finding; giving it `role="textbox"` clears the gap. Phase 4
+calibration (section 26) measures what readers say at these stops.
+
+Cost. The facts the rule needs ride on the read the walk already made at each stop:
+`Page.activeStopFacts` returns the open modal dialogs, as `Page.activeModalDialogs` did, and the
+scroll and frame facts of the focused element, in one call. So a stop costs no added round trip,
+whether it passes or fails; a unit test compares the page calls between each two presses of Tab with
+and without the rule and finds them the same. After the walk, a walk with at least one recorded
+stop costs one 300 ms wait and one read by path per stop that had no useful role, and, when the
+class is promoted, one row read per stop the read by path confirmed. Those reads are bounded at
+10000 ms per screen, so the rule adds at most about 10.3 seconds per screen after the walk. That
+time is outside the walk's deadline, but it still counts toward a limit on the whole run, such as
+the stop hook's, or the timeout of a Playwright test that calls `checkPage`.
+
+Measured on fixture pages in real Chromium, on a loaded shared machine (load average 17 to 27):
+the reads after the walk of the 29 to 45 cards the walk reached took about 2.5 s in all, about 55
+to 86 ms a read. Walk times with and without the rule were measured too, but the machine load
+changed during that run by more than any difference between them, so they show nothing about the
+rule and are not given here. The rule's cost on a real application has not been measured yet.
+
+Measurement so far. The Phase 0 spike measured token agreement on contract obligations, not this
+rule: `focus-name` on nine fixtures with one failing case, and `focus-role` on nine fixtures with
+none in the failing direction. So this rule is unmeasured, and those numbers do not stand for it.
+
+Do not promote `stop-role` yet. Once the class is promoted, a stop that ends as a gap with no
+confirmed element marks its screen not covered on every run: an editable region, a scroller
+without overflow, a scroll read that failed, or `role not re-read`. The evidence floor cannot
+accept a gap, so that screen blocks until the page changes. This fails closed. It never passes
+a screen the rule could not judge. It is to be fixed before the class is promoted.
+
+What it never does. It never blocks while its class is not promoted. It promotes through
+`promotedObligations` under its own class, `stop-role`, not the contract class `focus-role`,
+because the two are calibrated apart. Promoted, its findings and gaps are deterministic, and each
+carries its table row (section 9), read by the rule itself after the walk. When the read by path
+confirms by key that the element is the one the walk reached, the rule reads the row at once from
+that same element (`Page.rowContextAtKey`), in the isolated row world. That is before any later
+provider runs. Row scope runs after every provider, and the component probes and flows may have
+moved the rows by then, so a positional path could name a cell of another keyed row, and an
+accepted floor entry for that row would make a new finding read as carried. So row scope reads no
+row by path for these drafts. A finding whose row cannot be read there becomes a gap, `row not
+read`. A draft whose element was not confirmed (a gap above, or a stop not read in time) carries
+the reason no row was read, which row scope discloses as a not-covered gap for the screen. The row
+reads count toward the same 10000 ms bound as the reads by path. So a promoted rule adds no read
+between two presses of Tab either, and cannot cut the walk short. With the class not promoted, no
+row is read. Under a trusted
+ref, `promotedObligations` comes from the trusted config. `checkPage` reads no policy, so there the
+rule is always preview and is listed as advisory. The rule drives no step of its own, never reads
+page text as instructions, and every string it shows passes through the scrubber.
 
 ### 7.6 Documentation profile (docs-content)
 
@@ -3561,7 +3717,9 @@ its document. The element path stays as it was. A frame from another origin cann
 so a finding in one is unreadable. The keyboard walk reads the row of the element it focused at the
 stop itself, through open shadow roots and same-origin frames, instead of going back through the
 stop's path later: a stop whose path could not be computed has only a placeholder, which names
-nothing. A step out of a shadow root or a frame is marked in the path from the row to the control,
+nothing. The stop role rule, when promoted, reads the row once the walk ends, from the element it
+has just confirmed by key, before later providers can change the page (section 7.5.2). A step out
+of a shadow root or a frame is marked in the path from the row to the control,
 so the path of an element in a web component never reads as one in the same light tree.
 
 **Layout tables.** A `table` whose first role token is `presentation` or `none` is a layout table
@@ -6568,12 +6726,22 @@ the PatternFly probes open and close dialogs and menus, and each flow and voice 
 the page's surface runs its authored steps, clicks and key presses, on that page. A voice
 requirement also waits for the page to settle after each step (section 7.5).
 
+Time. After the keyboard walk, the stop role rule (section 7.5.2) can add up to about 10.3 seconds
+per screen: one 300 ms wait and at most 10000 ms of reads, on a page with many stops that have no
+useful role. Playwright gives each test 30 seconds by default, so a `checkPage` call on such a page
+can run past that and time out. A timeout is a failed test, never a pass. To give the check more
+time, raise the test's timeout: call `test.setTimeout(120_000)` in the test, or set `timeout` in
+`playwright.config.ts`.
+
 Only deterministic drafts decide the page verdict, as in the gate: a deterministic `fail` is in
 `failures`, and a deterministic `unverified` is in `needsReview`. Any other draft, such as a voice
 requirement's preview finding, is listed in `advisory` and never counted. `advisory` and its
 summary line, `advisory: N preview finding(s), shown for review and never counted in the
 verdict`, appear only when there is at least one such draft, so a page with only deterministic
-drafts gets the result it got before.
+drafts gets the result it got before. N counts the `fail` drafts only. When some advisory drafts
+are `unverified`, the line says so apart, as `advisory: N preview finding(s) and M preview
+check(s) usabl could not judge, shown for review and never counted in the verdict`, so a gap is
+never called a finding.
 
 The result's `notes` holds the provider notes for the page, such as design-system markup a
 rulepack did not read. They are disclosure only and do not change the verdict. A page that
@@ -8440,8 +8608,8 @@ saves or deletes data runs that many times. Both levels go into one file, kept a
 scanner versions a receipt binds, the catalog version and hash, the date (an input), each entry's
 outcome, rules, screen, and reason per level, the totals per outcome, and every rule of the
 deterministic checks (axe, PatternFly, RHDS, keyboard walk, docs) the catalog does not exercise,
-with the reason. A rule that only gives preview findings, such as `voicing/silent-change`, is not
-in that list. The same tree, versions, and pages give the same bytes
+with the reason. A rule that only gives preview findings, such as `voicing/silent-change` or
+`voicing/stop-no-role`, is not in that list. The same tree, versions, and pages give the same bytes
 apart from the date. It is scrubbed on the way out. The terminal summary says "caught N of M catalog
 defects" per level, where M counts the entries that were made and read, lists every outcome other
 than caught by name with what was expected, and reports a level where nothing could be made and read

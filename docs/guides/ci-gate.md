@@ -304,17 +304,24 @@ A screen is not covered when its keyboard walk stopped before the end of the pag
 starts `on screen <id>, the keyboard walk was cut short` and says why and what to do:
 
 - **It reached its limit of presses of Tab, or ran out of its time budget.** A long table page
-  has more stops than the default of 200, or takes longer than 15 seconds. A press of Tab inside a
-  region the walk cannot read counts toward the limit but is not a new stop, so the gap names both
-  numbers. Raise the budget for that screen in `usabl.config.json`, up to 2000 presses and
-  300000 ms:
+  has more stops than the default of 200, or takes longer than 15 seconds. The stop role check's
+  wait and its second reads come after the walk, so they do not count toward the 15 seconds. They
+  can still add up to 10.3 seconds per screen after the walk, on a page with many stops that have
+  no useful role. A
+  press of Tab inside a region the walk cannot read counts toward the limit but is not a new stop,
+  so the gap names both numbers. Raise the budget for that screen in `usabl.config.json`, up to
+  2000 presses and 300000 ms:
 
   ```json
   "keyboardWalk": { "perSurface": { "jobs": { "tabCap": 600, "wallClockMs": 60000 } } }
   ```
 
   In a Playwright test, pass the `tabCap` or `wallClockMs` option of `checkPage`. Or split the
-  screen so its focus order fits one walk.
+  screen so its focus order fits one walk. A `checkPage` call runs inside the test's own timeout,
+  which is 30 seconds by default. With the walk, the stop role check's 10.3 seconds after it, and
+  the other checks, a page with many stops that have no useful role can run past that. The test then fails on its
+  timeout, never passes. Raise the timeout with `test.setTimeout(120_000)` in the test, or with
+  `timeout` in `playwright.config.ts`.
 - **Focus went back to a control it had reached, or stayed in an open modal dialog.** Fix the
   keyboard trap, or point the screen at a state with no dialog open and check the dialog on a
   screen of its own.

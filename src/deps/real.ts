@@ -6,7 +6,7 @@
  */
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page as PwPage } from 'playwright';
 import { readDesignAxTree, readFullAxTree } from './ax-tree.js';
-import type { ActionSettle, AncestorAttributesRead, AnnouncementDrain, AnnouncementSource, AnnouncementSourcesDrain, AnnouncementUndecidable, ApiResponse, AxNode, AxTreeRead, BoxLimit, DesignAxTreeRead, BrowserDriver, ElementBox, ElementTarget, FocusUnreadable, HostMarkup, Page, ReadinessOutcome, ReadinessProbe, RowContextRead, UnreadRegionName } from '../contracts/index.js';
+import type { ActionSettle, AncestorAttributesRead, AnnouncementDrain, AnnouncementSource, AnnouncementSourcesDrain, AnnouncementUndecidable, ApiResponse, AxNode, AxTreeRead, BoxLimit, DesignAxTreeRead, BrowserDriver, ElementBox, ElementTarget, FocusUnreadable, HostMarkup, Page, ReadinessOutcome, ReadinessProbe, RowContextRead, RowUnreadable, StopElementFacts, StopFacts, TargetAxRead, UnreadRegionName } from '../contracts/index.js';
 import { BOX_LIMITS } from '../primitives/box-limits.js';
 import { firstLine } from '../primitives/first-line.js';
 import { neutralize } from '../primitives/neutralize.js';
@@ -707,8 +707,7 @@ const DEEP_FOCUS_EXPRESSION = `(function () {
 // holds the light content slotted into it, and it climbs out of a same-origin frame to the frame
 // element. Node types are compared by number, because an element in a frame has that frame's own
 // constructors.
-const ACTIVE_MODAL_DIALOGS_FUNCTION = `function () {
-  ${DEEP_FOCUS_IMPL}
+const MODAL_PATHS_IMPL = `
   ${MODAL_RULE_IMPL}
   const frameOf = (node) => {
     try {
@@ -739,14 +738,75 @@ const ACTIVE_MODAL_DIALOGS_FUNCTION = `function () {
     const frame = frameOf(element);
     return frame ? deepPath(frame) + FRAME_STEP + pathIn(element, root) : pathIn(element, root);
   };
-  const focus = deepFocus();
-  const paths = [];
-  for (let current = focus.element; current; current = up(current)) {
-    if (isOpenModalOn(current, up)) {
-      paths.push(deepPath(current));
+  const modalPaths = (focus) => {
+    const paths = [];
+    for (let current = focus.element; current; current = up(current)) {
+      if (isOpenModalOn(current, up)) {
+        paths.push(deepPath(current));
+      }
     }
+    return paths;
+  };
+`;
+
+const ACTIVE_MODAL_DIALOGS_FUNCTION = `function () {
+  ${DEEP_FOCUS_IMPL}
+  ${MODAL_PATHS_IMPL}
+  return modalPaths(deepFocus());
+}`;
+
+// The scroll and frame facts of the focused element, for the keyboard walk's role check. Each axis
+// is read on its own: it is set up to scroll when its computed overflow is auto or scroll, and it
+// scrolls when it is also larger inside than its box. The style is read through the element's own
+// window, so an element in a same-origin frame is read with that frame's styles. A read that
+// throws gives null, and the walk then reports a gap, never a pass.
+const STOP_ELEMENT_FACTS_IMPL = `
+  const SCROLL_STYLES = new Set(['auto', 'scroll']);
+  const stopElementFacts = (focus) => {
+    const element = focus.element;
+    if (!element || focus.unreadable !== null) {
+      return null;
+    }
+    try {
+      const tag = element.localName;
+      const view = element.ownerDocument && element.ownerDocument.defaultView ? element.ownerDocument.defaultView : window;
+      const style = view.getComputedStyle(element);
+      const setUpX = SCROLL_STYLES.has(style.overflowX);
+      const setUpY = SCROLL_STYLES.has(style.overflowY);
+      const scrollsX = setUpX && element.scrollWidth > element.clientWidth;
+      const scrollsY = setUpY && element.scrollHeight > element.clientHeight;
+      return {
+        frame: tag === 'iframe' || tag === 'frame',
+        scrolls: scrollsX || scrollsY,
+        scrollSetUp: setUpX || setUpY,
+      };
+    } catch (_error) {
+      return null;
+    }
+  };
+`;
+
+// The element facts as the browser returned them, or null when they are missing or not in the shape
+// STOP_ELEMENT_FACTS_IMPL gives. Null is a read that failed, which the walk reports as a gap.
+function stopElementFactsOf(value: unknown): StopElementFacts | null {
+  const frame = getProp(value, 'frame');
+  const scrolls = getProp(value, 'scrolls');
+  const scrollSetUp = getProp(value, 'scrollSetUp');
+  if (typeof frame !== 'boolean' || typeof scrolls !== 'boolean' || typeof scrollSetUp !== 'boolean') {
+    return null;
   }
-  return paths;
+  return { frame, scrolls, scrollSetUp };
+}
+
+// One read per keyboard walk stop: the modal dialogs that hold focus, as ACTIVE_MODAL_DIALOGS_FUNCTION
+// gives them, and the facts of the focused element. Both come from one focus read, so they describe
+// the same element.
+const ACTIVE_STOP_FACTS_FUNCTION = `function () {
+  ${DEEP_FOCUS_IMPL}
+  ${MODAL_PATHS_IMPL}
+  ${STOP_ELEMENT_FACTS_IMPL}
+  const focus = deepFocus();
+  return { modals: modalPaths(focus), element: stopElementFacts(focus) };
 }`;
 
 // The world the focus and style reads run in, for the same reason as the path world. A page that
@@ -1537,6 +1597,101 @@ async function backendNodeIdForControl(cdp: CDPSession, selector: string): Promi
   }
 }
 
+// The one element a target names (see ElementTarget), found part by part the way the row read finds
+// one: each document's selectors from the document down through each open shadow root, and each
+// document after the first inside the frame the one before it named. Each selector must match
+// exactly one element in its scope. Returns the element, or the reason as a string: the same words
+// as RowUnreadable. Node types are not compared with instanceof, because an element in a frame has
+// that frame's own constructors.
+const TARGET_ELEMENT_FUNCTION = `function (levels) {
+  const frameDocument = (element) => {
+    const tag = element.tagName.toLowerCase();
+    if (tag !== 'iframe' && tag !== 'frame') return null;
+    try {
+      return element.contentDocument;
+    } catch (_error) {
+      return null;
+    }
+  };
+  if (!Array.isArray(levels) || levels.length === 0) return 'selector-invalid';
+  let found = null;
+  for (let level = 0; level < levels.length; level += 1) {
+    const selectors = levels[level];
+    if (!Array.isArray(selectors) || selectors.length === 0) return 'selector-invalid';
+    let scope = document;
+    if (level > 0) {
+      const inner = found === null ? null : frameDocument(found);
+      if (!inner) return 'frame-unreadable';
+      scope = inner;
+    }
+    for (let step = 0; step < selectors.length; step += 1) {
+      if (step > 0) {
+        const root = found === null ? null : found.shadowRoot;
+        if (!root) return 'element-missing';
+        scope = root;
+      }
+      let matches;
+      try {
+        matches = scope.querySelectorAll(selectors[step]);
+      } catch (_error) {
+        return 'selector-invalid';
+      }
+      if (matches.length === 0) return 'element-missing';
+      if (matches.length > 1) return 'element-multiple';
+      found = matches[0];
+    }
+  }
+  return found === null ? 'element-missing' : found;
+}`;
+
+const TARGET_NODE_GROUP = 'usabl-target-node';
+
+const TARGET_UNREADABLE: ReadonlySet<string> = new Set<RowUnreadable>(['selector-invalid', 'element-missing', 'element-multiple', 'frame-unreadable']);
+
+/**
+ * The accessibility node of the one element a target names, found in the read world so page script
+ * cannot answer for it. See Page.axAtTarget.
+ */
+async function axAtTarget(cdp: CDPSession, target: ElementTarget): Promise<TargetAxRead> {
+  const levels = typeof target === 'string' ? [[target]] : target;
+  const contextId = await isolatedWorldContextId(cdp, READ_WORLD, 'read an element by its path');
+  let backendNodeId: number | null;
+  try {
+    const evaluated: unknown = await cdp.send('Runtime.evaluate', {
+      expression: `(${TARGET_ELEMENT_FUNCTION})(${JSON.stringify(levels)})`,
+      contextId,
+      objectGroup: TARGET_NODE_GROUP,
+      includeCommandLineAPI: false,
+    });
+    const exception = getProp(evaluated, 'exceptionDetails');
+    if (exception !== undefined) {
+      const description = readString(getProp(getProp(exception, 'exception'), 'description'))?.split('\n')[0];
+      throw new Error(`the browser could not read an element by its path: ${description ?? readString(getProp(exception, 'text')) ?? 'unknown error'}`);
+    }
+    const result = getProp(evaluated, 'result');
+    const reason = getProp(result, 'value');
+    if (typeof reason === 'string') {
+      if (!TARGET_UNREADABLE.has(reason)) {
+        throw new Error('the browser could not read an element by its path: the read returned an unknown reason');
+      }
+      return { kind: 'unreadable', reason: reason as RowUnreadable };
+    }
+    const objectId = readString(getProp(result, 'objectId'));
+    if (objectId === null) {
+      throw new Error('the browser could not read an element by its path: the read returned no element');
+    }
+    const described: unknown = await cdp.send('DOM.describeNode', { objectId });
+    backendNodeId = readNumber(getProp(getProp(described, 'node'), 'backendNodeId'));
+  } finally {
+    await cdp.send('Runtime.releaseObjectGroup', { objectGroup: TARGET_NODE_GROUP }).catch(() => undefined);
+  }
+  if (backendNodeId === null) {
+    throw new Error('the browser could not read an element by its path: the element has no node id');
+  }
+  // The key has the form activeElementKey gives, so it matches the key read when the element had focus.
+  return { kind: 'node', key: `node-${backendNodeId}`, node: await axFromBackendId(cdp, backendNodeId) };
+}
+
 // Reads a HostMarkup the read world returned, keeping only well-formed fields.
 function readHostMarkup(value: unknown): HostMarkup | null {
   if (value === null || typeof value !== 'object') {
@@ -2224,6 +2379,63 @@ async function rowContextFor(cdp: CDPSession, target: ElementTarget | null): Pro
   const levels = target === null ? null : typeof target === 'string' ? [[target]] : target.map((level) => [...level]);
   const args: RowReadArgs = { target: levels, limit: ROW_KEY_LIMIT, textLimit: ROW_CONTEXT_TEXT_LIMIT, nestingLimit: TABLE_NESTING_LIMIT };
   return (await callInWorld(cdp, ROW_WORLD, 'read the table row', READ_ROW_FUNCTION, [args])) as RowContextRead;
+}
+
+// The row read of the element it is called on. The focus read the row read takes is replaced by that
+// element, so the row is read from it and no selector is matched a second time.
+const READ_ROW_OF_ELEMENT_FUNCTION = `function (args) {
+  const element = this;
+  return (${READ_ROW_CONTEXT.toString()})(args, () => ({ element, unreadable: null }));
+}`;
+
+const ROW_NODE_GROUP = 'usabl-row-node';
+
+/**
+ * The table row of the one element a target names, when that element has the given key. See
+ * Page.rowContextAtKey. The element is found and its row read in the row world, so page script
+ * cannot answer for either.
+ */
+async function rowContextAtKey(cdp: CDPSession, target: ElementTarget, key: string): Promise<RowContextRead> {
+  const levels = typeof target === 'string' ? [[target]] : target.map((level) => [...level]);
+  const contextId = await isolatedWorldContextId(cdp, ROW_WORLD, 'read the table row of an element');
+  const failed = (detail: unknown, fallback: string): Error => {
+    const description = readString(getProp(getProp(detail, 'exception'), 'description'))?.split('\n')[0];
+    return new Error(`the browser could not read the table row of an element: ${description ?? readString(getProp(detail, 'text')) ?? fallback}`);
+  };
+  try {
+    const evaluated: unknown = await cdp.send('Runtime.evaluate', {
+      expression: `(${TARGET_ELEMENT_FUNCTION})(${JSON.stringify(levels)})`,
+      contextId,
+      objectGroup: ROW_NODE_GROUP,
+      includeCommandLineAPI: false,
+    });
+    const exception = getProp(evaluated, 'exceptionDetails');
+    if (exception !== undefined) throw failed(exception, 'unknown error');
+    const result = getProp(evaluated, 'result');
+    const reason = getProp(result, 'value');
+    if (typeof reason === 'string') {
+      if (!TARGET_UNREADABLE.has(reason)) throw failed(undefined, 'the read returned an unknown reason');
+      return { kind: 'unreadable', reason: reason as RowUnreadable };
+    }
+    const objectId = readString(getProp(result, 'objectId'));
+    if (objectId === null) throw failed(undefined, 'the read returned no element');
+    const described: unknown = await cdp.send('DOM.describeNode', { objectId });
+    const backendNodeId = readNumber(getProp(getProp(described, 'node'), 'backendNodeId'));
+    // Another element at the target is not the element the caller means, so its row is not read.
+    if (backendNodeId === null || `node-${backendNodeId}` !== key) return { kind: 'unreadable', reason: 'element-missing' };
+    const args: RowReadArgs = { target: null, limit: ROW_KEY_LIMIT, textLimit: ROW_CONTEXT_TEXT_LIMIT, nestingLimit: TABLE_NESTING_LIMIT };
+    const called: unknown = await cdp.send('Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: READ_ROW_OF_ELEMENT_FUNCTION,
+      arguments: [{ value: args }],
+      returnByValue: true,
+    });
+    const thrown = getProp(called, 'exceptionDetails');
+    if (thrown !== undefined) throw failed(thrown, 'unknown error');
+    return getProp(getProp(called, 'result'), 'value') as RowContextRead;
+  } finally {
+    await cdp.send('Runtime.releaseObjectGroup', { objectGroup: ROW_NODE_GROUP }).catch(() => undefined);
+  }
 }
 
 async function stablePathsForSelector(cdp: CDPSession, selector: string): Promise<string[]> {
@@ -2919,6 +3131,14 @@ function wrapPage(
     async designAxTree(): Promise<DesignAxTreeRead> {
       return readDesignAxTree((method, params) => cdp.send(method as never, params as never));
     },
+    async activeStopFacts(): Promise<StopFacts> {
+      const read = await callInWorld(cdp, READ_WORLD, 'read the facts of the focused element', ACTIVE_STOP_FACTS_FUNCTION);
+      const modals = getProp(read, 'modals');
+      if (!Array.isArray(modals) || !modals.every((path): path is string => typeof path === 'string')) {
+        throw new Error('the browser could not read the modal dialogs that hold focus: the read returned something other than a list of paths');
+      }
+      return { modals, element: stopElementFactsOf(getProp(read, 'element')) };
+    },
     async activeModalDialogs(): Promise<string[]> {
       const paths = await callInWorld(cdp, READ_WORLD, 'read the modal dialogs that hold focus', ACTIVE_MODAL_DIALOGS_FUNCTION);
       if (!Array.isArray(paths) || !paths.every((path): path is string => typeof path === 'string')) {
@@ -2932,6 +3152,9 @@ function wrapPage(
         return null;
       }
       return axFromBackendId(cdp, backendNodeId);
+    },
+    async axAtTarget(target: ElementTarget): Promise<TargetAxRead> {
+      return axAtTarget(cdp, target);
     },
     async axInShadowRoot(hostSelector: string, innerSelector: string): Promise<AxNode | null> {
       const backendNodeId = await backendNodeIdInShadowRoot(cdp, hostSelector, innerSelector);
@@ -2970,6 +3193,9 @@ function wrapPage(
     },
     async focusedRowContext(): Promise<RowContextRead> {
       return rowContextFor(cdp, null);
+    },
+    async rowContextAtKey(target: ElementTarget, key: string): Promise<RowContextRead> {
+      return rowContextAtKey(cdp, target, key);
     },
     async close(): Promise<void> {
       await context.close();
