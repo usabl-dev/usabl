@@ -258,6 +258,45 @@ describe('UsablWebpackPlugin dev server middleware', () => {
     await new Promise<void>((resolve) => compiler.close(() => resolve()));
   });
 
+  it('starts no run for a result request that lacks the overlay request header', async () => {
+    const root = await appRoot();
+    let runs = 0;
+    const plugin = new UsablWebpackPlugin(
+      { cwd: root },
+      {
+        loadConfig: async () => ({}) as never,
+        buildDeps: async () => ({}) as never,
+        runEngine: async () => {
+          runs += 1;
+          return baseResult({ verdict: 'regression', exitCode: 1 });
+        },
+        makeBrowser: () => ({ driver: () => ({}) as never, close: async () => {} }) as never,
+        logError: () => {},
+      },
+    );
+    const compiler = devCompiler(root, plugin);
+    const [usabl] = middlewaresOf(compiler, PORT);
+
+    // A cross-site image, link, form, or no-cors fetch: a local Host, no Origin, no header of its own.
+    for (const path of ['/__usabl/result?fresh=1', '/__usabl/result']) {
+      const bare = await request(usabl!, path, local);
+      expect(bare.res.statusCode).toBe(403);
+      expect(bare.res.body).not.toContain('regression');
+      const crossSite = await request(usabl!, path, { ...local, 'sec-fetch-site': 'cross-site' });
+      expect(crossSite.res.statusCode).toBe(403);
+    }
+    expect(runs).toBe(0);
+
+    // The client and the event stream start nothing and are served as before.
+    expect((await request(usabl!, '/__usabl/client.js', local)).res.statusCode).toBe(200);
+    expect((await request(usabl!, '/__usabl/events', local)).res.statusCode).toBe(200);
+
+    const allowed = await request(usabl!, '/__usabl/result?fresh=1', { ...local, 'x-usabl-overlay': '1' });
+    expect(allowed.res.statusCode).toBe(200);
+    expect(runs).toBe(1);
+    await new Promise<void>((resolve) => compiler.close(() => resolve()));
+  });
+
   it('pushes a refresh event, and nothing else, after webpack reports a change', async () => {
     const root = await appRoot();
     const compiler = devCompiler(root, pluginWithResult(root));

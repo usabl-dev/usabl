@@ -1065,6 +1065,46 @@ describe('usablVitePlugin', () => {
     expect(response.body).not.toContain('regression');
   });
 
+  it('starts no run for a result request that lacks the overlay request header', async () => {
+    // An image tag, a link, a form, or a no-cors fetch on another site can send a GET here with a
+    // local Host and no Origin. None of them can add a request header of its own, so the header is
+    // the proof the request came from the overlay client on the dev page.
+    let runCount = 0;
+    const plugin = usablVitePlugin({
+      run: async () => {
+        runCount += 1;
+        return baseResult({ verdict: 'regression', exitCode: 1 });
+      },
+    });
+    const middleware = getMiddleware(plugin);
+    const status = async (url: string, headers: Record<string, string | string[]>): Promise<number> => {
+      const response = makeResponse();
+      await middleware({ method: 'GET', url, headers }, response, () => {});
+      expect(response.body).not.toContain('regression');
+      return response.statusCode;
+    };
+
+    for (const url of ['/__usabl/result?fresh=1', '/__usabl/result']) {
+      expect(await status(url, { host: 'localhost:5173' })).toBe(403);
+      expect(await status(url, { host: 'localhost:5173', 'sec-fetch-site': 'cross-site' })).toBe(403);
+      expect(await status(url, { host: 'localhost:5173', 'x-usabl-overlay': '0' })).toBe(403);
+      expect(await status(url, { host: 'localhost:5173', 'x-usabl-overlay': ['1', '1'] })).toBe(403);
+    }
+    expect(runCount).toBe(0);
+
+    // The client itself starts nothing, so it is served without the header, as before.
+    const client = makeResponse();
+    await middleware({ method: 'GET', url: '/__usabl/client.js', headers: { host: 'localhost:5173' } }, client, () => {});
+    expect(client.statusCode).toBe(200);
+
+    const allowed = await callMiddleware(middleware, '/__usabl/result?fresh=1', {
+      host: 'localhost:5173',
+      'x-usabl-overlay': '1',
+    });
+    expect(allowed.statusCode).toBe(200);
+    expect(runCount).toBe(1);
+  });
+
   it('rejects a request with no Host header', async () => {
     const plugin = usablVitePlugin({ run: async () => baseResult({}) });
     const middleware = getMiddleware(plugin);
