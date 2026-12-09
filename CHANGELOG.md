@@ -489,10 +489,13 @@
 ### Fixed
 
 - `usabl baseline` refuses, with exit 2 and no file written, to record a screen id or element key
-  whose URL query has a key that looks like a credential, such as `token`, `session`, `api_key`,
-  or `code`. The message names the field and the key, never the value, and says what to change.
-  Gate effect: none. A floor that already holds such a key is read as before; the refusal applies
-  only when a baseline writes a floor.
+  with a URL parameter whose name looks like a credential, such as `token`, `session`, or
+  `api_key`, in the query, the fragment, or a path parameter. A screen id is also refused for a
+  short word such as `code` or `key`; an element key, which comes from page markup, is not. The
+  message names the field, the screen without its URL parameters, and the word that matched,
+  never the key as written or its value, and says how to clear an entry carried from the old
+  floor. Gate effect: none. A floor that already holds such a key is read as before in a check
+  run, but it blocks every later baseline until that entry is removed or renamed.
 
 - The dev overlay starts no engine run for a request from another site. A read of
   `/__usabl/result` must now carry the `x-usabl-overlay: 1` header, which the overlay client
@@ -510,7 +513,7 @@
 - The source parser's version is now part of the engine identity in `runnerVersion`, so a
   receipt made with one parser version is not reused with another. Gate effect: existing receipts
   stop matching once after the upgrade, and the next run checks again. A parser version usabl
-  cannot read stops the run.
+  cannot read stops the run, and the message says to reinstall the dependencies.
 
 - The CI judge now warns about a URL with a query string or a fragment in the config it reads
   from the trusted ref, as the working-tree loader already did. The warning names the field,
