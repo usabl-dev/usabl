@@ -8,6 +8,7 @@
 import type { AnnouncementToken, Draft, InteractionContract, SpeechObligation, TranscriptStop } from '../contracts/index.js';
 import { focusUnreadableCause } from '../primitives/focus-unreadable.js';
 import { obligationSatisfied } from './normalize.js';
+import { carryStopRow, type StopRows } from './stop-rows.js';
 import { isUndecidedWindow } from './structural.js';
 
 function nonEmptyText(text: string | null): text is string {
@@ -81,6 +82,7 @@ export function runVoicingTier(
   stops: TranscriptStop[],
   screenId: string,
   promotedObligations: readonly string[] = [],
+  stopRows?: StopRows,
 ): Draft[] {
   const drafts: Draft[] = [];
   // Promotion is caller-provided policy. This unit may emit deterministic misses only
@@ -110,7 +112,8 @@ export function runVoicingTier(
 
     // Matching may normalize punctuation for comparison, but findings still quote raw text so
     // operators can read exactly what assistive technology announced.
-    drafts.push(makeMissingAnnouncementDraft(obligation, screenId, windowStop.elementPath, isPromoted, windowStop));
+    // The draft is about the element at its stop, so it carries the row read at that stop.
+    drafts.push(carryStopRow(makeMissingAnnouncementDraft(obligation, screenId, windowStop.elementPath, isPromoted, windowStop), windowStop, stopRows));
   }
 
   return drafts;
