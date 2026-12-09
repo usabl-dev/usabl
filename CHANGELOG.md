@@ -4,6 +4,23 @@
 
 ### Added
 
+- `usabl verify calibration [--transcripts <file> ...] [--json]`: compares usabl's voice
+  transcript of a fixed corpus of 22 pages with screen reader captures and writes
+  `.usabl/calibration.json`, with agreement per obligation class and reader in both directions,
+  a lower bound from the case count, and a two-run bound. usabl's side runs in Chromium; reader
+  words come from recorded capture files. Live Orca capture, and NVDA and VoiceOver capture, are
+  not built yet, so no screen reader has been measured. With no capture the command says so,
+  writes nothing, and exits 3. A capture file must name the corpus version and full hash it was
+  made for, and must be run 1 or run 2; a file made for another corpus, or a copy of another file
+  apart from its run number, is refused with exit 2. A class gets a number only on complete,
+  decided evidence: every case decided on both sides in both runs, a should-fail case among them,
+  no case where both sides agree against the label in any run, and at most one case changed
+  between runs. Otherwise its status says why. Synthetic captures are labeled on every line, and
+  a reference line from recorded files carries the start of each file's hash. For recorded files
+  the summary says the corpus check and the two-run bound rest on whoever made them: they catch a
+  mistake, not a forgery. Measurement only: no verdict, no
+  receipt, and nothing is promoted. Gate effect: none.
+
 - The keyboard walk now checks that each Tab stop has a role a screen reader can say. A stop
   whose role is `generic`, `none`, or `presentation`, such as a `div` with `tabindex="0"`, is a
   `voicing/stop-no-role` finding; scroll containers and frames are left out, and a stop the check

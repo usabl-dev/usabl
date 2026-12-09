@@ -2932,6 +2932,58 @@ whatever scope the person gave it; usabl only reads files with it.
 
 ---
 
+## Threat 19: A calibration number that claims more than was measured
+
+**Attack:** `usabl verify calibration` decides which voice classes a person may later promote to
+blocking. A number that looks like a screen reader measurement but is not one (words written by
+hand, an edited capture file, one lucky run, or both sides missing the same word) would let a class
+block pull requests on evidence that does not exist.
+
+**Controls:**
+
+- The harness is measurement only. It mints no verdict and no receipt. No module that run(), the
+  gate, a provider, the voicing lane, the stop hook, the CI judge, checkPage, or the library entry
+  imports reaches it, and the CLI loads it by a dynamic import inside the verify command. Its file,
+  `.usabl/calibration.json`, is named by the report module only. Promotion stays a line a person
+  commits to `promotedObligations`.
+- A capture file is untrusted input: checked against the corpus, size bounded, and its reader name
+  limited to a plain id, and it is read only when it is a regular file, so a pipe or a device cannot
+  block the command or fill memory. Every file must name the corpus version and hash it was made
+  for. A file that names another corpus, or none, is refused, so a capture taken on older pages by
+  mistake is not scored against changed pages. The check rests on whoever made the file: it
+  catches a mistake, not a forgery. A file with the current version and hash typed in is scored,
+  whatever pages it was captured on. A file that claims a real reader must name the reader version, when it ran, the
+  operating system, and the browser, and carry a speech-dispatcher field (null when there was
+  none). usabl's own side is never read from a file. Each file's SHA-256 is in the
+  report, and a reference line built on recorded files names them by the start of their hash.
+- Synthetic captures are labeled on every summary line and never get a reference line. A class gets
+  a number only when every case was decided on both sides in every run, a should-fail case was
+  decided, no case has both sides agreeing against the label in any run, and at most one case
+  changed between the two runs. A recorded file must be run 1 or run 2, so a third run is refused,
+  never dropped, and a file that is an exact copy of another apart from its run number is refused
+  (what an edited copy gets past is listed below). The bound
+  uses the case count, not the run count, and the summary says it treats cases as independent
+  although some share a page.
+- Report text and printed lines go through `scrubOutboundData` and `scrubString`. The report holds
+  verdicts and phrase labels from the corpus, not the reader's words.
+
+**Tests:** `test/measure/calibration/isolation.test.ts`, `report.test.ts`, `recorded.test.ts`,
+`command.test.ts`, `read-capture.test.ts`, `cli.test.ts`, `usabl-runs.test.ts`.
+
+**What stays open:** a capture file that lies about its basis cannot be detected; the hash lets a
+reviewer trace it to the run that wrote it. For recorded files the corpus check and the two-run
+bound rest on whoever made them, and the summary says so. The copy check catches only an exact
+copy. It compares every field the file reader keeps, in a fixed order of fixtures and steps. It
+leaves out `run`, `schemaVersion`, `corpusVersion`, `corpusHash`, and any field the file reader
+drops, such as `note`. A copy with any kept field edited is read as a second run, even
+when no word changed: `capturedAt`, `environment.os`, `environment.browser`,
+`environment.readerSettings`, `environment.loadAverage`, an utterance's `atMs`, a step's
+`windowEndMs`, or a fixture's `failed`. A copy with `reader.name`, `reader.version`, `basis`, or
+`speechDispatcher` edited is read as another reader with one run, which gets no number. Live Orca
+capture, the only source that would produce real reader data inside the product, is not built yet.
+
+---
+
 ## Decision: Stop hook fail-open on exit 4
 
 After the guard runs before any coverage, floor, or waiver parse, a diverged

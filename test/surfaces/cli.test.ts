@@ -78,6 +78,7 @@ describe('parseCliArgs', () => {
       verifySubcommand: null,
       verifyApp: false,
       screens: null,
+      transcripts: null,
     });
   });
 
@@ -123,6 +124,7 @@ describe('parseCliArgs', () => {
       verifySubcommand: null,
       verifyApp: false,
       screens: null,
+      transcripts: null,
     });
   });
 
@@ -217,6 +219,7 @@ describe('parseCliArgs', () => {
       verifySubcommand: null,
       verifyApp: false,
       screens: null,
+      transcripts: null,
     });
   });
 
