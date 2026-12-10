@@ -1337,8 +1337,8 @@ Negation. A match does not count when a negating word comes up to three words be
 same announcement and the same clause. The negating words are "not", "partially", "cannot",
 "no", "never", and "nothing", and a contraction of "not" made from one of these stems: isn,
 wasn, aren, weren, don, doesn, didn, can, couldn, won, wouldn, shouldn, hasn, haven, hadn,
-mustn, needn, and ain. A contraction counts when it is typed with an apostrophe that
-normalizing removes, such as ' or ’, or with the modifier letter apostrophe ʼ. "isnt" with no
+mustn, needn, ain, mightn, shan, daren, and oughtn. A contraction counts when it is typed with
+an apostrophe that normalizing removes, such as ' or ’, or with the modifier letter apostrophe ʼ. "isnt" with no
 apostrophe, or "isnʹt" with the modifier letter prime, is not read as a contraction, so "Box
 isnt checked" still meets "checked". "Column T selected" and "Plan T saved" are not
 contractions, so they meet "selected" and "saved". So "not checked" does not meet "checked",

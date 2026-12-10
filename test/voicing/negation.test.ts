@@ -68,13 +68,43 @@ describe('obligationSatisfied does not count a word said right after a contracti
 
   // Every English contraction of "not" whose stem ends in "n", typed with the plain apostrophe and
   // with the modifier letter apostrophe.
-  it.each(['isn', 'wasn', 'aren', 'weren', 'don', 'doesn', 'didn', 'can', 'couldn', 'won', 'wouldn', 'shouldn', 'hasn', 'haven', 'hadn', 'mustn', 'needn', 'ain'])(
-    'does not take a word right after %s\'t',
-    (stem) => {
-      expect(obligationSatisfied(['saved'], [live(`It ${stem}'t saved`)])).toBe(false);
-      expect(obligationSatisfied(['saved'], [live(`It ${stem}${MODIFIER_APOSTROPHE}t saved`)])).toBe(false);
-    },
-  );
+  it.each([
+    'isn',
+    'wasn',
+    'aren',
+    'weren',
+    'don',
+    'doesn',
+    'didn',
+    'can',
+    'couldn',
+    'won',
+    'wouldn',
+    'shouldn',
+    'hasn',
+    'haven',
+    'hadn',
+    'mustn',
+    'needn',
+    'ain',
+    'mightn',
+    'shan',
+    'daren',
+    'oughtn',
+  ])('does not take a word right after %s\'t', (stem) => {
+    expect(obligationSatisfied(['saved'], [live(`It ${stem}'t saved`)])).toBe(false);
+    expect(obligationSatisfied(['saved'], [live(`It ${stem}${MODIFIER_APOSTROPHE}t saved`)])).toBe(false);
+  });
+
+  // The rarer contractions were left off the fixed list of stems, so each of these met "save".
+  it.each([
+    ['save', "You mightn't save"],
+    ['save', "You shan't save"],
+    ['save', "I daren't save"],
+    ['save', "You oughtn't save"],
+  ])('does not take %j in %j', (required, text) => {
+    expect(obligationSatisfied([required], [live(text)])).toBe(false);
+  });
 
   // Any word that ended in "n" followed by the word "t" read as a contraction, so a name such as a
   // spreadsheet's "Column T" stopped the word after it. Only the stems of real contractions count.
