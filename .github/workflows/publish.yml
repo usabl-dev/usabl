@@ -320,6 +320,12 @@ jobs:
               console.error("package/package.json has a tag field, which npm would use as the dist-tag in place of the one this workflow chose, so nothing is staged.");
               process.exit(1);
             }
+            // npm keeps a top-level versions field in the manifest it publishes. When latest names
+            // that version, npm view usabl versions prints the field in place of the registry list.
+            if (Object.prototype.hasOwnProperty.call(manifest, "versions")) {
+              console.error("package/package.json has a top-level versions field, so nothing is staged. npm would keep it in the published manifest, and npm view usabl versions would then print it in place of the registry list of published versions. Remove the field, then release again.");
+              process.exit(1);
+            }
           ' "${TARBALL}" "${GITHUB_REF_NAME#v}"
 
       # No registry-url: with it, setup-node writes an .npmrc that reads a token from the
@@ -349,22 +355,12 @@ jobs:
             exit 1
           fi
 
-      # A tarball file runs no lifecycle script. --ignore-scripts keeps it that way. The result
-      # goes to a file outside the package folder, for the next step to read.
+      # These checks run in a step of their own, before the Stage step. When one refuses, the
+      # runner skips the Stage step, so the note for a failure after staging does not run.
       #
-      # The step picks the npm dist-tag from the version in the tag name, which the build job
-      # and the checks above match to package.json. A version with a hyphen is a prerelease
-      # (the version check above makes sure), such as 0.3.0-rc.1. npm 11 refuses to stage a
-      # prerelease without --tag, so it is staged with --tag next and is not what npm installs
-      # by default. Any other version is staged with no --tag, so npm applies latest itself.
-      # npm then refuses a version lower than the highest plain version already published.
-      # Any explicit tag, even --tag latest, turns that check off, so none is passed here, and
-      # nothing in this workflow sets a tag in npm's config. The manifest check above refuses
-      # publishConfig.tag and a tag field, which would also set the tag.
-      #
-      # npm also reads config this workflow does not write: a global, user, or project config
-      # file, or an environment variable, that the runner image may supply. So the step stages
-      # nothing if the environment or any config layer sets one of these:
+      # npm reads config this workflow does not write: a global, user, or project config file,
+      # or an environment variable, that the runner image may supply. So nothing is staged if
+      # the environment or any config layer sets one of these:
       #
       # - tag, even latest, and force. npm skips its check against a version lower than one
       #   already published when any config sets the tag, and force skips every version check
@@ -380,39 +376,49 @@ jobs:
       #   but the step refuses those too.
       # - strict-ssl, ca, and cafile, and the NODE_EXTRA_CA_CERTS environment variable, which
       #   adds trusted certificates for every request. Each can let a host that is not the
-      #   registry answer for it.
+      #   registry answer for it. The NODE_TLS_REJECT_UNAUTHORIZED environment variable is
+      #   refused too. npm ignores it, but node's fetch, which this step uses for its own read
+      #   below, accepts any certificate when it is 0.
       #
       # The step names the keys and variables it finds, and never their values, which can hold
-      # a password or a path. It also stops unless the tag npm's config gives is latest. npm
-      # config list shows every layer but npm's defaults: --no-long keeps the defaults out even
-      # when config sets long, and --no-json keeps the list in text form. A setting such as
-      # usage, which prints help in place of the config, fails the tag check. The command line
-      # below sets access, provenance, and ignore-scripts, and it wins over config.
+      # a password or a path. It also stops unless npm config get tag prints latest, and then
+      # it prints no tag value. A setting such as usage makes npm print its help in place of
+      # the tag, and the message says so. npm config list shows every layer but npm's defaults:
+      # --no-long keeps the defaults out even when config sets long, and --no-json keeps the
+      # list in text form. The Stage step's command line sets access, provenance, and
+      # ignore-scripts, and it wins over config.
       #
-      # Then the step reads the published versions of usabl itself, after those checks, from
-      # the public registry and with no token: the workflow writes none, and npm takes the OIDC
-      # token only inside the stage command. A plain version must be greater than every plain
-      # version already published, compared by number, with prereleases left out and
-      # deprecated versions counted. A prerelease stages under next and is not compared. The
-      # step stages nothing when the read fails, takes more than 120 seconds, or gives anything
-      # but a list of versions. npm's own check against a lower version stays as a second
-      # layer, but npm skips it without a word when its own read fails, so it is not enough.
-      - name: Stage
-        id: stage
+      # Then the step reads the published versions of usabl itself. It reads the registry's
+      # package document, https://registry.npmjs.org/usabl, with node's fetch, and takes the
+      # keys of its versions object. fetch reads no npm config and the step sets no header, so
+      # the read carries no token, whatever the runner's npm config holds, and no npm setting
+      # changes where it goes. npm takes the OIDC token only inside the stage command, later.
+      # The step does not use npm view usabl versions, which prints the versions field of the
+      # manifest latest names when that manifest has one. A plain version must be greater than
+      # every plain version already published, compared by number, with prereleases left out
+      # and deprecated versions counted. A prerelease stages under next and is not compared.
+      # The step stages nothing when the read fails, takes more than 120 seconds, answers with
+      # a status other than 200 (it follows no redirect), sends more than 16 MiB, or gives
+      # anything but a package document for usabl whose versions object lists versions in the
+      # strict form above. npm's own check against a lower version stays as a second layer,
+      # but npm skips it without a word when its own read fails, so it is not enough.
+      - name: Runner config and published versions allow staging
         working-directory: ${{ runner.temp }}/usabl-package
-        env:
-          TARBALL: ${{ needs.build.outputs.tarball }}
         run: |
           node -e '
-            const names = Object.keys(process.env).filter((name) => /^(https?_proxy|proxy|node_extra_ca_certs)$/i.test(name)).sort();
+            const names = Object.keys(process.env).filter((name) => /^(https?_proxy|proxy|node_extra_ca_certs|node_tls_reject_unauthorized)$/i.test(name)).sort();
             if (names.length > 0) {
-              console.error("On this runner, the environment sets variables this step refuses, so nothing is staged: " + names.join(", ") + ". A proxy could drop the read of the published versions alone, and NODE_EXTRA_CA_CERTS could let a host that is not the registry answer for it. This workflow sets neither, so the runner image or its environment supplies the variable. Remove it, then run the release again.");
+              console.error("On this runner, the environment sets variables this step refuses, so nothing is staged: " + names.join(", ") + ". A proxy could drop the read of the published versions alone, and NODE_EXTRA_CA_CERTS or NODE_TLS_REJECT_UNAUTHORIZED could let a host that is not the registry answer for it. This workflow sets none of them, so the runner image or its environment supplies the variable. Remove it, then run the release again.");
               process.exit(1);
             }
           '
           config_tag="$(npm config get tag)"
           if [ "${config_tag}" != "latest" ]; then
-            echo "On this runner, npm's config sets the dist-tag to \"${config_tag}\", not latest, so nothing is staged. This workflow sets no such config itself, so the runner image or its environment supplies the setting. Find and remove it, then run the release again."
+            if [[ "${config_tag}" == *"Usage:"* ]]; then
+              echo "On this runner, npm printed its help text in place of the dist-tag, so nothing is staged. A usage setting in npm's config makes npm do this. This workflow sets no such config itself, so the runner image or its environment supplies the setting. Find and remove it, then run the release again."
+              exit 1
+            fi
+            echo "On this runner, npm config get tag did not print latest, so nothing is staged. A tag setting in any npm config layer does this. This step prints no tag value. This workflow sets no such config itself, so the runner image or its environment supplies the setting. Find and remove it, then run the release again."
             exit 1
           fi
           config_list="$(npm config list --no-json --no-long)"
@@ -428,57 +434,115 @@ jobs:
               process.exit(1);
             }
           ' "${config_list}"
-          read_status=0
-          published="$(timeout 120 npm view usabl versions --json)" || read_status=$?
-          if [ "${read_status}" = "124" ]; then
-            echo "npm did not read the published versions of usabl from the registry within 120 seconds, so nothing is staged. This step compares the version with every published version before it stages, and it stages nothing without that comparison. Run the release again."
-            exit 1
-          fi
-          if [ "${read_status}" != "0" ]; then
-            echo "npm could not read the published versions of usabl from the registry (exit code ${read_status}), so nothing is staged. npm printed the cause above. This step compares the version with every published version before it stages, and it stages nothing without that comparison. Run the release again."
-            exit 1
-          fi
           # The double hyphen ends node's own options, so text that starts with a hyphen still
           # reaches the program.
           node -e '
-            const [text, version] = process.argv.slice(1);
+            const version = process.argv[1];
             const form = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$/;
+            const limit = 16 * 1024 * 1024;
+            const again = "This step compares the version with every published version before it stages, and it stages nothing without that comparison. Run the release again.";
             const refuse = (message) => {
               console.error(message);
               process.exit(1);
             };
-            let published = null;
-            try {
-              published = JSON.parse(text);
-            } catch {
-              published = null;
-            }
-            if (!Array.isArray(published) || !published.every((item) => typeof item === "string" && form.test(item))) {
-              refuse("npm gave no JSON list of version strings for the published versions of usabl, so nothing is staged. This step compares the version with every published version before it stages. Run the release again.");
-            }
-            if (published.length === 0) {
-              refuse("npm gave an empty list of published versions of usabl, which has published versions, so nothing is staged. The read is wrong. Run the release again.");
-            }
-            if (!form.test(version)) {
-              refuse("The tag names no version such as 0.3.0, so nothing is staged.");
-            }
-            // A prerelease stages under next and is not compared. A plain version takes latest,
-            // so it must be greater than every plain version already published.
-            if (!version.includes("-")) {
-              const greater = (a, b) => {
-                const [x, y] = [a, b].map((item) => item.split(".").map(BigInt));
-                for (let i = 0; i < 3; i += 1) {
-                  if (x[i] !== y[i]) return x[i] > y[i];
+            // Text from the registry, in quotes and in printable ASCII only, so it cannot start a
+            // new line or a workflow command in the log.
+            const show = (text) => JSON.stringify([...String(text).slice(0, 100)].map((c) => (c >= " " && c <= "~" ? c : "?")).join(""));
+            const failed = (error) => {
+              if (error && error.name === "TimeoutError") {
+                refuse("The read of the published versions of usabl from the registry took more than 120 seconds, so nothing is staged. " + again);
+              }
+              const code = error && error.cause && error.cause.code;
+              const cause = typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code) ? " (" + code + ")" : "";
+              refuse("This step could not read the published versions of usabl from the registry" + cause + ", so nothing is staged. " + again);
+            };
+            async function check() {
+              if (!form.test(version)) {
+                refuse("The tag names no version such as 0.3.0, so nothing is staged.");
+              }
+              // fetch reads no npm config, and this call sets no header, so the read carries no
+              // token. It follows no redirect: a redirect is an answer other than 200.
+              let response;
+              try {
+                response = await fetch("https://registry.npmjs.org/usabl", { redirect: "manual", signal: AbortSignal.timeout(120000) });
+              } catch (error) {
+                failed(error);
+              }
+              if (response.status !== 200) {
+                refuse("The registry answered the read of the published versions of usabl with status " + response.status + ", not 200, so nothing is staged. " + again);
+              }
+              const chunks = [];
+              let size = 0;
+              try {
+                for await (const chunk of response.body) {
+                  size += chunk.length;
+                  if (size > limit) {
+                    refuse("The registry sent more than 16 MiB for the published versions of usabl, so nothing is staged. The package document of usabl is far smaller, so the answer is wrong. Run the release again.");
+                  }
+                  chunks.push(chunk);
                 }
-                return false;
-              };
-              const plain = published.filter((item) => !item.includes("-"));
-              const highest = plain.reduce((top, item) => (top === null || greater(item, top) ? item : top), null);
-              if (highest !== null && !greater(version, highest)) {
-                refuse("usabl " + highest + " is already published, and " + version + " is not greater than it, so nothing is staged. A plain version takes the latest tag, and it must be greater than every plain version already published. Tag a higher version.");
+              } catch (error) {
+                failed(error);
+              }
+              let document = null;
+              try {
+                document = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+              } catch {
+                document = null;
+              }
+              const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+              if (!isObject(document) || document.name !== "usabl" || !isObject(document.versions)) {
+                refuse("The registry gave no package document for usabl with a versions object, so nothing is staged. " + again);
+              }
+              const published = Object.keys(document.versions);
+              if (published.length === 0) {
+                refuse("The package document of usabl lists no versions, though usabl has published versions, so nothing is staged. The read is wrong. Run the release again.");
+              }
+              const odd = published.find((item) => !form.test(item));
+              if (odd !== undefined) {
+                refuse("The registry lists " + show(odd) + " as a version of usabl, and this step compares only versions in the strict form, such as 0.3.0 or 0.3.0-rc.1, so nothing is staged. Running the release again reads the same list. Find out why the registry lists that version before you release.");
+              }
+              // A prerelease stages under next and is not compared. A plain version takes latest,
+              // so it must be greater than every plain version already published.
+              if (!version.includes("-")) {
+                const greater = (a, b) => {
+                  const [x, y] = [a, b].map((item) => item.split(".").map(BigInt));
+                  for (let i = 0; i < 3; i += 1) {
+                    if (x[i] !== y[i]) return x[i] > y[i];
+                  }
+                  return false;
+                };
+                const plain = published.filter((item) => !item.includes("-"));
+                const highest = plain.reduce((top, item) => (top === null || greater(item, top) ? item : top), null);
+                if (highest !== null && !greater(version, highest)) {
+                  refuse("usabl " + highest + " is already published, and " + version + " is not greater than it, so nothing is staged. A plain version takes the latest tag, and it must be greater than every plain version already published. Tag a higher version.");
+                }
               }
             }
-          ' -- "${published}" "${GITHUB_REF_NAME#v}"
+            check().catch((error) => {
+              refuse("The check of the published versions of usabl stopped on an error, " + show(error && error.message) + ", so nothing is staged. Run the release again.");
+            });
+          ' -- "${GITHUB_REF_NAME#v}"
+
+      # A tarball file runs no lifecycle script. --ignore-scripts keeps it that way. The result
+      # goes to a file outside the package folder, for the next step to read.
+      #
+      # The step picks the npm dist-tag from the version in the tag name, which the build job
+      # and the checks above match to package.json. A version with a hyphen is a prerelease
+      # (the version check above makes sure), such as 0.3.0-rc.1. npm 11 refuses to stage a
+      # prerelease without --tag, so it is staged with --tag next and is not what npm installs
+      # by default. Any other version is staged with no --tag, so npm applies latest itself.
+      # npm then refuses a version lower than the highest plain version already published.
+      # Any explicit tag, even --tag latest, turns that check off, so none is passed here, and
+      # nothing in this workflow sets a tag in npm's config. The manifest check above refuses
+      # publishConfig.tag and a tag field, which would also set the tag. Every check before
+      # staging is in the step above, so this step refuses nothing itself.
+      - name: Stage
+        id: stage
+        working-directory: ${{ runner.temp }}/usabl-package
+        env:
+          TARBALL: ${{ needs.build.outputs.tarball }}
+        run: |
           if [[ "${GITHUB_REF_NAME#v}" == *-* ]]; then
             dist_tag=next
             echo "dist_tag=${dist_tag}" >> "$GITHUB_OUTPUT"

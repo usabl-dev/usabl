@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   mkdirSync,
@@ -7,6 +7,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer, type IncomingHttpHeaders } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -25,6 +27,7 @@ type Step = {
   uses?: string;
   run?: string;
   if?: string;
+  "working-directory"?: string;
   with?: Record<string, unknown>;
   env?: Record<string, unknown>;
 };
@@ -424,6 +427,23 @@ describe("publish workflow: the tarball check before staging", () => {
     expect(result.status, result.output).toBe(1);
     expect(result.output).toMatch(/nothing is staged/);
     expect(result.output).toMatch(/tag/);
+  });
+
+  // npm keeps a top-level versions field in the manifest it publishes, and npm view usabl
+  // versions prints that field in place of the registry's list when the manifest latest names
+  // has one. So no release from this workflow may carry one.
+  const withVersions: Array<[string, unknown]> = [
+    ["a list of lower versions", ["0.0.0"]],
+    ["an object", { "1.2.3": {} }],
+    ["null", null],
+  ];
+
+  it.each(withVersions)("refuses a package.json versions field: %s", (_label, versions) => {
+    const manifest = JSON.stringify({ name: "usabl", version: "1.2.3", versions });
+    const tarball = gzipSync(tarBody([{ name: "package/package.json", data: manifest }]));
+    const result = runStageStep(MANIFEST_STEP, tarball);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toMatch(/package\/package\.json has a top-level versions field, so nothing is staged/);
   });
 
   it("accepts a release candidate whose package.json has no tag field", () => {
@@ -932,8 +952,6 @@ describe("publish workflow", () => {
     // npm's defaults, to find a refused key. They set nothing.
     /^npm config get tag$/,
     /^npm config list --no-json --no-long$/,
-    // A read of the published versions from the registry. It sets nothing.
-    /^npm view usabl versions --json$/,
     /^npm pack --ignore-scripts --pack-destination STR npm@\d+\.\d+\.\d+$/,
     /^npm install --global --ignore-scripts STR$/,
     // Two exact forms: --tag next for a prerelease, and no --tag for a plain version.
@@ -967,7 +985,6 @@ describe("publish workflow", () => {
     "npm --version",
     "npm config get tag",
     "npm config list --no-json --no-long",
-    "timeout 120 npm view usabl versions --json",
     "node -e STR STR STR STR",
     "node -e STR STR",
   ]);
@@ -1601,26 +1618,109 @@ type RunnerConfig = {
   projectConfig?: string;
 };
 
-// What the registry gives for `npm view usabl versions --json`: the text npm prints, and npm's
-// exit code.
-type Registry = { output?: string; status?: number };
+// The address the step reads the published versions from, and the time limit on that read. The
+// tests run the step against a stand-in registry on 127.0.0.1. So they put the stand-in's address
+// in place of this one, and a limit of five seconds in place of this one when the stand-in
+// stalls. Five seconds leaves the request time to reach the stand-in on a busy machine, so the
+// stall is what the case tests.
+const REGISTRY_URL = "https://registry.npmjs.org/usabl";
+const READ_LIMIT = "AbortSignal.timeout(120000)";
+const STALL_LIMIT = "AbortSignal.timeout(5000)";
 
-// The published versions of usabl on 2026-12-10, as npm 11.21.3 printed them for
-// `npm view usabl versions --json`.
-const TODAY_REGISTRY = '[\n  "0.0.0-stage",\n  "0.0.0"\n]\n';
+// What the stand-in registry does with a request: answer with a status and a body, send nothing,
+// send the headers and then nothing, or not listen at all.
+type Registry = {
+  status?: number;
+  body?: string;
+  headers?: Record<string, string>;
+  stall?: "headers" | "body";
+  closed?: boolean;
+};
 
-// Runs the Stage step with a stand-in npm that records its arguments and prints an empty
-// result. The stand-in passes npm config commands to the real npm, which reads its config from
-// a fresh home folder and global config file, holding only what the case plants. For npm view
-// it records its arguments apart and prints what the case says the registry gives, today's
-// versions by default. The environment also holds values an attacker might hope the step reads.
-function runStageCommand(
+type RegistryRequest = { method: string; url: string; headers: IncomingHttpHeaders };
+
+// A package document as the registry serves it at https://registry.npmjs.org/usabl: one manifest
+// per version under versions, and latest on the last plain version listed. A case can add fields
+// to a version's manifest.
+function packageDocument(
+  versions: string[],
+  manifests: Record<string, Record<string, unknown>> = {},
+): string {
+  const plain = versions.filter((version) => !version.includes("-"));
+  return `${JSON.stringify({
+    _id: "usabl",
+    name: "usabl",
+    "dist-tags": { latest: plain.at(-1) ?? versions.at(-1) },
+    versions: Object.fromEntries(
+      versions.map((version) => [
+        version,
+        {
+          name: "usabl",
+          version,
+          dist: { tarball: `https://registry.npmjs.org/usabl/-/usabl-${version}.tgz` },
+          ...manifests[version],
+        },
+      ]),
+    ),
+  })}\n`;
+}
+
+// The versions of usabl on 2026-12-10, as the registry's package document listed them.
+const TODAY_REGISTRY = packageDocument(["0.0.0-stage", "0.0.0"]);
+
+// The steps that read the runner's npm config and the registry: the ones after npm is installed,
+// up to and including the Stage step.
+function stagingSteps(workflow: Workflow): Step[] {
+  const stage = workflow.jobs.stage;
+  const from = stepIndex(stage, /npm install --global/);
+  const to = stage.steps.findIndex((item) => item.id === "stage");
+  expect(from).toBeGreaterThan(-1);
+  expect(to).toBeGreaterThan(from);
+  return stage.steps.slice(from + 1, to + 1);
+}
+
+// Runs a script with bash, the way a GitHub-hosted runner runs a step. It uses spawn, not
+// spawnSync, so the stand-in registry in this process can answer while the script runs.
+function runBash(
+  script: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{ status: number | null; output: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("bash", ["--noprofile", "--norc", "-eo", "pipefail", script], { cwd, env });
+    let output = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      output += chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      output += chunk.toString("utf8");
+    });
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, output }));
+  });
+}
+
+// Runs the steps from the npm config checks to the Stage step, in order, and stops after a step
+// that fails, as the runner does. A stand-in npm records its arguments and prints an empty
+// result. It passes npm config commands to the real npm, which reads its config from a fresh
+// home folder and global config file, holding only what the case plants. The step's read of the
+// published versions goes to a stand-in registry, which logs each request and answers as the
+// case says, with today's versions by default. If a step ever read the versions with npm view,
+// the stand-in npm would send that to the real npm and the same stand-in registry. In planted
+// config, REGISTRY_HOST stands for the stand-in registry's host and port. The environment also
+// holds values an attacker might hope the step reads.
+async function runStageCommand(
   refName: string,
   config: RunnerConfig = {},
   registry: Registry = {},
-): { status: number | null; output: string; args: string[]; viewArgs: string[]; outputs: string } {
+): Promise<{
+  status: number | null;
+  output: string;
+  args: string[];
+  requests: RegistryRequest[];
+  outputs: string;
+}> {
   const { workflow } = read();
-  const step = workflow.jobs.stage.steps.find((item) => item.id === "stage");
   const root = mkdtempSync(join(tmpdir(), "usabl-publish-stage-"));
   const bin = join(root, "bin");
   const folder = join(root, "package");
@@ -1628,24 +1728,45 @@ function runStageCommand(
   mkdirSync(bin);
   mkdirSync(folder);
   mkdirSync(home);
+
+  const requests: RegistryRequest[] = [];
+  const server = createServer((request, response) => {
+    requests.push({ method: request.method ?? "", url: request.url ?? "", headers: request.headers });
+    if (registry.stall === "headers") return;
+    response.writeHead(registry.status ?? 200, {
+      "content-type": "application/json",
+      ...registry.headers,
+    });
+    if (registry.stall === "body") {
+      response.write("{");
+      return;
+    }
+    response.end(registry.body ?? TODAY_REGISTRY);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+  if (registry.closed) {
+    await new Promise((resolve) => server.close(resolve));
+  }
+  const planted = (text: string): string => text.replaceAll("REGISTRY_HOST", host);
+
   if (config.userConfig !== undefined) {
-    writeFileSync(join(home, ".npmrc"), config.userConfig);
+    writeFileSync(join(home, ".npmrc"), planted(config.userConfig));
   }
   if (config.globalConfig !== undefined) {
-    writeFileSync(join(root, "global-npmrc"), config.globalConfig);
+    writeFileSync(join(root, "global-npmrc"), planted(config.globalConfig));
   }
   // No folder above this one holds a package.json or node_modules, so npm reads this file as
   // the project config.
   if (config.projectConfig !== undefined) {
-    writeFileSync(join(folder, ".npmrc"), config.projectConfig);
+    writeFileSync(join(folder, ".npmrc"), planted(config.projectConfig));
   }
-  writeFileSync(join(root, "view-output"), registry.output ?? TODAY_REGISTRY);
   writeFileSync(
     join(bin, "npm"),
     [
       "#!/bin/bash",
       `if [ "$1" = config ]; then exec "${REAL_NPM}" "$@"; fi`,
-      `if [ "$1" = view ]; then printf '%s\\n' "$@" > "${join(root, "view-args")}"; cat "${join(root, "view-output")}"; exit ${registry.status ?? 0}; fi`,
+      `if [ "$1" = view ]; then exec "${REAL_NPM}" "$@" --registry "http://${host}/"; fi`,
       `printf '%s\\n' "$@" > "${join(root, "npm-args")}"`,
       "echo '{}'",
       "",
@@ -1653,31 +1774,42 @@ function runStageCommand(
     { mode: 0o755 },
   );
   writeFileSync(join(root, "output"), "");
-  writeFileSync(join(root, "step.sh"), step?.run ?? "exit 1");
-  const result = spawnSync(
-    "bash",
-    ["--noprofile", "--norc", "-eo", "pipefail", join(root, "step.sh")],
-    {
-      cwd: folder,
-      encoding: "utf8",
-      env: {
-        PATH: `${bin}:${process.env.PATH ?? ""}`,
-        HOME: home,
-        // GitHub-hosted runners set CI, and npm then makes no update check.
-        CI: "true",
-        NPM_CONFIG_GLOBALCONFIG: join(root, "global-npmrc"),
-        TARBALL: "usabl-1.2.3.tgz",
-        GITHUB_REF_NAME: refName,
-        RUNNER_TEMP: root,
-        GITHUB_OUTPUT: join(root, "output"),
-        dist_tag: "crafted",
-        DIST_TAG: "crafted",
-        INPUT_TAG: "crafted",
-        TAG: "crafted",
-        ...config.env,
-      },
-    },
-  );
+  const env = {
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+    HOME: home,
+    // GitHub-hosted runners set CI, and npm then makes no update check.
+    CI: "true",
+    NPM_CONFIG_GLOBALCONFIG: join(root, "global-npmrc"),
+    TARBALL: "usabl-1.2.3.tgz",
+    GITHUB_REF_NAME: refName,
+    RUNNER_TEMP: root,
+    GITHUB_OUTPUT: join(root, "output"),
+    dist_tag: "crafted",
+    DIST_TAG: "crafted",
+    INPUT_TAG: "crafted",
+    TAG: "crafted",
+    ...config.env,
+  };
+
+  let status: number | null = 0;
+  let output = "";
+  try {
+    for (const [index, step] of stagingSteps(workflow).entries()) {
+      const script = (step.run ?? "exit 1")
+        .replaceAll(REGISTRY_URL, `http://${host}/usabl`)
+        .replaceAll(READ_LIMIT, registry.stall ? STALL_LIMIT : READ_LIMIT);
+      // Every read goes to the stand-in. A read of the real registry would test nothing.
+      expect(script).not.toContain("registry.npmjs.org");
+      writeFileSync(join(root, `step-${index}.sh`), script);
+      const ran = await runBash(join(root, `step-${index}.sh`), folder, env);
+      status = ran.status;
+      output += ran.output;
+      if (status !== 0) break;
+    }
+  } finally {
+    server.closeAllConnections();
+    if (server.listening) server.close();
+  }
   const lines = (file: string): string[] => {
     try {
       return readFileSync(join(root, file), "utf8").split("\n").filter(Boolean);
@@ -1686,10 +1818,10 @@ function runStageCommand(
     }
   };
   return {
-    status: result.status,
-    output: `${result.stdout}${result.stderr}`,
+    status,
+    output,
     args: lines("npm-args"),
-    viewArgs: lines("view-args"),
+    requests,
     outputs: readFileSync(join(root, "output"), "utf8"),
   };
 }
@@ -1710,15 +1842,23 @@ describe("publish workflow: the npm dist-tag", { timeout: 30_000 }, () => {
     ["v1.0.0-0", "next", ["stage", "publish", "./usabl-1.2.3.tgz", "--tag", "next", ...tail]],
   ];
 
+  // The step reads the package document once, and sends nothing that can carry a token.
+  const readOnce = (requests: RegistryRequest[]): void => {
+    expect(requests.map((item) => `${item.method} ${item.url}`)).toEqual(["GET /usabl"]);
+    for (const header of ["authorization", "cookie", "proxy-authorization", "npm-auth-type"]) {
+      expect(requests[0]?.headers[header], header).toBeUndefined();
+    }
+  };
+
   // These runs plant no npm config, so they also show that a runner with no tag setting stages.
-  it.each(cases)("stages %s under %s", (refName, tag, args) => {
-    const result = runStageCommand(refName);
+  it.each(cases)("stages %s under %s", async (refName, tag, args) => {
+    const result = await runStageCommand(refName);
     expect(result.status, result.output).toBe(0);
     // The exact arguments: no --force, and --tag only for a prerelease.
     expect(result.args).toEqual(args);
     expect(result.outputs).toContain(`dist_tag=${tag}\n`);
-    // The step read the published versions first, with no other argument.
-    expect(result.viewArgs).toEqual(["view", "usabl", "versions", "--json"]);
+    // The step read the published versions first.
+    readOnce(result.requests);
   });
 
   // npm also reads config this workflow does not write: an environment variable, a user config
@@ -1754,13 +1894,16 @@ describe("publish workflow: the npm dist-tag", { timeout: 30_000 }, () => {
     ["fetch-retries", "0"],
   ];
   // Environment variables the step refuses: the proxy variables npm reads, in any letter case,
-  // and NODE_EXTRA_CA_CERTS, which adds trusted certificates for every request, as ca does.
+  // NODE_EXTRA_CA_CERTS, which adds trusted certificates for every request, as ca does, and
+  // NODE_TLS_REJECT_UNAUTHORIZED. npm ignores that one, but node's fetch, which reads the
+  // published versions, accepts any certificate when it is 0.
   const refusedVariables: Array<[string, string]> = [
     ...["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "proxy"].map((name): [string, string] => [
       name,
       "http://proxy.example.com:8080/",
     ]),
     ["NODE_EXTRA_CA_CERTS", join(plantedCache, "extra-ca.pem")],
+    ["NODE_TLS_REJECT_UNAUTHORIZED", "0"],
   ];
   const layers: Array<[string, (key: string, value: string) => RunnerConfig]> = [
     [
@@ -1826,15 +1969,32 @@ describe("publish workflow: the npm dist-tag", { timeout: 30_000 }, () => {
     ["v1.2.3", "v1.2.3-rc.1"].map((refName): [string, string, RunnerConfig] => [refName, label, config]),
   );
 
-  it.each(configCases)("stages nothing for %s with %s", (refName, _label, config) => {
+  it.each(configCases)("stages nothing for %s with %s", async (refName, _label, config) => {
     expect(REAL_NPM).not.toBe("");
-    const result = runStageCommand(refName, config);
+    const result = await runStageCommand(refName, config);
     expect(result.status, result.output).toBe(1);
     expect(result.args).toEqual([]);
     expect(result.output).toMatch(/nothing is staged/);
     // The read of the published versions comes after these checks, so a refused setting never
     // reaches it.
-    expect(result.viewArgs).toEqual([]);
+    expect(result.requests).toEqual([]);
+  });
+
+  // The tag check names no tag value. With usage set, npm prints its help in place of the tag,
+  // and the message says so.
+  it("says the tag is not latest, and prints no tag value, when npm's config sets another tag", async () => {
+    const result = await runStageCommand("v1.2.3", { env: { NPM_CONFIG_TAG: "SECRETPOISON" } });
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toMatch(/On this runner, npm config get tag did not print latest, so nothing is staged/);
+    expect(result.output).not.toContain("SECRETPOISON");
+  });
+
+  it("says npm printed its help in place of the tag when usage is set", async () => {
+    const result = await runStageCommand("v1.2.3", { env: { NPM_CONFIG_USAGE: "true" } });
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toMatch(/On this runner, npm printed its help text in place of the dist-tag, so nothing is staged/);
+    expect(result.output).not.toMatch(/did not print latest/);
+    expect(result.output).not.toContain("npm config set");
   });
 
   // The step names the refused keys and variables it found, and never their values, so the
@@ -1852,8 +2012,8 @@ describe("publish workflow: the npm dist-tag", { timeout: 30_000 }, () => {
 
   it.each([["tag", "latest"], ["force", "true"], ...refusedSettings])(
     "names only the key %s, without its value, when a user config file sets it",
-    (key, value) => {
-      const result = runStageCommand("v1.2.3", userFile(key, value));
+    async (key, value) => {
+      const result = await runStageCommand("v1.2.3", userFile(key, value));
       expect(result.status, result.output).toBe(1);
       expect(namedKeys(result.output), result.output).toEqual([key]);
       expect(refusalLine(result.output)).not.toContain(value);
@@ -1862,8 +2022,8 @@ describe("publish workflow: the npm dist-tag", { timeout: 30_000 }, () => {
 
   it.each(refusedVariables)(
     "names only the variable %s, without its value, when the environment sets it",
-    (name, value) => {
-      const result = runStageCommand("v1.2.3", { env: { [name]: value } });
+    async (name, value) => {
+      const result = await runStageCommand("v1.2.3", { env: { [name]: value } });
       expect(result.status, result.output).toBe(1);
       expect(namedVariables(result.output), result.output).toEqual([name]);
       expect(refusalLine(result.output)).not.toContain(value);
@@ -1875,25 +2035,38 @@ describe("publish workflow: the npm dist-tag", { timeout: 30_000 }, () => {
   it.each([
     ["a user config file", { userConfig: "long=true\n" }],
     ["the environment", { env: { NPM_CONFIG_LONG: "true" } }],
-  ])("stages when %s sets long and nothing else", (_where, config: RunnerConfig) => {
-    const result = runStageCommand("v1.2.3", config);
+  ])("stages when %s sets long and nothing else", async (_where, config: RunnerConfig) => {
+    const result = await runStageCommand("v1.2.3", config);
     expect(result.status, result.output).toBe(0);
     expect(result.args).toEqual(["stage", "publish", "./usabl-1.2.3.tgz", ...tail]);
   });
 
+  // npm sends a token from its config with its own reads. The step's read uses node's fetch,
+  // which reads no npm config, so a token in the runner's npm config never reaches the registry.
+  it("sends no token from the runner's npm config with its read of the published versions", async () => {
+    const result = await runStageCommand("v0.3.0", {
+      userConfig: "//REGISTRY_HOST/:_authToken=SECRETPOISON\n//registry.npmjs.org/:_authToken=SECRETPOISON\n",
+    });
+    expect(result.status, result.output).toBe(0);
+    readOnce(result.requests);
+    expect(JSON.stringify(result.requests)).not.toContain("SECRETPOISON");
+  });
+
   // npm skips its own check against a lower version without a word when its read of the
   // published versions fails or times out, and it ignores a deprecated version. So the step
-  // reads the published versions itself first, from the public registry with no token. A plain
-  // version must be greater than every published plain version, compared by number, with
-  // prereleases left out. A prerelease stages under next and is not compared. A read that
-  // fails, times out, or gives anything but a list of versions stops the step.
+  // reads the published versions itself first: the keys of the versions object in the
+  // registry's package document, read with node's fetch and no token. A plain version must be
+  // greater than every published plain version, compared by number, with prereleases left out
+  // and deprecated versions counted. A prerelease stages under next and is not compared. A read
+  // that fails, times out, answers with another status, or gives anything but a package
+  // document with versions in the strict form stops the step.
   const plainArgs = ["stage", "publish", "./usabl-1.2.3.tgz", ...tail];
   const nextArgs = ["stage", "publish", "./usabl-1.2.3.tgz", "--tag", "next", ...tail];
-  const listed = (...versions: string[]): string => `${JSON.stringify(versions, null, 2)}\n`;
+  const listed = (...versions: string[]): Registry => ({ body: packageDocument(versions) });
 
-  const stagedAgainst: Array<[string, string, string, string[]]> = [
-    ["v0.3.0-rc.1", "today's registry", TODAY_REGISTRY, nextArgs],
-    ["v0.3.0", "today's registry", TODAY_REGISTRY, plainArgs],
+  const stagedAgainst: Array<[string, string, Registry, string[]]> = [
+    ["v0.3.0-rc.1", "today's registry", {}, nextArgs],
+    ["v0.3.0", "today's registry", {}, plainArgs],
     ["v0.3.0", "today's registry with 0.3.0-rc.1 published", listed("0.0.0-stage", "0.0.0", "0.3.0-rc.1"), plainArgs],
     ["v1.2.3", "a lower plain version", listed("0.0.0", "1.2.2"), plainArgs],
     ["v1.2.3", "only prereleases, higher ones too", listed("1.2.3-rc.1", "1.3.0-rc.1", "2.0.0-0"), plainArgs],
@@ -1902,54 +2075,138 @@ describe("publish workflow: the npm dist-tag", { timeout: 30_000 }, () => {
     ["v1.2.3-rc.1", "a higher plain version, since a prerelease is not compared", listed("9.0.0"), nextArgs],
   ];
 
-  it.each(stagedAgainst)("stages %s against %s", (refName, _label, output, args) => {
-    const result = runStageCommand(refName, {}, { output });
+  it.each(stagedAgainst)("stages %s against %s", async (refName, _label, registry, args) => {
+    const result = await runStageCommand(refName, {}, registry);
     expect(result.status, result.output).toBe(0);
-    expect(result.viewArgs).toEqual(["view", "usabl", "versions", "--json"]);
+    readOnce(result.requests);
     expect(result.args).toEqual(args);
   });
 
   const higher = /usabl (\S+) is already published, and (\S+) is not greater than it, so nothing is staged/;
-  const malformed = /npm gave no JSON list of version strings for the published versions of usabl, so nothing is staged/;
+  const again = /This step compares the version with every published version before it stages, and it stages nothing without that comparison\. Run the release again\./;
+  const notDocument = /The registry gave no package document for usabl with a versions object, so nothing is staged/;
+  const oddVersion = (shown: string): RegExp =>
+    new RegExp(
+      `The registry lists ${shown.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} as a version of usabl, and this step compares only versions in the strict form, such as 0\\.3\\.0 or 0\\.3\\.0-rc\\.1, so nothing is staged`,
+    );
   const refusedAgainst: Array<[string, string, Registry, RegExp]> = [
-    ["v1.2.3", "a higher plain version", { output: listed("0.0.0", "1.3.0") }, /usabl 1\.3\.0 is already published, and 1\.2\.3 is not greater than it/],
-    ["v1.2.3", "an equal plain version", { output: listed("0.0.0-stage", "0.0.0", "1.2.3") }, /usabl 1\.2\.3 is already published, and 1\.2\.3 is not greater than it/],
-    ["v1.9.0", "1.10.0, higher by number though lower as text", { output: listed("1.10.0") }, /usabl 1\.10\.0 is already published, and 1\.9\.0 is not greater than it/],
-    ["v0.0.0", "today's registry, which holds 0.0.0", { output: TODAY_REGISTRY }, higher],
+    ["v1.2.3", "a higher plain version", listed("0.0.0", "1.3.0"), /usabl 1\.3\.0 is already published, and 1\.2\.3 is not greater than it/],
+    ["v1.2.3", "an equal plain version", listed("0.0.0-stage", "0.0.0", "1.2.3"), /usabl 1\.2\.3 is already published, and 1\.2\.3 is not greater than it/],
+    ["v1.9.0", "1.10.0, higher by number though lower as text", listed("1.10.0"), /usabl 1\.10\.0 is already published, and 1\.9\.0 is not greater than it/],
+    ["v0.0.0", "today's registry, which holds 0.0.0", {}, higher],
+    [
+      "v1.2.3",
+      "a deprecated higher plain version",
+      { body: packageDocument(["0.0.0", "1.3.0"], { "1.3.0": { deprecated: "Use 1.2.2." } }) },
+      /usabl 1\.3\.0 is already published, and 1\.2\.3 is not greater than it/,
+    ],
+    // The manifest latest names lists only lower versions in its own versions field. npm view
+    // usabl versions prints that field in place of the registry's list, so it would let 0.3.0
+    // through. The step reads the registry's own list.
+    [
+      "v0.3.0",
+      "a registry whose latest manifest lists only lower versions in its own versions field",
+      {
+        body: `${JSON.stringify({
+          ...JSON.parse(packageDocument(["0.0.0-stage", "0.0.0", "0.4.0"], { "0.0.0": { versions: ["0.0.0"] } })),
+          "dist-tags": { latest: "0.0.0" },
+        })}\n`,
+      },
+      /usabl 0\.4\.0 is already published, and 0\.3\.0 is not greater than it/,
+    ],
     ...["v1.2.3", "v1.2.3-rc.1"].flatMap((refName): Array<[string, string, Registry, RegExp]> => [
-      [refName, "a failed read", { output: "", status: 1 }, /npm could not read the published versions of usabl from the registry \(exit code 1\), so nothing is staged/],
-      [refName, "a read that timed out", { output: "", status: 124 }, /npm did not read the published versions of usabl from the registry within 120 seconds, so nothing is staged/],
-      [refName, "no output", { output: "" }, malformed],
-      [refName, "text that is not JSON", { output: "0.0.0\n" }, malformed],
-      [refName, "one version as a string, not a list", { output: '"0.0.0"\n' }, malformed],
-      [refName, "an object", { output: '{ "versions": ["0.0.0"] }\n' }, malformed],
-      [refName, "a list with a number", { output: "[0]\n" }, malformed],
-      [refName, "a list with null", { output: '["0.0.0", null]\n' }, malformed],
-      [refName, "a list with a tag name", { output: '["0.0.0", "latest"]\n' }, malformed],
-      [refName, "a list with a version that has a leading zero", { output: '["0.0.0", "01.0.0"]\n' }, malformed],
-      [refName, "an empty list", { output: "[]\n" }, /npm gave an empty list of published versions of usabl, which has published versions, so nothing is staged/],
+      [refName, "a registry that does not listen", { closed: true }, /This step could not read the published versions of usabl from the registry \(ECONNREFUSED\), so nothing is staged/],
+      [refName, "a registry that sends nothing", { stall: "headers" }, /The read of the published versions of usabl from the registry took more than 120 seconds, so nothing is staged/],
+      [refName, "a registry that stops in the middle of the body", { stall: "body" }, /The read of the published versions of usabl from the registry took more than 120 seconds, so nothing is staged/],
+      [refName, "a 404 answer", { status: 404, body: "{}" }, /The registry answered the read of the published versions of usabl with status 404, not 200, so nothing is staged/],
+      [refName, "a 500 answer", { status: 500, body: TODAY_REGISTRY }, /with status 500, not 200, so nothing is staged/],
+      [refName, "a redirect to another host", { status: 301, headers: { location: "https://registry.example.com/usabl" }, body: "" }, /with status 301, not 200, so nothing is staged/],
+      [refName, "a body over 16 MiB", { body: `${TODAY_REGISTRY}${" ".repeat(16 * 1024 * 1024)}` }, /The registry sent more than 16 MiB for the published versions of usabl, so nothing is staged/],
+      [refName, "an empty body", { body: "" }, notDocument],
+      [refName, "text that is not JSON", { body: "0.0.0\n" }, notDocument],
+      [refName, "a JSON string", { body: '"0.0.0"\n' }, notDocument],
+      [refName, "a list of versions, not a package document", { body: '["0.0.0"]\n' }, notDocument],
+      [refName, "a document with no versions", { body: '{ "name": "usabl" }\n' }, notDocument],
+      [refName, "a document whose versions is null", { body: '{ "name": "usabl", "versions": null }\n' }, notDocument],
+      [refName, "a document whose versions is a list", { body: '{ "name": "usabl", "versions": ["0.0.0"] }\n' }, notDocument],
+      [refName, "a document whose versions is a string", { body: '{ "name": "usabl", "versions": "0.0.0" }\n' }, notDocument],
+      [refName, "a document for another package", { body: packageDocument(["0.0.0"]).replace('"name":"usabl"', '"name":"other"') }, notDocument],
+      [refName, "a document with no versions listed", { body: packageDocument([]) }, /The package document of usabl lists no versions, though usabl has published versions, so nothing is staged\. The read is wrong\. Run the release again\./],
+      [refName, "a tag name listed as a version", listed("0.0.0", "latest"), oddVersion('"latest"')],
+      [refName, "a version with a leading zero", listed("0.0.0", "01.0.0"), oddVersion('"01.0.0"')],
+      [refName, "a version with a v in front", listed("0.0.0", "v9.0.0"), oddVersion('"v9.0.0"')],
+      [refName, "a version with build metadata", listed("0.0.0", "9.0.0+build"), oddVersion('"9.0.0+build"')],
     ]),
   ];
 
-  it.each(refusedAgainst)("stages nothing for %s against %s, and says why", (refName, _label, registry, why) => {
-    const result = runStageCommand(refName, {}, registry);
+  it.each(refusedAgainst)("stages nothing for %s against %s, and says why", async (refName, _label, registry, why) => {
+    const result = await runStageCommand(refName, {}, registry);
     expect(result.status, result.output).toBe(1);
-    expect(result.viewArgs).toEqual(["view", "usabl", "versions", "--json"]);
+    if (registry.closed) {
+      expect(result.requests).toEqual([]);
+    } else {
+      readOnce(result.requests);
+    }
     expect(result.args).toEqual([]);
     expect(result.output).toMatch(why);
   });
 
-  it("reads the published versions after the config checks, within 120 seconds, and before it stages", () => {
+  it.each([
+    ["a failed read", { closed: true }],
+    ["a read that took too long", { stall: "headers" }],
+    ["a status other than 200", { status: 503, body: "" }],
+  ] as Array<[string, Registry]>)("tells the owner to run the release again after %s", async (_label, registry) => {
+    const result = await runStageCommand("v1.2.3", {}, registry);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toMatch(again);
+  });
+
+  // A registry key is text from the network. The message shows it on its own line's end, in
+  // quotes, with only printable ASCII, so it cannot start a workflow command or a new line.
+  it("shows an odd version from the registry only as printable text", async () => {
+    const result = await runStageCommand("v1.2.3", {}, listed("0.0.0", "\n::error::x\u0007"));
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toMatch(oddVersion('"?::error::x?"'));
+    expect(result.output.split("\n").some((line) => line.startsWith("::"))).toBe(false);
+  });
+
+  it("reads the published versions with fetch, with no header and no npm, within 120 seconds, after the runner checks", () => {
     const { workflow } = read();
-    const run = workflow.jobs.stage.steps.find((item) => item.id === "stage")?.run ?? "";
-    const readAt = run.indexOf('published="$(timeout 120 npm view usabl versions --json)" || read_status=$?');
-    const checks = ["node_extra_ca_certs", "npm config get tag", "npm config list --no-json --no-long"];
-    for (const check of checks) {
+    const steps = workflow.jobs.stage.steps;
+    const stageAt = steps.findIndex((item) => item.id === "stage");
+    const run = steps[stageAt - 1]?.run ?? "";
+    // One read of one fixed address, with one time limit. The tests replace exactly these.
+    expect(run.split(REGISTRY_URL)).toHaveLength(2);
+    expect(run.split(READ_LIMIT)).toHaveLength(2);
+    expect(run).toContain(`await fetch("${REGISTRY_URL}", { redirect: "manual", signal: ${READ_LIMIT} })`);
+    expect(run).not.toMatch(/headers\s*:/);
+    expect(run).not.toMatch(/npm view|npm_config|_authToken/);
+    const readAt = run.indexOf(REGISTRY_URL);
+    for (const check of ["node_extra_ca_certs", "node_tls_reject_unauthorized", "npm config get tag", "npm config list --no-json --no-long"]) {
       expect(run.indexOf(check), check).toBeGreaterThan(-1);
       expect(readAt, check).toBeGreaterThan(run.indexOf(check));
     }
-    expect(readAt).toBeLessThan(run.indexOf("npm stage publish"));
-    expect(run).toContain('if [ "${read_status}" = "124" ]; then');
+  });
+
+  // A refusal before staging must not start the note for a failure after staging. So every
+  // check runs in its own step before the Stage step. When one refuses, the runner skips the
+  // Stage step, its outcome is skipped, and the note's condition is false.
+  it("runs every check in its own step before the Stage step, which refuses nothing itself", () => {
+    const { workflow } = read();
+    const steps = workflow.jobs.stage.steps;
+    const stageAt = steps.findIndex((item) => item.id === "stage");
+    const checks = steps[stageAt - 1];
+    expect(checks?.name).toBe("Runner config and published versions allow staging");
+    expect(checks?.if).toBeUndefined();
+    // The same folder, so npm reads the same project config in both steps.
+    expect(checks?.["working-directory"]).toBe(steps[stageAt]?.["working-directory"]);
+    const stageRun = steps[stageAt]?.run ?? "";
+    expect(stageRun).not.toMatch(/nothing is staged|exit|process\.exit|node -e|npm config|fetch/);
+    expect(commands(stageRun).filter((command) => /^npm\b/.test(command))).toEqual([
+      "npm stage publish STR --tag next --access public --provenance --ignore-scripts --json",
+      "npm stage publish STR --access public --provenance --ignore-scripts --json",
+    ]);
+    expect(steps.at(-1)?.if).toBe("(failure() || cancelled()) && steps.stage.outcome != 'skipped'");
   });
 
   it("passes no --force and no -f to any npm command", () => {
