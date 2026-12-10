@@ -5,7 +5,9 @@
  */
 import type { OverdueDebtEntry, Result } from '../contracts/index.js';
 import { isJudgeDisclosure } from '../judge/disclosure.js';
-import { neutralize } from '../primitives/neutralize.js';
+import { boundField } from '../output/bounded-text.js';
+import { credentialKeyWords, credentialParameterValues, ELEMENT_KEY_RULE, SCREEN_ID_KEY_RULE } from '../primitives/credential-query.js';
+import { neutralizeWithEdits } from '../primitives/neutralize.js';
 
 // The untrusted-text frame markers.
 //
@@ -109,6 +111,10 @@ function isLookThrough(codePoint: number): boolean {
  * be independent. Callers scrubbing page text want scrubString, frameUntrusted, or scrubResult.
  */
 export function removeFrameMarkers(text: string): string {
+  return removeFrameMarkersInto(text, null);
+}
+
+function removeFrameMarkersInto(text: string, edits: Edit[] | null): string {
   // Nothing can match without the character every marker opens with.
   if (!FRAME_MARKERS.some((marker) => text.includes(marker.charAt(0)))) {
     return text;
@@ -157,6 +163,7 @@ export function removeFrameMarkers(text: string): string {
 
     if (spanStart !== -1) {
       out += text.slice(copied, spanStart) + REMOVED_FRAME_MARKER;
+      edits?.push({ start: spanStart, end: next, length: REMOVED_FRAME_MARKER.length });
       copied = next;
       matchedAny = true;
       for (let m = 0; m < FRAME_MARKERS.length; m += 1) {
@@ -169,6 +176,45 @@ export function removeFrameMarkers(text: string): string {
   }
 
   return matchedAny ? out + text.slice(copied) : text;
+}
+
+// What a redacted value is replaced with. The overlay client reads it too, to match a scrubbed
+// screen url with the live page.
+export const REDACTED = '[REDACTED]';
+
+/** One reading of the text, as a search that is not a single pattern sees it. */
+interface Reading {
+  readonly text: string;
+  /** True for the reading after the neutralizer in scrubString. */
+  readonly rereading: boolean;
+  /**
+   * For the readable reading only: 1 where the original had a line break, now taken out, just
+   * before this character. Null for the plain reading, whose line breaks are still in the text.
+   */
+  readonly breakBefore: Uint8Array | null;
+}
+
+/**
+ * How a search reports what it found, in code units of the reading, end exclusive.
+ *
+ * A cut is a span replaced by a text of its own, which can write back part of what it covers, such
+ * as the key in "password=[REDACTED]". Every cut is one the scrub has always made. A widening is a
+ * span that is removed as well, written as the redaction mark alone, and it is applied only after
+ * every other step. See scrubString for why the two are kept apart.
+ */
+interface Found {
+  cut(start: number, end: number, text: string): void;
+  widen(start: number, end: number): void;
+}
+
+/** One search for credentials that is not a single pattern. */
+interface ValueSearch {
+  find(reading: Reading, found: Found): void;
+  /**
+   * What a reading must contain for this search to run. Without one, the search needs a credential
+   * anchor, as every pattern does.
+   */
+  readonly hint?: RegExp;
 }
 
 const SECRET_KEY_PATTERN =
@@ -217,19 +263,126 @@ function keyToValue(word: string): string {
   return String.raw`${word}${BEFORE_SEPARATOR}${AFTER_SEPARATOR}(?:${quoteOpensValue(word)}["']\s*)?(?!["'])`;
 }
 
-// A quoted value read to its closing quote on the same line, so a password with spaces in it is
-// redacted whole rather than up to its first space. The scan stops at the first matching quote,
-// and that quote ends the match, so each quote is read once.
-function quotedValue(word: string): RegExp {
-  return new RegExp(
-    String.raw`(${word}${BEFORE_SEPARATOR}${AFTER_SEPARATOR}${quoteOpensValue(word)})(["'])(?:(?!\2)[^\r\n])+\2`,
-    'gi',
-  );
+// The key, its separator, and the quote that opens a value. The value itself is read by
+// quotedValueEnd below, not by a pattern.
+function keyThenQuote(word: string): RegExp {
+  return new RegExp(String.raw`(${word}${BEFORE_SEPARATOR}${AFTER_SEPARATOR}${quoteOpensValue(word)})(["'])`, 'gi');
+}
+
+/** Where a quoted value ends, as quotedValueSpans reads it. */
+interface QuotedValueEnds {
+  /** Just after the first quote of the same kind, escaped or not, or -1 when there is none in reach. */
+  readonly firstQuoteEnd: number;
+  /** Just after the closing quote, or at the end of the line when there is none. */
+  readonly end: number;
+  /** Whether a closing quote ends the value. */
+  readonly closed: boolean;
+}
+
+/**
+ * Where a quoted value that starts at `from` ends. Null when there is no value to redact.
+ *
+ * The value runs to the first quote of the same kind that is not escaped, so a password with spaces
+ * in it is redacted whole rather than up to its first space. A backslash escapes the character
+ * after it, as in JSON, JavaScript, and most shells, so in password="abc\"def" the value is
+ * abc\"def and not abc\. A value with no closing quote runs to the end of its line: a cut
+ * credential is still a credential, and the line end keeps the cost to one line.
+ *
+ * In the plain reading the closing quote must be on the same line. In the readable reading the
+ * line breaks are gone, as they always were there, so a closing quote on a later line still closes
+ * the value; only a value with no closing quote at all stops at the first line break, which
+ * breakBefore records.
+ *
+ * One exception, for the second reading in scrubString. The first reading already cut a value
+ * with no closing quote at the end of its line, and the neutralizer then turns that line break into
+ * a space. A value that now starts with the redaction mark and has no closing quote is that cut
+ * value, so it is not read past its first quote, or it would run on to the end of the text.
+ *
+ * Each character is read once per key, and a key's value cannot run past the opening quote of the
+ * next key that uses the same quote, because that quote follows a separator or a space and so
+ * cannot be escaped. So all the keys on a line together read it a bounded number of times.
+ */
+function quotedValueEnds(reading: Reading, from: number, quote: string): QuotedValueEnds | null {
+  const { text, breakBefore } = reading;
+  if (from >= text.length || text[from] === quote) return null;
+  const lineBreak = (at: number): boolean =>
+    breakBefore === null ? text[at] === '\r' || text[at] === '\n' : breakBefore[at] === 1;
+  let firstQuoteEnd = -1;
+  let lineEnd = -1;
+  let at = from;
+  while (at < text.length) {
+    if (lineEnd === -1 && lineBreak(at)) {
+      lineEnd = at;
+      if (breakBefore === null) break;
+    }
+    const char = text[at];
+    if (char === quote) {
+      return { firstQuoteEnd: firstQuoteEnd === -1 ? at + 1 : firstQuoteEnd, end: at + 1, closed: true };
+    }
+    if (char === '\\' && at + 1 < text.length && !(breakBefore === null && lineBreak(at + 1))) {
+      if (lineEnd === -1 && lineBreak(at + 1)) lineEnd = at + 1;
+      if (firstQuoteEnd === -1 && text[at + 1] === quote) firstQuoteEnd = at + 2;
+      at += 2;
+      continue;
+    }
+    at += 1;
+  }
+  if (reading.rereading && text.startsWith(REDACTED, from)) {
+    return firstQuoteEnd === -1 ? null : { firstQuoteEnd, end: firstQuoteEnd, closed: true };
+  }
+  const end = lineEnd === -1 ? at : lineEnd;
+  if (end === from && firstQuoteEnd === -1) return null;
+  return { firstQuoteEnd, end, closed: false };
+}
+
+/**
+ * Every quoted value after the key word.
+ *
+ * Each value is reported in two parts. The cut runs to the first quote of the same kind, escaped or
+ * not, and is written the way the scrub has always written a quoted value: the key, the quote, the
+ * mark, and the quote. Cuts are made the way a global search makes them, so a key inside a value
+ * already cut is not cut again. The widening covers the whole value, past an escaped quote or to
+ * the end of the line, and is reported for every key, including one inside another value.
+ */
+function quotedValues(word: string): ValueSearch {
+  const pattern = keyThenQuote(word);
+  return {
+    find(reading, found) {
+      // The pattern takes only the key, its separator, and the opening quote, so the next search
+      // starts inside the value and finds a key written there too.
+      let cutUntil = 0;
+      pattern.lastIndex = 0;
+      for (let match = pattern.exec(reading.text); match !== null; match = pattern.exec(reading.text)) {
+        const key = match[1] ?? '';
+        const quote = match[2] ?? '"';
+        const from = match.index + match[0].length;
+        const value = quotedValueEnds(reading, from, quote);
+        if (value === null) continue;
+        if (value.firstQuoteEnd !== -1 && match.index >= cutUntil) {
+          found.cut(match.index, value.firstQuoteEnd, `${key}${quote}${REDACTED}${quote}`);
+          cutUntil = value.firstQuoteEnd;
+        }
+        // The closing quote stays, so the value is written as the mark between its two quotes.
+        const valueEnd = value.closed ? value.end - 1 : value.end;
+        if (valueEnd > from) found.widen(from, valueEnd);
+      }
+      pattern.lastIndex = 0;
+    },
+  };
 }
 
 // One character of URL userinfo: anything but white space, a slash, a query or fragment mark, or a
 // backslash that opens another slash pair.
 const USERINFO_CHAR = String.raw`(?:[^\s/?#\\]|\\(?![/\\]))`;
+
+// Any run of USERINFO_CHAR, written so the pattern engine loops once per backslash rather than
+// once per character. A repeated group with a choice inside costs a stack entry per repetition,
+// and a run of millions of characters used to throw "Maximum call stack size exceeded".
+const USERINFO_RUN = String.raw`[^\s/?#\\]*(?:\\(?![/\\])[^\s/?#\\]*)*`;
+
+// A note on the patterns below. A counted repeat with no upper bound, such as {8,}, costs a stack
+// entry per character in the same way, so each is written as the fixed count followed by a plain
+// repeat, such as {8} then *, which matches the same text.
 
 /**
  * How to search for a pattern whose failed attempts can be skipped in bulk.
@@ -277,19 +430,45 @@ const JWT_START = String.raw`\beyJ`;
 const JWT_RUN = '[A-Za-z0-9_-]*';
 
 const JWT_THREE_SEGMENTS = /\b(eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g;
-const JWT_TWO_SEGMENTS = /\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]*/g;
+const JWT_TWO_SEGMENTS = /\beyJ[A-Za-z0-9_-]{6}[A-Za-z0-9_-]*\.eyJ[A-Za-z0-9_-]*/g;
 
-const VALUE_PATTERNS: Array<{ pattern: RegExp; replacement: string; skip?: SkipAfterMiss }> = [
+/**
+ * The value of a URL parameter whose name looks like a credential, such as orders?token%3DX,
+ * app;jsessionid=X, or orders?api_key/X. The names and their decoding are the baseline credential
+ * key check's own, from credential-query, with the long words only: token, session, secret,
+ * password, passwd, apikey, signature, and credential, anywhere in the name. The short words that
+ * check uses for screen ids, such as key and code, are not read here, because in page text they
+ * mostly name ordinary links such as ?sort_key=name. The value is written as the redaction mark
+ * and the name is kept, so a reader can still tell which parameter it was. A value ends at the
+ * next parameter mark or at white space, a quote, or an angle bracket, so a word that looks like a
+ * key hides at most the one value after it.
+ */
+const CREDENTIAL_PARAMETERS: ValueSearch = {
+  hint: /[?&#;%]/,
+  find(reading, found) {
+    for (const span of credentialParameterValues(reading.text, ELEMENT_KEY_RULE)) {
+      found.widen(span.start, span.end);
+    }
+  },
+};
+
+interface ValuePattern {
+  pattern: RegExp;
+  replacement: string;
+  skip?: SkipAfterMiss;
+}
+
+const VALUE_PATTERNS: Array<ValuePattern | ValueSearch> = [
   // Authorization headers often carry bearer credentials that should never leave the raw Result.
   { pattern: /(authorization:\s*bearer\s+)\S+/gi, replacement: '$1[REDACTED]' },
   { pattern: /(authorization:\s*)\S+/gi, replacement: '$1[REDACTED]' },
-  { pattern: new RegExp(String.raw`(${keyToValue('token')})[A-Za-z0-9+/=_.-]{8,}(["']?)`, 'gi'), replacement: '$1[REDACTED]$2' },
+  { pattern: new RegExp(String.raw`(${keyToValue('token')})[A-Za-z0-9+/=_.-]{8}[A-Za-z0-9+/=_.-]*(["']?)`, 'gi'), replacement: '$1[REDACTED]$2' },
   { pattern: new RegExp(String.raw`(${keyToValue('password')})\S+(["']?)`, 'gi'), replacement: '$1[REDACTED]$2' },
   { pattern: new RegExp(String.raw`(${keyToValue('secret')})\S+(["']?)`, 'gi'), replacement: '$1[REDACTED]$2' },
   // The same keys with a quoted value. Where both readings match, the spans merge and the wider
   // one, this one, is what gets written.
-  { pattern: quotedValue('password'), replacement: '$1$2[REDACTED]$2' },
-  { pattern: quotedValue('secret'), replacement: '$1$2[REDACTED]$2' },
+  quotedValues('password'),
+  quotedValues('secret'),
   // JWTs are common access-token payloads and can appear as bare values.
   { pattern: JWT_THREE_SEGMENTS, replacement: '[REDACTED]', skip: skipAfterMiss(JWT_THREE_SEGMENTS, JWT_START, JWT_RUN) },
   // A JWT cut to two segments, a header and a payload. Both are JSON objects, so both open with
@@ -299,7 +478,7 @@ const VALUE_PATTERNS: Array<{ pattern: RegExp; replacement: string; skip?: SkipA
   // "alg", "typ", or "kid", at least as long as the shortest real header. Any other lone "eyJ"
   // run is ordinary base64 JSON, such as an application's state in a query string, and rewriting
   // it would change the screen urls and gap refs the overlay matches against the live location.
-  { pattern: /\beyJ(?:hbGci|0eXAi|raWQi)[A-Za-z0-9_-]{8,}/g, replacement: '[REDACTED]' },
+  { pattern: /\beyJ(?:hbGci|0eXAi|raWQi)[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*/g, replacement: '[REDACTED]' },
   // The userinfo of a URL, such as a proxy address with a user name and password in it. The match
   // starts at the two slashes and cannot cross a slash, so each address is read once. It runs to
   // the last @ before the host, because a password can itself contain an @. Each of the two
@@ -308,11 +487,14 @@ const VALUE_PATTERNS: Array<{ pattern: RegExp; replacement: string; skip?: SkipA
   // inside the userinfo is part of it, as in a domain user name (http://CORP\jdoe:pass@proxy).
   // The userinfo stops before a backslash that starts another slash pair, so a long run of
   // backslashes is read once rather than once from every backslash in it.
-  { pattern: new RegExp(String.raw`((?:\\?[/\\]){2})${USERINFO_CHAR}+@`, 'g'), replacement: '$1[REDACTED]@' },
+  { pattern: new RegExp(String.raw`((?:\\?[/\\]){2})${USERINFO_CHAR}${USERINFO_RUN}@`, 'g'), replacement: '$1[REDACTED]@' },
   // GitHub tokens, classic and fine-grained. A token pasted into the wrong config key is repeated
   // back in the unknown-key message, so it has to be recognised by its shape alone.
-  { pattern: /gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}/g, replacement: '[REDACTED]' },
+  { pattern: /gh[pousr]_[A-Za-z0-9]{30}[A-Za-z0-9]*|github_pat_[A-Za-z0-9_]{30}[A-Za-z0-9_]*/g, replacement: '[REDACTED]' },
   { pattern: /(storage[sS]tate:?\s*)\S.*/g, replacement: '$1[REDACTED]' },
+  // A URL parameter whose name looks like a credential, read the way the baseline credential key
+  // check reads it. See CREDENTIAL_PARAMETERS.
+  CREDENTIAL_PARAMETERS,
 ];
 
 // A cheap first question before the work below: is any credential anchor even present. Every
@@ -320,7 +502,7 @@ const VALUE_PATTERNS: Array<{ pattern: RegExp; replacement: string; skip?: SkipA
 // after two slashes or their escaped forms, so text without them cannot match and does not need a
 // second look.
 const ANCHOR_HINT = new RegExp(
-  String.raw`authorization|token|password|secret|storagestate|eyJ|gh[pousr]_|github_pat_|(?:\\?[/\\]){2}${USERINFO_CHAR}*@`,
+  String.raw`authorization|token|password|secret|storagestate|eyJ|gh[pousr]_|github_pat_|(?:\\?[/\\]){2}${USERINFO_RUN}@`,
   'i',
 );
 
@@ -369,12 +551,50 @@ function readableSourceIndex(text: string): Int32Array {
   return sourceIndex;
 }
 
-/** A stretch of the original text to replace, in code units of the original, and what replaces it. */
-interface RedactionSpan {
+/**
+ * For each code unit of the readable text, 1 when the original had a line break, taken out of the
+ * readable text, between it and the code unit before it.
+ */
+function readableLineBreaks(text: string, sourceIndex: Int32Array, length: number): Uint8Array {
+  const breakBefore = new Uint8Array(length);
+  let previous = -1;
+  for (let kept = 0; kept < length; kept += 1) {
+    const source = sourceIndex[kept] ?? 0;
+    for (let at = previous + 1; at < source; at += 1) {
+      const code = text.charCodeAt(at);
+      if (code === 0x0a || code === 0x0d) {
+        breakBefore[kept] = 1;
+        break;
+      }
+    }
+    previous = source;
+  }
+  return breakBefore;
+}
+
+/** A stretch of a text, in code units, end exclusive. */
+interface Span {
   start: number;
   end: number;
+}
+
+/** A stretch of the original text to replace, in code units of the original, and what replaces it. */
+interface RedactionSpan extends Span {
   text: string;
   order: number;
+}
+
+/** One stretch a step replaced: [start, end) of its input became `length` characters of its output. */
+interface Edit {
+  readonly start: number;
+  readonly end: number;
+  readonly length: number;
+}
+
+/** What the searches found in a text: the cuts, and the widenings to apply at the end. */
+interface Redactions {
+  cuts: RedactionSpan[];
+  widenings: Span[];
 }
 
 /**
@@ -389,15 +609,37 @@ interface RedactionSpan {
 function collectRedactionSpans(
   reading: string,
   sourceIndex: Int32Array | null,
-  spans: RedactionSpan[],
+  found: Redactions,
+  context: Reading,
+  anchored: boolean,
 ): void {
+  const toOriginal = (first: number, endInReading: number): Span => {
+    const last = endInReading - 1;
+    const start = sourceIndex === null ? first : (sourceIndex[first] ?? first);
+    const end = (sourceIndex === null ? last : (sourceIndex[last] ?? last)) + 1;
+    return { start, end };
+  };
+
   VALUE_PATTERNS.forEach((entry, order) => {
+    const runs = 'find' in entry && entry.hint !== undefined ? entry.hint.test(reading) : anchored;
+    if (!runs) return;
+
+    const recordCut = (first: number, endInReading: number, text: string): void => {
+      found.cuts.push({ ...toOriginal(first, endInReading), text, order });
+    };
+
+    if ('find' in entry) {
+      entry.find(context, {
+        cut: recordCut,
+        widen: (first, endInReading) => {
+          found.widenings.push(toOriginal(first, endInReading));
+        },
+      });
+      return;
+    }
+
     const record = (match: RegExpExecArray): void => {
-      const first = match.index;
-      const last = match.index + match[0].length - 1;
-      const start = sourceIndex === null ? first : (sourceIndex[first] ?? first);
-      const end = (sourceIndex === null ? last : (sourceIndex[last] ?? last)) + 1;
-      spans.push({ start, end, text: expandReplacement(entry.replacement, match), order });
+      recordCut(match.index, match.index + match[0].length, expandReplacement(entry.replacement, match));
     };
 
     if (entry.skip !== undefined) {
@@ -422,6 +664,11 @@ function collectRedactionSpans(
 /**
  * The same matches a global search of the pattern finds, found without retrying a run that has
  * already failed. See SkipAfterMiss for why a miss covers the whole run.
+ *
+ * Every step moves forward by at least one character, and an empty match is not a match, so a
+ * start or a run edited to take nothing cannot make the search loop forever. The searches used here
+ * never match empty and their starts always take a character their runs take, so for them this
+ * changes nothing.
  */
 function collectSkippingMisses(
   reading: string,
@@ -438,15 +685,15 @@ function collectSkippingMisses(
 
     skip.attempt.lastIndex = candidate.index;
     const match = skip.attempt.exec(reading);
-    if (match !== null) {
+    if (match !== null && match[0].length > 0) {
       record(match);
       from = match.index + match[0].length;
       continue;
     }
 
     skip.run.lastIndex = candidate.index;
-    skip.run.exec(reading);
-    from = skip.run.lastIndex;
+    const run = skip.run.exec(reading);
+    from = Math.max(run === null ? candidate.index : skip.run.lastIndex, candidate.index + 1);
   }
   skip.start.lastIndex = 0;
   skip.attempt.lastIndex = 0;
@@ -480,12 +727,45 @@ function collectSkippingMisses(
  * already replaces that whole span. Text outside a redacted span keeps every character it had.
  */
 export function redactSecrets(text: string): string {
-  const spans: RedactionSpan[] = [];
+  return orUnchecked(() => {
+    const found = findRedactions(text, false);
+    const cut = cutText(text, found.cuts);
+    return applyWidenings(cut.text, mapSpans(found.widenings, [cut.edits]), false);
+  });
+}
+
+// What the scrub prints in place of a text it could not finish checking.
+const UNCHECKED_TEXT = '[REDACTED: usabl could not check this text for credentials, so none of it is shown]';
+
+/**
+ * The scrub's result, or a fixed note in place of the whole text when the pattern engine runs out
+ * of stack. The patterns are written so that no run of one shape does that, and a test holds the
+ * shapes that used to. Text built to defeat them anyway, such as millions of backslash pairs in a
+ * URL's sign-in details, is not printed at all: a scrub that cannot say what is in a text must not
+ * print it, and one that throws stops the command that called it.
+ */
+function orUnchecked(scrub: () => string): string {
+  try {
+    return scrub();
+  } catch (error) {
+    if (error instanceof RangeError) return UNCHECKED_TEXT;
+    throw error;
+  }
+}
+
+/** Whether any search could match in this reading: an anchor, or the hint of a search that has one. */
+function wanted(reading: string): boolean {
+  return ANCHOR_HINT.test(reading) || VALUE_PATTERNS.some((entry) => 'find' in entry && entry.hint?.test(reading) === true);
+}
+
+/** Every cut and widening in both readings of the text, as spans of the text. */
+function findRedactions(text: string, rereading: boolean): Redactions {
+  const found: Redactions = { cuts: [], widenings: [] };
 
   // Every pattern needs an anchor, so text that spells none in this reading cannot match and does
-  // not need the patterns run over it.
-  if (ANCHOR_HINT.test(text)) {
-    collectRedactionSpans(text, null, spans);
+  // not need the patterns run over it. A search with a hint of its own runs when its hint matches.
+  if (wanted(text)) {
+    collectRedactionSpans(text, null, found, { text, rereading, breakBefore: null }, ANCHOR_HINT.test(text));
   }
 
   // The readable reading costs a projection of the whole text, so it is gated twice: only text
@@ -494,41 +774,178 @@ export function redactSecrets(text: string): string {
   // whole point is that the raw text does not spell the anchor.
   if (LOOK_THROUGH_PATTERN.test(text)) {
     const readable = readableText(text);
-    if (ANCHOR_HINT.test(readable)) {
-      collectRedactionSpans(readable, readableSourceIndex(text), spans);
+    if (wanted(readable)) {
+      const sourceIndex = readableSourceIndex(text);
+      const breakBefore = readableLineBreaks(text, sourceIndex, readable.length);
+      collectRedactionSpans(readable, sourceIndex, found, { text: readable, rereading, breakBefore }, ANCHOR_HINT.test(readable));
     }
   }
 
-  if (spans.length === 0) {
-    return text;
+  return found;
+}
+
+/** The text with the cuts made, and the edits that made them, for carrying positions across. */
+function cutText(text: string, cuts: RedactionSpan[]): { text: string; edits: Edit[] } {
+  if (cuts.length === 0) {
+    return { text, edits: [] };
   }
 
   // Earliest start first. For one start, the widest span first, so its replacement is the one
   // written; for one width, the earlier pattern in the list, which is the order they used to run.
-  spans.sort(
+  const spans = [...cuts].sort(
     (left, right) => left.start - right.start || right.end - left.end || left.order - right.order,
   );
 
+  const edits: Edit[] = [];
   let out = '';
   let copied = 0;
   let current: RedactionSpan | null = null;
+  const write = (span: RedactionSpan): void => {
+    out += text.slice(copied, span.start) + span.text;
+    edits.push({ start: span.start, end: span.end, length: span.text.length });
+    copied = span.end;
+  };
   for (const span of spans) {
     if (current !== null && span.start < current.end) {
       // Overlapping spans are one credential seen two ways. The cut grows to cover both.
       current.end = Math.max(current.end, span.end);
       continue;
     }
+    if (current !== null) write(current);
+    current = { ...span };
+  }
+  if (current !== null) write(current);
+
+  return { text: out + text.slice(copied), edits };
+}
+
+/**
+ * Where spans of a text land after a series of steps, each step given by the edits it made, in
+ * order. What an edit replaced is already gone, so a span keeps only what it covers outside the
+ * edits, plus any edit it covers whole: an end inside an edit moves to the start of what replaced
+ * it, and a start inside an edit moves to the end of what replaced it. A span with nothing left is
+ * dropped.
+ */
+function mapSpans(spans: readonly Span[], steps: ReadonlyArray<readonly Edit[]>): Span[] {
+  let mapped = [...spans];
+  for (const edits of steps) {
+    if (edits.length === 0) continue;
+    // Where each edit's replacement starts in the output, and the shift after each edit.
+    const outStart: number[] = [];
+    const shiftAfter: number[] = [];
+    let shift = 0;
+    for (const edit of edits) {
+      outStart.push(edit.start + shift);
+      shift += edit.length - (edit.end - edit.start);
+      shiftAfter.push(shift);
+    }
+    // The last edit that starts at or before the position, or -1.
+    const editAt = (position: number): number => {
+      let low = 0;
+      let high = edits.length - 1;
+      let found = -1;
+      while (low <= high) {
+        const middle = (low + high) >> 1;
+        if ((edits[middle]?.start ?? 0) <= position) {
+          found = middle;
+          low = middle + 1;
+        } else {
+          high = middle - 1;
+        }
+      }
+      return found;
+    };
+    const mapStart = (position: number): number => {
+      const index = editAt(position);
+      if (index === -1) return position;
+      const edit = edits[index]!;
+      if (position < edit.end) return (outStart[index] ?? 0) + edit.length;
+      return position + (shiftAfter[index] ?? 0);
+    };
+    const mapEnd = (end: number): number => {
+      const index = editAt(end - 1);
+      if (index === -1) return end;
+      const edit = edits[index]!;
+      if (end - 1 < edit.end) return outStart[index] ?? 0;
+      return end + (shiftAfter[index] ?? 0);
+    };
+    mapped = mapped
+      .map((span) => ({ start: mapStart(span.start), end: mapEnd(span.end) }))
+      .filter((span) => span.end > span.start);
+  }
+  return mapped;
+}
+
+/**
+ * The text with the widenings removed, each run of them written as one redaction mark.
+ *
+ * A widening that touches a redaction mark already in the text takes it in, with the quote a cut
+ * wrote after it, so a value is written as one mark rather than two side by side.
+ *
+ * With `coverUrls`, a widening that overlaps a URL takes in the whole URL, unless it lies after the
+ * URL's host and keeps the mark that ends the host, the first `?`, the first `#`, and the
+ * character that ends the URL. A widening that takes any of those, or any part of the scheme, the
+ * "://", the sign-in details, or the host, would make the URL stripping that may follow read a
+ * different URL, or none, and leave part of what it used to strip. A widening that keeps them
+ * changes nothing the stripping reads: the query and the fragment still go whole, and the path
+ * keeps its shape.
+ */
+function applyWidenings(text: string, widenings: readonly Span[], coverUrls: boolean): string {
+  if (widenings.length === 0) {
+    return text;
+  }
+
+  // Each URL, where its host ends (at the first slash, backslash, query, or fragment mark after its
+  // "://", or at its end), and its first `?` and first `#`, or -1.
+  const urls: Array<Span & { hostEnd: number; marks: number[] }> = [];
+  if (coverUrls) {
+    collectSkippingMisses(text, URL_SEARCH, (match) => {
+      const authority = match[0].indexOf('://') + 3;
+      const pathAt = match[0].slice(authority).search(/[/\\?#]/);
+      const hostEnd = match.index + (pathAt === -1 ? match[0].length : authority + pathAt);
+      const marks = ['?', '#'].map((mark) => match[0].indexOf(mark, authority)).filter((at) => at !== -1).map((at) => match.index + at);
+      urls.push({ start: match.index, end: match.index + match[0].length, hostEnd, marks });
+    });
+  }
+
+  const spans = widenings
+    .map((span) => {
+      let { start, end } = span;
+      for (const url of urls) {
+        const overlaps = start < url.end && url.start < end;
+        // The character at hostEnd ends the host, so it has to stay as well.
+        const afterHost = start > url.hostEnd && end <= url.end && url.marks.every((mark) => mark < start || mark >= end);
+        if (overlaps && !afterHost) {
+          start = Math.min(start, url.start);
+          end = Math.max(end, url.end);
+        }
+      }
+      const before = text.slice(Math.max(0, start - REDACTED.length - 1), start);
+      if (before.endsWith(REDACTED)) start -= REDACTED.length;
+      else if (/^\[REDACTED\]["']$/.test(before.slice(-REDACTED.length - 1))) start -= REDACTED.length + 1;
+      if (text.startsWith(REDACTED, end)) end += REDACTED.length;
+      return { start, end };
+    })
+    .sort((left, right) => left.start - right.start || right.end - left.end);
+
+  let out = '';
+  let copied = 0;
+  let current: Span | null = null;
+  for (const span of spans) {
+    if (current !== null && span.start <= current.end) {
+      current.end = Math.max(current.end, span.end);
+      continue;
+    }
     if (current !== null) {
-      out += text.slice(copied, current.start) + current.text;
+      out += text.slice(copied, current.start) + REDACTED;
       copied = current.end;
     }
     current = { ...span };
   }
   if (current !== null) {
-    out += text.slice(copied, current.start) + current.text;
+    out += text.slice(copied, current.start) + REDACTED;
     copied = current.end;
   }
-
   return out + text.slice(copied);
 }
 
@@ -559,12 +976,35 @@ export function scrubString(text: string): string {
   // and one pattern, the bare JWT, depends on a word boundary. A JWT fenced by control characters
   // has that boundary before the strip and can lose it after.
   //
+  // The second redaction is told it is the second, for one reason: the strip turns a line break
+  // into a space, so a quoted value cut at the end of its line must not be read on past that point.
+  // See quotedValueEnds.
+  //
+  // Widenings are applied last, after every other step, and carried to the end through the edits
+  // each step made. So the strip, the second redaction, and the frame marker removal see exactly
+  // the text they have always seen, and every character they removed is still removed. Applied any
+  // earlier, a widening could take out a key the second redaction needed, cut an escape sequence so
+  // the strip read the rest of it as text, or cut a frame marker so its other half stayed.
+  //
   // Frame markers come out last for the same joining reason: a marker split by an escape sequence
   // is not a marker until neutralize has run. That ordering is not what protects the marker from
   // being split, though. It only ever covered the characters neutralize removes, and neutralize
   // deliberately keeps every invisible character that carries meaning, so removeFrameMarkers looks
   // through invisible characters itself and holds whatever runs before it.
-  return removeFrameMarkers(redactSecrets(neutralize(redactSecrets(text))));
+  return orUnchecked(() => {
+    const first = findRedactions(text, false);
+    const firstCut = cutText(text, first.cuts);
+    const stripped = neutralizeWithEdits(firstCut.text);
+    const second = findRedactions(stripped.text, true);
+    const secondCut = cutText(stripped.text, second.cuts);
+    const markerEdits: Edit[] = [];
+    const unmarked = removeFrameMarkersInto(secondCut.text, markerEdits);
+    const widenings = [
+      ...mapSpans(first.widenings, [firstCut.edits, stripped.edits, secondCut.edits, markerEdits]),
+      ...mapSpans(second.widenings, [secondCut.edits, markerEdits]),
+    ];
+    return applyWidenings(unmarked, widenings, true);
+  });
 }
 
 // An absolute URL written in text: a scheme, "://", and everything up to white space or a quote.
@@ -607,6 +1047,18 @@ export function stripUrlSecrets(text: string): string {
 }
 
 /**
+ * The matches a search that skips a run after a miss finds in the text, as index and text, for any
+ * pattern, start, and run. Exported only so a test can check that the search always moves forward.
+ */
+export function matchesSkippingMisses(text: string, pattern: RegExp, start: string, run: string): Array<[number, string]> {
+  const found: Array<[number, string]> = [];
+  collectSkippingMisses(text, skipAfterMiss(pattern, start, run), (match) => {
+    found.push([match.index, match[0]]);
+  });
+  return found;
+}
+
+/**
  * Each search that skips a run after a miss, written out: the pattern, the start, the attempt, and
  * the run, each with its flags. Exported only so a test can pin them side by side. An edit to a
  * pattern that leaves its start or its run behind changes what the search finds, with no error.
@@ -619,7 +1071,7 @@ export function searchesThatSkipMisses(): Array<Record<'pattern' | 'start' | 'at
     run: String(skip.run),
   });
   return [
-    ...VALUE_PATTERNS.flatMap((entry) => (entry.skip === undefined ? [] : [written(entry.pattern, entry.skip)])),
+    ...VALUE_PATTERNS.flatMap((entry) => ('find' in entry || entry.skip === undefined ? [] : [written(entry.pattern, entry.skip)])),
     written(URL_IN_TEXT, URL_SEARCH),
   ];
 }
@@ -810,10 +1262,72 @@ function stripUrlsOutsideIdentity(value: unknown): unknown {
  *
  * A configured screen url can carry a preview token or a session value in its query, and CI
  * posts these surfaces where many people can read them. The overlay and the stop hook keep
- * scrubResult, because the overlay matches a gap to its screen by the exact url.
+ * scrubResult, because the overlay matches a gap to its screen and to the live page by the whole
+ * url, query and hash included, with each redaction mark read as the one value it replaced.
  */
 export function scrubPublishedResult(result: Result): Result {
   return stripUrlsOutsideIdentity(scrubResult(result)) as Result;
+}
+
+/**
+ * A screen id or an element key as a message prints it: scrubbed, then cut to its limit with the
+ * same note as any other long field. Only the printed copy is cut. The identity itself, as a floor
+ * key or in a Result's data, is never cut, so nothing that matches on it changes.
+ */
+export function printedIdentity(identity: string, field: 'screenId' | 'elementKey'): string {
+  return boundField(scrubString(identity), field);
+}
+
+// What a message prints in place of a rule id it does not show, and the one line that says why.
+export const HIDDEN_RULE_ID = 'a rule id that is not shown';
+export const HIDDEN_RULE_ID_REASON =
+  `${HIDDEN_RULE_ID}: it has characters a rule id does not use, such as URL parameter marks, ` +
+  'a credential-like name followed by another part, or more than 120 characters, so it could hold a value.';
+const MAX_SHOWN_RULE_ID = 120;
+// Letters and digits, with -, _, ., / or : between them.
+const RULE_ID_SHAPE = /^[A-Za-z0-9]+(?:[-_./:]+[A-Za-z0-9]+)*$/;
+
+/**
+ * The rule id as a message prints it, or null when it is not shown. A rule id comes from the
+ * committed floor, so a floor edited by hand or written by another engine can put a token there.
+ * Hide an id when a credential-like name precedes a value separated by a slash or colon.
+ * A final part can name a requirement such as password-reset.
+ */
+export function shownRuleId(rule: string): string | null {
+  if (rule.length > MAX_SHOWN_RULE_ID || !RULE_ID_SHAPE.test(rule)) return null;
+  const asParameterNames = `?${rule.split(/[/:]/).slice(0, -1).join('&')}`;
+  if (credentialKeyWords(asParameterNames, SCREEN_ID_KEY_RULE).length > 0) return null;
+  return scrubString(rule);
+}
+
+/** A rule id as a line prints it: the rule id when it is shown, and HIDDEN_RULE_ID when not. */
+export function printedRuleId(rule: string): string {
+  return shownRuleId(rule) ?? HIDDEN_RULE_ID;
+}
+
+// The screen as a message prints it when its URL parameters are removed. Everything from the first
+// mark that can start a URL parameter, or from an escape that can hide one, is removed, so no
+// parameter reaches the message in any form.
+const PARAMETER_START = /[?#;&=%\\]/;
+
+export function screenWithoutParameters(screenId: string): string {
+  const at = screenId.search(PARAMETER_START);
+  return at < 0 ? screenId : screenId.slice(0, at);
+}
+
+/** A screen id, already without its URL parameters where that was needed, as a line prints it. */
+export function shownScreen(shown: string): string {
+  return shown.length > 0 ? printedIdentity(shown, 'screenId') : '(the id starts with a URL parameter)';
+}
+
+/**
+ * A screen id as a message prints it: whole when none of its URL parameters has a credential-like
+ * name under the screen id rule, and without its URL parameters when one has; then scrubbed and cut
+ * to the screen id limit. The scrub alone reads only the long credential words, so a parameter such
+ * as ?code= would otherwise print its value.
+ */
+export function printedScreen(screenId: string): string {
+  return shownScreen(credentialKeyWords(screenId, SCREEN_ID_KEY_RULE).length > 0 ? screenWithoutParameters(screenId) : screenId);
 }
 
 /**

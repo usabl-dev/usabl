@@ -27,7 +27,7 @@ import { debtAgeUnknown, debtDeadlines, policyOn, policySentence } from './polic
 import { identityKey } from '../primitives/identity.js';
 import { compareCodeUnits } from '../primitives/sortKey.js';
 import { trackingOffSentence } from '../output/debt.js';
-import { scrubString } from '../surfaces/scrub.js';
+import { HIDDEN_RULE_ID_REASON, printedRuleId, printedScreen, scrubString, shownRuleId } from '../surfaces/scrub.js';
 import { debtStatusOf, loadDebtTracking, type DebtTracking } from './tracking.js';
 
 export type DebtTrend = 'falling' | 'rising' | 'steady' | 'no data';
@@ -187,8 +187,11 @@ export function formatDebtReport(report: DebtReport): string {
     for (const row of rows) {
       const seen = row.firstSeen === null ? 'first seen unknown' : `first seen ${row.firstSeen} (${plural(row.ageDays ?? 0, 'day', 'days')} ago)`;
       const note = row.intermittent > 0 ? `, ${row.intermittent} intermittent` : '';
-      lines.push(`- ${scrubString(row.screenId)}, ${scrubString(row.rule)}: ${plural(row.barriers, 'barrier', 'barriers')}, ${seen}, trend ${row.trend}${note}`);
+      // The screen id and rule id come from the committed floor, which a hand edit can fill with
+      // anything, so they print the way baseline prints them.
+      lines.push(`- ${printedScreen(row.screenId)}, ${printedRuleId(row.rule)}: ${plural(row.barriers, 'barrier', 'barriers')}, ${seen}, trend ${row.trend}${note}`);
     }
+    if (rows.some((row) => shownRuleId(row.rule) === null)) lines.push(HIDDEN_RULE_ID_REASON);
   }
   const off = trackingOffSentence(status);
   if (off !== null) {

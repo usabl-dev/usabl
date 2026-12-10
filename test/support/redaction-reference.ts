@@ -9,13 +9,13 @@
  * look-through test drops the cache, which only ever remembered the same answers. The line and
  * paragraph separators are written as the Zl and Zp properties, whose only members they are.
  *
- * Two pieces come from the code under test, because neither one searches with a pattern and
- * neither one changed: the frame marker removal and the neutralizer.
+ * The frame marker removal and the neutralizer are fixed copies too, in
+ * `frame-neutralize-reference.ts`, so a change to either one in the code under test shows up as a
+ * difference rather than changing both sides of the comparison.
  */
 import type { Result } from '../../src/contracts/index.js';
 import { isJudgeDisclosure } from '../../src/judge/disclosure.js';
-import { neutralize } from '../../src/primitives/neutralize.js';
-import { removeFrameMarkers } from '../../src/surfaces/scrub.js';
+import { referenceNeutralize as neutralize, referenceRemoveFrameMarkers as removeFrameMarkers } from './frame-neutralize-reference.js';
 
 const LOOK_THROUGH_PATTERN = /[\p{Default_Ignorable_Code_Point}\p{Bidi_Control}\p{Cc}\p{Zl}\p{Zp}]/u;
 
