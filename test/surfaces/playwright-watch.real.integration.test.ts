@@ -599,6 +599,28 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the watch of a test\'s o
       });
     });
 
+    it('records the next click when a new watch starts on the same document', async () => {
+      await use('/silent', async (page, first) => {
+        await page.click('#save');
+        const initial = await checkPage(page, { watch: first, keyboardWalk: false });
+        expect(initial.observed?.actions).toBe(1);
+        const second = await watchActions(page);
+        expect(await second.settled()).toBe(true);
+        await page.click('#save');
+        const next = await checkPage(page, { watch: second, keyboardWalk: false });
+        expect(next.observed?.actions).toBe(1);
+      });
+    });
+
+    it('keeps the active watch when another watch starts on the same page', async () => {
+      await use('/silent', async (page, first) => {
+        await expect(watchActions(page)).rejects.toThrow(/already has an active watch/);
+        await page.click('#save');
+        const result = await checkPage(page, { watch: first, keyboardWalk: false });
+        expect(result.observed?.actions).toBe(1);
+      });
+    });
+
     it('finds Enter on a silent Save once, as one action and not a gap', async () => {
       await use('/silent', async (pwPage, watch) => {
         await pwPage.focus('#save');

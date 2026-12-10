@@ -788,6 +788,7 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
       }
       rows.clear();
       openWindows.clear();
+      delete window.__usablWatch;
     },
   };
 })();`;

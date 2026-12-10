@@ -7655,6 +7655,7 @@ here. That screen is checked with the CLI.
 performs on the page, for the silent change rule (section 7.5.1, "An additional step source"). Start
 it before `page.goto`. Between actions, wait for a visible result and then for `watch.settled()`.
 Pass the watch to `checkPage` as `options.watch`, or call `watch.stop()` to end it without a report.
+Each page supports one active watch. After it stops, a new watch can observe the same document.
 `checkPage` stops the watch before any provider runs, so its own Tab presses, probes, and flow
 steps are never read as the test's actions. A watch from another page, or a value `watchActions`
 did not return, throws. So does a watch already passed to an earlier `checkPage` call that

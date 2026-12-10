@@ -89,6 +89,7 @@ export interface ActionWatch {
 }
 
 const sessions = new WeakMap<object, ActionWatchSession>();
+const activePages = new WeakSet<PwPage>();
 
 /** The public watch for a session. Only a watch made here is one checkPage accepts. */
 export function actionWatchFor(session: ActionWatchSession): ActionWatch {
@@ -226,6 +227,17 @@ const READ_GROUP = 'usabl-watch-read';
  * own can stop an event before the watch sees it.
  */
 export async function startActionWatch(pw: PwPage): Promise<ActionWatchSession> {
+  if (activePages.has(pw)) throw new Error('This page already has an active watch. Stop it before starting another.');
+  activePages.add(pw);
+  try {
+    return await attachActionWatch(pw);
+  } catch (error) {
+    activePages.delete(pw);
+    throw error;
+  }
+}
+
+async function attachActionWatch(pw: PwPage): Promise<ActionWatchSession> {
   const cdp: CDPSession = await pw.context().newCDPSession(pw);
   const send = async (method: string, params?: Record<string, unknown>): Promise<unknown> =>
     (cdp.send as (method: string, params?: Record<string, unknown>) => Promise<unknown>)(method, params);
@@ -590,18 +602,21 @@ export async function startActionWatch(pw: PwPage): Promise<ActionWatchSession> 
     enqueue(() => firstSettle(contextId, gen));
   };
 
-  cdp.on('Runtime.executionContextCreated', (event) => {
-    const context = event.context;
-    if (context.name !== WATCH_WORLD || readString(getProp(context.auxData, 'frameId')) !== mainFrameId || contexts.has(context.id)) {
-      return;
-    }
+  const registerContext = (id: number): void => {
+    if (stopping || contexts.has(id)) return;
     generation += 1;
-    contexts.set(context.id, generation);
+    contexts.set(id, generation);
     for (const old of [...contexts.keys()].slice(0, Math.max(0, contexts.size - CONTEXTS_KEPT))) {
       contexts.delete(old);
     }
-    currentContext = context.id;
-    newDocument(context.id, generation);
+    currentContext = id;
+    newDocument(id, generation);
+  };
+
+  cdp.on('Runtime.executionContextCreated', ({ context }) => {
+    if (context.name === WATCH_WORLD && readString(getProp(context.auxData, 'frameId')) === mainFrameId) {
+      registerContext(context.id);
+    }
   });
   // document.open() erases every listener and replaces the content, with no navigation event and no
   // new world. It is a navigation here: the action that caused it is a gap, and the watch installs
@@ -630,6 +645,18 @@ export async function startActionWatch(pw: PwPage): Promise<ActionWatchSession> 
     enqueue(value === 0 ? () => quietRead(contextId, gen) : () => handleAction(value, contextId, gen));
   });
 
+  const detach = async (): Promise<void> => {
+    if (scriptId !== null) {
+      await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: scriptId }).catch(() => undefined);
+    }
+    if (currentContext !== null) {
+      await evaluate(currentContext, 'window.__usablWatch && window.__usablWatch.shutdown()').catch(() => undefined);
+    }
+    await send('Runtime.removeBinding', { name: WATCH_BINDING }).catch(() => undefined);
+    network.stop();
+    await cdp.detach().catch(() => undefined);
+  };
+
   try {
     await send('Runtime.enable');
     await send('Page.enable');
@@ -648,10 +675,13 @@ export async function startActionWatch(pw: PwPage): Promise<ActionWatchSession> 
     if (contextId === null) {
       throw new Error('the browser did not create the watch world');
     }
+    // Chromium can reuse this world without sending a new context event.
+    registerContext(contextId);
     await ensureInstalled(contextId);
   } catch (error) {
-    network.stop();
-    await cdp.detach().catch(() => undefined);
+    stopping = true;
+    await tail;
+    await detach();
     throw error;
   }
 
@@ -697,17 +727,9 @@ export async function startActionWatch(pw: PwPage): Promise<ActionWatchSession> 
         while (pending > 0) {
           await tail;
         }
-        if (currentContext !== null) {
-          await evaluate(currentContext, 'window.__usablWatch && window.__usablWatch.shutdown()').catch(() => undefined);
-        }
-        if (scriptId !== null) {
-          await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: scriptId }).catch(() => undefined);
-        }
-        await send('Runtime.removeBinding', { name: WATCH_BINDING }).catch(() => undefined);
-        network.stop();
-        await cdp.detach().catch(() => undefined);
+        await detach();
         return { actions: [...actions], overflow, unobservedChanges };
-      })();
+      })().finally(() => { activePages.delete(pw); });
       return stopResult;
     },
   };
