@@ -1744,27 +1744,16 @@ node with role `tooltip` is left out of both reads with everything under it, for
 other hover rules cover pointer effects only, so they apply to a `click` and never to Enter, Space,
 or another key, which have no hover:
 
-- A node the acted control names through `aria-describedby` is left out of both reads with
-  everything under it, but only for what changed in it before the `click` event is dispatched, the
-  hover part. The effects of `pointerdown` and `mousedown`, and of the focus they give the control,
-  come before the `click` event and stay with the hover. The world notes each described node that
-  changes from the `click` event on, and each node the control starts or stops naming then. At the
-  `click` event it also records, for each described node, whether it is rendered
-  (`checkVisibility()`, with `visibility` counted) and the length of its text; when the window
-  ends, a difference marks the node as changed. That covers an error shown by a class or a style on
-  an ancestor, or by a CSS state, which no mutation inside the node shows. Such a node is judged
-  like any other node. So an error that Save writes into its own described node in its click
-  handler, or shows by adding a class to its form, with no live region, is a finding for a click,
-  for Enter, and for Space. A hint shown on `mouseenter`, or on the focus a click gives, as a
-  password field's rules are, stays exempt: a keyboard user hears that description when focus
-  arrives. A hint that opens after a delay longer than the gap between the hover and the click
-  (Playwright clicks right after it moves) changes after the `click` event, so it can be a finding.
-  The cost: a page that changes a described node on `pointerdown` or `mousedown`, rather than in
-  its click handler, gets that change exempted for a click.
+- If a pointer press moves focus to a control, a screen reader can read its description on
+  focus. The watch then checks changes to described nodes from the click event. If the press
+  leaves focus elsewhere, or the control already has focus, it checks from the press. A toolbar
+  button that leaves focus in the editor and writes a silent error on mousedown produces a finding.
+  The watch compares the described nodes, their visibility, and their text length. It also checks
+  mutations inside them. This covers a message shown by a class on the form. A delayed hint
+  that opens after the boundary can produce a finding.
 - A node that the control the pointer just left names through `aria-describedby` is left out of
   both reads when it closes or hides in the click's window, but only if it opened while the pointer
-  was on that control: the world saw it change, or go from not rendered to rendered, after the
-  pointer reached that control. When the pointer moves from one control with a hint straight to the
+  was on that control. This includes a CSS hover hint visible on arrival and hidden on departure. When the pointer moves from one control with a hint straight to the
   next, the first hint closes after the snapshot on the second control, so without this rule its
   closing would be a change no one heard. A node shown all along is no hint the hover opened: when
   the next control hides it, as a Dismiss button hides a message that Details names, that is a

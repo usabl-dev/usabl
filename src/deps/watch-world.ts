@@ -31,10 +31,9 @@
  * that wrote outside every window are kept as background regions. A key, typed text, or a wheel
  * between a hover and its click ends the hover's snapshot, so the click takes a new one at its
  * press. A page change with no input does not end it, so the press drains the capture again:
- * speech between a hover and its press is never the click's. From the click event on, the world
- * notes which elements the control names through aria-describedby change: those are the action's
- * own. What changed in them before it, on pointerdown, mousedown, or the focus those give, belongs
- * to the hover.
+ * speech between a hover and its press is never the click's. Changes to described elements count
+ * from the press. When the press moves focus to the control, its description is read on focus,
+ * so only changes starting at the click event count.
  *
  * A pointer event at the same screen position as the one before is not input: the browser sends
  * such events when the page changes under a pointer that did not move.
@@ -720,12 +719,8 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
       const row = rows.get(seq);
       return relatedBy(row ? row.control : null, 'aria-controls', 'ariaControlsElements');
     },
-    // For a click: the elements the control names through aria-describedby that changed after the
-    // click event, by a mutation inside them or by being rendered or not, or holding text of
-    // another length, than at the click; or that it names now and did not name at the click, or
-    // named then and does not now. What the hover, the press, and the focus it gives opened before
-    // the click is not among them. With no record from the click, every element the control names
-    // is among them.
+    // Report changes to the described elements since the press, or since the click when the
+    // press moved focus to the control. Compare both the named elements and their rendered state.
     describedChanged: (seq) => {
       const row = rows.get(seq);
       const control = row ? row.control : null;

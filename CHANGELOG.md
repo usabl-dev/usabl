@@ -16,12 +16,9 @@
   no change and no input for 250 ms, and, after a key or typed text, none of those for 1000 ms, so
   a filter's 300 or 500 ms debounce lands before the read; `watch.settled()` waits for that read. A
   debounce longer than 1000 ms can still be credited to the next action, because `watch.settled()`
-  cannot see timers. Speech between a hover and its press is never credited to the click. For a
-  click, what changed before the `click` event in a node the control names through
-  `aria-describedby` is not counted: a hint opened by the hover, the press, or the focus it gives.
-  From the `click` event on, a change to that node, including its being shown or hidden by a class
-  on an ancestor, is judged like any other, as every change is under Enter or Space. A page that
-  changes a described node on `pointerdown` or `mousedown` gets that change exempted. A hint that
+  cannot see timers. Speech between a hover and its press is never credited to the click. When the press moves
+  focus to the control, the watch checks its described nodes from the click event. Otherwise it
+  checks from the press. This keeps a toolbar error visible when focus stays in the editor. A hint that
   the control the pointer just left names is not counted when it closes in the next click's
   window, but only if it opened while the pointer was on that control: a message shown all along
   that the next control hides is a finding. A shadow root attached late inside another open root
