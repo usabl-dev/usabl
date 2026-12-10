@@ -19,7 +19,9 @@ import { loadAppAliasConfig, loadBaseUrlDirs } from '../../src/coverage/alias-co
 import { computeCoverage } from '../../src/coverage/planner.js';
 import { makeFakeDeps } from '../../src/deps/fakes.js';
 import { makeFsGlob } from '../../src/deps/fs.js';
+import { formatSummary } from '../../src/output/summary.js';
 import { run } from '../../src/run.js';
+import { scrubPublishedResult, scrubResult } from '../../src/surfaces/scrub.js';
 import type { FsGlob, UsablConfig } from '../../src/contracts/index.js';
 
 type Coverage = Awaited<ReturnType<typeof computeCoverage>>;
@@ -425,7 +427,7 @@ describe('a references entry usabl cannot follow checks every screen, with a not
   it('a config that does not exist, named as a file or as a folder', async () => {
     for (const [entry, shown] of [
       ['./.nuxt/tsconfig.app.json', /\.nuxt\/tsconfig\.app\.json", which does not exist/u],
-      ['./packages/web', /"\.\/packages\/web", and packages\/web\/tsconfig\.json does not exist/u],
+      ['./packages/web', /"\.\/packages\/web", which names a folder with no tsconfig\.json/u],
     ] as const) {
       const cov = await coverageOf({ 'tsconfig.json': referencing(entry) });
       expect(screens(cov), entry).toEqual(EVERY_SCREEN);
@@ -487,6 +489,28 @@ describe('a references entry usabl cannot follow checks every screen, with a not
     expect(reason.match(/missing\/n\d+\.json/gu)?.length ?? 0).toBeLessThanOrEqual(3);
     expect(reason).toMatch(/more/u);
   });
+});
+
+// A config name is printed only as written, quoted, which the scrub reads as a URL. A path built
+// from it joins the slashes, as in https:/u:..., and the scrub could no longer see the credential.
+describe('a config name with a credential in it', () => {
+  const POISON = 'https://u:SECRETPOISON@example.com/cfg?token=SECRETPOISON';
+  for (const [label, tsconfig] of [
+    ['a references path', JSON.stringify({ ...JSON.parse(PATHS), references: [{ path: POISON }] })],
+    ['an extends path', JSON.stringify({ ...JSON.parse(PATHS), extends: `./${POISON}` })],
+  ] as const) {
+    it(`${label}: no credential in the Result or any note`, async () => {
+      const all = { ...app, 'tsconfig.json': tsconfig, 'usabl.config.json': '{}' };
+      const result = await run(makeFakeDeps({ files: all, headContents: all }), config, { changedFiles: ['src/components/Card.tsx'] });
+      expect(screens(result.coverage)).toEqual(EVERY_SCREEN);
+      expect(noteRefs(result.coverage)).toEqual(['tsconfig.json']);
+      for (const shown of [scrubResult(result), scrubPublishedResult(result)]) {
+        expect(JSON.stringify(shown)).not.toContain('SECRETPOISON');
+        for (const note of shown.coverage.discoveryNotes ?? []) expect(note.reason).not.toContain('SECRETPOISON');
+      }
+      expect(formatSummary(scrubPublishedResult(result))).not.toContain('SECRETPOISON');
+    });
+  }
 });
 
 // TypeScript reports an error for a references that is not a list and for an entry that is not an
