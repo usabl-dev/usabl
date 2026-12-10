@@ -12,13 +12,25 @@
   finding, and an action the watch cannot judge is a preview gap that names why, such as
   `stale baseline`, `overlapping actions`, `navigated`, or `unobserved change`. The result reports
   `observed: { actions, judged, gaps }` and a summary line, so a test that performed no trusted
-  action reads "0 actions observed", never clean. A hint the hover opened before a click's press is
-  not counted as a change; a change to a node the control names through `aria-describedby` after
-  the press, or under Enter or Space, is judged like any other. A watch is reported once: a second
-  `checkPage` call with the same watch throws. Evidence holds counts by role and the control's
-  path, and no names or values. `checkPage` without a watch returns what it returned before. Gate
-  effect: none. The watch's drafts are listed as advisory, are never counted in the page verdict,
-  and never reach the gate, a receipt, or CI.
+  action reads "0 actions observed", never clean. The watch reads the page at rest once it has had
+  no change and no input for 250 ms, and, after a key or typed text, none of those for 1000 ms, so
+  a filter's 300 or 500 ms debounce lands before the read; `watch.settled()` waits for that read. A
+  debounce longer than 1000 ms can still be credited to the next action, because `watch.settled()`
+  cannot see timers. Speech between a hover and its press is never credited to the click. For a
+  click, what changed before the `click` event in a node the control names through
+  `aria-describedby` is not counted: a hint opened by the hover, the press, or the focus it gives.
+  From the `click` event on, a change to that node, including its being shown or hidden by a class
+  on an ancestor, is judged like any other, as every change is under Enter or Space. A page that
+  changes a described node on `pointerdown` or `mousedown` gets that change exempted. A hint that
+  the control the pointer just left names is not counted when it closes in the next click's
+  window, but only if it opened while the pointer was on that control: a message shown all along
+  that the next control hides is a finding. A shadow root attached late inside another open root
+  is observed. A watch is reported once: after a `checkPage` call with it returns a result, another
+  call with the same watch throws, while a retry after a call that threw reports its records.
+  Evidence holds counts by role and the control's path, and no names or values. `checkPage`
+  without a watch returns what it returned before. Gate effect: none. The watch's drafts are
+  listed as advisory, are never counted in the page verdict, and never reach the gate, a receipt,
+  or CI.
 - `usabl verify calibration [--transcripts <file> ...] [--json]`: compares usabl's voice
   transcript of a fixed corpus of 22 pages with screen reader captures and writes
   `.usabl/calibration.json`, with agreement per obligation class and reader in both directions,
