@@ -1325,7 +1325,8 @@ words of that stop, the focused control's name, role, and states and the live te
 `requiredTokens` word, compared without case or punctuation in any script. Before it compares,
 `normalizeToken` removes invisible format characters that a reader skips, such as the soft
 hyphen, the zero width space and joiners, and the bidi marks (every default-ignorable
-character). It then joins a negating prefix to the word after its hyphen (see Negation below)
+character). So a word that a soft hyphen splits on the page is whole again: "Ge", a soft hyphen,
+and "speichert" meets "gespeichert". It then joins a negating prefix to the word after its hyphen (see Negation below)
 and turns other punctuation into spaces. A required phrase counts only as whole words: the text
 on each side of it must be the start or end of the words, or a space. So "unchecked" does not
 meet "checked", "undeleted" does not meet "deleted", and "unsaved" does not meet "saved". A
@@ -1360,6 +1361,12 @@ a query builder, meets "button", "Not a member? Your draft is saved", "Don't for
 saved", "No connection – changes saved locally", `You chose "Not now." Saved`,
 `(Not now.) Saved`, and "Not now… Saved" meet "saved", and "not only saved but synced" meets
 "synced".
+
+The rule reads words and punctuation, not meaning, so some negated words still count. A clause
+end inside a negated sentence stops the reading there: "Your file could not, at this time, be
+saved" meets "saved", and so does the same sentence with spaced dashes in place of the commas.
+A negating word four or more words back is not read: "Changes were not able to be saved" meets
+"saved".
 
 A negating prefix, "un" or "non", joined by a hyphen to the word after it makes one word with
 it: "un-checked" compares as "unchecked", so it does not meet "checked", and "Non-compliant" does
@@ -9031,6 +9038,7 @@ imports it, and a test proves that. What exists:
   before a phrase inside one utterance and one clause: "not yet checked" does not count as
   checked, and only English is handled. Utterances carry no kind, so a bare "on" or "off" is read
   from every word here, not only from a state as in the lane; no corpus case names either word.
+  Before a switch case is added to the corpus, the capture must keep which utterance is a state.
   The matcher is still calibration's own: it
   reads scripts written without spaces more strictly than the voice lane, so "USBメモリ" does
   not count as "メモリ" here while it meets it in the lane. Per class and per reader it counts, in cases,

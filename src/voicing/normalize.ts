@@ -123,8 +123,9 @@ const NEGATING_PREFIX_HYPHEN = new RegExp(
 // Characters a reader skips and a page cannot be seen to hold: the soft hyphen, the zero width
 // space and joiners, the word joiner, the bidi marks, the variation selectors, and the like. Each
 // one became a space and split the word, so "un" and a soft hyphen before "checked" held the whole
-// word "checked". Removing them only joins pieces into longer words, so it can add a miss, never a
-// pass.
+// word "checked". Removing them joins the pieces on each side into one longer word. That can add a
+// miss, where a page used a zero width space as a word break, and it can also make a split word
+// whole, so "Ge", a soft hyphen, and "speichert" now meets "gespeichert".
 const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/gu;
 
 /**
