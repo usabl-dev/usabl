@@ -144,7 +144,7 @@ const PATH_FOR_IMPL = `
 // guessed. A closed shadow root cannot be seen from here at all, nor can a frame owner other than
 // an iframe or a frame; see readFocus. Keep this the only implementation: the row read uses it
 // too, so row keys and walk paths always name the same element.
-const DEEP_FOCUS_IMPL = `
+export const DEEP_FOCUS_IMPL = `
   ${PATH_FOR_IMPL}
   const FOCUS_DEPTH_LIMIT = 1024;
   const SHADOW_STEP = ' >> ';
@@ -301,7 +301,7 @@ const MODAL_RULE_IMPL = `
   const isOpenModal = (element) => isOpenModalOn(element, flatParent);
 `;
 
-const LIVE_CAPTURE_IMPL = `
+export const LIVE_CAPTURE_IMPL = `
   ${MODAL_RULE_IMPL}
   // The element whose region the change belongs to: the nearest one that sets a live value, when
   // that value is polite or assertive. Null when the change is not live, and null when anything on
@@ -546,6 +546,10 @@ async function liveRecordQuiet(cdp: CDPSession): Promise<boolean> {
   return (await callInWorld(cdp, LIVE_WORLD, 'read announcements', LIVE_QUIET_FUNCTION, [NETWORK_QUIET_WINDOW_MS])) === true;
 }
 
+// How long the network, the element count, and the live record must hold before an action's window
+// ends. The watch of a test's own actions ends its windows by the same numbers.
+export const ACTION_QUIET_WINDOW_MS = NETWORK_QUIET_WINDOW_MS;
+
 const UNDECIDABLE_REASONS: ReadonlySet<string> = new Set<AnnouncementUndecidable>(['closed-shadow-modal', 'changed-element-removed']);
 
 // The sources the capture returned, or null when any entry is not well formed, so a malformed
@@ -566,8 +570,13 @@ function readSources(value: unknown, count: number): AnnouncementSource[] | null
   return sources;
 }
 
-async function drainCapture(cdp: CDPSession): Promise<AnnouncementSourcesDrain> {
-  const drained = await callInWorld(cdp, LIVE_WORLD, 'read announcements', DRAIN_FUNCTION);
+/**
+ * Drains the capture that runs in the named world of the main frame's document. The live world is
+ * the one a check reads. The watch of a test's own actions runs a second copy of the capture in a
+ * world of its own, so the two drains never read each other's records.
+ */
+export async function drainCapture(cdp: CDPSession, world: string = LIVE_WORLD): Promise<AnnouncementSourcesDrain> {
+  const drained = await callInWorld(cdp, world, 'read announcements', DRAIN_FUNCTION);
   const texts = getProp(drained, 'texts');
   const undecidable = getProp(drained, 'undecidable');
   if (undecidable !== null && (typeof undecidable !== 'string' || !UNDECIDABLE_REASONS.has(undecidable))) {
@@ -601,10 +610,11 @@ function hasAttribute(node: unknown, name: string): boolean {
 // Whether a modal dialog inside a closed shadow root is open now. The capture cannot see into a
 // closed shadow root, so it cannot tell which regions such a modal hides from assistive
 // technology. Only the browser's own DOM read over CDP reaches it. Each dialog element and each
-// element with aria-modal there is asked whether it is an open modal (see isOpenModal) in the live
-// world, so page script cannot answer for it. Anything but a clear "no" counts as open. A frame's
-// document is not searched: a modal there blocks only its frame, and frames are not drained.
-async function closedShadowModalOpen(cdp: CDPSession): Promise<boolean> {
+// element with aria-modal there is asked whether it is an open modal (see isOpenModal) in the named
+// world, the live world unless a caller names its own, so page script cannot answer for it. Anything
+// but a clear "no" counts as open. A frame's document is not searched: a modal there blocks only its
+// frame, and frames are not drained.
+export async function closedShadowModalOpen(cdp: CDPSession, world: string = LIVE_WORLD): Promise<boolean> {
   const documentTree: unknown = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
   const candidates: unknown[] = [];
   const stack: Array<{ node: unknown; closed: boolean }> = [{ node: getProp(documentTree, 'root'), closed: false }];
@@ -625,7 +635,7 @@ async function closedShadowModalOpen(cdp: CDPSession): Promise<boolean> {
   if (candidates.length === 0) {
     return false;
   }
-  const contextId = await isolatedWorldContextId(cdp, LIVE_WORLD, 'check modal dialogs');
+  const contextId = await isolatedWorldContextId(cdp, world, 'check modal dialogs');
   for (const candidate of candidates) {
     const backendNodeId = readNumber(candidate);
     if (backendNodeId === null) {
@@ -1290,7 +1300,7 @@ export async function backendNodeIdForSelector(cdp: CDPSession, selector: string
 
 // What a focus read found: the element that has focus, nothing focused, or a reason the element
 // cannot be read.
-type FocusRead =
+export type FocusRead =
   | { kind: 'element'; backendNodeId: number }
   | { kind: 'none' }
   | { kind: 'unreadable'; reason: FocusUnreadable };
@@ -1346,7 +1356,7 @@ const ENTERED_FRAME_TAGS: ReadonlySet<string> = new Set(['iframe', 'frame']);
 // second control as a completed cycle. Any frame owner counts, whatever its tag: the browser gives
 // it a frame id or a content document. The root element of a document also carries a frame id,
 // and it owns no frame. A fencedframe counts by its tag, since its inner page may not show here.
-function ownsFrameNotEntered(node: unknown): boolean {
+export function ownsFrameNotEntered(node: unknown): boolean {
   const tag = readString(getProp(node, 'localName'))?.toLowerCase() ?? '';
   if (tag === 'fencedframe') {
     return true;
@@ -1363,7 +1373,7 @@ function ownsFrameNotEntered(node: unknown): boolean {
  * so a page that redefines the activeElement or shadowRoot getters cannot point the read at an
  * element that does not hold focus.
  */
-async function readFocus(cdp: CDPSession): Promise<FocusRead> {
+export async function readFocus(cdp: CDPSession): Promise<FocusRead> {
   const contextId = await isolatedWorldContextId(cdp, READ_WORLD, 'read the focused element');
   const evaluated: unknown = await cdp.send('Runtime.evaluate', {
     expression: DEEP_FOCUS_EXPRESSION,
