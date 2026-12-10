@@ -527,15 +527,14 @@ async function folderChains(
   keep?: (target: ReferenceTarget) => boolean,
 ): Promise<TsconfigLayer[][]> {
   const chains: TsconfigLayer[][] = [];
-  const read = new Set<string>();
-  // Each config a references entry led to, read or not, so a name that leads to it again adds no
-  // read and nothing new to say.
+  // Each config read, each top config found, and each config a references entry led to, read or
+  // not. A config in it is not opened again, so a name that leads to it adds no read and nothing new
+  // to say, and one config that failed to open gives one gap.
   const lookedUp = new Set<string>();
   let names = 0;
   let entriesRead = 0;
 
   const readConfig = async (file: string, opened: OpenedConfig & { kind: 'file' }): Promise<void> => {
-    read.add(file);
     lookedUp.add(file);
     const chain = chainRead(found);
     const root = configRoot(file, opened.text, chain);
@@ -611,7 +610,9 @@ async function folderChains(
 
   for (const candidate of TSCONFIG_CANDIDATES) {
     let file = under(dir, candidate);
-    if (read.has(file)) continue;
+    // A config a references entry led to was read, or written down, already. One that failed to
+    // open is not opened again, so it gives one gap, not a second one that names it here.
+    if (lookedUp.has(file)) continue;
     let opened = await openConfig(fs, file);
     if (candidate === 'tsconfig.json' && opened.kind === 'missing') {
       file = under(dir, JSCONFIG);
@@ -619,7 +620,9 @@ async function folderChains(
     }
     // A top config that does not exist is no error: most apps have no tsconfig.app.json. One that is
     // there but that usabl cannot open as a file is read with the same guard as an extends target,
-    // and gives the same result: it is written down as unreadable, a gap the team can fix.
+    // and gives the same result: it is written down as unreadable, a gap the team can fix. A
+    // references entry that leads to it later adds nothing.
+    if (opened.kind !== 'missing') lookedUp.add(file);
     if (opened.kind === 'cannot-open') noteUnopened(chainRead(found), file);
     if (opened.kind === 'file') await readConfig(file, opened);
   }
