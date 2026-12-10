@@ -1,3 +1,8 @@
 export function Users() {
-  return <h1>Users</h1>;
+  return (
+    <main>
+      <h1>Users</h1>
+      <a href="/audit">Audit</a>
+    </main>
+  );
 }
