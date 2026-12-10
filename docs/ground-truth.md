@@ -8206,9 +8206,9 @@ ref with no mark is matched exactly, as before.
 It does not read a credential under an ordinary or short parameter name (`?state=`, `?code=`), in
 a path (`/reset/<token>`), in an accessible name or other text with no key word before it, under a
 parameter name longer than 1,024 characters, or in base64, unless the value has a shape the
-patterns know. A text the patterns cannot finish, such as
-a URL user name of millions of backslash pairs, is replaced by one fixed note and is never printed
-in part. Threat 6 in the threat model has the full list.
+patterns know. A text the patterns cannot finish, such as a URL user name of millions of backslash
+pairs, is replaced by one fixed note and is never printed in part. Threat 6 in the threat model has
+the full list.
 
 ### Documented seams
 
