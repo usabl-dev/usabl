@@ -29,7 +29,8 @@
  * the control the pointer left to reach this one, and drains its capture, so speech from before the
  * action is never credited to it. Regions that wrote outside every window are kept as background
  * regions. A key, typed text, or a wheel between a hover and its click ends the hover's snapshot,
- * so the click takes a new one at its press. From the press on, the world notes which elements the
+ * so the click takes a new one at its press. A page change with no input does not end it, so the
+ * press drains the capture again: speech between a hover and its press is never the click's. From the press on, the world notes which elements the
  * control names through aria-describedby change: those are the action's own, not the hover's.
  *
  * A pointer event at the same screen position as the one before is not input: the browser sends
@@ -393,6 +394,10 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
     }
     pointerPressed = true;
     const control = pointerOn(event);
+    // Speech between a hover and its press is never the click's: a timer or the test's own
+    // evaluate can announce while the pointer rests on the control. So the capture is drained here
+    // again, as the hover's snapshot drained it.
+    drainToBackground();
     // What the hover opened is done now. A change to a described element after this is the
     // action's own.
     press = { control, elements: describedOf(control), changed: new Set() };
@@ -420,9 +425,14 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
     }
     foreignInput();
     const { control, first } = controlOf(event);
-    const snap = pointerSnap !== null && pointerSnap.control === control ? pointerSnap.snap : snapshot(control, first);
+    const hovered = pointerSnap !== null && pointerSnap.control === control;
+    const snap = hovered ? pointerSnap.snap : snapshot(control, first);
     // With no press seen on this control, nothing tells the hover from the action.
     const pressed = press !== null && press.control === control ? press : null;
+    // A click that reuses a hover's snapshot with no press seen drains the capture here instead.
+    if (hovered && pressed === null) {
+      drainToBackground();
+    }
     pointerSnap = null;
     pointerPressed = false;
     press = null;

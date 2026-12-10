@@ -1710,7 +1710,13 @@ background set, so an announcement made before the action is never credited to i
 a hover belongs to the click only while no other input comes between them: a key, typed text, or a
 wheel ends it, and the click takes a new one at its press. So after a hover, typing into a filter
 that announces "4 results", then a click, the click is judged against a read from after the typing,
-or is a `stale baseline` gap, as it is with no hover. The announcement is never the click's speech.
+or is a `stale baseline` gap, as it is with no hover. A page change with no input, such as a timer,
+a pushed update, or the test's own `evaluate`, does not end the hover's snapshot. So at the press
+(`pointerdown`), or at a click with no press seen, the world drains the capture again and moves
+every region that wrote since the snapshot into the background set. Speech between a hover and its
+press is then never the click's: the click is a finding, or a gap, never quiet on that speech. Tree
+changes between the hover and the press still count as the click's, which can only add to a
+finding.
 
 How the before read stays honest. The rule needs the tree before the action, and the action cannot
 be paused for a read. So the watch keeps the last tree it read at rest: after the first settle of
@@ -1721,9 +1727,11 @@ ms with no more of either, longer than common debounces, so a filter that change
 pointer or a wheel it stays 250 ms. `watch.settled()` answers `true` only after such a read, so it
 too waits 1000 ms after typing. The world counts DOM changes and trusted inputs. A read at rest is
 kept only when both counts held across it, and the read after a window only when it began 1000 ms
-or more after the last key or typed text. An action is judged against the read at rest that was current at its
-snapshot. If either count moved since that read, as typing into a debounced filter, a hover, a
-timer, or the test's own `evaluate` does, the action is a gap (`stale baseline`). The read at rest
+or more after the last key or typed text. An action is judged against the read at rest that was
+current at its snapshot. If either count moved since that read, as typing into a debounced filter,
+a hover, a timer, or the test's own `evaluate` does, the action is a gap (`stale baseline`). After
+a hover, a change with no input before the press moves no count the click is judged by, since the
+click keeps the hover's snapshot; the drain at the press above covers its speech. The read at rest
 is made before the control is known, so when the control holds a value, its ancestors get their
 names with that value taken out from the texts the snapshot recorded. While the read is current,
 nothing changed the page or sent input since it, so those are the texts it saw. A move of a range
