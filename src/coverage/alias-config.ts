@@ -1032,6 +1032,22 @@ export async function aliasConfigDirs(fs: FsGlob, fromFile: string): Promise<{ t
   };
 }
 
+/**
+ * When the app's tsconfig folder holds jsconfig.json and neither tsconfig.json nor
+ * tsconfig.app.json, the nearest folder above it, below the repository root, that holds one of
+ * those two. Null otherwise. jsconfig.json marks the app folder, but before usabl read it, the
+ * climb went on to that tsconfig.json, so it is read as one more set, and aliases are never read
+ * from fewer places. The repository root is a set of its own.
+ */
+async function tsconfigDirAboveJsconfig(fs: FsGlob, tsconfigDir: string): Promise<string | null> {
+  if (tsconfigDir === '') return null;
+  for (const candidate of TSCONFIG_CANDIDATES) {
+    if ((await openConfig(fs, under(tsconfigDir, candidate))).kind !== 'missing') return null;
+  }
+  const above = await nearestConfigDir(fs, tsconfigDir, TSCONFIG_CANDIDATES);
+  return above === '' ? null : above;
+}
+
 // The paths of each config of one folder, one list for each config that sets any, in the order
 // folderChains reads them. TypeScript compiles a file with the one config whose include holds it,
 // and never merges the configs a folder holds or lists, so each config keeps its own list.
@@ -1124,18 +1140,20 @@ function findingFields(found: ChainFindings): Pick<AliasConfig, 'unreadable' | '
 
 /**
  * The folders a bare import resolves under through a tsconfig or jsconfig baseUrl, sorted, for the
- * app a file belongs to: from the folder of the nearest tsconfig at or above the file and from the
- * repository root, as loadAppAliasConfig reads them. A baseUrl is read from the nearest config in an
+ * app a file belongs to: from the folder of the nearest tsconfig at or above the file, from the
+ * folder above it when it holds only jsconfig.json, and from the repository root, as
+ * loadAppAliasConfig reads them. A baseUrl is read from the nearest config in an
  * extends chain that sets it, relative to that config. A folder outside the repository is left out.
  * Empty when no config sets one.
  */
 export async function loadBaseUrlDirs(fs: FsGlob, fromFile: string): Promise<string[]> {
   const { tsconfigDir } = await aliasConfigDirs(fs, fromFile);
+  const above = await tsconfigDirAboveJsconfig(fs, tsconfigDir);
   const found = new Set<string>();
   // A JavaScript project sets baseUrl in jsconfig.json, which Create React App and the compiler
   // read the same way. It is read here also beside a tsconfig.json, so a test file is placed from
   // more folders, never fewer.
-  for (const dir of [...new Set([tsconfigDir, ''])]) {
+  for (const dir of [...new Set([tsconfigDir, ...(above === null ? [] : [above]), ''])]) {
     for (const candidate of TSCONFIG_FOLDER_MARKERS) {
       const chain = await readTsconfigChain(fs, under(dir, candidate), chainRead());
       const layer = chain.find((entry) => typeof entry.compilerOptions['baseUrl'] === 'string');
@@ -1169,9 +1187,11 @@ function holdsFile(fromFile: string): (target: ReferenceTarget) => boolean {
  * The aliases of the app a file belongs to. The app's set comes from the nearest tsconfig and the
  * nearest Vite config at or above the file, found on their own. When either sits below the
  * repository root, the root tsconfig and Vite config are read as a second set, as usabl read them
- * before it looked in app folders, so aliases are never read from fewer places. In that set, a
- * references entry is read only when the folder of the config it leads to holds the file, so the
- * packages a monorepo root lists beside the app are left out (see holdsFile). Each tsconfig in
+ * before it looked in app folders, so aliases are never read from fewer places. When the app folder
+ * holds only jsconfig.json, the nearest folder above it that holds a tsconfig is read as one more
+ * set (see tsconfigDirAboveJsconfig). In a set from a folder above the app folder, a references
+ * entry is read only when the folder of the config it leads to holds the file, so the packages a
+ * monorepo root lists beside the app are left out (see holdsFile). Each tsconfig in
  * each set keeps its own list. usabl cannot run the build to learn which config applies, so an
  * import that two lists map to different places resolves each way (see
  * resolveAliasSpecifierEachWay).
@@ -1181,6 +1201,10 @@ export async function loadAppAliasConfig(fs: FsGlob, fromFile: string): Promise<
   // One set of findings for every set of configs, so a config read from two sets is named once.
   const found = newFindings();
   const lists = await aliasListsFrom(fs, tsconfigDir, viteDir, found);
+  // A folder above the app folder holds configs for more than the app, so only its own configs and
+  // the listed configs whose folder holds the file are read there.
+  const above = await tsconfigDirAboveJsconfig(fs, tsconfigDir);
+  if (above !== null) lists.push(...(await aliasListsFrom(fs, above, viteDir, found, holdsFile(fromFile))));
   if (tsconfigDir !== '' || viteDir !== '') lists.push(...(await aliasListsFrom(fs, '', '', found, holdsFile(fromFile))));
   return { ...aliasConfigOf(lists), ...findingFields(found) };
 }
