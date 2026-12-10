@@ -245,6 +245,16 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
     }
     return false;
   };
+  // Whether an element is rendered, and the length of its text. A described element is read at the
+  // click and again when the window ends, and a difference marks it as changed. That covers what no
+  // mutation record inside it shows: a class or a style on an ancestor, or a CSS state, that shows
+  // or hides it. A browser that cannot tell whether it is rendered gives null, which never matches,
+  // so the element is judged.
+  const renderState = (element) => ({
+    rendered: typeof element.checkVisibility === 'function' ? element.checkVisibility({ visibilityProperty: true }) === true : null,
+    textLength: (element.textContent || '').length,
+  });
+  const sameRenderState = (a, b) => a.rendered !== null && a.rendered === b.rendered && a.textLength === b.textLength;
   // Marks each described element a mutation touched since the click it was read at.
   const noteDescribedChanges = (records) => {
     const trackers = new Set();
@@ -435,7 +445,8 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
     // The click is the boundary for the elements the control names through aria-describedby. What
     // changed in them before it, on pointerdown, on mousedown, or on the focus those give, belongs
     // to the hover. What changes in them from here on is the action's own.
-    begin('click', snap, false, { described: { elements: describedOf(control), changed: new Set() } });
+    const elements = describedOf(control);
+    begin('click', snap, false, { described: { elements, states: elements.map(renderState), changed: new Set() } });
     forwardedClick = true;
     setTimeout(() => {
       forwardedClick = false;
@@ -666,9 +677,11 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
       return relatedBy(row ? row.control : null, 'aria-controls', 'ariaControlsElements');
     },
     // For a click: the elements the control names through aria-describedby that changed after the
-    // click event, or that it names now and did not name at the click, or named then and does not
-    // now. What the hover, the press, and the focus it gives opened before the click is not among
-    // them. With no record from the click, every element the control names is among them.
+    // click event, by a mutation inside them or by being rendered or not, or holding text of
+    // another length, than at the click; or that it names now and did not name at the click, or
+    // named then and does not now. What the hover, the press, and the focus it gives opened before
+    // the click is not among them. With no record from the click, every element the control names
+    // is among them.
     describedChanged: (seq) => {
       const row = rows.get(seq);
       const control = row ? row.control : null;
@@ -681,6 +694,12 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
         return now;
       }
       const found = [...described.changed];
+      described.elements.forEach((element, index) => {
+        const then = described.states[index];
+        if (!found.includes(element) && (then === undefined || !sameRenderState(then, renderState(element)))) {
+          found.push(element);
+        }
+      });
       for (const element of [...now, ...described.elements]) {
         if (!found.includes(element) && !(now.includes(element) && described.elements.includes(element))) {
           found.push(element);

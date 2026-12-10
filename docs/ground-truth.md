@@ -1746,9 +1746,14 @@ or another key, which have no hover:
   everything under it, but only for what changed in it before the `click` event is dispatched, the
   hover part. The effects of `pointerdown` and `mousedown`, and of the focus they give the control,
   come before the `click` event and stay with the hover. The world notes each described node that
-  changes from the `click` event on, and each node the control starts or stops naming then. Such a
-  node is judged like any other node. So an error that Save writes into its own described node in
-  its click handler, with no live region, is a finding for a click, for Enter, and for Space. A hint
+  changes from the `click` event on, and each node the control starts or stops naming then. At the
+  `click` event it also records, for each described node, whether it is rendered
+  (`checkVisibility()`, with `visibility` counted) and the length of its text; when the window
+  ends, a difference marks the node as changed. That covers an error shown by a class or a style on
+  an ancestor, or by a CSS state, which no mutation inside the node shows. Such a node is judged
+  like any other node. So an error that Save writes into its own described node in its click
+  handler, or shows by adding a class to its form, with no live region, is a finding for a click,
+  for Enter, and for Space. A hint
   shown on `mouseenter`, or on the focus a click gives, as a password field's rules are, stays
   exempt: a keyboard user hears that description when focus arrives. A hint that opens after a delay
   longer than the gap between the hover and the click (Playwright clicks right after it moves)
