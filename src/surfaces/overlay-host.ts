@@ -382,7 +382,8 @@ export function projectOverlay(
     // The summary and a gap's reason are framed by carrier, as the pull request comment frames
     // them: a reason can quote an error the page threw during the scan, and the summary can carry
     // a reason. Nothing matches on either, and the client unwraps the frame before it shows them.
-    // A gap's ref stays as written, because the client matches it with the screen url exactly.
+    // A gap's ref keeps its query and hash, because the client matches it with the screen url and
+    // the live location: exactly, apart from each redaction mark, which stands for one value.
     summary: frameUntrusted(safe.summary),
     coverage: {
       affected: safe.coverage.affected,

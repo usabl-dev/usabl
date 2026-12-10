@@ -1379,9 +1379,78 @@ comments.
   kept as written, because the overlay matches screen URLs and gap refs against the live location. The last one matters for config errors: a token pasted into the
   wrong key used to be repeated back in full in the unknown-key message.
 - A quoted password or secret value is redacted to its closing quote on the same line, so a
-  value with spaces in it (`password: "two words"`) is removed whole. Userinfo is also found
+  value with spaces in it (`password: "two words"`) is removed whole. A backslash before a quote
+  keeps that quote inside the value, as in JSON and JavaScript, and two backslashes are one
+  character, so `password="a\" b\" <value>"` loses all of `a\" b\" <value>`, and the quote after
+  `\\` closes the value. Before, `scrubString` printed `password="[REDACTED]" <value>"`: its
+  second reading closed the value at the second escaped quote and printed the rest. With one
+  escaped quote, `password="a\" b"`, only `redactSecrets` printed the rest, ` b"`. A value with no
+  closing quote on its line is redacted to the end of the line; before, only its first word was.
+  The next line is kept. The cost on ordinary text: a Windows path that ends in a backslash,
+  `password="C:\temp\" is the folder`, and shell text in single quotes, where a backslash escapes
+  nothing, `secret='C:\' then the rest`, each lose the rest of the line; a hint or an error with an
+  open quote, `Hint: password: "at least 12 characters, see the policy` or `Config error: secret:
+  "the value must be quoted`, loses the rest of the line too. Userinfo is also found
   after a backslash authority opener (`https:\\user:pass@host`) and after JSON-escaped slashes
   (`https:\/\/user:pass@host`).
+- A URL parameter whose name looks like a credential loses its value in every scrub, including in
+  identity fields. The name is read with the element key rule of the baseline refusal below (the
+  long words only: `token`, `session`, `secret`, `password`, `passwd`, `apikey`, `signature`, and
+  `credential`, anywhere in the name), and the same way: after `?`, `&`, `#`, or `;`, as written or
+  percent-escaped, after up to four passes of percent decoding, with selector backslashes removed,
+  and with the `=` that `#` and `;` need. The value starts after `=`, `\=`, or `/` when one follows
+  the name, and otherwise at the first character a name cannot hold, such as the `%` of `token%3D`.
+  So `orders?token%3D<value>`, `app;jsessionid=<value>`, and `orders?api_key/<value>`, which the
+  key patterns did not read, lose the value and keep the name. A query value runs to the next `&`
+  or `#`; any other value runs to the next parameter mark. Every value ends at white space, a
+  quote, `<`, `>`, or a backtick. Only the first 1,024 characters after a mark are read for the
+  name. The cost: an ordinary parameter with such a word loses its value too, such as
+  `agenda?session=keynote` and `reports?signature_date=2024-01-01`. The word is found anywhere in
+  the name, not as a whole word, so `?secretary=bob`, `?tokenizer=bpe`, and `?sessionsPerPage=20`
+  lose their values as well.
+- The overlay matches a coverage gap to the screen in front of the developer by the whole location,
+  query and hash included, and both the gap ref and the screen URL reach it scrubbed. So a URL with
+  a credential-like parameter, such as `/agenda?session=demo`, reaches it as
+  `/agenda?session=[REDACTED]`, while the live page still holds the value. The overlay reads each
+  `[REDACTED]` in a URL-shaped gap ref or screen URL as one run of characters other than `&` and
+  `#`, and matches the rest exactly, at both ends. The removed value never reaches the browser, and
+  a ref with no mark is still matched exactly, so a gap for `/report?view=b` is never shown on
+  `/report?view=a`. An exact match takes priority over a match with a hidden value. A hidden path value can span
+  a slash or the start of a query. When several marked paths match, the most literal characters win. A matching
+  query or fragment can identify the screen when affected routes overlap. Before, the overlay
+  compared the two exactly. It hid that gap for a `?token=` value of eight characters or more and
+  for a `password` or `secret` value of any length, and said there were no findings on a screen
+  usabl did not see; with the parameter rule above, it would have hidden it for every name that
+  rule reads, and with `;jsessionid=` in the path no screen matched at all.
+- Two identity lookups now fail safe where a value is redacted. An identity field keeps its URL
+  but is still redacted, so an axe selector such as
+  `a[href="https://conf.example/agenda?session=keynote"]` reaches the overlay with
+  `session=[REDACTED]` in it, finds no element, and the overlay says the element was flagged at the
+  last scan and is not on the page right now. An `elementKey` copied from `usabl check --json` into
+  a waiver scope holds the mark, so it does not match the floor key, and the finding still gates.
+  Both were already so for a `token` value of eight characters or more.
+- What the scrub still does not read, so a credential there is printed as written:
+  - a credential under a parameter with an ordinary name, such as `?q=...` or `?state=...`, or a
+    short one, such as `?code=...`, `?sig=...`, or `?key=...`, which ordinary links use. The short
+    words are read only where a screen id is checked or printed by baseline, below;
+  - a credential in a path, such as `/reset/<token>`, or in an accessible name or other page text
+    with no key word before it, unless it has a shape the patterns know, such as a JWT or a GitHub
+    token;
+  - a parameter after `#` or `;` with no `=` after its name;
+  - a name that extends past the first 1,024 characters after a mark, including a name after an
+    escaped separator deep in a value;
+  - a credential in base64, encoded more than four times, or encoded in a form other than percent
+    escapes and backslashes, such as a CSS hex escape (`\3F`).
+- A run of millions of characters of one shape no longer makes the scrub throw `Maximum call
+  stack size exceeded`. On 2026-12-09 on main, 5.6 million characters of `eyJa-` repeated, an
+  open `secret="` before 8.4 million characters, and 16 million characters after `http://` each
+  threw, and a throw stops the command that called the scrub. A pattern loop with a choice in it,
+  or a repeat with a lower count and no upper one, takes a stack entry per character in the
+  engine. Those patterns are now written to match the same text without one, and the search that
+  skips a run after a miss always moves at least one character forward. A text built to defeat
+  the patterns anyway, such as a URL user name of millions of backslash pairs, is printed as one
+  fixed note, `[REDACTED: usabl could not check this text for credentials, so none of it is
+  shown]`, and none of the text. `test/surfaces/scrub-long-runs.test.ts` holds both.
 - A label word inside a quote that is still open is not a key. In `aria-label="Password :"` or
   `{"label":"Password:"}` the quote after the colon closes the label, so the text after it is
   kept. A bare label followed by more text, such as `Password : Enter a new one`, is still
@@ -1389,8 +1458,9 @@ comments.
 - The surfaces CI publishes, the CLI text, the JSON Result, and the pull request comment, drop
   the userinfo, the query, and the fragment of every URL in the Result, as `checkPage` output
   already did. A preview token in a configured screen URL no longer reaches a pull request. The
-  overlay and the stop hook keep the URL as written, because the overlay matches a gap to its
-  screen by the exact URL, and the config loader warns about that. The CI judge gives the same
+  overlay and the stop hook keep the query and the fragment of each URL, though its credentials are
+  still redacted, because the overlay matches a gap to its screen and to the live page by the whole
+  URL, and the config loader warns about a query in a screen URL. The CI judge gives the same
   warning for the config it reads from the trusted ref, which is the config it runs on in CI.
 - Screen ids and element keys are an exception to that rule: they keep URL queries as written, so
   floor keys match byte for byte, and hashing the query would break every existing floor. The
@@ -1415,6 +1485,23 @@ comments.
     backslashes, such as a CSS hex escape (`\3F`) or base64.
   A credential that is already in a committed floor or config stays in the git history; the refusal
   does not remove it. Revoke it.
+- Where baseline, floor prune, `usabl debt`, and the debt ledger table print a screen id, it is
+  scrubbed and cut to 80 characters, and the ledger table cuts an element key to 400, each marked
+  `[shortened, N characters omitted]`. A screen id of 10,000 characters used to be printed whole.
+  Each of them also prints a screen id, or in baseline a coverage gap ref, without its URL
+  parameters when one of them looks like a credential under the screen id rule, so
+  `orders?code=<value>` prints as `orders`. Only the printed copy changes: the floor, the JSON, and
+  every key keep the identity whole. The lines for floor entries kept or removed because a run
+  could not confirm them, which baseline and floor prune both print, report entries carried from
+  the committed floor, where a hand edit can put anything.
+- Baseline, floor prune, `usabl debt`, and the debt ledger table print a rule id only when it has
+  the shape of one (letters and digits with `-`, `_`, `.`, `/`, or `:` between them, at most 120
+  characters). A credential-like name before another part can introduce a value. These surfaces hide
+  `api_key/<value>` and explain why. They show a final requirement name such as `intake:auth-login`.
+  A value under an ordinary name such as `abc/<value>` can still look like a rule id.
+- `usabl floor prune` scrubs and cuts to 400 characters the run summary it prints when the run ends
+  with exit 4, and the message of its own crash, as baseline prints the same summary. Before, both
+  were printed as written, and a crash message can quote a URL or page text.
 - Redaction and URL stripping take time in proportion to the length of the text on the shapes
   measured: a page dense with credential-shaped strings, and near misses built to make a pattern
   or the URL search reread the text. The dense 1 MB page in the time test took 0.6 to 0.9 s through
@@ -2269,7 +2356,7 @@ hyphens, or plus signs grew 63 to 152 times for ten times the text, and `eyJa-` 
 After the change, no pair grew more than 42 times, and a ratio above 15 came only from
 pairs that took a few milliseconds, where one pause of the machine moves the ratio. Each pair above
 15 was timed again from 100 KB to 1 MB, and those still above 15 from 250 KB to 1 MB to 4 MB. Those
-grew 3.4 to 4.6 times for each 4 times the text. Unterminated escape sequences varied most between
+grew 3.0 to 4.6 times for each 4 times the text. Unterminated escape sequences varied most between
 runs: 4.5 to 5.2 times on repeated runs, with single runs of 2.6 to 9.7 times. A search that
 rereads its run grows about 16 times for 4 times the text.
 
@@ -2278,11 +2365,79 @@ the same total length, a ratio near 1 when the cost is linear and near 10 when i
 test failing at 4. It runs the credential shapes through `scrubString` and the URL shapes through
 `scrubOutboundData` and `scrubPublishedResult`, and it holds a dense 1 MB page under 10 s. The old
 JWT search measured a ratio of 11.2 on that test, and the old URL search 10.5.
-`test/surfaces/scrub-redaction-agreement.test.ts` requires output equal to the old searches: 12,000
-generated inputs for redaction, 6,000 for URL stripping through `stripUrlSecrets` and
-`scrubOutboundData`, and 1,500 whole Results through `scrubPublishedResult`, plus fixed cases. So no
-redaction was lost. `test/surfaces/scrub-skip-pins.test.ts` pins each pattern beside the start and
-the run its skip uses, so an edit to one of them alone fails.
+`test/surfaces/scrub-redaction-agreement.test.ts` compares the scrub with a fixed copy of the old
+searches: 12,000 generated inputs for redaction, 6,000 for URL stripping through `stripUrlSecrets`
+and `scrubOutboundData`, and 1,500 whole Results through `scrubPublishedResult`, plus fixed cases.
+Ordinary text, the JWT shapes, and `stripUrlSecrets` must match the old output exactly. Since the
+quoted value and URL parameter rules, the rest may differ only by removing more: the new output
+must be the old output with runs of it replaced by `[REDACTED]`, and nothing else. The pieces of
+the new output between its marks must be whole pieces of the old output, in order, the first at
+its start and the last at its end. Every generated value has a text of its own. So a value the
+old scrub removed cannot come back by matching letters spread through the old output, the letters
+of an old mark, or another copy of the value. An earlier, looser check read the new output, with
+its marks taken out, as a character subsequence of the old one, and accepted
+`secret=ACE[REDACTED]` against `secret=[REDACTED]`, and `token=<value>[REDACTED]` against
+`token=[REDACTED] <value>`; the test holds both as failures. A second generator, half of it quoted
+values and URL parameters the old searches did not read, adds 8,000 inputs. On 2026-12-09 the
+counts that differ were 2,883 of those 8,000, 8 of 6,000 credential shapes, 106 of 4,000 frame
+marker and control sequence inputs, 222 of 6,000 URL-like runs, and 34 of 1,500 Results, each
+only by removing more, and on 2026-12-10, under the stricter check, they were the same.
+Inside `scrubString`, the scrub holds that by construction: the old spans are cut first, exactly
+as before, and each new span is moved through every later edit and removed last, so no step there
+reads text the old scrub did not read. URL stripping does read it: `scrubOutboundData` and
+`scrubPublishedResult` strip URLs from what `scrubString` returns, marks included. What keeps that
+sound is how a new span meets a URL (`applyWidenings` in `src/surfaces/scrub.ts`): it takes in the
+whole URL, unless it lies after the host and keeps the end of the host, the first `?`, the first
+`#`, and the character that ends the URL. So the stripping finds the same URL and still removes
+its query and fragment whole. Frame marker removal and the neutralizer must match fixed copies of
+themselves exactly on 4,000 generated inputs, so a change to either one fails that test; before,
+the test used the same functions on both sides and could not see one.
+`test/surfaces/scrub-skip-pins.test.ts` pins each pattern beside the start and the run its skip
+uses, so an edit to one of them alone fails.
+
+The quoted value and URL parameter rules added these shapes to the time test on 2026-12-09: a long
+run of escaped quotes in a quoted value, keys whose values are runs of escaped quotes, an open
+quote before a long text with and without line breaks, a long run of `%3D` and of `%253D` after a
+parameter name, credential-like parameters back to back, and a query value that runs over many
+marks. Under a load of 21 to 27 on eight cores, through `scrubString` and `scrubOutboundData`, one
+100 KB text took 0.61 to 2.21 times as long as ten 10 KB pieces, fastest of three; the test fails
+at 4. At 1 MB, single runs took from 0.05 s (escaped quotes) to 3.8 s (`%253D`), and a run of
+`%253Fa`, which the test did not hold then, took 3.8 to 4.7 s. The URL parameter shapes cost the
+most: 1 MB of `%3D` after `orders?token`, or of credential-like
+parameters back to back, took 1.4 to 3.4 s through `scrubString` under a load of 21 to 27,
+against 0.05 to 0.09 s before the rule, and doubling the text to 2 MB took 1.9 to 2.4 times as
+long. At 1 MB, back-to-back credentials and quoted values took 1.0 to 1.4 times as long as before.
+The dense 1 MB page took 0.8 to 1.8 s, against 0.7 to 1.9 s before, under a load of 27 to 30,
+where the noise is larger than the difference.
+
+On 2026-12-10 two changes cut the cost of the URL parameter search. A piece is read for its name
+only in its first 1,024 characters after the mark, so a megabyte run of escapes after one name is
+no longer decoded whole, up to ten times. And a name with no percent sign and no backslash is read
+directly, with an escaped mark decoded on its own, instead of through every decoded form of the
+piece. That is done only when no pass of decoding could change what the piece names: the rest of
+the piece holds no backslash, no `%25`, and no percent sign without two hex digits after it.
+Otherwise the piece still goes through every form, so a name behind a mark hidden as `%%33F` in a
+value is read within the first 1,024 characters after the original mark. Best of three at 1 MB through `scrubString`, in two runs under a load of 29
+and of 17, before and after the change, with the scrub before the parameter rule in brackets:
+`orders?token` then `%3D` repeated, 1.57 to 2.47 s before and 0.48 to 0.49 s after (0.08 to
+0.11 s); then `%253D` repeated, 2.72 to 3.75 s and 0.35 to 0.48 s (0.07 to 0.08 s); then `%41`
+repeated, 2.18 to 2.32 s and 0.43 to 0.52 s (0.10 to 0.15 s); credential-like parameters back to
+back, 1.94 to 2.14 s and 1.48 to 1.89 s (0.06 s); `?a=1` repeated, 1.11 to 1.98 s and 1.06 to
+1.61 s (0.06 s); `%253Fa` repeated, 4.45 to 4.79 s and 0.92 to 1.19 s (0.04 s); escaped quotes in
+a quoted value, 0.07 to 0.09 s and 0.08 to 0.09 s (0.01 to 0.02 s); and an open quote before
+text, 0.43 to 0.73 s and 0.37 to 0.70 s (0.22 to 0.23 s). The slowest shape at 1 MB is now
+credential-like parameters back to back, at 1.5 to 1.9 s. On the parameter shapes the scrub still
+costs about 3 to 30 times what it did before the parameter rule, in proportion to the text.
+
+The time test now holds a run of `%253Fa` and a run of `?a=1` as well. Each timing runs in a worker
+thread with a deadline of 90 s, so a scrub whose cost grows with the square of the text fails with
+the name of its shape instead of holding the test until the job's own time limit. The dense page
+checks its ratio at 100 KB before it is scrubbed at 1 MB. The run of `?a=1`, which has a parameter
+mark in every four characters, is also compared at 1 MB against ten 100 KB pieces, because a small
+cost per mark that grows with the rest of the text, such as one fast native scan of it, is ten
+times larger against the linear cost at that size. A scrub with that scan measured a ratio of 7.7
+there, and stayed under 4 at 100 KB. A scrub that read the rest of the text as each parameter
+piece failed at 100 KB, or at the deadline, with the name of its shape.
 
 The constant cost of dense input is still higher than it once was. About three million characters
 of back-to-back credentials take roughly 0.7 s to redact, and roughly 1.5 s with a 100 MiB peak
@@ -2456,6 +2611,18 @@ outside every table as the control in an accepted row. Either way a new barrier 
   values and no removed node's name, so page script cannot answer for it and a deleted row's data
   does not reach output.
 
+- Voicing lane: the watch of a test's own actions (`watchActions` in the Playwright helper) runs
+  its listener and observer in an isolated world the page cannot see or call, and its one binding,
+  exposed only in that world, carries an integer that the client checks against the calling context
+  and frame. It counts only trusted events, so a page cannot forge an action. A page can suppress
+  one, with an earlier capture listener or `document.open()`, so a change with no input is an
+  `unobserved change` gap and `document.open()` is a navigation, never a pass. A watch started
+  after `page.goto` can miss a click that a page listener added earlier stops while the pointer
+  events still arrive, which leaves no gap; the supported order, the watch before `page.goto`,
+  puts the watch's listener first. Its tree reads and actions are capped per page, and its
+  evidence holds no names and no values. Its output is preview and helper-only: it never reaches
+  the gate, a receipt, or CI.
+
 - Voicing lane findings on the surfaces: a voice finding carries page text, such as the observed
   announcement, and every surface seals it by the same carrier rule as any other finding. It is
   scrubbed, framed for a model on the stop hook, neutralized on the terminal, put in a code span
@@ -2463,6 +2630,7 @@ outside every table as the control in an accepted row. Either way a new barrier 
   finding is listed in each surface's advisory group and never blocks; the stop hook's allow line
   for advisory findings holds a count and usabl's own words only. Tests feed markup, an
   instruction, and a credential-shaped value through a voice finding on each surface.
+
 - Voicing lane: the stop role rule (`voicing/stop-no-role`) drives no step of its own. It reads the
   accessibility tree the browser computes over CDP at each keyboard walk stop, and its scroll facts
   in an isolated world. After the walk it finds each failing stop's element again by its path in
