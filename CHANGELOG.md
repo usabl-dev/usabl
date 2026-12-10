@@ -33,11 +33,36 @@
   judge in. It cannot undo settings bash reads before the first line: `SHELLOPTS` with `onecmd`
   or `noexec`, tracing with an exported `PS4` that runs a command, and under `bash`, `BASH_ENV`
   and a function named `exec`. It compares paths by their letters as written, so a file system
-  that ignores letter case is not covered, and it passes the locale values unchecked. The CI gate
+  that ignores letter case is not covered. A locale value containing a slash stops the check. The CI gate
   guide lists each protection the generic recipe loses, the variables that pass, when a team may
   let exit 2 through, and says the judge job needs a fresh machine.
   `.github/CODEOWNERS` names an owner for the script, and this repository's `usabl.config.json`
-  guards it. Not yet run on a hosted CI. Gate effect: none for the GitHub workflows.
+  guards it. The GitHub workflows keep their existing gate.
+
+- The Playwright helper can watch the actions a test performs, an additional step source for the
+  silent change rule. Call `watchActions(page)` before `page.goto`, wait for a visible result and
+  `watch.settled()` between actions, and pass the watch to `checkPage` as `watch`. Each trusted
+  click, and each Enter or Space on a focused control, is judged by the same rule: an action that
+  changes the page, is not announced, and does not move focus to a named control is a preview
+  finding, and an action the watch cannot judge is a preview gap that names why, such as
+  `stale baseline`, `overlapping actions`, `navigated`, or `unobserved change`. The result reports
+  `observed: { actions, judged, gaps }` and a summary line, so a test that performed no trusted
+  action reads "0 actions observed", never clean. The watch reads the page at rest once it has had
+  no change and no input for 250 ms, and, after a key or typed text, none of those for 1000 ms, so
+  a filter's 300 or 500 ms debounce lands before the read; `watch.settled()` waits for that read. A
+  debounce longer than 1000 ms can still be credited to the next action, because `watch.settled()`
+  cannot see timers. Speech between a hover and its press is never credited to the click. When the press moves
+  focus to the control, the watch checks its described nodes from the click event. Otherwise it
+  checks from the press. This keeps a toolbar error visible when focus stays in the editor. A hint that
+  the control the pointer just left names is not counted when it closes in the next click's
+  window, but only if it opened while the pointer was on that control: a message shown all along
+  that the next control hides is a finding. A shadow root attached late inside another open root
+  is observed. A watch is reported once: after a `checkPage` call with it returns a result, another
+  call with the same watch throws, while a retry after a call that threw reports its records.
+  Evidence holds counts by role and the control's path, and no names or values. `checkPage`
+  without a watch returns what it returned before. Gate effect: none. The watch's drafts are
+  listed as advisory, are never counted in the page verdict, and never reach the gate, a receipt,
+  or CI.
 - `usabl verify calibration [--transcripts <file> ...] [--json]`: compares usabl's voice
   transcript of a fixed corpus of 22 pages with screen reader captures and writes
   `.usabl/calibration.json`, with agreement per obligation class and reader in both directions,

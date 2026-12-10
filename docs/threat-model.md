@@ -2438,6 +2438,18 @@ outside every table as the control in an accepted row. Either way a new barrier 
   values and no removed node's name, so page script cannot answer for it and a deleted row's data
   does not reach output.
 
+- Voicing lane: the watch of a test's own actions (`watchActions` in the Playwright helper) runs
+  its listener and observer in an isolated world the page cannot see or call, and its one binding,
+  exposed only in that world, carries an integer that the client checks against the calling context
+  and frame. It counts only trusted events, so a page cannot forge an action. A page can suppress
+  one, with an earlier capture listener or `document.open()`, so a change with no input is an
+  `unobserved change` gap and `document.open()` is a navigation, never a pass. A watch started
+  after `page.goto` can miss a click that a page listener added earlier stops while the pointer
+  events still arrive, which leaves no gap; the supported order, the watch before `page.goto`,
+  puts the watch's listener first. Its tree reads and actions are capped per page, and its
+  evidence holds no names and no values. Its output is preview and helper-only: it never reaches
+  the gate, a receipt, or CI.
+
 - Voicing lane findings on the surfaces: a voice finding carries page text, such as the observed
   announcement, and every surface seals it by the same carrier rule as any other finding. It is
   scrubbed, framed for a model on the stop hook, neutralized on the terminal, put in a code span
@@ -2445,6 +2457,7 @@ outside every table as the control in an accepted row. Either way a new barrier 
   finding is listed in each surface's advisory group and never blocks; the stop hook's allow line
   for advisory findings holds a count and usabl's own words only. Tests feed markup, an
   instruction, and a credential-shaped value through a voice finding on each surface.
+
 - Voicing lane: the stop role rule (`voicing/stop-no-role`) drives no step of its own. It reads the
   accessibility tree the browser computes over CDP at each keyboard walk stop, and its scroll facts
   in an isolated world. After the walk it finds each failing stop's element again by its path in
