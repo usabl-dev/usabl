@@ -1137,7 +1137,9 @@ function leftOutSentence(count: number): string {
 // share a reason are grouped, the reason is printed once, and at most twenty files are named, with
 // a count of the rest. A file name comes from the repository and a Result can be composed outside
 // the engine, so every name and reason is framed and spanned. A group is one item, cut at the
-// excluded tier, so near the size bound the list goes before any gap or finding.
+// excluded tier, so near the size bound the list goes before any gap and before any finding
+// that is not advisory. Advisory findings can go first: when the rest does not fit without them,
+// and when the room left after main's cut is too small for them and their note.
 function renderExcludedFiles(result: Result): CommentSection | null {
   const { count, groups, hidden } = listFileNotes(result.coverage.excludedFiles);
   if (count === 0) {

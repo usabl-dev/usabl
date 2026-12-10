@@ -2711,9 +2711,10 @@ excluded files, the idle line says "Every changed file usabl would check was lef
 in place of "No UI files changed", and the pull request comment and the Stop hook add a sentence
 that says how many files usabl left out and that a screen that renders one was not checked, so the
 run does not read as plain nothing to check. Near the comment's size bound, the excluded files are
-cut before any gap or finding, one group at a time, and a line counts the groups cut. The one
-exception is a comment that does not fit even with its advisory section left out: its advisory
-findings are then cut first (section 16). A separate line counts the files past the list of 20,
+cut before any gap and before any finding that is not advisory, one group at a time, and a line
+counts the groups cut. Advisory findings can go first in two cases: when the rest of the comment
+does not fit without them, and when the room left after the cut main would make is too small for
+them and their note (section 16). A separate line counts the files past the list of 20,
 and says that is what it counts.
 
 This rule has limits. usabl does not try to detect these loaders, and a test file loaded only
