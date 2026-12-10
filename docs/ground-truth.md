@@ -4472,7 +4472,13 @@ screen, and that `maxAgeDays` was not checked for them.
 
 **What this still cannot catch.** Tracking issues for overdue debt are not built: they need the
 `issues: write` permission in the history workflow. A deadline from `maxAgeDays` moves when the
-history moves, so a forged history that resets first-seen dates can delay a block (Threat 13).
+history moves, so a forged history that resets first-seen dates can delay a block (Threat 13). A
+change of finding identity, for example when a change to usabl forms a row key another way,
+restarts the `maxAgeDays` age, because first-seen dates are kept by identity, and a re-baseline
+drops the due date unless `--due` is given again, because due dates are kept by identity too.
+Until the next scan of main records the new identity, the policy gives the unknown age gap on a
+touched screen, so nothing passes; after it, old debt reads as new. The floor diff shows the due
+date removed, but nothing shows the age reset.
 
 ### The ledger: how long accessibility barriers stay open
 
