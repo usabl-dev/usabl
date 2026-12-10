@@ -2049,7 +2049,7 @@ describe("publish workflow: the npm dist-tag", { timeout: 30_000 }, () => {
   it("says the tag is not latest, and prints no tag value, when npm's config sets another tag", async () => {
     const result = await runStageCommand("v1.2.3", { env: { NPM_CONFIG_TAG: "SECRETPOISON" } });
     expect(result.status, result.output).toBe(1);
-    expect(result.output).toMatch(/On this runner, npm config get tag did not print latest, so nothing is staged/);
+    expect(result.output).toMatch(/On this runner, the dist-tag in npm's config is not latest, so nothing is staged/);
     expect(result.output).not.toContain("SECRETPOISON");
   });
 
@@ -2057,7 +2057,7 @@ describe("publish workflow: the npm dist-tag", { timeout: 30_000 }, () => {
     const result = await runStageCommand("v1.2.3", { env: { NPM_CONFIG_USAGE: "true" } });
     expect(result.status, result.output).toBe(1);
     expect(result.output).toMatch(/On this runner, npm printed its help text in place of the dist-tag, so nothing is staged/);
-    expect(result.output).not.toMatch(/did not print latest/);
+    expect(result.output).not.toMatch(/is not latest/);
     expect(result.output).not.toContain("npm config set");
   });
 

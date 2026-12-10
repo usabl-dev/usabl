@@ -418,7 +418,7 @@ jobs:
               echo "On this runner, npm printed its help text in place of the dist-tag, so nothing is staged. A usage setting in npm's config makes npm do this. This workflow sets no such config itself, so the runner image or its environment supplies the setting. Find and remove it, then run the release again."
               exit 1
             fi
-            echo "On this runner, npm config get tag did not print latest, so nothing is staged. A tag setting in any npm config layer does this. This step prints no tag value. This workflow sets no such config itself, so the runner image or its environment supplies the setting. Find and remove it, then run the release again."
+            echo "On this runner, the dist-tag in npm's config is not latest, so nothing is staged. A tag setting in any layer of npm's config does this. This step prints no tag value. This workflow sets no such config itself, so the runner image or its environment supplies the setting. Find and remove it, then run the release again."
             exit 1
           fi
           config_list="$(npm config list --no-json --no-long)"
@@ -460,8 +460,8 @@ jobs:
               if (!form.test(version)) {
                 refuse("The tag names no version such as 0.3.0, so nothing is staged.");
               }
-              // fetch reads no npm config, and this call sets no header, so the read carries no
-              // token. It follows no redirect: a redirect is an answer other than 200.
+              // fetch reads no config file or setting of npm, and this call sets no header, so the
+              // read carries no token. It follows no redirect: a redirect is an answer other than 200.
               let response;
               try {
                 response = await fetch("https://registry.npmjs.org/usabl", { redirect: "manual", signal: AbortSignal.timeout(120000) });
