@@ -4091,13 +4091,10 @@ because keys match byte for byte, and nothing here changes that. Only the printe
   before.
 - Baseline, floor prune, `usabl debt`, and the debt ledger table print a rule id through one check
   (`shownRuleId` in `src/surfaces/scrub.ts`): only when the rule id has the shape of one (letters
-  and digits with `-`, `_`, `.`, `/`, or `:` between them, at most 120 characters) and no word of
-  the screen id rule, read as if each part between `/` and `:` were a parameter name. Otherwise the
-  line says "a rule id that is not shown" and one more line says why. So `api_key/<value>` and a
-  rule id of 5,000 characters are not shown; a real rule id with a short word of that rule, such
-  as the requirement rule id `intake:auth-login` or `intake:promo-code`, is not shown either, in
-  the `usabl debt` rows too; and a rule id with the shape of one and no such word, such as
-  `abc/<value>`, is printed as written.
+  and digits with `-`, `_`, `.`, `/`, or `:` between them, at most 120 characters).
+  A credential-like part followed by `/` or `:` can name a value. In that case the line says
+  "a rule id that is not shown" and gives the reason. This hides `api_key/<value>` and keeps
+  requirement names such as `intake:auth-login` visible.
 - `usabl floor prune` scrubs and cuts the summary of a run that ended with exit 4, and the message
   of its own crash, before it prints them, as baseline does with the same summary.
 
@@ -8201,11 +8198,11 @@ the threat model lists examples of each; the word is found anywhere in a name, s
 scrubbed, so `?session=demo` reaches it as `?session=[REDACTED]` while the live page still holds
 the value. It reads each `[REDACTED]` in a URL-shaped ref or screen URL as one run of characters
 other than `&` and `#`, and matches the rest exactly, so the gap is still shown on that screen. A
-ref with no mark is matched exactly, as before.
+literal match takes priority. If several marked paths match, the one with the most literal characters wins.
 
 It does not read a credential under an ordinary or short parameter name (`?state=`, `?code=`), in
 a path (`/reset/<token>`), in an accessible name or other text with no key word before it, under a
-parameter name longer than 1,024 characters, or in base64, unless the value has a shape the
+parameter name longer than 1,024 characters, after an escaped separator beyond that limit, or in base64, unless the value has a shape the
 patterns know. A text the patterns cannot finish, such as a URL user name of millions of backslash
 pairs, is replaced by one fixed note and is never printed in part. Threat 6 in the threat model has
 the full list.

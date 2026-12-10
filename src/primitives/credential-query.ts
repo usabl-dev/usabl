@@ -247,8 +247,8 @@ function markLength(text: string, at: number): number {
  * every form of percent decoding, with selector backslashes removed, and with the `=` that `#` and
  * `;` need. Only the first NAME_READ_LIMIT characters after the mark are read, and a name with no
  * escape and no backslash is read directly (see pieceMatches). A mark hidden in a value behind two
- * escapes, such as `%%33F`, does not start a piece of its own. The name after it is read with the
- * piece it sits in, so when that name matches, the value of that piece is redacted. When a piece
+ * escapes, such as `%%33F`, does not start a piece of its own. The name after it is read only within
+ * NAME_READ_LIMIT characters of the original mark. A match redacts the value of that piece. When a piece
  * matches, everything after the name as written is the value: after `=`, `\=`, or `/` when one of
  * those follows the name, and otherwise from the first character that is not a plain name
  * character, such as the `%` of `token%3D`. So `orders?token%3DX`, `app;jsessionid=X`, and

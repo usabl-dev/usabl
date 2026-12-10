@@ -1397,8 +1397,8 @@ comments.
   `[REDACTED]` in a URL-shaped gap ref or screen URL as one run of characters other than `&` and
   `#`, and matches the rest exactly, at both ends. The removed value never reaches the browser, and
   a ref with no mark is still matched exactly, so a gap for `/report?view=b` is never shown on
-  `/report?view=a`. At worst a gap is shown on a page that differs from its screen only in the
-  removed value: a gap shown where it may not belong, never one hidden. Before, the overlay
+  `/report?view=a`. An exact match takes priority over a match with a hidden value. A hidden path value can span
+  a slash or the start of a query. When several marked paths match, the most literal characters win. Before, the overlay
   compared the two exactly. It hid that gap for a `?token=` value of eight characters or more and
   for a `password` or `secret` value of any length, and said there were no findings on a screen
   usabl did not see; with the parameter rule above, it would have hidden it for every name that
@@ -1418,8 +1418,8 @@ comments.
     with no key word before it, unless it has a shape the patterns know, such as a JWT or a GitHub
     token;
   - a parameter after `#` or `;` with no `=` after its name;
-  - a parameter name that runs on for more than 1,024 characters after its mark, which no real
-    name does;
+  - a name that extends past the first 1,024 characters after a mark, including a name after an
+    escaped separator deep in a value;
   - a credential in base64, encoded more than four times, or encoded in a form other than percent
     escapes and backslashes, such as a CSS hex escape (`\3F`).
 - A run of millions of characters of one shape no longer makes the scrub throw `Maximum call
@@ -1477,13 +1477,9 @@ comments.
   the committed floor, where a hand edit can put anything.
 - Baseline, floor prune, `usabl debt`, and the debt ledger table print a rule id only when it has
   the shape of one (letters and digits with `-`, `_`, `.`, `/`, or `:` between them, at most 120
-  characters) and no word of the screen id rule. Otherwise they print "a rule id that is not shown"
-  and say why. So `api_key/<value>` and a rule id of 5,000 characters are not shown. A rule id with
-  the shape of one and no credential-like word, such as `abc/<value>` or `Bearer.<value>`, is
-  printed as written, because the check cannot tell it from a real rule id. A real rule id with a
-  short word of that rule as a whole word is hidden too: a requirement id such as `auth-login` or
-  `promo-code` gives the rule id `intake:auth-login` or `intake:promo-code`, which every one of
-  these lines, the `usabl debt` rows included, prints as "a rule id that is not shown".
+  characters). A credential-like name before another part can introduce a value. These surfaces hide
+  `api_key/<value>` and explain why. They show a final requirement name such as `intake:auth-login`.
+  A value under an ordinary name such as `abc/<value>` can still look like a rule id.
 - `usabl floor prune` scrubs and cuts to 400 characters the run summary it prints when the run ends
   with exit 4, and the message of its own crash, as baseline prints the same summary. Before, both
   were printed as written, and a crash message can quote a URL or page text.
@@ -2398,7 +2394,7 @@ directly, with an escaped mark decoded on its own, instead of through every deco
 piece. That is done only when no pass of decoding could change what the piece names: the rest of
 the piece holds no backslash, no `%25`, and no percent sign without two hex digits after it.
 Otherwise the piece still goes through every form, so a name behind a mark hidden as `%%33F` in a
-value is still read. Best of three at 1 MB through `scrubString`, in two runs under a load of 29
+value is read within the first 1,024 characters after the original mark. Best of three at 1 MB through `scrubString`, in two runs under a load of 29
 and of 17, before and after the change, with the scrub before the parameter rule in brackets:
 `orders?token` then `%3D` repeated, 1.57 to 2.47 s before and 0.48 to 0.49 s after (0.08 to
 0.11 s); then `%253D` repeated, 2.72 to 3.75 s and 0.35 to 0.48 s (0.07 to 0.08 s); then `%41`
