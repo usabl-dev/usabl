@@ -17,8 +17,8 @@
   that covers such debt, as `debtDueAt` and stops verifying when it passes. With the policy
   absent or off, every output is unchanged. The Stop hook and the overlay list the overdue debt
   that blocks a change and say how a person accepts it again. `usabl baseline --due` refuses a
-  date that has already passed. It compares dates in UTC, and the refusal says so. `usabl debt
-  overdue` lists overdue debt on main. With `maxAgeDays` set, it also says how many accessibility
+  date that has already passed. It compares dates in UTC, and the refusal says so.
+  `usabl debt overdue` lists overdue debt on main. With `maxAgeDays` set, it also says how many accessibility
   barriers it could not check against `maxAgeDays`, because no full scan of main has seen them
   yet. The generated history workflow runs it in a new read-only `overdue-debt` job as its own
   check; do not make that check required. The job has a time limit like every other generated
