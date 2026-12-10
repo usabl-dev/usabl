@@ -388,6 +388,15 @@ jobs:
       # when config sets long, and --no-json keeps the list in text form. A setting such as
       # usage, which prints help in place of the config, fails the tag check. The command line
       # below sets access, provenance, and ignore-scripts, and it wins over config.
+      #
+      # Then the step reads the published versions of usabl itself, after those checks, from
+      # the public registry and with no token: the workflow writes none, and npm takes the OIDC
+      # token only inside the stage command. A plain version must be greater than every plain
+      # version already published, compared by number, with prereleases left out and
+      # deprecated versions counted. A prerelease stages under next and is not compared. The
+      # step stages nothing when the read fails, takes more than 120 seconds, or gives anything
+      # but a list of versions. npm's own check against a lower version stays as a second
+      # layer, but npm skips it without a word when its own read fails, so it is not enough.
       - name: Stage
         id: stage
         working-directory: ${{ runner.temp }}/usabl-package
@@ -419,6 +428,57 @@ jobs:
               process.exit(1);
             }
           ' "${config_list}"
+          read_status=0
+          published="$(timeout 120 npm view usabl versions --json)" || read_status=$?
+          if [ "${read_status}" = "124" ]; then
+            echo "npm did not read the published versions of usabl from the registry within 120 seconds, so nothing is staged. This step compares the version with every published version before it stages, and it stages nothing without that comparison. Run the release again."
+            exit 1
+          fi
+          if [ "${read_status}" != "0" ]; then
+            echo "npm could not read the published versions of usabl from the registry (exit code ${read_status}), so nothing is staged. npm printed the cause above. This step compares the version with every published version before it stages, and it stages nothing without that comparison. Run the release again."
+            exit 1
+          fi
+          # The double hyphen ends node's own options, so text that starts with a hyphen still
+          # reaches the program.
+          node -e '
+            const [text, version] = process.argv.slice(1);
+            const form = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$/;
+            const refuse = (message) => {
+              console.error(message);
+              process.exit(1);
+            };
+            let published = null;
+            try {
+              published = JSON.parse(text);
+            } catch {
+              published = null;
+            }
+            if (!Array.isArray(published) || !published.every((item) => typeof item === "string" && form.test(item))) {
+              refuse("npm gave no JSON list of version strings for the published versions of usabl, so nothing is staged. This step compares the version with every published version before it stages. Run the release again.");
+            }
+            if (published.length === 0) {
+              refuse("npm gave an empty list of published versions of usabl, which has published versions, so nothing is staged. The read is wrong. Run the release again.");
+            }
+            if (!form.test(version)) {
+              refuse("The tag names no version such as 0.3.0, so nothing is staged.");
+            }
+            // A prerelease stages under next and is not compared. A plain version takes latest,
+            // so it must be greater than every plain version already published.
+            if (!version.includes("-")) {
+              const greater = (a, b) => {
+                const [x, y] = [a, b].map((item) => item.split(".").map(BigInt));
+                for (let i = 0; i < 3; i += 1) {
+                  if (x[i] !== y[i]) return x[i] > y[i];
+                }
+                return false;
+              };
+              const plain = published.filter((item) => !item.includes("-"));
+              const highest = plain.reduce((top, item) => (top === null || greater(item, top) ? item : top), null);
+              if (highest !== null && !greater(version, highest)) {
+                refuse("usabl " + highest + " is already published, and " + version + " is not greater than it, so nothing is staged. A plain version takes the latest tag, and it must be greater than every plain version already published. Tag a higher version.");
+              }
+            }
+          ' -- "${published}" "${GITHUB_REF_NAME#v}"
           if [[ "${GITHUB_REF_NAME#v}" == *-* ]]; then
             dist_tag=next
             echo "dist_tag=${dist_tag}" >> "$GITHUB_OUTPUT"
