@@ -989,13 +989,32 @@ describe("publish workflow", () => {
     "node -e STR STR",
   ]);
 
+  // The text bash reads as shell in a run script: quoted text is STR and comments are dropped,
+  // so the JavaScript of a node -e program and the words of a message do not count. Each
+  // command substitution's body is on a line of its own.
+  function shellText(run: string): string {
+    const chunks: string[] = [];
+    const [top] = scan(run, 0, false, chunks);
+    return [top, ...chunks].join("\n");
+  }
+
   // Shell forms the reader does not read. A backtick and <( and >( run a command the way $( does,
   // eval and exec run their arguments, xargs and find -exec run a command for each input, and
   // source or . runs a file. The test does not try to parse them: it fails on any run script in
   // the workflow that holds one, and names the form. A $( is allowed only in the forms above.
   // JavaScript's .exec( and find's -exec are not the shell's exec.
+  //
+  // bash also runs a command that no $( or backtick in the text shows. In arithmetic it
+  // evaluates an array index inside a variable's value, and a $( in that index runs. Arithmetic
+  // happens in $[ ], (( )), let, declare -i and typeset -i, the test operators -eq -ne -lt -le
+  // -gt -ge and -v, and the expansions ${x:offset}, ${x[index]}, and ${!x}. Prompt expansion,
+  // ${x@P}, runs a $( in a value too. A function can take the name of an allowed command such
+  // as echo, and node -e "..." runs code from a variable. These forms are refused outright too.
+  // The ${ forms are matched in the whole script, since bash expands them inside double quotes.
+  // The others are matched in the shell text alone.
   function forbiddenForms(run: string): string[] {
     const found: string[] = [];
+    const shell = shellText(run);
     if (run.includes("`")) found.push("backtick");
     for (const match of run.matchAll(/\$\(/g)) {
       const [body] = scan(run, (match.index ?? 0) + 2, true, []);
@@ -1013,6 +1032,23 @@ describe("publish workflow", () => {
     ) {
       found.push("source or . of a file");
     }
+    if (/\$\{[#!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])\s*:(?![-=+?])/.test(run)) {
+      found.push("${name:offset}");
+    }
+    if (/\$\{[#!]?[A-Za-z_][A-Za-z0-9_]*\[/.test(run)) found.push("${name[index]}");
+    if (run.includes("${!")) found.push("${!name}");
+    if (/@[A-Za-z]\}/.test(run)) found.push("${name@op}");
+    if (run.includes("$[")) found.push("$[");
+    if (shell.includes("((")) found.push("((");
+    if (/(?<![\w.$-])let\b/.test(shell)) found.push("let");
+    if (/(?<![\w.$-])(?:declare|typeset)\b/.test(shell)) found.push("declare or typeset");
+    for (const operator of ["-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-v"]) {
+      if (new RegExp(`(?<![^\\s!(])${operator}(?![^\\s;&|)])`).test(shell)) found.push(operator);
+    }
+    if (/\(\s*\)/.test(shell) || /(?<![\w.$-])function\b/.test(shell)) {
+      found.push("function definition");
+    }
+    if (/\bnode\s+(?:-e|--eval)\s+"/.test(run)) found.push('node -e "..."');
     return found;
   }
 
@@ -1109,6 +1145,31 @@ describe("publish workflow", () => {
     ["source or . of a file", ". ./steps.sh"],
     ["source or . of a file", 'echo x; . "${RUNNER_TEMP}/steps.sh"'],
     ["source or . of a file", "if true; then . steps.sh; fi"],
+    // With x="a[$(npm run build)]", bash 5.3 runs npm run build in each line below, though none
+    // holds a $( or a backtick the reader sees. Arithmetic on x evaluates the array index in it,
+    // prompt expansion runs a $( in the text, a function can take an allowed command's name, and
+    // node -e "..." runs code from a variable.
+    ["-eq", 'x="a[${d}(npm run build)]"; [[ "${x}" -eq 0 ]]'],
+    ["-v", '[[ -v "${x}" ]]'],
+    ["-v", '[ -v "${x}" ]'],
+    ["${name:offset}", 'echo "${TARBALL:x}"'],
+    ["${name:offset}", 'echo "${TARBALL: -x}"'],
+    ["${name[index]}", 'echo "${GITHUB_REF_NAME[x]}"'],
+    ["${name[index]}", 'echo "${#GITHUB_REF_NAME[x]}"'],
+    ["${name@op}", 'p="${d}(npm run build)"; echo "${p@P}"'],
+    ["${name@op}", "p=$'\\x24(npm run build)'; echo \"${p@P}\""],
+    ["${!name}", 'echo "${!x}"'],
+    ["$[", "echo $[x]"],
+    ["((", "(( x ))"],
+    ["((", "for ((i = 0; i < x; i++)); do echo; done"],
+    ["let", "let x"],
+    ["declare or typeset", 'declare -i n; n="${x}"'],
+    ["declare or typeset", "typeset -i n"],
+    ["function definition", "echo () ( npm run build ); echo hi"],
+    ["function definition", "[ () ( npm run build ); [ x ]"],
+    ["function definition", "echo() { npm run build; }"],
+    ["function definition", "function echo ( npm run build ); echo hi"],
+    ['node -e "..."', "CODE='require(\"child_process\").execSync(\"npm run build\")'; node -e \"${CODE}\""],
   ];
 
   it.each(forbidden)("finds %s in: %s", (name, line) => {
@@ -1121,6 +1182,9 @@ describe("publish workflow", () => {
       'node -e \'const match = /^([0-7]+)$/.exec(text);\' "${TARBALL}"',
       'echo "Tag ${GITHUB_REF_NAME} does not match. Run it again."',
       'actual="$(sha256sum "${TARBALL}" | cut -d\' \' -f1)"',
+      // JavaScript in a single-quoted program is not shell, and these expansions run nothing.
+      'node -e \'let x = ((a) => a)(1); function f() {}\' -- "${GITHUB_REF_NAME#v}"',
+      'echo "${A:-b} ${#A} ${A}"',
     ]) {
       expect(forbiddenForms(line), line).toEqual([]);
     }
