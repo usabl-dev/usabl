@@ -32,6 +32,15 @@ export interface LoadConfigOptions {
   caller?: 'cli' | 'dev-server';
 }
 
+/**
+ * The config file is not there. The request cannot be run as asked until it is drafted or the
+ * right path is given, so the CLI refuses with exit 2, as it does for other input it cannot use,
+ * rather than exit 4, which means a run that failed.
+ */
+export class ConfigNotFoundError extends Error {
+  override name = 'ConfigNotFoundError';
+}
+
 // The first error a new user meets. It names the path and the command that writes the file. A CLI
 // path other than the default came from --config, so telling that reader to pass --config would
 // repeat what they did. The dev server plugin has no --config flag, so it is told its own options.
@@ -78,7 +87,7 @@ export async function loadConfigWithBytes(
     bytes = await readRegularFile(path);
   } catch (error) {
     if (isErrnoException(error) && error.code === 'ENOENT') {
-      throw new Error(missingConfigMessage(path, options.caller ?? 'cli'));
+      throw new ConfigNotFoundError(missingConfigMessage(path, options.caller ?? 'cli'));
     }
     throw error;
   }
