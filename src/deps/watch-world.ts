@@ -513,18 +513,24 @@ export function watchWorldSource(quietMs: number): string {
     };
     // An observer on the document does not see inside a shadow root, so every open root is observed
     // too: those found now, inside every subtree the page adds, and at each scan. A scan runs at
-    // each snapshot, each count, and each read at rest. Returns how many roots were new.
+    // each snapshot, each count, and each read at rest. It walks into every open root, observed or
+    // not, so a root attached late to an element inside another root is found too. Only the new
+    // ones are observed and counted. Returns how many roots were new.
     const observeRootsIn = (start) => {
       let found = 0;
       const scopes = [start];
       for (let scope = scopes.pop(); scope !== undefined; scope = scopes.pop()) {
         const elements = scope instanceof Element ? [scope, ...scope.querySelectorAll('*')] : [...scope.querySelectorAll('*')];
         for (const element of elements) {
-          if (element.shadowRoot && !observed.has(element.shadowRoot)) {
-            observeRoot(element.shadowRoot);
-            scopes.push(element.shadowRoot);
+          const root = element.shadowRoot;
+          if (!root) {
+            continue;
+          }
+          if (!observed.has(root)) {
+            observeRoot(root);
             found += 1;
           }
+          scopes.push(root);
         }
       }
       return found;

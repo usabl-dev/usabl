@@ -1675,7 +1675,9 @@ live-region capture, apart from the one `checkPage` installs later, so the two d
 each other's records. A shadow root attached to an element already on the page, as a custom
 element's upgrade does, is no change the observer sees, so a scan that finds a new root counts it
 as a change: an action right after it is a `stale baseline` gap, and `watch.settled()` waits for a
-read at rest with the root in it. One binding, exposed in that world only, carries an integer and
+read at rest with the root in it. The scan walks into every open root, observed or not, so a root
+attached late to an element inside another open root, as nested components defined lazily do, is
+found and observed too. Only the new roots are observed and counted. One binding, exposed in that world only, carries an integer and
 nothing else. The script runs only in the top frame, the client checks the calling context and
 frame, and it drops any payload that is not an integer. The client reads each action's facts from
 the world by that number.
