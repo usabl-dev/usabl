@@ -31,10 +31,10 @@
  * that wrote outside every window are kept as background regions. A key, typed text, or a wheel
  * between a hover and its click ends the hover's snapshot, so the click takes a new one at its
  * press. A page change with no input does not end it, so the press drains the capture again:
- * speech between a hover and its press is never the click's. From
- * the click event on, the world notes which elements the control names through aria-describedby
- * change: those are the action's own. What changed in them before it, on pointerdown, mousedown,
- * or the focus those give, belongs to the hover.
+ * speech between a hover and its press is never the click's. From the click event on, the world
+ * notes which elements the control names through aria-describedby change: those are the action's
+ * own. What changed in them before it, on pointerdown, mousedown, or the focus those give, belongs
+ * to the hover.
  *
  * A pointer event at the same screen position as the one before is not input: the browser sends
  * such events when the page changes under a pointer that did not move.
