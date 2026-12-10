@@ -12,6 +12,7 @@ import { STOP_ROLE_CLASS, STOP_ROLE_RULE } from '../../src/providers/keyboard-wa
 import { attachRowScopeToDrafts, readFocusedRow, ROW_READ_KEY } from '../../src/providers/row-scope.js';
 import { checkPage, summarizePageCheck } from '../../src/surfaces/playwright-helper.js';
 import { draftsOf, gapsOf, testConfig } from '../helpers.js';
+import { BROWSER_HOOK_LIMIT_MS } from '../support/timing.js';
 
 function page(body: string): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>Stops</title></head><body><main>${body}</main></body></html>`;
@@ -188,13 +189,13 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('voicing/stop-no-role on 
   beforeAll(async () => {
     fixture = await serve();
     browser = await chromium.launch({ headless: true });
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await browser.close();
     await driver.close();
     await fixture.close();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   async function open(path: string): Promise<Page> {
     const opened = await driver.open(fixture.url(path));
