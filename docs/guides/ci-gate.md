@@ -311,11 +311,13 @@ gate is not a draft this version recognises: `usabl doctor` reports it as drifte
 install --ci` (or `--docs-ci`) refuses to change it and exits 2. Move the file out of
 `.github/workflows/` or delete it (git keeps the old version), and run the command again, so it
 writes this draft. Do not only rename it: GitHub runs every workflow file in `.github/workflows/`,
-so the old gate would still run on each pull request, and its `usabl-required` job can stand in
-for the new required check. `usabl doctor` warns when another workflow file there also defines a
-job named `usabl-required`. The new draft takes the engine commit this usabl was built from. The
-pin must be a commit from this version or later, because the new draft calls commands a 0.2.x
-engine does not have. Review the change before you commit it.
+so the old gate would still run on each pull request. A 0.2.2 gate's `usabl-required` job can
+stand in for the new required check. A 0.2.0 gate has no `usabl-required` job: its required job is
+`usabl-policy`, the name of a job in the new gate too, so the old job can stand in for that job's
+check. `usabl doctor` warns when another workflow file there also defines a job named
+`usabl-required`, or a `usabl-policy` job as a 0.2.0 gate does. The new draft takes the engine
+commit this usabl was built from. The pin must be a commit from this version or later, because the
+new draft calls commands a 0.2.x engine does not have. Review the change before you commit it.
 
 ## When the gate fails
 
@@ -460,7 +462,10 @@ If you edit a `timeout-minutes:` line in the file instead, the file is yours to 
   it, leave `usabl-history.yml` out; every run then says tracking is off. The `overdue-debt`
   job needs only `contents: read` and `actions: read`. A workflow from an earlier usabl that has
   no `overdue-debt` job is still recognised: `usabl install --ci` adds the job, keeps the
-  engine pin, and says it added the job.
+  engine pin, and says it added the job. The job runs `usabl debt overdue`, which needs an engine
+  pin from this version or later: with an older pin it fails after each scan of the default
+  branch, whether the policy is on or off, so move the pin. The command says so when the file
+  keeps a pin that is not the commit this usabl was built from.
 - A screen URL or `appBaseUrl` with a query string or a fragment in the committed
   `usabl.config.json` gets a warning in the judge's log, which names the field and never the
   value. The verdict does not change. If the query holds a token, remove it and reach the
