@@ -1328,29 +1328,35 @@ function ownField(value: unknown, key: string): unknown {
   return Object.prototype.hasOwnProperty.call(value, key) ? (value as Record<string, unknown>)[key] : undefined;
 }
 
-// Whether a workflow file defines a job GitHub reports under the required check's name: a job whose
-// key is that name, or whose name is. The file is read with the failsafe schema, which reads every
-// value as text and builds no custom type. A file that reader refuses counts when its text holds the
-// name anywhere, so a file usabl reads differently from GitHub never hides a second gate.
-function definesRequiredJob(raw: string): boolean {
+// The required job of a usabl 0.2.0 gate. usabl-required took its place as the required check in
+// 0.2.2, and the gate still has a job named usabl-policy, so a 0.2.0 gate left beside it shares that
+// job's name, and a branch rule that still requires usabl-policy matches either.
+const REQUIRED_JOB_0_2_0 = 'usabl-policy';
+
+// Which of the names a usabl gate's required job has had a workflow file defines: a job whose key is
+// the name, or whose name is. The file is read with the failsafe schema, which reads every value as
+// text and builds no custom type. A file that reader refuses counts for a name its text holds
+// anywhere, so a file usabl reads differently from GitHub never hides a second gate.
+function gateJobsIn(raw: string): { required: boolean; policy: boolean } {
   let parsed: unknown;
   try {
     parsed = load(raw, { schema: FAILSAFE_SCHEMA });
   } catch {
-    return raw.includes(REQUIRED_CHECK);
+    return { required: raw.includes(REQUIRED_CHECK), policy: raw.includes(REQUIRED_JOB_0_2_0) };
   }
   const jobs = ownField(parsed, 'jobs');
-  if (typeof jobs !== 'object' || jobs === null || Array.isArray(jobs)) return false;
-  return Object.entries(jobs).some(([key, job]) => key === REQUIRED_CHECK || ownField(job, 'name') === REQUIRED_CHECK);
+  if (typeof jobs !== 'object' || jobs === null || Array.isArray(jobs)) return { required: false, policy: false };
+  const defines = (name: string): boolean => Object.entries(jobs).some(([key, job]) => key === name || ownField(job, 'name') === name);
+  return { required: defines(REQUIRED_CHECK), policy: defines(REQUIRED_JOB_0_2_0) };
 }
 
-// The app gate and the docs gate usabl writes both name their required job usabl-required, and a
-// repository may run both, so that pair alone is not a second gate. Any other file that defines the
-// job, beside either of them, is.
-const OWN_GATE_PATHS: ReadonlySet<string> = new Set([USABL_GATE_WORKFLOW_PATH, USABL_DOCS_GATE_WORKFLOW_PATH]);
-
-function couldBeSecondGate(files: readonly string[]): boolean {
-  return files.length > 1 && files.some((file) => !OWN_GATE_PATHS.has(file));
+// The app gate and the docs gate usabl writes both define usabl-required and usabl-policy, and a
+// repository may run both, so that pair alone is not a second gate. The file at the docs gate path
+// is that docs gate only when it is a docs gate draft this version recognises. An old gate saved
+// there, or a copy of the app gate, is a second gate like any file under another name.
+function couldBeSecondGate(files: readonly string[], docsGateRecognised: boolean): boolean {
+  const pair = (file: string): boolean => file === USABL_GATE_WORKFLOW_PATH || (docsGateRecognised && file === USABL_DOCS_GATE_WORKFLOW_PATH);
+  return files.length > 1 && files.some((file) => !pair(file));
 }
 
 // GitHub runs every workflow file in .github/workflows/, and branch protection matches the required
@@ -1361,7 +1367,10 @@ function couldBeSecondGate(files: readonly string[]): boolean {
 async function collectRequiredJobs(deps: DoctorDeps): Promise<SurfaceReport | null> {
   const files = [...(await deps.fs.glob(WORKFLOW_EXTENSIONS.map((ext) => `${WORKFLOWS_DIR}/*.${ext}`)))].sort();
   const defining: string[] = [];
+  // The files with a usabl-policy job and no usabl-required job: the shape of a 0.2.0 gate.
+  const policyOnly: string[] = [];
   const unreadable: string[] = [];
+  let docsGateRecognised = false;
   for (const file of files) {
     let raw: string | null;
     try {
@@ -1371,20 +1380,33 @@ async function collectRequiredJobs(deps: DoctorDeps): Promise<SurfaceReport | nu
       unreadable.push(file);
       continue;
     }
-    if (raw !== null && definesRequiredJob(raw)) defining.push(file);
+    if (raw === null) continue;
+    const jobs = gateJobsIn(raw);
+    if (jobs.required || jobs.policy) defining.push(file);
+    if (jobs.policy && !jobs.required) policyOnly.push(file);
+    if (file === USABL_DOCS_GATE_WORKFLOW_PATH) {
+      const state = classifyDocsGateWorkflow(raw);
+      docsGateRecognised = state === 'wired' || state === 'unpinned';
+    }
   }
-  if (couldBeSecondGate(defining)) {
+  if (couldBeSecondGate(defining, docsGateRecognised)) {
+    const cleanUp = `If one of them is an old gate, remove it: delete it, or move it out of ${WORKFLOWS_DIR}/ (git keeps the old version).`;
     return {
       id: 'required-job',
       label: REQUIRED_JOB_LABEL,
       state: 'drifted',
       nextStep:
-        `More than one workflow file defines a job named ${REQUIRED_CHECK}: ${defining.join(', ')}. ` +
-        `GitHub runs every workflow file in ${WORKFLOWS_DIR}/, and branch protection matches the required check by name, so the ${REQUIRED_CHECK} job in one file can stand in for the one in another. ` +
-        `If one of them is an old gate, remove it: delete it, or move it out of ${WORKFLOWS_DIR}/ (git keeps the old version).`,
+        policyOnly.length === 0
+          ? `More than one workflow file defines a job named ${REQUIRED_CHECK}: ${defining.join(', ')}. ` +
+            `GitHub runs every workflow file in ${WORKFLOWS_DIR}/, and branch protection matches the required check by name, so the ${REQUIRED_CHECK} job in one file can stand in for the one in another. ` +
+            cleanUp
+          : `More than one workflow file defines a usabl gate's required job: ${defining.join(', ')}. ` +
+            `${policyOnly.join(', ')} ${policyOnly.length === 1 ? 'has' : 'have'} a ${REQUIRED_JOB_0_2_0} job and no ${REQUIRED_CHECK} job, as a usabl 0.2.0 gate does, whose required check was ${REQUIRED_JOB_0_2_0}. ` +
+            `GitHub runs every workflow file in ${WORKFLOWS_DIR}/, so an old gate there still runs on each pull request, and branch protection matches a required check by name, so a job in one file can stand in for the job of the same name in another. ` +
+            cleanUp,
     };
   }
-  if (unreadable.length > 0 && couldBeSecondGate([...defining, ...unreadable])) {
+  if (unreadable.length > 0 && couldBeSecondGate([...defining, ...unreadable], docsGateRecognised)) {
     return {
       id: 'required-job',
       label: REQUIRED_JOB_LABEL,
