@@ -202,7 +202,7 @@ sha256 digest.
 The summary alone is not enough. A changed copy of the workflow controls what the summary says.
 So run these checks before you approve, from your own up-to-date clone of main, on a machine you
 trust. They use nothing from the run except the stage id and the sha256 digest.
-[Threat 19](../threat-model.md#threat-19-a-release-that-npm-publishes-but-the-repository-did-not-make)
+[Threat 20](../threat-model.md#threat-20-a-release-that-npm-publishes-but-the-repository-did-not-make)
 explains why.
 
 You need npm 11.15.0 or later for `npm stage`. Check with `npm --version`. Sign in to npm with

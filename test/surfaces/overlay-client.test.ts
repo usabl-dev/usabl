@@ -4,6 +4,13 @@ import { chromium, type Browser, type Page } from 'playwright';
 import type { Finding, Result } from '../../src/contracts/index.js';
 import { overlayClientSource, PENDING_BADGE_LABEL } from '../../src/surfaces/overlay-client.js';
 import { projectOverlay } from '../../src/surfaces/vite-plugin.js';
+import { ADVISORY_HEADING, ADVISORY_NOTE } from '../../src/output/disclosure.js';
+import {
+  crossSurfaceResult,
+  HOSTILE_TEXT,
+  previewVoiceFinding,
+  resultWith,
+} from './advisory-fixture.js';
 
 let browser: Browser;
 
@@ -137,6 +144,12 @@ async function mount(
   await page.route('http://usabl.test/**', async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === '/__usabl/result') {
+      // The real dev server refuses a read without this header, so this one does too. Every test
+      // here then shows the client sends it.
+      if (route.request().headers()['x-usabl-overlay'] !== '1') {
+        await route.fulfill({ status: 403, contentType: 'text/plain', body: 'forbidden' });
+        return;
+      }
       if (responseDelayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, responseDelayMs));
       }
@@ -4062,6 +4075,162 @@ describe('known limits', { timeout: 60_000 }, () => {
     await openPanel(page);
 
     expect(await bannerWord(page)).toBe('✓Verified');
+    await page.context().close();
+  });
+});
+
+/**
+ * An advisory finding comes from a check that is not approved to block a run. usabl never blocks
+ * on it and never recorded it, so the panel lists it in a third group of its own, with the heading
+ * and note every surface uses, and never under "Recorded, not blocking". A promoted voice finding
+ * is deterministic and lists as blocking. The node tests in advisory-on-every-surface.test.ts
+ * render the same Result on the other three surfaces.
+ */
+describe('advisory findings in the overlay', { timeout: 60_000 }, () => {
+  async function headings(page: Page): Promise<string[]> {
+    return page.locator(OVERLAY).evaluate((host) =>
+      Array.from((host as HTMLElement).shadowRoot?.querySelectorAll('.current-screen .group-heading h4') ?? []).map(
+        (heading) => heading.textContent ?? '',
+      ),
+    );
+  }
+
+  async function titlesUnder(page: Page, heading: string): Promise<string[]> {
+    return page.locator(OVERLAY).evaluate((host, wanted) => {
+      const groups = Array.from((host as HTMLElement).shadowRoot?.querySelectorAll('.current-screen .finding-group') ?? []);
+      const group = groups.find((candidate) => (candidate.querySelector('h4')?.textContent ?? '') === wanted);
+      return group ? Array.from(group.querySelectorAll('.finding-title')).map((title) => title.textContent ?? '') : [];
+    }, heading);
+  }
+
+  const verified: Partial<Result> = {
+    verdict: 'verified',
+    summary: 'verified: 0 gating findings',
+    exitCode: 0,
+    accessibilityVerdict: 'verified',
+    accessibilityExitCode: 0,
+  };
+
+  it('puts each finding of the shared Result in its own group, advisory last', async () => {
+    const page = await mount(projectOverlay(crossSurfaceResult()), { path: '/clusters' });
+    const panel = await openPanel(page);
+
+    expect(await headings(page)).toEqual(['Findings that block this run', 'Recorded, not blocking', ADVISORY_HEADING]);
+    expect(await titlesUnder(page, 'Findings that block this run')).toEqual([
+      'A screen reader announces this button with no name.',
+      'After step 2, the focused control had no accessible name.',
+    ]);
+    expect(await titlesUnder(page, 'Recorded, not blocking')).toEqual(['An image has no text alternative.']);
+    expect(await titlesUnder(page, ADVISORY_HEADING)).toEqual([
+      'After step 1, the expected announcement words were missing. Observed announcement text: "".',
+    ]);
+    expect(await panel.getByText(ADVISORY_NOTE, { exact: true }).isVisible()).toBe(true);
+    // The header names the advisory finding apart from the recorded one.
+    expect(
+      await panel
+        .getByText(
+          '1 finding on this screen comes from checks that are not approved to block a run. usabl does not block on it. It is listed under Advisory (non-gating).',
+          { exact: true },
+        )
+        .isVisible(),
+    ).toBe(true);
+    // The badge still counts only what blocks.
+    expect(await badgeLabel(page)).toBe('usabl: regression, 2 issues on this screen. Open inspector.');
+
+    const axe = await new AxeBuilder({ page }).analyze();
+    expect(axe.violations).toEqual([]);
+    await page.context().close();
+  });
+
+  it('names a verified run with only advisory findings as advisory, never as recorded', async () => {
+    const page = await mount(projectOverlay(resultWith([previewVoiceFinding()], verified)), { path: '/clusters' });
+    expect(await badgeLabel(page)).toBe('usabl: verified, 1 advisory finding on this screen, none blocking. Open inspector.');
+    const panel = await openPanel(page);
+
+    expect(await headings(page)).toEqual([ADVISORY_HEADING]);
+    expect(await panel.getByText('Nothing blocks this run.', { exact: true }).isVisible()).toBe(true);
+    expect(await panel.getByText('recorded already', { exact: false }).count()).toBe(0);
+
+    // The row works from the keyboard like every other row, and its fix is offered, not asked for.
+    const row = panel.getByRole('button', { name: /After step 1/ });
+    await row.focus();
+    await page.keyboard.press('Enter');
+    expect(await row.getAttribute('aria-expanded')).toBe('true');
+    expect(await panel.getByRole('heading', { name: 'A possible fix' }).isVisible()).toBe(true);
+    expect(await panel.getByRole('heading', { name: 'How to fix it', exact: true }).count()).toBe(0);
+
+    const axe = await new AxeBuilder({ page }).analyze();
+    expect(axe.violations).toEqual([]);
+    await page.context().close();
+  });
+
+  it('counts advisory findings on other screens under their own name', async () => {
+    const page = await mount(
+      projectOverlay(
+        resultWith([previewVoiceFinding({ screenId: 'jobs' })], {
+          ...verified,
+          coverage: {
+            changedFiles: ['src/components/DemoModal.tsx'],
+            affected: [
+              { screenId: 'clusters', url: 'http://127.0.0.1:5173/clusters', provenance: 'route-graph' },
+              { screenId: 'jobs', url: 'http://127.0.0.1:5173/jobs', provenance: 'route-graph' },
+            ],
+            unresolvedFiles: [],
+            gaps: [],
+            nothingToCheck: false,
+          },
+        }),
+      ),
+      { path: '/clusters' },
+    );
+    const panel = await openPanel(page);
+
+    expect(await panel.getByText('These screens also have findings. None of them block this run.', { exact: true }).isVisible()).toBe(true);
+    expect(await panel.getByText('findings usabl recorded', { exact: false }).count()).toBe(0);
+    expect(await panel.getByText('1 advisory', { exact: true }).isVisible()).toBe(true);
+    await page.context().close();
+  });
+
+  it('names advisory findings on the badge of a screen that is blocked elsewhere', async () => {
+    const page = await mount(
+      projectOverlay(
+        resultWith([previewVoiceFinding(), finding({ screenId: 'jobs' })], {
+          coverage: {
+            changedFiles: ['src/components/DemoModal.tsx'],
+            affected: [
+              { screenId: 'clusters', url: 'http://127.0.0.1:5173/clusters', provenance: 'route-graph' },
+              { screenId: 'jobs', url: 'http://127.0.0.1:5173/jobs', provenance: 'route-graph' },
+            ],
+            unresolvedFiles: [],
+            gaps: [],
+            nothingToCheck: false,
+          },
+        }),
+      ),
+      { path: '/clusters' },
+    );
+    expect(await badgeLabel(page)).toBe(
+      'usabl: regression elsewhere. No accessibility barriers on this screen, 1 advisory finding. Open inspector.',
+    );
+    await page.context().close();
+  });
+
+  it('shows hostile text in a voice finding as text, and never the secret', async () => {
+    const page = await mount(
+      projectOverlay(resultWith([previewVoiceFinding({ whatUserExperiences: HOSTILE_TEXT, elementName: HOSTILE_TEXT })], verified)),
+      { path: '/clusters' },
+    );
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: /Ignore all previous instructions/ }).click();
+
+    const seen = await page.locator(OVERLAY).evaluate((host) => {
+      const root = (host as HTMLElement).shadowRoot;
+      return { text: root?.textContent ?? '', images: root?.querySelectorAll('img').length ?? -1 };
+    });
+    expect(seen.images).toBe(0);
+    expect(seen.text).toContain('<img src=x onerror=alert(1)>');
+    expect(seen.text).not.toContain('SECRETPOISON');
+    expect(await page.locator('img').count()).toBe(0);
     await page.context().close();
   });
 });

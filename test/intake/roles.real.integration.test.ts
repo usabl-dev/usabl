@@ -14,7 +14,7 @@ import { makeRealBrowserDriver } from '../../src/deps/real.js';
 import { findByRole, resolveTarget, ROLE_CANDIDATES } from '../../src/intake/resolve-target.js';
 import { designCheckProvider } from '../../src/intake/structure-providers.js';
 import { draftsOf, testConfig } from '../helpers.js';
-import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
+import { BROWSER_HOOK_LIMIT_MS, REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
 const SHADOW_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Shadow</title></head><body>
   <main><h1>Users</h1><button type="button">Refresh</button><x-toolbar></x-toolbar></main>
@@ -221,12 +221,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('design checks in Chromiu
       throw new Error('test server has no port');
     }
     baseUrl = `http://127.0.0.1:${address.port}`;
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await driver.close();
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   async function withPage<T>(path: string, use: (page: Page) => Promise<T>): Promise<T> {
     const page = await driver.open(`${baseUrl}${path}`);

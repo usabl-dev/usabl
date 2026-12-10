@@ -8,6 +8,7 @@
 import type { AnnouncementToken, Draft, InteractionContract, SpeechObligation, TranscriptStop } from '../contracts/index.js';
 import { focusUnreadableCause } from '../primitives/focus-unreadable.js';
 import { obligationSatisfied } from './normalize.js';
+import { carryStopRow, type StopRows } from './stop-rows.js';
 import { isUndecidedWindow } from './structural.js';
 
 function nonEmptyText(text: string | null): text is string {
@@ -60,8 +61,10 @@ function makeMissingAnnouncementDraft(
     elementPath,
     elementName: nameToken?.text ?? null,
     role: roleToken?.text ?? null,
-    whatUserExperiences: `After step ${obligation.afterStep}, the expected announcement words were missing. Observed announcement text: ${observed}.`,
-    why: `Obligation "${obligation.class}" requires tokens "${obligation.requiredTokens.join(', ')}" in this window, but they were not all present in the raw observed announcement text: ${observed}.${cause}`,
+    whatUserExperiences: `After step ${obligation.afterStep}, the required announcement words were not met. Observed announcement text: ${observed}.`,
+    // The quote can hold a required word that does not count, such as "saved" in "Changes could not
+    // be saved", so the text says how words are matched and never that a word was absent.
+    why: `Obligation "${obligation.class}" requires tokens "${obligation.requiredTokens.join(', ')}" in this window, but at least one of them was not met. A token counts only as whole words, and not when a negating word such as "not" comes up to three words before it in the same announcement and clause. A bare "on" or "off" counts only as the control's state. The rule is in docs/ground-truth.md section 7.5. Observed announcement text: ${observed}.${cause}`,
     fix: 'Ensure this interaction announces the required words in the same window, using visible naming and live-region updates where needed.',
     evidence: {
       ...(nameToken
@@ -81,6 +84,7 @@ export function runVoicingTier(
   stops: TranscriptStop[],
   screenId: string,
   promotedObligations: readonly string[] = [],
+  stopRows?: StopRows,
 ): Draft[] {
   const drafts: Draft[] = [];
   // Promotion is caller-provided policy. This unit may emit deterministic misses only
@@ -110,7 +114,8 @@ export function runVoicingTier(
 
     // Matching may normalize punctuation for comparison, but findings still quote raw text so
     // operators can read exactly what assistive technology announced.
-    drafts.push(makeMissingAnnouncementDraft(obligation, screenId, windowStop.elementPath, isPromoted, windowStop));
+    // The draft is about the element at its stop, so it carries the row read at that stop.
+    drafts.push(carryStopRow(makeMissingAnnouncementDraft(obligation, screenId, windowStop.elementPath, isPromoted, windowStop), windowStop, stopRows));
   }
 
   return drafts;

@@ -22,7 +22,7 @@ import { normalize } from '../../../src/intake/normalize.js';
 import { runProviders } from '../../../src/providers/index.js';
 import { checkPage } from '../../../src/surfaces/playwright-helper.js';
 import { testConfig } from '../../helpers.js';
-import { REAL_PROCESS_BUDGET_MS } from '../../support/timing.js';
+import { BROWSER_HOOK_LIMIT_MS, REAL_PROCESS_BUDGET_MS } from '../../support/timing.js';
 import { MOCK_TOKEN, startMockFigma } from './mock-server.js';
 
 const PAGES = ['users-screen.html', 'users-screen-broken.html', 'users-screen-small-target.html'] as const;
@@ -109,14 +109,16 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('design input from Figma,
     baseUrl = `http://127.0.0.1:${address.port}`;
     driver = makeRealBrowserDriver();
     browser = await chromium.launch({ headless: true });
-  });
+    // This hook runs the import as well as launching Chromium, so it has the real process limit,
+    // not the plain browser hook limit from test/support/timing.ts.
+  }, REAL_PROCESS_BUDGET_MS);
 
   afterAll(async () => {
     await driver?.close();
     await browser?.close();
     await new Promise<void>((resolveClose) => server?.close(() => resolveClose()));
     await rm(project, { recursive: true, force: true });
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   async function scan(page: (typeof PAGES)[number], bundle: RequirementBundle) {
     const opened = await driver.open(`${baseUrl}/${page}`);
