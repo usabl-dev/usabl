@@ -336,19 +336,15 @@ async function resolveExtends(fs: FsGlob, dir: string, entry: string): Promise<E
   return unopened ? { kind: 'cannot-open' } : { kind: 'missing', tried };
 }
 
-// A path as a problem line shows it, cut when it is long.
-function shownPath(file: string): string {
-  return file.length > SHOWN_NAME_LENGTH ? `${file.slice(0, SHOWN_NAME_LENGTH)}...` : file;
-}
-
 // Why a missing target was not followed: the names tried, and, when it sits in a folder git
-// ignores, that a setup step usually writes it.
+// ignores, that a setup step usually writes it. Each name is shown as written, quoted, never as
+// the path usabl built from it: joining the path turns https://user:pass@host into
+// https:/user:pass@host, and the scrub reads a credential only in the form a URL is written.
 async function missingProblem(fs: FsGlob, found: ChainFindings, parent: string, tried: readonly string[]): Promise<string> {
-  const [asWritten = '', withJson] = tried.map(shownPath);
   const what =
-    withJson === undefined
+    tried.length < 2
       ? `it extends ${shownName(parent)}, which does not exist`
-      : `it extends ${shownName(parent)}, and neither ${asWritten} nor ${withJson} exists`;
+      : `it extends ${shownName(parent)}, and neither ${shownName(parent)} nor ${shownName(`${parent.replace(/[\\/]+$/u, '')}.json`)} exists`;
   return withSetupNote(fs, found, what, tried[0] ?? '');
 }
 
@@ -602,8 +598,9 @@ async function folderChains(
       }
       if (next.kind === 'missing') {
         if (found === undefined) continue;
+        // The name as written, quoted, never the path built from it (see missingProblem).
         const what = target.folder
-          ? `it references ${shownName(name)}, and ${shownPath(target.file)} does not exist`
+          ? `it references ${shownName(name)}, which names a folder with no tsconfig.json`
           : `it references ${shownName(name)}, which does not exist`;
         noteNotFollowed(chain, file, await withSetupNote(fs, found, what, target.file), 'references');
         continue;
