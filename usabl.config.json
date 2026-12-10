@@ -16,6 +16,7 @@
     "src/run.ts",
     "src/coverage/completeness.ts",
     "src/surfaces/policy-enforce.ts",
+    "ci/usabl-gate.sh",
     ".github/workflows/",
     ".github/CODEOWNERS",
     "scripts/engine-pin.ts",

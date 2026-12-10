@@ -21,7 +21,8 @@
 /src/run.ts          @eparenti
 
 # The verdict rules outside the gate folder: the verdict precedence and exit codes,
-# and the CI approval decision for guarded paths. Both are in guardedPaths too.
+# the CI approval decision for guarded paths, and the gate script for other CI
+# systems. All three are in guardedPaths too.
 /src/coverage/completeness.ts    @eparenti
 /src/surfaces/policy-enforce.ts  @eparenti
 /ci/usabl-gate.sh                @eparenti
