@@ -3615,9 +3615,72 @@ get the judge split. The record it uploads goes through the same fetcher, so its
 directory, and the append job trusts the default-branch app with the accuracy of the counts. An inconsistent
 record can restore a previously lowered allowance. The committed floor sets the maximum.
 
+**Other CI systems.** `ci/usabl-gate.sh` runs the judge's steps in one CI step for a CI other
+than GitHub Actions. It holds less than the generated gate, and the CI gate guide says so. It
+keeps: policy read at the base commit only, with the base required to be the commit a trusted ref
+names, given as a full commit id of the repository's hash length or as a full ref name that must
+exist with exactly that name, so a tag cannot stand in for it; a full clone at the head, not
+shallow or sparse, with no file marked skip-worktree or assume-unchanged and nothing changed or
+ignored, and every tracked file read again from disk into a new index made from the head commit,
+with `GIT_NO_REPLACE_OBJECTS=1`, so the guarded files `usabl check` reads from the checkout are the
+head commit's even when git status reads clean: git status trusts the time and size it recorded,
+so a replace ref the clone fetched, which made the checkout write a guarded file's trusted bytes,
+and a guarded file changed after checkout in a clone that does not trust ctime each gave exit 0
+for a guarded edit, and each now exits 4 and names the file; an
+engine and a result folder outside the checkout; the environment rule: the script does not trust
+the environment it inherits for anything that changes which code runs, so its first command, with
+special builtins only, runs it again under `/usr/bin/env -i` with only its inputs, `PATH`, `HOME`,
+`TMPDIR`, `PLAYWRIGHT_BROWSERS_PATH`, and the locale, which drops `LD_LIBRARY_PATH` and every
+other `LD_` variable,
+`NODE_OPTIONS`, `NODE_PATH`, every `GIT_` variable, `SHELLOPTS`, `BASH_ENV`, and exported
+functions, since an empty `LD_LIBRARY_PATH` entry loaded a library the change committed into git
+and mkdir, and a bare `NODE_OPTIONS` preload loaded a module from the checkout's `node_modules`,
+each giving exit 0 for a change that is not covered; every `PATH` entry, and `HOME`, `TMPDIR`,
+and `PLAYWRIGHT_BROWSERS_PATH` when set, absolute, not empty, and outside the checkout and the
+result folder, checked with shell builtins before any program runs, since node reads an empty
+`HOME` as no home folder, and Playwright then ran a browser file the change committed in the
+checkout and gave exit 0; each program it runs (node, git, mkdir, grep, cat, sleep) checked by its real path,
+so a link from an outside folder into the checkout is refused, node's own link read with a
+`readlink` that is no link itself; node found from the root folder so a version manager shim picks
+nothing from the checkout; the script's own git calls with no settings from the home folder, no
+fsmonitor, hook, or fetch program, and `GIT_NO_REPLACE_OBJECTS=1`; the build unpacked by
+`usabl extract-build` and served only on the trusted loopback origin; the isolated, sandboxed browser; the Result checked before it is read, with a
+policy answer of exactly hold or clear; and exit 4, never 0, for anything it cannot confirm. It
+does not hold: a code owner's approval of a guarded change (it exits 2 and cannot see approvals;
+the guide says when a team may let exit 2 through), any check of the branch rule or of who owns
+the pipeline file, the forge's choice of base (the CI passes it, and a commit id given as both
+the base and the trusted ref checks nothing), a policy check on the commits (it refuses a
+checkout that may not hold the head's files instead), job isolation (the judge must run on a
+fresh machine or container with a fresh home folder that no job running the change's code has
+used; separate jobs on a shared host are not enough, since a file left in the home folder, such
+as `~/.npmrc` or Playwright's browser folder, or a process left running, reaches the judge),
+digests for the engine and the build that only their own jobs could set (the build digest is
+checked only when the team passes one), and a required aggregate that cannot be skipped. A change
+can edit the pipeline file that runs the script, exactly as on GitHub, so the verdict on such a
+change is not evidence; the protection is the team's own code owner review. Some shell settings
+act before the script's first line, so the clean run cannot undo them: when `sh` is bash, a
+`SHELLOPTS` with `onecmd` makes bash read only the first line, a comment, and exit 0, and one with
+`noexec` makes it run nothing and exit 0; with tracing on, from an exported `SHELLOPTS` with
+`xtrace` or from `sh -x`, bash expands an exported `PS4` before each traced command, so a `PS4`
+that runs a command by name runs it before the clean run, and with a `PATH` slip such as an empty
+entry, that command can be a program the change commits, which can rewrite the script file before
+the clean run reads it and so give exit 0; under `bash` rather than `sh`, `BASH_ENV` runs a file
+first, and an exported function named `exec` replaces the builtin the script runs itself again
+with. These are the CI's own settings, not the change's. The guide says to run the script with
+`sh`, not to trace the step, and to drop `SHELLOPTS`, `BASHOPTS`, `BASH_ENV`, and `PS4` in the
+step with `env -u`. dash reads none of the first three, and traces only with `sh -x`. `PS1` and
+`PROMPT_COMMAND` matter only to an interactive shell, and the script's shell is not one. The script reads the size and SHA-256 from each committed LFS pointer and
+compares them with the checked-out file. It reads only the line-ending settings from the user's
+Git configuration. A filter that changes the file must come from the administrator's system
+configuration. Locale values containing a slash stop the check. The script compares
+paths by their letters as written, so on a file system that ignores letter case, a path that
+differs from the checkout's only in letter case may not be seen as inside it; the script has not
+run on macOS or Windows.
+
 **Status:** [x] The generated gates run the judge split, with no engine token, and forks run
 them. [ ] A live run on GitHub of the hostile cases and a fork pull request. [ ] An
-organization-level required workflow (human task H9).
+organization-level required workflow (human task H9). [ ] A run of `ci/usabl-gate.sh` on a hosted
+CI other than GitHub.
 
 ---
 

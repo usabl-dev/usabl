@@ -34,6 +34,7 @@ returns one gate-owned verdict, or an honest gap when it could not check.
 | `src/docs/`, `src/app/`                                    | Reports artifacts and finding-to-source mapping. Presentation only.                                                                                                                                                                                                                                                                                   |
 | `src/voicing/`                                             | The voice lane. Runs the interaction contract in each voice requirement, and the silent change rule on three step sources: the flow and contract step loops, and a Playwright test's own actions through the watch `checkPage` takes. With none of the three, the rule has no steps and nothing runs. Preview unless an obligation class is promoted. |
 | `src/measure/`                                             | Measurement only. Not in the run or gate path. `usabl verify sensitivity` runs `sensitivity/`.                                                                                                                                                                                                                                                        |
+| `ci/`                                                      | `usabl-gate.sh`, the gate for a CI other than GitHub Actions. A team runs it from the engine checkout at its pinned commit. See docs/guides/ci-gate.md.                                                                                                                                                                                               |
 | `test/`                                                    | Vitest tests. The layout mirrors `src/`.                                                                                                                                                                                                                                                                                                              |
 | `fixtures/`                                                | Fixture pages and golden outputs used by tests.                                                                                                                                                                                                                                                                                                       |
 | `docs/`                                                    | Product docs, the ground truth, the threat model, and the published HTML pages.                                                                                                                                                                                                                                                                       |
@@ -110,9 +111,10 @@ in the pull request and change it in a separate commit.
 ## Guarded paths
 
 These paths are listed in `.github/CODEOWNERS`: `src/gate/`, `src/trust/`, `src/run.ts`,
-`src/coverage/completeness.ts`, `src/surfaces/policy-enforce.ts`, `.github/workflows/`,
-`.github/CODEOWNERS`, `usabl.config.json`, `usabl.routes.json`, `usabl.docs.json`,
-`.usabl-evidence.json`, and `.usabl-waivers.json`. The engine pin check scripts,
+`src/coverage/completeness.ts`, `src/surfaces/policy-enforce.ts`, `ci/usabl-gate.sh`,
+`.github/workflows/`, `.github/CODEOWNERS`, `usabl.config.json`, `usabl.routes.json`,
+`usabl.docs.json`, `.usabl-evidence.json`, and `.usabl-waivers.json`. `ci/usabl-gate.sh` is in
+`guardedPaths` in `usabl.config.json` too. The engine pin check scripts,
 `scripts/engine-pin.ts`, `scripts/check-engine-pin.ts`, and `scripts/engine-pin-draft.ts`, are
 guarded too: they are in `guardedPaths` in `usabl.config.json`, and CODEOWNERS covers them through
 its default rule.
