@@ -522,7 +522,14 @@ function resolveReference(dir: string, entry: string): ReferenceTarget {
  * node_modules, the configs past the fiftieth the folder's lists lead to, and the entries past the
  * thousandth.
  */
-async function folderChains(fs: FsGlob, dir: string, found?: ChainFindings): Promise<TsconfigLayer[][]> {
+async function folderChains(
+  fs: FsGlob,
+  dir: string,
+  found?: ChainFindings,
+  // Which references entries to read. Every entry when it is absent. An entry it leaves out is not
+  // read, not counted, and not noted.
+  keep?: (target: ReferenceTarget) => boolean,
+): Promise<TsconfigLayer[][]> {
   const chains: TsconfigLayer[][] = [];
   const read = new Set<string>();
   // Each config a references entry led to, read or not, so a name that leads to it again adds no
@@ -567,6 +574,7 @@ async function folderChains(fs: FsGlob, dir: string, found?: ChainFindings): Pro
       const name = entry['path'];
       if (typeof name !== 'string') continue;
       const target = resolveReference(path.dirname(file), name);
+      if (keep !== undefined && !keep(target)) continue;
       if (target.kind === 'outside') {
         noteNotFollowed(chain, file, `it references ${shownName(name)}, which leads outside the repository, and usabl reads only configs inside it`, 'references');
         continue;
@@ -1027,8 +1035,13 @@ export async function aliasConfigDirs(fs: FsGlob, fromFile: string): Promise<{ t
 // The paths of each config of one folder, one list for each config that sets any, in the order
 // folderChains reads them. TypeScript compiles a file with the one config whose include holds it,
 // and never merges the configs a folder holds or lists, so each config keeps its own list.
-async function tsconfigListsIn(fs: FsGlob, dir: string, found: ChainFindings): Promise<AliasMapping[][]> {
-  return (await folderChains(fs, dir, found)).map(tsconfigPathMappings).filter((list) => list.length > 0);
+async function tsconfigListsIn(
+  fs: FsGlob,
+  dir: string,
+  found: ChainFindings,
+  keep?: (target: ReferenceTarget) => boolean,
+): Promise<AliasMapping[][]> {
+  return (await folderChains(fs, dir, found, keep)).map(tsconfigPathMappings).filter((list) => list.length > 0);
 }
 
 async function viteMappingsIn(fs: FsGlob, dir: string): Promise<AliasMapping[]> {
@@ -1055,8 +1068,14 @@ export async function loadAliasConfig(fs: FsGlob, dir = ''): Promise<AliasConfig
  * aliases first in each, or the Vite aliases alone when no tsconfig sets paths. Lists with no
  * mapping are left out.
  */
-async function aliasListsFrom(fs: FsGlob, tsconfigDir: string, viteDir: string, found: ChainFindings): Promise<AliasMapping[][]> {
-  const tsconfigLists = await tsconfigListsIn(fs, tsconfigDir, found);
+async function aliasListsFrom(
+  fs: FsGlob,
+  tsconfigDir: string,
+  viteDir: string,
+  found: ChainFindings,
+  keep?: (target: ReferenceTarget) => boolean,
+): Promise<AliasMapping[][]> {
+  const tsconfigLists = await tsconfigListsIn(fs, tsconfigDir, found, keep);
   const viteMappings = await viteMappingsIn(fs, viteDir);
   // No invented "~/ -> ./" default. A tilde import only resolves when the project actually
   // configures it; otherwise it stays disclosed as alias-unconfigured, not silently attributed.
@@ -1130,10 +1149,29 @@ export async function loadBaseUrlDirs(fs: FsGlob, fromFile: string): Promise<str
 }
 
 /**
+ * Whether a references entry leads to a config whose folder holds a file, such as the router file.
+ * TypeScript applies a listed config only to the files its include holds, so in a monorepo whose
+ * root lists every package, a package that does not hold the app sets no alias the app's files
+ * use. A path outside the repository or in node_modules holds no file of the app. A name usabl
+ * cannot open, such as one with a NUL character, is kept, so it is still a gap.
+ */
+function holdsFile(fromFile: string): (target: ReferenceTarget) => boolean {
+  const fileDir = path.dirname(path.normalize(fromFile.replace(/^\/+/u, '')));
+  return (target) => {
+    if (target.kind === 'cannot-open') return true;
+    if (target.kind !== 'path') return false;
+    const folder = path.dirname(target.file);
+    return folder === '.' || fileDir === folder || fileDir.startsWith(`${folder}/`);
+  };
+}
+
+/**
  * The aliases of the app a file belongs to. The app's set comes from the nearest tsconfig and the
  * nearest Vite config at or above the file, found on their own. When either sits below the
  * repository root, the root tsconfig and Vite config are read as a second set, as usabl read them
- * before it looked in app folders, so aliases are never read from fewer places. Each tsconfig in
+ * before it looked in app folders, so aliases are never read from fewer places. In that set, a
+ * references entry is read only when the folder of the config it leads to holds the file, so the
+ * packages a monorepo root lists beside the app are left out (see holdsFile). Each tsconfig in
  * each set keeps its own list. usabl cannot run the build to learn which config applies, so an
  * import that two lists map to different places resolves each way (see
  * resolveAliasSpecifierEachWay).
@@ -1143,6 +1181,6 @@ export async function loadAppAliasConfig(fs: FsGlob, fromFile: string): Promise<
   // One set of findings for every set of configs, so a config read from two sets is named once.
   const found = newFindings();
   const lists = await aliasListsFrom(fs, tsconfigDir, viteDir, found);
-  if (tsconfigDir !== '' || viteDir !== '') lists.push(...(await aliasListsFrom(fs, '', '', found)));
+  if (tsconfigDir !== '' || viteDir !== '') lists.push(...(await aliasListsFrom(fs, '', '', found, holdsFile(fromFile))));
   return { ...aliasConfigOf(lists), ...findingFields(found) };
 }
