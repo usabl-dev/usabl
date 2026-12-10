@@ -4,6 +4,40 @@
 
 ### Added
 
+- An overdue debt policy. `"debtPolicy": { "enforce": true }` in `usabl.config.json`, set with
+  `usabl debt policy on` or `off`, gives accepted accessibility debt a deadline: first seen on
+  main plus `debtPolicy.maxAgeDays`, or a `due` date that `usabl baseline --due <date>` writes on
+  each floor entry, whichever is earlier. Gate effect: a change that touches a screen with overdue
+  debt is a regression, and every other change gets one warning line. Debt the change fixes, or
+  that a live waiver covers, does not block. With the policy on and no deadline set, nothing is
+  overdue, and `usabl debt` and `usabl doctor` say so. With `maxAgeDays` set, accepted debt
+  whose age usabl cannot tell (no history, a shallow clone, or a screen main never fully
+  scanned) is a named coverage gap on a screen the change touches, never a pass. The deadlines
+  and the clock are gate inputs; the receipt binds the next deadline, or the end of a waiver
+  that covers such debt, as `debtDueAt` and stops verifying when it passes. With the policy
+  absent or off, every output is unchanged. The Stop hook and the overlay list the overdue debt
+  that blocks a change and say how a person accepts it again. `usabl baseline --due` refuses a
+  date that has already passed. It compares dates in UTC, and the refusal says so.
+  `usabl debt overdue` lists overdue debt on main. With `maxAgeDays` set, it also says how many accessibility
+  barriers it could not check against `maxAgeDays`, because no full scan of main has seen them
+  yet. The generated history workflow runs it in a new read-only `overdue-debt` job as its own
+  check; do not make that check required. The job has a time limit like every other generated
+  job: 10 minutes, set with the repository variable `USABL_OVERDUE_DEBT_TIMEOUT_MINUTES`. `usabl install --ci` still recognises every earlier history
+  draft and adds the job, keeping the engine pin, and its message says it added the job, for the
+  oldest drafts too. Tracking issues for overdue debt are not built. The policy and the
+  `overdue-debt` job need an engine pin from this version or later. An older pin in a gate drops
+  `debtPolicy` without an error, so that gate does not apply the policy while the local CLI and the
+  Stop hook do. An older pin in the history workflow fails the `overdue-debt` job after each scan
+  of the default branch, with the policy on or off.
+- `usabl doctor` warns when another workflow file in `.github/workflows/` defines a job named
+  `usabl-required` beside the gate, such as an old gate left there under another name after an
+  upgrade. A job named `usabl-policy` counts too: it was the required job of a 0.2.0 gate, and the
+  new gate has a job of that name. GitHub runs every workflow file there, and branch protection
+  matches the required check by name, so the old job can stand in for the new one. Doctor names each
+  file and says to remove the old gate. The app gate and the docs gate usabl writes count as one gate
+  each, since a repository may run both. A file at the docs gate path that is not a docs gate this
+  version recognises, such as an old gate saved there, counts as a second gate.
+
 - The Playwright helper can watch the actions a test performs, an additional step source for the
   silent change rule. Call `watchActions(page)` before `page.goto`, wait for a visible result and
   `watch.settled()` between actions, and pass the watch to `checkPage` as `watch`. Each trusted
@@ -565,6 +599,39 @@
   `ce2db367547a1ee97c63676d9f433504eb82bfc2` on main.
 
 ### Fixed
+
+- Debt tracking counts a history record that was appended twice with the same content once. Gate
+  effect: two copies of one clean scan no longer read as two scans that confirm a fix, so they do
+  not release the slot early, which could pass a regression at that identity.
+- In a shallow clone with a debt history branch, debt tracking is now off for the run with its
+  own cause, because git cannot list every commit of main there. Gate effect: a change that shows
+  an accessibility barrier the committed floor accepts is a coverage gap that says to fetch the
+  full history (`git fetch --unshallow`, or `fetch-depth: 0` in CI), because main may have
+  confirmed a fix there. Before, a shallow clone read part of the history, and a `.git/shallow`
+  file could cut it. This holds on every path that reads the history: a plain `usabl check`, the
+  CI judge (`usabl check --trusted-ref`), and the Stop hook. A history reader that cannot say
+  whether the clone is shallow is read as shallow, and the gap says so, as does the reason in
+  `debt.mainTip.detail` when the tip of the trusted branch was not judged. A custom `HistoryReader`
+  passed to `run()` must now answer `isShallow`; one that does not is read as shallow, even in a
+  full clone. Newly blocked until the full history is
+  fetched: the Stop hook in a shallow clone, and a hand-written CI workflow that checks out with
+  a short depth (`actions/checkout` defaults to depth 1) and fetches `usabl/history`. The
+  generated workflows check out with `fetch-depth: 0`. With no history branch, nothing changes.
+- The generated judge fetches a base commit its clone lacks, as after a base branch is
+  force-pushed, with its full history. It fetched that commit with depth 1, which made the full
+  clone shallow. `usabl doctor` does not flag the old fetch, so run `usabl install --ci` (or
+  `--docs-ci`) again to get the change; it keeps your engine pin and says the fetch changed, for
+  the oldest gate drafts too. A 0.2.x gate is refused as before: move it out of
+  `.github/workflows/` or delete it, and run the installer, as the CI gate guide says.
+- `usabl install --ci` (and `--docs-ci`) said a file that kept its engine pin, or a gate it
+  refused, was pinned to the commit this usabl was built from, and it said the gate blocks when the
+  only file it named was the history workflow. The report now names the build commit only for the
+  files that hold it, says the gate blocks only when one of them is a gate, and says which pin each
+  rewritten file kept. A file that holds another pin also gets a line for what its own file does
+  with an older engine. A gate gets it only when `debtPolicy.enforce` in `usabl.config.json` is
+  true: that gate does not apply the policy. The history workflow gets it with the policy on or off:
+  its `overdue-debt` job fails after each scan of the default branch. Each line says to move an
+  older pin.
 
 - Voice requirements match `requiredTokens` as whole words. A substring match took "unchecked"
   for "checked", "undeleted" for "deleted", and "unsaved" for "saved", so a page that said the

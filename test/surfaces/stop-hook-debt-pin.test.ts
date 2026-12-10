@@ -398,9 +398,25 @@ describe('the accepted debt rose during a session', { timeout: REAL_PROCESS_BUDG
     const pins = memoryPinStore();
     const main = await setUp();
     await firstStopRegression(pins);
-    await shallowAtM(main);
-    // usabl check keeps no pins, so with the shallow file it passes and saves a receipt for this tree.
+    // An overwritten main commit with no parent cuts the scanned commit off main, so the debt rises.
+    // usabl check keeps no pins, so it passes and saves a receipt for this tree. A .git/shallow file
+    // no longer does this: a shallow clone with a debt history is a coverage gap, not a pass.
+    const body = git('cat-file', 'commit', main.m);
+    await forgeObject(main.m, 'commit', Buffer.from(`${body.replace(/\nparent [0-9a-f]+/u, '')}\n`));
+    expect(git('rev-list', '--count', main.b)).toBe('2');
     expect((await check()).code).toBe(0);
+    await expectDebtDrift(pins);
+  });
+
+  it('does not pass usabl check in a clone where a .git/shallow file was written', async () => {
+    const pins = memoryPinStore();
+    const main = await setUp();
+    await firstStopRegression(pins);
+    await shallowAtM(main);
+    // Not covered (exit 3) and no receipt, so no later stop can be answered from one.
+    const checked = await check();
+    expect(checked.code).toBe(3);
+    expect(checked.text).toContain('This clone is shallow');
     await expectDebtDrift(pins);
   });
 

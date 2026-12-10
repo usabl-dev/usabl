@@ -57,6 +57,9 @@ export interface ReceiptArgs {
   baseRevision?: string | null;
   // The debt history commit the run read, or null when it read none. See currentHistoryHead.
   historyHead?: string | null;
+  // Only when the overdue debt policy was on: the first deadline still ahead for debt on a checked
+  // screen, or null when none is. Left out, the receipt has no such field, as before the policy.
+  debtDueAt?: string | null;
   // The local files hash the run read before it planned, and read again unchanged at its second
   // tree read, or null when the run bound no local files (a --ci run). run() always passes it, so
   // mint does not read the files after the scan. When absent, mint reads them itself, which is
@@ -330,6 +333,13 @@ function checkReceiptInput(deps: Deps, config: UsablConfig, args: ReceiptArgs): 
       `${MINT_SOURCE} cannot bind the version of ${joinNames(unreadable)}, because it could not be read.`,
     );
   }
+  const debtDue: unknown = args.debtDueAt;
+  if (debtDue !== undefined && debtDue !== null && !isIso8601Utc(debtDue)) {
+    throw new InputRefusedError(
+      "args.debtDueAt",
+      `${MINT_SOURCE} args.debtDueAt must be null or an ISO-8601 UTC timestamp (YYYY-MM-DDTHH:mm:ss.sssZ).`,
+    );
+  }
   if (args.activeWaivers !== 0 && expiry === null) {
     throw new InputRefusedError(
       "args.waiverExpiresAt",
@@ -381,6 +391,8 @@ export async function mintReceipt(
     findingsSummary: args.findingsSummary,
     activeWaivers: args.activeWaivers,
     waiverExpiresAt: args.waiverExpiresAt ?? null,
+    // Only with the overdue debt policy on, so a receipt minted without it keeps its bytes.
+    ...(args.debtDueAt === undefined ? {} : { debtDueAt: args.debtDueAt }),
     mintedAt: deps.clock(),
   };
 }
@@ -483,6 +495,35 @@ function waiverExpiryProblem(receipt: Receipt, now: string): string | null {
   return null;
 }
 
+/**
+ * Whether a receipt still stands under the overdue debt policy, and if not, why. Null when it does,
+ * and always null when the policy is off, so a run without the policy verifies as it did before.
+ *
+ * With the policy on, a receipt must say when the first debt on a screen it checked becomes overdue,
+ * or that none does (null). One minted before the policy has no such field and does not verify, so
+ * it costs one full run. Turning the policy on also edits usabl.config.json, which the policy hash
+ * and the local files hash bind, so this is the second lock on the same door. A receipt whose date
+ * the clock has reached does not verify: a run now would block on that debt.
+ */
+function debtDueProblem(receipt: Receipt, config: UsablConfig, now: string): string | null {
+  if (config.debtPolicy?.enforce !== true) return null;
+  const due: unknown = (receipt as { debtDueAt?: unknown }).debtDueAt;
+  if (due === undefined) {
+    return "the overdue debt policy is on and the receipt was minted without it, so it cannot show that no debt on the screens it checked is overdue";
+  }
+  if (due === null) return null;
+  if (!isIso8601Utc(due)) {
+    return "the receipt's overdue debt date is not an ISO-8601 UTC time, so it cannot be compared with the clock";
+  }
+  if (!isIso8601Utc(now)) {
+    return "the clock did not give an ISO-8601 UTC time, so usabl cannot tell whether debt on the screens the receipt checked is overdue";
+  }
+  if (now >= due) {
+    return `accessibility debt on a screen this receipt checked became overdue at ${due}, so a run now would block on it`;
+  }
+  return null;
+}
+
 const FIELD_REASONS: Record<string, string> = {
   schemaVersion: "the receipt was written in a format this usabl does not verify",
   sourceTree: "the files changed since the receipt was minted",
@@ -500,11 +541,19 @@ const FIELD_REASONS: Record<string, string> = {
  * One plain sentence per failed field of a verification, in the same order, for a person reading
  * why a stored receipt did not stand. `now` is the same injected clock value verify compared.
  */
-export function receiptFailureReasons(receipt: Receipt, failedFields: readonly string[], now: string): string[] {
+export function receiptFailureReasons(
+  receipt: Receipt,
+  failedFields: readonly string[],
+  now: string,
+  config?: UsablConfig,
+): string[] {
   return failedFields.map((field) =>
     field === "waiverExpiresAt"
       ? (waiverExpiryProblem(receipt, now) ?? "the waiver end the receipt records does not stand")
-      : (FIELD_REASONS[field] ?? `the receipt field ${field} does not match`),
+      : field === "debtDueAt"
+        ? ((config === undefined ? null : debtDueProblem(receipt, config, now)) ??
+          "the overdue debt date the receipt records does not stand")
+        : (FIELD_REASONS[field] ?? `the receipt field ${field} does not match`),
   );
 }
 
@@ -578,6 +627,10 @@ export async function verifyReceipt(
   // Verification never reads the wall clock directly. deps.clock is the injected clock.
   if (waiverExpiryProblem(receipt, deps.clock()) !== null) {
     failedFields.push("waiverExpiresAt");
+  }
+  // The same injected clock, for the overdue debt policy. Never checked when the policy is off.
+  if (debtDueProblem(receipt, config, deps.clock()) !== null) {
+    failedFields.push("debtDueAt");
   }
 
   return {

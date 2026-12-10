@@ -273,8 +273,11 @@ export interface FloorHeadroom {
  * - `unreadable`: the history branch exists and could not be read. `detail` says where and why.
  * - `old-floor`: the evidence floor predates row keys, so history records cannot be matched to it.
  * - `no-base`: the base commit could not be resolved, so usabl cannot tell which records apply.
+ * - `shallow`: the history branch exists and the clone is shallow, so git cannot list every commit
+ *   of main and usabl cannot tell which records apply. Unlike the others, the gate is told: a
+ *   finding the committed floor accepts is then a coverage gap (GateInput.debtHistoryUnapplied).
  */
-export type DebtTrackingOff = 'no-reader' | 'no-history' | 'unreadable' | 'old-floor' | 'no-base';
+export type DebtTrackingOff = 'no-reader' | 'no-history' | 'unreadable' | 'old-floor' | 'no-base' | 'shallow';
 
 /**
  * The accessibility debt a run worked against, for the pull request comment and `usabl debt`.
@@ -401,6 +404,11 @@ export interface Receipt {
   // verifying then. Every receipt minted now carries it. A receipt minted before it existed has no
   // such field and verifies only when its activeWaivers is 0.
   waiverExpiresAt?: string | null;
+  // Present only when the overdue debt policy was on: the earliest deadline still ahead for debt on
+  // a checked screen, or null when none is. Once the clock reaches it, that debt is overdue and a
+  // run would block, so the receipt stops verifying then. With the policy on, a receipt without
+  // this field does not verify, so a receipt minted before the policy costs one full run.
+  debtDueAt?: string | null;
   signature?: string; // reserved for later signed attestation; unused today
   // The accepted debt the run judged with, as the session pin holds it (see src/trust/debt-pin.ts).
   // The CLI and the Stop hook add it when they save the receipt. verifyReceipt does not read it.
@@ -452,6 +460,9 @@ export interface Result {
   // Result from an older engine, or one a library caller composed, has none, and a surface then
   // says nothing about tracking.
   debt?: DebtStatus;
+  // What the overdue debt policy found, as the gate decided it. Present only when the policy is on,
+  // so a Result without the policy is the Result usabl wrote before the policy existed.
+  overdueDebt?: OverdueDebt;
   // Present only when the CI judge produced this Result with --isolated-browser. Disclosure only:
   // the gate never reads it. A blocked request is already a coverage gap on its screen.
   judge?: JudgeDisclosure;
@@ -502,6 +513,10 @@ export interface FloorEntry {
   elementKey: string | null;
   identityBasis: IdentityBasis;
   count: number; // observed barriers at this identity; version 1 floors only recorded it for count basis
+  // When this accepted debt must be fixed, as ISO-8601 UTC, from `usabl baseline --due`. Read only
+  // when the overdue debt policy is on (UsablConfig.debtPolicy). Absent means no due date, and a
+  // floor without one keeps the bytes it always had.
+  due?: string;
 }
 export interface EvidenceFloor {
   // Version 1 recorded a literal 1 for name and structural entries, so those counts prove nothing.
@@ -1436,6 +1451,11 @@ export interface HistoryReader {
   // Up to `limit` commit ids reachable from `commit`, as git lists them from the parents it
   // stores, the commit itself first. Nothing is checked: it only says which commits to read next.
   listCommits?(commit: string, limit: number): Promise<string[]>;
+  // Whether the repository is a shallow clone. A walk of main stops at the shallow cut, so records
+  // on older commits would drop out of a run without a word. Optional; when a history branch exists,
+  // a reader without it is read as a shallow clone, so a run with it ends as a coverage gap. A
+  // wrapper of a reader must pass it on.
+  isShallow?(): Promise<boolean>;
 }
 
 export interface Deps {
@@ -1540,6 +1560,80 @@ export interface UsablConfig {
   // a stored receipt stop matching. The `.env*` files of the app folders are bound without being
   // listed. Absent means none beyond those.
   localFiles?: string[];
+  // The overdue debt policy. Absent, or enforce false, means overdue debt never blocks: every
+  // verdict, output, and receipt is what it is without this block. Part of the guarded config, so
+  // turning it on or off is a reviewed change.
+  debtPolicy?: DebtPolicyConfig;
+}
+
+/**
+ * The overdue debt policy. With enforce true, a pull request that touches a screen with overdue
+ * accessibility debt is blocked, and every other run gets a warning. Debt is overdue when it is
+ * older than maxAgeDays, counted from when main first saw it, or when the due date `usabl baseline
+ * --due` wrote on its floor entry has passed. With neither set, nothing is overdue.
+ */
+export interface DebtPolicyConfig {
+  enforce: boolean;
+  // Whole days, from 1. Needs the debt history, which knows when main first saw each barrier.
+  maxAgeDays?: number;
+}
+
+// Where a deadline came from: maxAgeDays in the policy, or a due date on the floor entry.
+export type DebtDeadlineSource = 'max-age' | 'due-date';
+
+/**
+ * When one accepted identity must be fixed. Built outside the gate from the policy, the floor, and
+ * the debt history, and handed to the gate as input, the way waivers carry their expiry. The gate
+ * compares `due` with its own `now`, so the same tree, floor, history, and date give the same
+ * verdict. The element key names the identity only; it is never printed.
+ */
+export interface DebtDeadline {
+  screenId: string;
+  rule: string;
+  elementKey: string | null;
+  due: string; // ISO-8601 UTC
+  source: DebtDeadlineSource;
+  firstSeen: string | null; // ISO-8601 UTC, when main first saw a barrier here, or null
+}
+
+/**
+ * The accepted identities whose age the run could not tell, with the overdue debt policy on and
+ * maxAgeDays set: the debt history has no first-seen time for them, so maxAgeDays cannot give them
+ * a deadline. Built outside the gate, like DebtDeadline, and handed to it as input. The gate makes
+ * one on a screen the run checked a coverage gap, because that debt may be overdue. The element key
+ * names the identity only; it is never printed.
+ */
+export interface DebtAgeUnknown {
+  // Why the age is unknown and what to do, in usabl's own words. Never page text.
+  reason: string;
+  identities: Array<{ screenId: string; rule: string; elementKey: string | null }>;
+}
+
+/**
+ * Overdue accessibility debt, by screen and rule. Screen ids and rule names only, never an element
+ * key, because a key carries page text.
+ */
+export interface OverdueDebtEntry {
+  screenId: string;
+  rule: string;
+  barriers: number;
+  due: string; // the earliest deadline that passed
+  source: DebtDeadlineSource;
+  ageDays: number | null; // whole days since main first saw it, or null when unknown
+}
+
+/**
+ * What the overdue debt policy found on a run. Present only when the policy is on.
+ * - `blocking`: overdue debt on a screen this run checked. Each entry blocks the run.
+ * - `elsewhere`: overdue debt on a screen this run did not check. A warning, never a block.
+ * - `nextDue`: the earliest time still ahead at which debt on a checked screen would change the
+ *   verdict, or null: a deadline not yet reached, or the end of a live waiver that covers debt with a
+ *   deadline or an unknown age. A receipt binds it, so it stops standing for the tree at that time.
+ */
+export interface OverdueDebt {
+  blocking: OverdueDebtEntry[];
+  elsewhere: OverdueDebtEntry[];
+  nextDue: string | null;
 }
 
 // The keyboard walk settings of one screen. Each one left out means the engine default. A walk
@@ -1725,6 +1819,22 @@ export interface GateInput {
   // does, but the file did not change, so it is kept out of guardDivergedPaths and the approval line
   // names it on its own. Absent means false.
   requirementsUnloaded?: boolean;
+  // The deadlines of the overdue debt policy, present only when the policy is on. Absent means the
+  // policy is off: the gate decides exactly as it does without this field. A deadline counts only
+  // for an identity the floor holds, so it can add a block and never accept a barrier.
+  debtDeadlines?: DebtDeadline[];
+  // Present only with the overdue debt policy on and maxAgeDays set, when some accepted identities
+  // have no first-seen time. Read only with debtDeadlines. Such an identity on a screen the run
+  // checked, not fixed and not waived, and not already overdue by a due date, is a coverage gap: it
+  // may be overdue, and a wrong guess is never a pass. On any other screen it is not mentioned.
+  debtAgeUnknown?: DebtAgeUnknown;
+  // Present only when a debt history exists and this run could not tell which of its records apply,
+  // as in a shallow clone: the gap reason, in usabl's own words. The floor the gate judges with is
+  // then the committed floor, which may still accept an accessibility barrier main confirmed fixed.
+  // So every finding that floor accepts is in doubt, and the gate raises this as a coverage gap when
+  // there is one. A run with no such finding is judged as it would be with the history, because the
+  // history can only lower the floor. Absent means the history was read, or there is none.
+  debtHistoryUnapplied?: string;
 }
 // What one scanned screen showed of itself. See GateInput.renderEvidence.
 export interface RenderEvidence {
@@ -1752,4 +1862,6 @@ export interface GateOutput {
   // Floored barriers absent on a cleanly scanned screen with no render evidence, per screen.
   // Disclosure only: this never moves the verdict. See FloorUnconfirmed.
   floorUnconfirmed: FloorUnconfirmed[];
+  // What the overdue debt policy found. Present only when GateInput.debtDeadlines was given.
+  overdueDebt?: OverdueDebt;
 }

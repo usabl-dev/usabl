@@ -49,6 +49,22 @@ describe('confirmed fixed', () => {
     expect(tracked.findings.filter((finding) => finding.status === 'new')).toHaveLength(1);
   });
 
+  it('does not release when the same record was appended twice', () => {
+    // A rerun of the append job can add the same record again. It is one scan of main, so it must
+    // not count as the second observation that confirms a fix.
+    const once = dialogRun(1);
+    const track = trackDebt(DIALOG_FLOOR, [once, { ...once }]);
+
+    expect(countAt(track.floor, identityKey(DIALOG))).toBe(2);
+    expect(track.identities[0]!.state).toBe('open');
+  });
+
+  it('still counts a second scan of the same commit at a later time', () => {
+    const track = trackDebt(DIALOG_FLOOR, [dialogRun(1), dialogRun(1, { time: '2026-10-02T00:00:00.000Z' })]);
+
+    expect(countAt(track.floor, identityKey(DIALOG))).toBe(1);
+  });
+
   it('does not release on one scan alone', () => {
     const track = trackDebt(DIALOG_FLOOR, [dialogRun(2), dialogRun(1, { sourceTree: 'tree-b' })]);
 

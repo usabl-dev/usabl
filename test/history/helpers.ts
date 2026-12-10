@@ -133,6 +133,8 @@ export function makeFakeHistory(spec: {
       listFiles: async (commit: string) => Object.keys(commits[commit] ?? {}).sort(),
       readFile: async (commit: string, path: string) => commits[commit]?.[path] ?? null,
       isAncestor: async (commit: string, of: string) => commit === of || (main[of] ?? []).includes(commit),
+      // `main` lists every ancestor, as a full clone does. A run reads a reader with no answer as shallow.
+      isShallow: async () => false,
       commitFile: async (parent: string | null, path: string, contents: string) => {
         const id = `h${next}`;
         next += 1;
