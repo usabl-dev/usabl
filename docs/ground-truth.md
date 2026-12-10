@@ -6862,25 +6862,36 @@ made since. A trusted ref given as a name must be a ref of exactly that name
 (`git show-ref --verify`), because git reads a full ref name that does not exist as a tag of the
 same name. The script does not trust the environment it inherits for anything that changes which
 code runs: its first command, with special shell builtins only, runs it again under
-`/usr/bin/env -i` and `/bin/sh` with only its inputs, `PATH`, `HOME`, `TMPDIR`, and the locale,
-marked by `USABL_GATE_PID`, so no `LD_` variable, `NODE_OPTIONS`, `NODE_PATH`, `GIT_` variable,
-shell setting, or exported function from the job reaches a program it runs. Read from standard
+`/usr/bin/env -i` and `/bin/sh` with only its inputs, `PATH`, `HOME`, `TMPDIR`,
+`PLAYWRIGHT_BROWSERS_PATH`, and the locale, marked by `USABL_GATE_PID`, so no `LD_` variable,
+`NODE_OPTIONS`, `NODE_PATH`, `GIT_` variable, shell setting, or exported function from the job
+reaches a program it runs. The locale values pass unchecked. Read from standard
 input, it has no path to run again and exits 4. Before it runs any program, the script checks with
-shell builtins that every `PATH` entry, `HOME`, and `TMPDIR` is absolute and outside the checkout
-and the result folder, also through links, because git and usabl find programs through the same
-`PATH`. It then checks the real path of each program it runs, node, git, mkdir, grep, cat, and
+shell builtins that every `PATH` entry is absolute and outside the checkout and the result folder,
+also through links, because git and usabl find programs through the same `PATH`, and that `HOME`,
+`TMPDIR`, and `PLAYWRIGHT_BROWSERS_PATH`, when set, are absolute, not empty, and outside both
+folders the same way: node reads an empty `HOME` as no home folder, and Playwright then looks for
+Chromium in the checkout, and Playwright runs the Chromium it finds in `PLAYWRIGHT_BROWSERS_PATH`,
+which Playwright's own container image sets. It then checks the real path of each program it runs, node, git, mkdir, grep, cat, and
 sleep, and refuses one inside either folder, such as a link from an outside folder into the
 checkout. It reads node's own link with a `readlink` that is no link itself, asks node for its path
 from the root folder so a version manager shim picks nothing from the checkout, and runs its own
 git calls with no settings from the home folder, no fsmonitor, hook, or fetch program, and
 `GIT_NO_REPLACE_OBJECTS=1`. `usabl check` reads guarded files from the checkout, while the GitHub
 policy check reads them from the commits, so the script judges only a checkout that holds exactly
-the head commit's files. A wrong guess is exit 4, never 0: an input that is missing or malformed,
+the head commit's files. git status trusts the time and size it recorded for each file, so after it
+makes the result folder, the script has git read every tracked file again from disk into a new
+index made from the head commit, with `GIT_NO_REPLACE_OBJECTS=1`, and names up to ten files whose
+bytes differ, each as a JSON string of printable ASCII. A repository whose files git changes as it
+writes them, through a setting in the home folder's git config such as Git LFS, another filter, or
+`core.autocrlf`, is refused by this check. A wrong guess is exit 4, never 0: an input that is missing or malformed,
 a commit id whose length is not the repository's hash length, a run outside the top of the
 checkout, a run it cannot start again in a clean environment, a `PATH` entry that is empty,
-relative, or inside the checkout or the result folder, a `HOME` or `TMPDIR` that is relative or
-inside either folder, a program whose real path is inside either folder, a shallow or sparse clone, a file marked skip-worktree or assume-unchanged, a checkout that is not
-at the head or holds a change or a file git ignores, a trusted ref that names no ref of that
+relative, or inside the checkout or the result folder, a `HOME`, `TMPDIR`, or
+`PLAYWRIGHT_BROWSERS_PATH` that is empty, relative, or inside either folder, a program whose real
+path is inside either folder, a shallow or sparse clone, a file marked skip-worktree or assume-unchanged, a checkout that is not
+at the head or holds a change or a file git ignores, a tracked file whose bytes on disk are not the
+head commit's, a trusted ref that names no ref of that
 exact name, names no commit, or is a short name git could read as a tag, a base commit missing
 from the clone or not the commit the trusted ref names, an engine or a result folder inside the
 checkout, a build that does not match the digest given, an archive `usabl extract-build` refuses,
@@ -6895,8 +6906,11 @@ commits, job isolation on a fresh machine and artifact digests, the installer's 
 setting, the time limits, and the history workflow) and what a team sets up in its own CI for
 each. `.github/CODEOWNERS` names an owner for the script, and this repository's
 `usabl.config.json` lists it in `guardedPaths`. Settings bash reads before the first line
-(`SHELLOPTS` with `onecmd` or `noexec`, and under `bash` `BASH_ENV` and a function named `exec`)
-and a replace ref the CI's clone fetched are not closed; the guide and the threat model say so.
+(`SHELLOPTS` with `onecmd` or `noexec`, tracing with an exported `PS4` that runs a command, and
+under `bash` `BASH_ENV` and a function named `exec`) are not closed, and the script compares paths
+by their letters as written, so a file system that ignores letter case is not covered; the guide
+and the threat model say so. A replace ref the CI's clone fetched is closed by the check of every
+file.
 
 ### 11.5 Mid-task self-check (CLI; MCP optional)
 

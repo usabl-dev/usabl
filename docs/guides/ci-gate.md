@@ -509,8 +509,25 @@ What each input means for the judge:
   submodules, clone each one with full history, as the GitHub judge does. Fetch no replace refs
   (`refs/replace/`): a mirror clone, or a fetch of every ref, brings in any that were pushed, and
   git then writes a replaced file's other bytes into the checkout while `git status` reads clean.
-  A replace ref that swaps a guarded file's edit for its trusted bytes makes the script exit 0 for
-  that edit, and the script does not detect it yet. When your CI checks out
+  `git status` trusts the time and size it recorded for each file, so it also misses a file
+  changed after checkout whose time and size stayed the same. So, after it makes the folder for
+  the result, the script has git read every tracked file again from disk, into a new index made
+  from the head commit with replace refs off, and exits 4 when any file's bytes are not the head
+  commit's. It names up to ten of those files. On usabl's own repository, about 1,000 files and
+  16 MB, this took 0.8 to 2 seconds on a busy machine.
+
+  What this check costs: git can write a file with other bytes than the commit holds, through a
+  setting such as Git LFS, another clean and smudge filter, or `core.autocrlf`. When the setting
+  is in the home folder's git config, as `git lfs install` puts its filter in `~/.gitconfig`, the
+  script's own git, which reads no settings from the home folder, reads such a file back as a
+  different file, and the script exits 4. When the setting is in git's system config or in the
+  clone's own config, the script's git reads it too and this check passes, but `usabl check`
+  compares guarded files byte for byte, so a guarded file the setting changed, such as
+  `usabl.config.json` with Windows line endings, makes the script exit 2. So for the clone this
+  step judges, turn the setting off: clone and check out with `GIT_LFS_SKIP_SMUDGE=1` set, so each
+  LFS file stays the small pointer file the commit holds, clone with
+  `git clone -c core.autocrlf=false`, which keeps that setting in the clone's own config, and use
+  no other filter. Build the app from another clone. When your CI checks out
   a merge commit it made of the change and the target branch, that merge commit is the head: pass
   `git rev-parse HEAD`, not the change's own tip, or the script exits 4. A merge commit as the head
   works, and a guarded edit it brings in still exits 2.
@@ -526,33 +543,50 @@ What each input means for the judge:
     `USABL_OUT`, and `USABL_BUILD_SHA256`: the inputs.
   - `PATH`, which the script checks before it runs any program, as the next item says.
   - `HOME`, kept as the job set it, not a fresh one: Playwright finds the Chromium you installed in
-    its folder under the home folder. The script exits 4 when `HOME` is relative or inside the
-    checkout or the folder for the result.
+    its folder under the home folder. The script exits 4 when `HOME` is set but empty, relative,
+    or inside the checkout or the folder for the result. An empty `HOME` matters: node reads it as
+    no home folder, and Playwright then looks for Chromium in a `.cache` folder inside the
+    checkout, where a change could commit a file that runs as the browser.
   - `TMPDIR`, where node and Chromium keep temporary files, with the same check.
+  - `PLAYWRIGHT_BROWSERS_PATH`, the folder Playwright looks for Chromium in, with the same check.
+    Playwright's own container image sets it to `/ms-playwright`. The value `0`, which tells
+    Playwright to use a folder inside its own package, is not an absolute path, so the script
+    refuses it: give that folder's absolute path instead.
   - `LANG`, `LC_ALL`, `LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`, and
-    `LC_TIME`: the locale.
+    `LC_TIME`: the locale. The script does not check these. glibc reads a value with a slash as
+    the path of a folder of locale files, so a value inside the checkout would make each program
+    read locale files the change commits. Give a locale name, such as `C.UTF-8`, never a path.
 
   It also sets `USABL_GATE_PID` to its own process id, to mark the clean run, and exits 4 if the
   job set that variable. Everything else is dropped: every `LD_` variable, `NODE_OPTIONS`,
-  `NODE_PATH`, every `GIT_` variable, `PLAYWRIGHT_BROWSERS_PATH`, `USABL_STORAGE_STATE`,
-  `SHELLOPTS`, `BASHOPTS`, `BASH_ENV`, `ENV`, `CDPATH`, `IFS`, and exported shell functions. Its
+  `NODE_PATH`, every `GIT_` variable, `XDG_CACHE_HOME`, `USABL_STORAGE_STATE`, `SHELLOPTS`,
+  `BASHOPTS`, `BASH_ENV`, `PS4`, `ENV`, `CDPATH`, `IFS`, and exported shell functions. Its
   own git calls then set `GIT_NO_REPLACE_OBJECTS=1`, so a replace ref in the clone does not make
   them read one object as another. What this costs you: a node or git that needs
   `LD_LIBRARY_PATH` to start cannot run, so the script exits 4; a preload in `NODE_OPTIONS` never
-  reaches usabl; Chromium must be in Playwright's default folder under `HOME`, since
-  `PLAYWRIGHT_BROWSERS_PATH` is dropped; and `USABL_STORAGE_STATE` does not reach usabl, so the
-  judge cannot sign in. Read from standard input, or named without a folder, the script has no path
-  to run again, so it exits 4. `/usr/bin/env` and `/bin/sh` must exist.
+  reaches usabl; Chromium must be in Playwright's default folder under `HOME` or in the folder
+  `PLAYWRIGHT_BROWSERS_PATH` names, since `XDG_CACHE_HOME` is dropped; and `USABL_STORAGE_STATE`
+  does not reach usabl, so the judge cannot sign in. Read from standard input, or named without a
+  folder, the script has no path to run again, so it exits 4. `/usr/bin/env` and `/bin/sh` must
+  exist.
 
   Some settings act before the script's first line, so no script can undo them. When `sh` is bash,
   as on Fedora and RHEL, bash reads `SHELLOPTS` as it starts: with `onecmd` it reads only
   the script's first line, a comment, and exits 0, and with `noexec` it runs nothing and exits 0.
   Other settings in `SHELLOPTS`, such as `errexit` exported to carry `set -e` into scripts, change
-  nothing: the clean run drops them and gives the honest exit code. Under `bash`, rather than `sh`, bash also runs the file `BASH_ENV` names before the script, and a
-  function from the environment named `exec` replaces the builtin the script uses to run itself
-  again. So run the script with `sh`, and drop these variables in the step itself, as the example
-  below does with `env -u SHELLOPTS -u BASHOPTS -u BASH_ENV`. When `sh` is dash, as on Debian and
-  Ubuntu, dash reads none of them.
+  nothing: the clean run drops them and gives the honest exit code. With tracing on, from `xtrace`
+  in an exported `SHELLOPTS` or from `sh -x`, bash expands `PS4` from the environment before each
+  traced command, command substitution included. So a `PS4` that runs a command by name runs it
+  before the script's first check, and if `PATH` also has a slip, such as an empty entry, that
+  command can be a program the change commits, which can rewrite the script before the clean run
+  reads it. Under `bash`, rather than `sh`, bash also runs the file `BASH_ENV` names before the
+  script, and a function from the environment named `exec` replaces the builtin the script uses to
+  run itself again. So run the script with `sh`, do not trace the step, and drop these variables
+  in the step itself, as the example below does with
+  `env -u SHELLOPTS -u BASHOPTS -u BASH_ENV -u PS4`. `PS1` and `PROMPT_COMMAND` matter only to an
+  interactive shell, and the script's shell is not one. When `sh` is dash, as on Debian and
+  Ubuntu, dash reads none of `SHELLOPTS`, `BASHOPTS`, and `BASH_ENV`, and traces only with
+  `sh -x`.
 - **PATH and the programs.** Node.js 22 and git 2.30 or later must be on `PATH`. Every `PATH`
   entry must be an absolute folder outside the checkout and outside the folder for the result,
   also when followed through links. Before it runs any program, the script checks each entry with
@@ -564,15 +598,21 @@ What each input means for the judge:
   script reads where the link leads with the `readlink` on `PATH`, and only when that `readlink`
   is no link itself and is outside both folders; otherwise it exits 4.
   It then asks `node` for its own path once, from the root folder, and runs that program by its
-  full path for every later step. So a version manager shim, such as asdf, mise, or Volta, picks
-  its version from your own settings and the root folder, never from a file in the checkout. A
-  node that is not a shim is simpler still. Then node reads the real path of each other program
-  the script runs: `git`, `mkdir`, `grep`, `cat`, and `sleep`. The script runs each by the path
-  `PATH` gave, which leads to that same file. Apart from these, `readlink`, and the fixed
-  `/usr/bin/env` and `/bin/sh`, everything the script runs is a shell builtin. Its own
-  git calls read no settings from your home folder: if git says the checkout's owner is not you,
-  run the script as the user that owns the clone, or add the folder to `safe.directory` in git's
-  system config.
+  full path for every later step. So a version manager shim, such as asdf, mise, or Volta, never
+  picks its version from a file in the checkout. But the clean run drops the variables a shim may
+  need, such as `ASDF_DATA_DIR`, `ASDF_NODEJS_VERSION`, `MISE_` variables, and `VOLTA_HOME`, so a
+  shim sees only settings in files under `HOME` and in the root folder. No version manager has
+  been tried with the script. If yours needs one of those variables, the script exits 4: put the
+  folder of the real `node` on `PATH` instead of the shim's folder. Then node reads the real path
+  of each other program the script runs: `git`, `mkdir`, `grep`, `cat`, and `sleep`. The script
+  runs each by the path `PATH` gave, which leads to that same file. Apart from these, `readlink`,
+  and the fixed `/usr/bin/env` and `/bin/sh`, everything the script runs is a shell builtin. Its
+  own git calls read no settings from your home folder: if git says the checkout's owner is not
+  you, run the script as the user that owns the clone, or add the folder to `safe.directory` in
+  git's system config. The script compares paths by their letters as written. On a file system
+  that ignores letter case, such as the default on macOS, a `PATH` entry or a folder variable that
+  differs from the checkout's path only in letter case may not be seen as inside the checkout. The
+  script has not run on macOS.
 - **The base commit.** It must be the commit the trusted ref names: the tip of the target branch
   as your CI fetched it. The script exits 4 for any other commit. usabl reads
   `usabl.config.json`, the requirements, the evidence floor, the waivers, and `appBaseUrl` at this
@@ -620,7 +660,7 @@ sandbox cannot start, the run is not a pass.
 | 1    | Regression. The change adds accessibility barriers.                                                                                                             | Block: the step fails           |
 | 2    | Accessibility passes, but a guarded file changed or the requirements could not be loaded, so a code owner must approve. The script cannot see that approval. | Block: the step fails           |
 | 3    | Not covered. usabl could not check or decide all of this change.                                                                                                | Block: the step fails           |
-| 4    | Could not run. An input is missing or wrong, the script could not run itself again in a clean environment, `PATH`, `HOME`, or `TMPDIR` names a folder in the checkout, a program it runs is really in the checkout, the clone is shallow or sparse, the checkout is not the head as it is, a commit or the trusted ref is missing, the base is not the trusted ref's commit, the build or its server failed, or no valid Result. | Could not run: the step fails   |
+| 4    | Could not run. An input is missing or wrong, the script could not run itself again in a clean environment, `PATH` names a folder in the checkout, `HOME`, `TMPDIR`, or `PLAYWRIGHT_BROWSERS_PATH` is empty or names a folder in the checkout, a program it runs is really in the checkout, the clone is shallow or sparse, the checkout is not the head as it is, a file on disk is not the head commit's, a commit or the trusted ref is missing, the base is not the trusted ref's commit, the build or its server failed, or no valid Result. | Could not run: the step fails   |
 
 Any exit other than 0 must fail the step. A wrong guess is never a pass: when the script cannot
 find the base commit or the trusted ref, or cannot confirm the base is the commit the trusted ref
@@ -637,8 +677,9 @@ environment, as [What your CI must give usabl](#what-your-ci-must-give-usabl) sa
 environment".
 
 1. It checks every input. A missing or malformed one exits 4 before anything else runs.
-2. With shell builtins only, it checks it runs at the top of the checkout and that every `PATH`
-   entry, `HOME`, and `TMPDIR` is absolute and outside the checkout and the folder for the result.
+2. With shell builtins only, it checks it runs at the top of the checkout, that every `PATH`
+   entry is absolute and outside the checkout and the folder for the result, and that `HOME`,
+   `TMPDIR`, and `PLAYWRIGHT_BROWSERS_PATH`, when set, are absolute, not empty, and outside both.
    Then it finds `node`, `git`, `mkdir`, `grep`, `cat`, and `sleep` once, checks that each one's
    real path is outside both folders, and checks the checkout: a full clone, not shallow or
    sparse, no marked file, at the head commit, with nothing changed and nothing ignored.
@@ -646,7 +687,9 @@ environment".
    commit, that the base commit is in the clone, and that the base is the commit the trusted ref
    names.
 4. It checks the engine and the folder for the result are outside the checkout, and makes that
-   folder.
+   folder. Then git reads every tracked file in the checkout again, into a new index made from
+   the head commit with replace refs off, and the script exits 4 and names up to ten files when
+   any file's bytes are not the head commit's.
 5. It checks the build archive against the digest you gave, if you gave one, and records the
    digest of the archive it reads.
 6. It unpacks the build with `usabl extract-build` into a new folder.
@@ -681,7 +724,12 @@ to set up in your own CI to keep it.
   policy answer comes from `usabl check`, which reads guarded files from the checkout. So the
   script refuses a checkout that may not hold exactly the head commit's files: a shallow clone, a
   sparse checkout, a file marked skip-worktree or assume-unchanged, a changed file, or a file git
-  ignores.
+  ignores. It also reads every tracked file again and refuses one whose bytes are not the head
+  commit's, which costs a team whose files git changes at checkout, as "The checkout" above says.
+- **Sign-in.** On GitHub, the trusted workflow can sign the judge in with a storage state it sets
+  in `USABL_STORAGE_STATE` from a secret. The script drops that variable, so the judge scans
+  signed out. A screen that needs a sign-in cannot be confirmed, so a change that reaches it is
+  not covered: exit 3. The script has no way to pass a sign-in yet.
 - **The protection on the pipeline file.** Any change can edit the pipeline file that runs it, or
   a copy of this script, and make the step pass on its own run. So the verdict on a change that
   edits the pipeline file is not evidence. On GitHub, `usabl install --branch-rule` and
@@ -794,13 +842,15 @@ git -C "$work/engine" checkout --quiet <a full commit id you trust>
 ```
 
 `--with-deps` installs system packages and needs root. If your runner has no root, use an image
-that already has Chromium's libraries, and drop `--with-deps`.
+that already has Chromium's libraries, and drop `--with-deps`. Playwright's own image is one. It
+sets `PLAYWRIGHT_BROWSERS_PATH=/ms-playwright`, so the install puts Chromium there, and the script
+passes that variable on to Playwright.
 
 Then, in a fresh, full clone of your repository at the head commit, move the build archive
 outside the checkout if your CI put it inside, fetch the target branch, take the base from the
 ref you fetched, and run the script with `sh`, by its path, with the shell settings bash reads at
-start dropped. If your CI checks out a merge commit it made, the head commit id is that merge
-commit's, from `git rev-parse HEAD`.
+start dropped. Do not trace the step with `sh -x`. If your CI checks out a merge commit it made,
+the head commit id is that merge commit's, from `git rev-parse HEAD`.
 
 ```sh
 mv "<where your CI put the archive>/usabl-app-build.tar" "$work/usabl-app-build.tar"
@@ -812,7 +862,7 @@ USABL_TRUSTED_REF="refs/remotes/origin/<target branch>" \
 USABL_ENGINE="$work/engine" \
 USABL_BUILD_ARCHIVE="$work/usabl-app-build.tar" \
 USABL_OUT="$work/out" \
-env -u SHELLOPTS -u BASHOPTS -u BASH_ENV sh "$work/engine/ci/usabl-gate.sh"
+env -u SHELLOPTS -u BASHOPTS -u BASH_ENV -u PS4 sh "$work/engine/ci/usabl-gate.sh"
 ```
 
 `env -u` is in GNU, BSD, macOS, and BusyBox `env`. The step fails unless the script exits 0. Keep `$work/out/usabl-comment.md` and
@@ -1471,11 +1521,24 @@ loads, and the run gives exit 3; a function named `exit` from the environment un
 script's git, so the run gives exit 0; and `mkdir` or `node` on `PATH` as a link from an outside
 folder into the checkout exits 4 and never runs. Tests also give exit 4 for a run from standard
 input (a file named `sh` in the checkout never runs), a `USABL_GATE_PID` the job set, a `HOME`
-inside the checkout, and a relative `TMPDIR`. Exit 2 names each guarded path usabl decided from,
-including a requirements file that only the `requirements` key guards. The `SHELLOPTS` cases
-`onecmd` and `noexec` under bash, and a replace ref the clone fetched, are not closed, as the
-sections above say. A real-browser test runs it on the self-gate screen for exit 0 (verified) and
-on the same screen with a field's label taken away for exit 1 (a regression). The script passes
+inside the checkout, a relative `TMPDIR`, an empty `TMPDIR` or `PLAYWRIGHT_BROWSERS_PATH`, and a
+`PLAYWRIGHT_BROWSERS_PATH` that is relative, inside the checkout, inside the folder for the
+result, or leads into the checkout through a link. More cases that once gave exit 0 now exit 4:
+an empty `HOME`, with which a file the change commits at Playwright's browser path ran as the
+browser and swapped the engine (it never runs now); a replace ref the clone fetched, which made
+the checkout write a guarded file's trusted bytes while git status read clean; and a guarded file
+changed after checkout in a clone that does not trust ctime, which git status also read as clean.
+Both of the last two name the file, and a test checks that at most ten files are named, each as
+an escaped JSON string. Checked by hand, not by a test: `core.autocrlf` or a clean and smudge
+filter in the home folder's git config exits 4, and `core.autocrlf` in the clone's own config
+exits 2, naming the guarded files whose line endings it changed. A stand-in Chromium that only
+`PLAYWRIGHT_BROWSERS_PATH` holds now runs. A new real-browser test runs that layout, Playwright's
+own image, with Chromium and expects exit 1; it has not run yet. Exit 2
+names each guarded path usabl decided from, including a requirements file that only the
+`requirements` key guards. The `SHELLOPTS` cases `onecmd` and `noexec` under bash, and tracing
+with a `PS4` that runs a command, are not closed, as the sections above say. A real-browser test
+runs it on the self-gate screen for exit 0 (verified) and on the same screen with a field's label
+taken away for exit 1 (a regression). The script passes
 shellcheck as POSIX sh, and a test checks that the copy in this guide is the file. It has not run
 on any hosted CI, GitHub's included, and not under dash, BusyBox ash, or macOS. In the example
 above, the tests run the script with `sh` and the inputs the way the last block does, without the
