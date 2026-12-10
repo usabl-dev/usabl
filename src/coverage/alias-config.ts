@@ -3,6 +3,7 @@
  * Reads tsconfig paths and Vite resolve.alias only. It must never guess
  * dynamic alias expressions or traverse package imports.
  */
+import { scrubString } from '../surfaces/scrub.js';
 import { posix as path } from 'node:path';
 import type { FsGlob } from '../contracts/index.js';
 import { parseJsonWithComments } from '../primitives/json-with-comments.js';
@@ -126,7 +127,9 @@ const MAX_EXTENDS_NAMES = 50;
 const SHOWN_NAME_LENGTH = 120;
 
 function shownName(name: string): string {
-  return JSON.stringify(name.length > SHOWN_NAME_LENGTH ? `${name.slice(0, SHOWN_NAME_LENGTH)}...` : name);
+  // A long URL can lose its credential delimiter when shortened.
+  const shown = scrubString(name);
+  return JSON.stringify(shown.length > SHOWN_NAME_LENGTH ? `${shown.slice(0, SHOWN_NAME_LENGTH)}...` : shown);
 }
 
 // What the chain reads of one alias config write down, for the run to say. Each config TypeScript

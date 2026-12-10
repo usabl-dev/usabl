@@ -496,6 +496,7 @@ describe('a references entry usabl cannot follow checks every screen, with a not
 describe('a config name with a credential in it', () => {
   const POISON = 'https://u:SECRETPOISON@example.com/cfg?token=SECRETPOISON';
   for (const [label, tsconfig] of [
+    ['a long references path', JSON.stringify({ ...JSON.parse(PATHS), references: [{ path: POISON.replace('@', 'a'.repeat(140) + '@') }] })],
     ['a references path', JSON.stringify({ ...JSON.parse(PATHS), references: [{ path: POISON }] })],
     ['an extends path', JSON.stringify({ ...JSON.parse(PATHS), extends: `./${POISON}` })],
   ] as const) {
