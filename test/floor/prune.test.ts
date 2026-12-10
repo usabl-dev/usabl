@@ -587,11 +587,15 @@ describe('runFloorPrune round two', () => {
     });
     const config = testConfig({ surfaces: [{ id, url: 'http://127.0.0.1:5173/orders', files: ['fixtures/app/src/ClustersPage.tsx'] }] });
 
+    // The screen id prints without its credential parameter, and the rule id is not shown at all,
+    // so the message has no redaction mark left to look for. Neither value is printed.
     for (const unconfirmed of [false, true]) {
       const outcome = await runFloorPrune(deps, config, new MemoryFloorFs(), { unconfirmed });
-      expect(outcome.message).toContain('[REDACTED]');
+      expect(outcome.message).toContain('on screen orders ');
       expect(outcome.message).not.toContain('SECRETPOISON');
     }
+    const kept = await runFloorPrune(deps, config, new MemoryFloorFs());
+    expect(kept.message).toContain('on screen orders (a rule id that is not shown)');
   });
 
   it('prints a screen id without its credential parameters and hides a credential-like rule id', async () => {
