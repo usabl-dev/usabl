@@ -645,8 +645,8 @@ describe('ci/usabl-gate.sh runs in a clean environment, so no setting it inherit
       // A CI tool outside the checkout, mkdir here, that loads a library of the CI's own. Its run
       // path names the library's folder, so it works with no LD_LIBRARY_PATH. The job's
       // LD_LIBRARY_PATH ends with an empty entry, the slip `export LD_LIBRARY_PATH=/opt/x/lib:$LD_LIBRARY_PATH`
-      // makes, so the loader looks in the folder the tool runs in first. The script runs mkdir in
-      // the checkout, and the change commits a library of that name at its top.
+      // makes, so the loader looks in the folder the tool runs in before the tool's run path. The
+      // script runs mkdir in the checkout, and the change commits a library of that name at its top.
       const n = cases + 1;
       const marker = join(work, `planted-library-ran-${String(n)}`);
       const sources = join(work, `library-sources-${String(n)}`);
