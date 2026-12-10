@@ -570,19 +570,27 @@
   unchanged.
 
 - Egress redaction now reads a quoted password or secret past a quote with a backslash before it,
-  so `password="a\" b"` loses all of `a\" b`, where before the rest of the value after `a\` was
-  printed. A quoted value with no closing quote on its line is now removed to the end of the line;
-  before, only its first word was. The next line is kept. The cost: a Windows path that ends in a
-  backslash inside quotes, or a hint with an open quote, loses the rest of its line. Gate effect:
-  none; only printed text changes.
+  so `password="a\" b\" <value>"` loses all of `a\" b\" <value>`, where before the scrub printed
+  `password="[REDACTED]" <value>"`. A quoted value with no closing quote on its line is now removed
+  to the end of the line; before, only its first word was. The next line is kept. The cost: a
+  Windows path that ends in a backslash inside quotes, or a hint with an open quote, loses the rest
+  of its line. Gate effect: none; only printed text changes.
 
 - Egress redaction now removes the value of a URL parameter whose name holds `token`, `session`,
   `secret`, `password`, `passwd`, `apikey`, `signature`, or `credential`, with the name read the way
   `usabl baseline` reads it: after `?`, `&`, `#`, or `;`, after percent decoding, and before `=`,
   `\=`, or `/`. So `orders?token%3D<value>`, `app;jsessionid=<value>`, and `orders?api_key/<value>`
-  no longer print the value. An ordinary parameter with such a word, such as `?session=keynote`,
-  loses its value too, and in the overlay a coverage gap for a screen whose configured URL holds one
-  is no longer shown on that screen. Gate effect: none; the gate matches floor keys before the scrub.
+  no longer print the value. An ordinary parameter with such a word anywhere in its name, such as
+  `?session=keynote` or `?secretary=bob`, loses its value too. Only the first 1,024 characters after
+  a parameter mark are read for the name, so a megabyte run of escapes is not decoded whole; the
+  slowest shape measured, credential-like parameters back to back, takes 1.5 to 1.9 s for 1 MB.
+  Gate effect: none; the gate matches floor keys before the scrub.
+
+- The overlay shows the coverage gap of a screen whose URL held a credential-like value, such as
+  `?session=demo` or `;jsessionid=...`. The URL reaches the overlay with the value redacted while
+  the live page still holds it, so the overlay hid the gap and said there were no findings on a
+  screen usabl did not see. It now reads each redaction mark as the one value it replaced and
+  matches the rest of the address exactly. Gate effect: none; the overlay is advisory.
 
 - The scrub no longer throws `Maximum call stack size exceeded` on a run of millions of
   characters, such as 5.6 million characters of `eyJa-`, an open `secret="` before 8.4 million
@@ -591,12 +599,16 @@
   in part. Gate effect: none.
 
 - `usabl baseline` now scrubs the screens its partial report lists, which it printed as written.
-  Every baseline line prints a screen id or a coverage gap ref without its URL parameters when one
-  of them has a credential-like name under the screen id rule, such as `?code=`, and the
-  intermittent list prints a rule id through the same check as the refusals. Baseline, `usabl floor
-  prune`, and `usabl debt` cut a printed screen id to 80 characters, and the debt ledger table cuts
-  an element key to 400, each marked `[shortened, N characters omitted]`. The floor and the JSON
-  keep them whole. Gate effect: none.
+  Baseline, `usabl floor prune`, `usabl debt`, and the debt ledger table print a screen id without
+  its URL parameters when one of them has a credential-like name under the screen id rule, such as
+  `?code=`, and print a rule id only when it has the shape of one and no credential-like word, so a
+  rule id such as `api_key/<value>`, or one of 5,000 characters, is not shown. A requirement rule id
+  with a short credential word, such as `intake:auth-login`, is not shown either. They cut a printed
+  screen id to 80 characters, and the ledger table cuts an element key to 400, each marked
+  `[shortened, N characters omitted]`. The floor and the JSON keep them whole. Gate effect: none.
+
+- `usabl floor prune` scrubs and cuts the run summary it prints when the run ends with exit 4, and
+  the message of its own crash. Both were printed as written. Gate effect: none.
 - When `usabl init` cannot read the dev server's port, it tells you to update both `appBaseUrl`
   and each generated `surfaces[].url` in `usabl.config.json`. The CI setup instructions also
   tell you to keep each route path when changing the server address.
