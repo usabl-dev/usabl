@@ -140,34 +140,63 @@ const LEAK_OPENINGS = [
   'x?next=%2Fa%3Ftoken%3D', 'x?sort_key=', '?tok%65n%3D', 'x;session%3D', 'a?api_key%2F',
 ];
 
+// The letters a value's own ending is spelled from. None is a hex digit, so an ending never joins a
+// percent escape.
+const ENDING_LETTERS = 'GHIJKLMNOPQRSTUVWXYZ';
+let valuesMade = 0;
+
+/** The value text with an ending of its own, so no two values anywhere in a run are the same text. */
+function uniqueValue(): string {
+  let n = valuesMade;
+  valuesMade += 1;
+  let ending = '';
+  do {
+    ending = ENDING_LETTERS[n % ENDING_LETTERS.length] + ending;
+    n = Math.floor(n / ENDING_LETTERS.length);
+  } while (n > 0);
+  return `${POISON}${ending}`;
+}
+
+/**
+ * A text of pieces picked at random. Each value in it is unique: if a value the old scrub removed is
+ * printed by the new one, no other copy of it can be what the check matched.
+ */
 function generate(random: () => number, pieces: readonly string[], maxPieces: number): string {
   const count = 1 + Math.floor(random() * maxPieces);
   let text = '';
   for (let i = 0; i < count; i += 1) {
     text += pick(random, pieces);
   }
-  return text;
+  return text.split(POISON).reduce((joined, part) => `${joined}${uniqueValue()}${part}`);
 }
 
 // What the scrub puts in place of what it removes.
-const REDACTION_MARKS = ['[REDACTED]'];
+const REDACTION_MARK = '[REDACTED]';
 
 /**
- * True when `after` is `before` with characters taken out and redaction marks put in, and nothing
- * else: with its marks taken out, `after` is a subsequence of `before`. A character the old scrub
- * removed can come back only by matching a later copy of the same character, so the count of the
- * poison value is checked too.
+ * True when `after` is `before` with runs of it replaced by redaction marks, and nothing else. The
+ * pieces of `after` between its marks must be whole pieces of `before`, in order, with the first at
+ * the start and the last at the end. So kept text cannot move, change, or be spelled from letters
+ * scattered through `before` or from the letters of an old mark. With every generated value unique,
+ * a value the old scrub removed can then appear in `after` only if the check fails.
  */
 function removesOnlyMore(before: string, after: string): boolean {
-  let kept = after;
-  for (const mark of REDACTION_MARKS) kept = kept.split(mark).join('');
-  let at = 0;
-  for (const char of kept) {
-    at = before.indexOf(char, at);
-    if (at < 0) return false;
-    at += char.length;
+  const pieces = after.split(REDACTION_MARK);
+  if (pieces.length === 1) return before === after;
+  const first = pieces[0] ?? '';
+  const last = pieces[pieces.length - 1] ?? '';
+  const lastStart = before.length - last.length;
+  if (lastStart < first.length || !before.startsWith(first) || !before.endsWith(last)) return false;
+  // Each piece at its first place after the one before it. A later place would only leave less of
+  // `before` for the pieces after it.
+  let at = first.length;
+  for (let p = 1; p < pieces.length - 1; p += 1) {
+    const piece = pieces[p] ?? '';
+    const found = before.indexOf(piece, at);
+    if (found < 0 || found + piece.length > lastStart) return false;
+    at = found + piece.length;
   }
-  return after.split(POISON).length <= before.split(POISON).length;
+  return true;
 }
 
 /** Each string in `after` against the string at the same place in `before`. Returns whether any differ. */
@@ -224,6 +253,10 @@ describe('the relation "removes only more"', () => {
     expect(removesOnlyMore('ab', 'ba')).toBe(false);
     // The old scrub removed one copy of the value and kept another; the new one keeps both.
     expect(removesOnlyMore(`${POISON} [REDACTED]`, `${POISON} ${POISON}`)).toBe(false);
+    // A value the old scrub removed comes back, spelled from letters inside a mark.
+    expect(removesOnlyMore('secret=[REDACTED]', 'secret=ACE[REDACTED]')).toBe(false);
+    // A value the old scrub kept after its mark moves in front of the mark.
+    expect(removesOnlyMore(`token=[REDACTED] ${POISON}`, `token=${POISON}[REDACTED]`)).toBe(false);
   });
 });
 
