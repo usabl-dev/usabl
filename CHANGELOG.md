@@ -529,9 +529,12 @@
   meets. Invisible format characters, such as the soft hyphen, the zero width space, and the bidi
   marks, are removed before comparing, so "un" and a soft hyphen before "checked" no longer meets
   "checked". Where a page uses a zero width space or a zero width non-joiner as a word break in a
-  script written with spaces, the words now join and a phrase there no longer meets. Gate effect:
-  for a promoted class, an obligation met only inside a longer word now fails and blocks; for a
-  preview class, it now shows a preview finding and the verdict does not change.
+  script written with spaces, the words now join and a phrase there no longer meets. Removing
+  them also makes a split word whole, so "Ge", a soft hyphen, and "speichert" now meets
+  "gespeichert". Gate effect: for a promoted class, an obligation met only inside a longer word
+  now fails and blocks, and an obligation whose word a soft hyphen or zero width space split on
+  the page can now pass where it failed; for a preview class, the preview finding appears or goes
+  away, and the verdict does not change.
 
 - usabl says the states a screen reader says for a control: "checked", "not checked", or "mixed"
   for a checkbox, "on" or "off" for a switch, "pressed", "not pressed", or "mixed" for a toggle
@@ -551,15 +554,19 @@
 
 - A required word no longer counts when a negating word comes up to three words before it, in
   the same announcement and the same clause. A clause ends at a period, comma, semicolon, colon,
-  question mark, or exclamation mark followed by a space, and reading also stops at "but". The
-  negating words are "not", "partially", "cannot", "no", "never", and "nothing", and a contraction
-  of "not" from a fixed list of stems, such as "isn't", "couldn't", or "won't". So "not checked"
-  and "isn't checked" do not meet "checked"; "Changes could not be saved", "No changes saved", and
-  "Never saved" do not meet "saved"; and "Cannot save" does not meet "save". A required "not
-  checked" still meets "not checked", and a checkbox named "Do not notify" still meets "checked",
-  since the name is another announcement. A negating word in a name or live text counts too, so
-  "Do not disturb" no longer meets "disturb"; require "do not disturb". The rule reads words, not
-  meaning, so "not only saved but synced" no longer meets "saved".
+  question mark, exclamation mark, or ellipsis character followed by white space, with any closing
+  quotes or brackets between, and at a hyphen, en dash, or em dash with white space on both sides.
+  Reading also stops at "but". The negating words are "not", "partially", "cannot", "unable",
+  "no", "never", and "nothing", and a contraction of "not" from a fixed list of stems, such as
+  "isn't", "couldn't", "won't", or "mightn't". So "not checked" and "isn't checked" do not meet
+  "checked"; "Changes could not be saved", "No changes saved", and "Never saved" do not meet
+  "saved"; and "Cannot save" and "Unable to save your changes" do not meet "save".
+  "No connection – changes saved locally" and "(Not now.) Saved" still meet "saved". A required
+  "not checked" still meets "not checked", and a checkbox named "Do not notify" still meets
+  "checked", since the name is another announcement. A negating word in a name or live text
+  counts too, so "Do not disturb" no longer meets "disturb"; require "do not disturb". The rule
+  reads words, not meaning, so "not only saved but synced" no longer meets "saved", and "Invoice
+  No 5 saved", where "No" is a number sign, no longer meets "saved".
 
 - A negating prefix, "un-" or "non-", joined by a hyphen to the word after it makes one word with
   it. So "un-checked" does not meet "checked" and "Non-compliant" does not meet "compliant", while
@@ -570,9 +577,12 @@
   word. `normalizeToken`, a library export, now gives other text for such input: "Non-compliant"
   gives "noncompliant", and invisible format characters are removed. `usabl verify calibration`
   reads the same negation rule as the voice lane for every phrase, where before it read only "not"
-  and "partially" before checked, pressed, and expanded. Gate effect for this entry and the one
-  before it: for a promoted class, such an obligation now fails and blocks; for a preview class, it
-  shows a preview finding and the verdict does not change.
+  and "partially" before checked, pressed, and expanded. Joining the prefix also adds passes:
+  "Un-lock" now meets "unlock" and "Non-compliant" meets "noncompliant", where both missed before.
+  Gate effect for this entry and the one before it: for a promoted class, such an obligation now
+  fails and blocks, and an obligation for "unlock" or "noncompliant" on a page that writes the
+  hyphen can now pass where it failed; for a preview class, the preview finding appears or goes
+  away, and the verdict does not change.
 
 - A voice lane miss no longer says the required words were not present in the text it quotes. The
   quote often held them, as in "Changes could not be saved" for a required "saved". The miss now
