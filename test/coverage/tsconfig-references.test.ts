@@ -673,4 +673,26 @@ describe('a references entry usabl cannot open as a file', { timeout: 30_000 }, 
       expect(cov.gaps[0]?.reason).toMatch(/cannot open/u);
     });
   }
+
+  // A config that failed to open is not opened again, so one broken file gives one gap.
+  it('a top config listed in references that cannot be opened gives one gap, which names it', async () => {
+    const cov = await coverageIn(async (dir) => {
+      await writeFile(join(dir, 'tsconfig.json'), JSON.stringify({ ...JSON.parse(PATHS), references: [{ path: './tsconfig.app.json' }] }));
+      await symlink('/dev/zero', join(dir, 'tsconfig.app.json'));
+    });
+    expect(screens(cov)).toEqual(['home', 'settings']);
+    expect(gapRefs(cov)).toEqual([['tsconfig.json', 'not-covered']]);
+    expect(cov.gaps[0]?.reason.slice(0, SHOWN)).toMatch(/^Fix the references in tsconfig\.json, then run usabl again\./u);
+    expect(cov.gaps[0]?.reason.slice(0, SHOWN)).toMatch(/it references "\.\/tsconfig\.app\.json", which usabl cannot open as a file/u);
+  });
+
+  it('a top config that cannot be opened, listed by another config, gives one gap', async () => {
+    const cov = await coverageIn(async (dir) => {
+      await symlink('tsconfig.json', join(dir, 'tsconfig.json'));
+      await writeFile(join(dir, 'tsconfig.app.json'), JSON.stringify({ ...JSON.parse(PATHS), references: [{ path: './tsconfig.json' }] }));
+    });
+    expect(screens(cov)).toEqual(['home', 'settings']);
+    expect(gapRefs(cov)).toEqual([['tsconfig.json', 'not-covered']]);
+    expect(cov.gaps[0]?.reason.slice(0, SHOWN)).toMatch(/^Fix tsconfig\.json, then run usabl again\./u);
+  });
 });
