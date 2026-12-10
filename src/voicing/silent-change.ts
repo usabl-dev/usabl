@@ -195,7 +195,8 @@ function total(counts: Record<string, number>): number {
 
 const MANUAL_CHECK = 'Check this step by hand with a screen reader.';
 
-const GAP_TEXT: Record<SilentChangeGap, { why: string; fix: string }> = {
+/** Why each gap was not judged, and what to do. The watch of a test's own actions reuses it. */
+export const GAP_TEXT: Record<SilentChangeGap, { why: string; fix: string }> = {
   navigated: {
     why: 'the page navigated, or its address path changed, during the step, so the two tree reads describe different pages',
     fix: MANUAL_CHECK,
