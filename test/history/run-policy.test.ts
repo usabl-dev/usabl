@@ -14,6 +14,8 @@ import { verifyReceipt } from '../../src/evidence/receipt.js';
 import { canonicalize } from '../../src/primitives/canonical.js';
 import { formatSummary } from '../../src/output/summary.js';
 import { projectPrComment } from '../../src/surfaces/pr-comment.js';
+import { evaluateStopDecision } from '../../src/surfaces/stop-hook.js';
+import { projectOverlay } from '../../src/surfaces/overlay-host.js';
 import { parseResultDocument } from '../../src/intake/result-document.js';
 import { serializeRecord, type HistoryRecord } from '../../src/history/record.js';
 import type { CoverageGap, DebtPolicyConfig, Deps, Draft, EvidenceFloor, HistoryReader, Result, ScreenScan, UsablConfig } from '../../src/contracts/index.js';
@@ -203,6 +205,24 @@ describe('with the overdue debt policy on', () => {
 
     expect(canonicalize(off)).toBe(canonicalize(plain));
     expect(off.verdict).toBe('verified');
+  });
+
+  it('hides private screen and rule labels in every overdue notice', async () => {
+    const blocked = await run(depsFor({ floor: DUE_PAST, drafts: [dialogAt(1)] }), ON);
+    const overdue = blocked.overdueDebt!;
+    const entry = { ...overdue.blocking[0]!, screenId: '/orders?code=abc', rule: 'policy/token/example' };
+    const result = { ...blocked, overdueDebt: { ...overdue, blocking: [entry] } };
+    const notices = [
+      projectPrComment(result, ON),
+      formatSummary(result),
+      evaluateStopDecision(result, { stopHookActive: false }).message,
+      projectOverlay(result).overdueDebt?.lines.join('\n') ?? '',
+    ];
+    for (const notice of notices) {
+      expect(notice).toContain('a rule id that is not shown');
+      expect(notice).not.toContain(entry.screenId);
+      expect(notice).not.toContain(entry.rule);
+    }
   });
 
   it('shows the overdue debt in the pull request comment and the terminal summary, without element keys', async () => {

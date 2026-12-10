@@ -49,6 +49,18 @@ describe('usabl debt with the overdue debt policy', () => {
     expect(outcome.text).not.toContain(DIALOG.elementKey!);
   });
 
+  it.each([['debt', runDebt], ['debt overdue', runOverdue]] as const)(
+    'hides sensitive screen and rule labels from the %s report',
+    async (_name, command) => {
+      const entry = { ...DIALOG, screenId: '/orders?token=abc', rule: 'policy/token/example', due: '2026-10-01T00:00:00.000Z' };
+      const floor = JSON.stringify(floorOf([entry]));
+      const outcome = await command(undefined, async () => floor, 'HEAD', NOW, { policy: { enforce: true }, waivers: [] });
+      expect(outcome.text).toContain('a rule id that is not shown');
+      expect(outcome.text).not.toContain(entry.screenId);
+      expect(outcome.text).not.toContain(entry.rule);
+    },
+  );
+
   it('says nothing is overdue when the policy sets no deadline', async () => {
     const outcome = await runDebt(history(), async () => JSON.stringify(FLOOR), 'HEAD', NOW, { policy: { enforce: true }, waivers: [] });
 
