@@ -15,7 +15,9 @@
   touches a screen with overdue debt. Do not make `overdue-debt` a required check: it never
   runs on a pull request, so a required check would hold every pull request. Turn the policy on
   with `usabl debt policy on`, and set a deadline with `debtPolicy.maxAgeDays` or
-  `usabl baseline --due <date>`.
+  `usabl baseline --due <date>`. The policy and the `overdue-debt` job need an engine pin from
+  this version or later; an older pin drops `debtPolicy` without an error, so CI does not apply
+  the policy while the local CLI and the Stop hook do.
 
 Run it from your app's root, after `usabl init` has written `usabl.config.json`:
 
@@ -298,6 +300,11 @@ usabl's own, so it does not tell you the file is out of date. Run `usabl install
 `--docs-ci`) again: the command rewrites the gate to this draft, whose judge fetches that commit
 with its full history. It keeps the engine pin and the branch, and says the fetch changed. Each
 earlier draft described above gets the full fetch too. A file you edited is refused, as before.
+
+A rewrite keeps the engine pin, but the overdue debt policy and the `overdue-debt` job need an
+engine pin from this version or later, so move a pin the file kept from an earlier build: an older
+pin drops `debtPolicy` without an error, so CI does not apply the policy while the local CLI and
+the Stop hook do.
 
 A gate from usabl 0.2.x also fetched the base branch with depth 1 when the clone lacked it. That
 gate is not a draft this version recognises: `usabl doctor` reports it as drifted, and `usabl

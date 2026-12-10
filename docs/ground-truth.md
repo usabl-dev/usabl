@@ -4431,7 +4431,10 @@ covers (the gate's own `waiverMatchesFinding` rule), does not block. Overdue deb
 screen gives one warning line and never blocks. The policy only adds a reason to block. It never
 removes one, never lowers a floor, and never turns a gap into a pass. The policy is read from the
 same config the run uses, so in CI and under the guard it is the trusted config when a change
-edits it, and a change cannot turn the policy off for itself.
+edits it, and a change cannot turn the policy off for itself. In CI, the policy and the
+`overdue-debt` job need an engine pin from this version or later; an older pinned engine drops
+`debtPolicy` without an error, so CI does not apply the policy while the local CLI and the Stop
+hook do.
 
 **Unknown age.** With `maxAgeDays` set, the run also hands the gate the accepted identities whose
 first-seen date it does not have, with the real cause: tracking is off (no reader, no history
@@ -6690,8 +6693,12 @@ them. A gate, docs gate, or history workflow that is byte for byte the unedited 
 to this draft with the engine pin it held, if it held one. The rewrite line says when the trigger
 moved, from which branch to which, and the line to change to put it back (`origin/HEAD` can be
 stale after a rename), and says to commit the file. Doctor reads such a file as drifted and says
-to run the installer; it says the pin is kept only when the file has one. A gate or docs gate that
-is byte for byte the draft a build from before the Enforce accessibility step named what holds the
+to run the installer; it says the pin is kept only when the file has one. On every install run, the
+report names the build commit only for the files that hold it, and says which pin each rewritten
+file kept when that pin is not the build commit. When `usabl.config.json` sets `debtPolicy` and a
+file holds such a pin, rewritten or left alone, the report adds that the policy and the
+`overdue-debt` job need an engine at the build commit or later, and to move an older pin. A gate
+or docs gate that is byte for byte the draft a build from before the Enforce accessibility step named what holds the
 merge wrote, for any branch and either submodule form, decides the same verdict. Doctor reads it
 as this draft: wired when pinned, and drifted only for the placeholder or a missing submodule
 setting. The installer rewrites it to this draft, keeps its pin and branch, and says the earlier
