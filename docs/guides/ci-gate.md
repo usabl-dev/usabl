@@ -297,6 +297,20 @@ a pass, and prints one line that says what holds the merge. Each line starts
 
 Only a regression has accessibility barriers. `usabl-required` blocks the merge in every case.
 
+The "Enforce policy" step in `usabl-policy` fails when a guarded file changed and no code owner
+has approved this head yet. An approval clears that. It also fails when the pull request changes
+the design requirements (a requirement file, or the `requirements` entry in `usabl.config.json`)
+and they do not load at the pull request's head. It then prints
+`blocked: the design requirements do not load at the head of this pull request.`, one line for each
+file with its error, and exit 3. An approval does not clear that: fix the files in the pull request
+and push. A pull request that repairs requirements that do not load on the base branch passes once
+a code owner approves it, because its head loads.
+
+The judge reads the requirements from the base branch. When they do not load there, no screen is
+checked: every pull request that changes a UI file is blocked as not covered until a pull request
+repairs them. A pull request that changes no UI file and no guarded file still passes, and its
+usabl comment says the requirements on the base branch do not load.
+
 ## Time limits
 
 Every job in the workflows usabl writes has a time limit, set with `timeout-minutes` on the
