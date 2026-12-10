@@ -339,6 +339,64 @@ describe('a references entry TypeScript reads is followed, with no gap and no no
   });
 });
 
+// TypeScript compiles each file with the one config whose include holds it. It does not merge the
+// configs a folder holds or lists. usabl cannot tell which config a file belongs to, so each config
+// keeps its own aliases, and an import is followed through every config that maps it.
+describe('each config keeps its own aliases', () => {
+  const viteShape = (order: readonly string[], nodePaths: Record<string, string[]>): Record<string, string> => ({
+    'tsconfig.json': referencing(...order),
+    'tsconfig.node.json': JSON.stringify({ compilerOptions: { paths: nodePaths }, include: ['vite.config.ts'] }),
+    'tsconfig.app.json': JSON.stringify({ compilerOptions: { paths: { '@/*': ['./src/*'] } }, include: ['src'] }),
+  });
+  const ORDERS = [
+    ['./tsconfig.node.json', './tsconfig.app.json'],
+    ['./tsconfig.app.json', './tsconfig.node.json'],
+  ] as const;
+
+  it('a config that maps @/ elsewhere does not hide the app config, in either order', async () => {
+    for (const order of ORDERS) {
+      const cov = await coverageOf(viteShape(order, { '@/*': ['./*'] }));
+      expect(screens(cov), order.join(' ')).toEqual(['home', 'settings']);
+      expect(cov.gaps, order.join(' ')).toEqual([]);
+      // The other config leads the import to no file, so the plan is the same and there is nothing
+      // to explain.
+      expect(cov.discoveryNotes, order.join(' ')).toBeUndefined();
+    }
+  });
+
+  it('a config with one exact entry does not hide the app wildcard, in either order', async () => {
+    for (const order of ORDERS) {
+      const files = {
+        ...app,
+        ...viteShape(order, { '@/theme': ['./theme.ts'] }),
+        'src/Home.tsx': `import { theme } from '@/theme';`,
+        'src/Settings.tsx': `import { theme } from './theme';`,
+        'src/theme.tsx': `export const theme = 1;`,
+      };
+      const cov = await computeCoverage(fsOf(files), config, ['src/theme.tsx']);
+      expect(screens(cov), order.join(' ')).toEqual(['home', 'settings']);
+      expect(cov.gaps, order.join(' ')).toEqual([]);
+      expect(cov.discoveryNotes, order.join(' ')).toBeUndefined();
+    }
+  });
+
+  // Two configs of one folder lead the import to two files. usabl follows both and says so.
+  it('two configs that lead an import to two files: both are followed, with a note', async () => {
+    const files = {
+      ...app,
+      'tsconfig.json': PATHS,
+      'tsconfig.app.json': JSON.stringify({ compilerOptions: { paths: { '@/*': ['./src/app/*'] } } }),
+      'src/app/components/Card.tsx': `export const Card = 2;`,
+    };
+    const cov = await computeCoverage(fsOf(files), config, ['src/app/components/Card.tsx']);
+    expect(screens(cov)).toEqual(['home']);
+    expect(cov.gaps).toEqual([]);
+    expect(noteRefs(cov)).toEqual(['src/Home.tsx']);
+    expect(cov.discoveryNotes?.[0]?.reason).toContain('more than one way');
+    expect(cov.discoveryNotes?.[0]?.reason).toContain('src/app/components/Card.tsx, src/components/Card.tsx');
+  });
+});
+
 describe('a references entry usabl cannot follow checks every screen, with a note', () => {
   it('a config that does not exist, named as a file or as a folder', async () => {
     for (const [entry, shown] of [
