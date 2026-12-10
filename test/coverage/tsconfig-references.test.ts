@@ -465,13 +465,26 @@ describe('a references entry usabl cannot follow checks every screen, with a not
   });
 });
 
-describe('a references list TypeScript reports an error for is a gap', () => {
+// TypeScript reports an error for a references that is not a list and for an entry that is not an
+// object. A null entry stops it with an internal error.
+describe('a references list TypeScript reports an error for, or stops on, is a gap', () => {
   it('says what to fix first', async () => {
-    for (const references of ['5', '"./a.json"', '{}', '[5]', '[null]', '[{}]', '[{"path":5}]', '[{"path":"./a.json"},{"prepend":true}]']) {
+    for (const references of ['5', '"./a.json"', '{}', '[5]', '["./a.json"]', '[true]', '[null]']) {
       const cov = await coverageOf({ 'tsconfig.json': `{"references":${references},${PATHS.slice(1)}`, 'a.json': '{}' });
       expect(screens(cov), references).toEqual(['home', 'settings']);
       expect(gapRefs(cov), references).toEqual([['tsconfig.json', 'not-covered']]);
       expect(cov.gaps[0]?.reason.slice(0, SHOWN), references).toMatch(/^Fix the references in tsconfig\.json, then run usabl again\./u);
+    }
+  });
+
+  // An entry that is an object with no path string names no config. TypeScript skips it and reports
+  // nothing, so usabl skips it too.
+  it('an entry with no path string is skipped, with no gap and no note', async () => {
+    for (const references of ['[{}]', '[{"path":5}]', '[{"path":null}]', '[[]]', '[{"path":"./a.json"},{"prepend":true}]']) {
+      const cov = await coverageOf({ 'tsconfig.json': `{"references":${references},${PATHS.slice(1)}`, 'a.json': '{}' });
+      expect(screens(cov), references).toEqual(['home', 'settings']);
+      expect(cov.gaps, references).toEqual([]);
+      expect(cov.discoveryNotes, references).toBeUndefined();
     }
   });
 
