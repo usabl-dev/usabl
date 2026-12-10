@@ -4076,23 +4076,30 @@ git history, so revoke it.
 
 **How messages print an identity.** The floor keeps a screen id, a rule, and an element key whole,
 because keys match byte for byte, and nothing here changes that. Only the printed copy changes:
-- A screen id that baseline, `usabl floor prune`, or `usabl debt` prints is scrubbed and cut to 80
-  characters (`TEXT_CAPS.screenId` in `src/output/bounded-text.ts`), and an element key in the debt
-  ledger table is cut to 400 (`TEXT_CAPS.elementKey`), each marked `[shortened, N characters
-  omitted]` as any other long field is. The ledger's JSON keeps both whole.
-- In the other baseline lines, the partial report, the intermittent list, and the coverage gaps,
-  a screen id or a gap ref is printed without its URL parameters when one of them looks like a
-  credential under the screen id rule above. The scrub alone reads only the long words, so
-  `orders?code=<value>` would print its value; it prints as `orders`. The credential key refusal
+- A screen id that baseline, `usabl floor prune`, `usabl debt`, or the debt ledger table prints is
+  scrubbed and cut to 80 characters (`TEXT_CAPS.screenId` in `src/output/bounded-text.ts`), and an
+  element key in the debt ledger table is cut to 400 (`TEXT_CAPS.elementKey`), each marked
+  `[shortened, N characters omitted]` as any other long field is. The ledger's JSON keeps both
+  whole.
+- Each of them, apart from the refusals named next, prints a screen id, and baseline a coverage
+  gap ref, without its URL parameters when one of them looks like a credential under the screen id
+  rule above (`printedScreen` in `src/surfaces/scrub.ts`). The scrub alone reads only the long
+  words, so `orders?code=<value>` would print its value; it prints as `orders`. That covers the
+  lines for floor entries kept or removed because a run could not confirm them, which baseline and
+  floor prune both print for entries carried from the committed floor. The credential key refusal
   and the refusals for old floor entries print each screen cut at its first URL parameter mark, as
   before.
-- Baseline prints a rule id through one check, in its refusals and in the intermittent list: only
-  when the rule id has the shape of one (letters and digits with `-`, `_`, `.`, `/`, or `:` between
-  them, at most 120 characters) and no word of the screen id rule, read as if each part between `/`
-  and `:` were a parameter name. Otherwise the line says "a rule id that is not shown" and one more
-  line says why. So a real rule id with a short word of that rule, such as the requirement rule id
-  `intake:auth-login` or `intake:promo-code`, is not shown, and a rule id with the shape of one and
-  no such word, such as `abc/<value>`, is printed as written.
+- Baseline, floor prune, `usabl debt`, and the debt ledger table print a rule id through one check
+  (`shownRuleId` in `src/surfaces/scrub.ts`): only when the rule id has the shape of one (letters
+  and digits with `-`, `_`, `.`, `/`, or `:` between them, at most 120 characters) and no word of
+  the screen id rule, read as if each part between `/` and `:` were a parameter name. Otherwise the
+  line says "a rule id that is not shown" and one more line says why. So `api_key/<value>` and a
+  rule id of 5,000 characters are not shown; a real rule id with a short word of that rule, such
+  as the requirement rule id `intake:auth-login` or `intake:promo-code`, is not shown either, in
+  the `usabl debt` rows too; and a rule id with the shape of one and no such word, such as
+  `abc/<value>`, is printed as written.
+- `usabl floor prune` scrubs and cuts the summary of a run that ended with exit 4, and the message
+  of its own crash, before it prints them, as baseline does with the same summary.
 
 **The blind spot, stated plainly.** A screen whose content fails to mount reads `verified` until it
 declares a signal. With floored debt on it, the run shows the notice and claims nothing fixed. With
@@ -8187,14 +8194,19 @@ line. A URL parameter whose name holds a long credential word (`token`, `session
 `password`, `passwd`, `apikey`, `signature`, `credential`) loses its value, read the way the
 baseline refusal reads names (`src/primitives/credential-query.ts`): after `?`, `&`, `#`, or `;`,
 after percent decoding, and with `=`, `\=`, or `/` after the name, so `orders?token%3D<value>`,
-`app;jsessionid=<value>`, and `orders?api_key/<value>` lose the value. Each new rule removes some
-ordinary text too, and the threat model lists two examples of each. In the overlay, a coverage gap
-for a screen whose configured URL holds such a parameter, such as `?session=demo`, is no longer
-shown on that screen, because the overlay compares the scrubbed address with the live one.
+`app;jsessionid=<value>`, and `orders?api_key/<value>` lose the value. Only the first 1,024
+characters after a mark are read for the name. Each new rule removes some ordinary text too, and
+the threat model lists examples of each; the word is found anywhere in a name, so
+`?secretary=bob` loses its value as well. The overlay receives a screen URL and a coverage gap ref
+scrubbed, so `?session=demo` reaches it as `?session=[REDACTED]` while the live page still holds
+the value. It reads each `[REDACTED]` in a URL-shaped ref or screen URL as one run of characters
+other than `&` and `#`, and matches the rest exactly, so the gap is still shown on that screen. A
+ref with no mark is matched exactly, as before.
 
 It does not read a credential under an ordinary or short parameter name (`?state=`, `?code=`), in
-a path (`/reset/<token>`), in an accessible name or other text with no key word before it, or in
-base64, unless the value has a shape the patterns know. A text the patterns cannot finish, such as
+a path (`/reset/<token>`), in an accessible name or other text with no key word before it, under a
+parameter name longer than 1,024 characters, or in base64, unless the value has a shape the
+patterns know. A text the patterns cannot finish, such as
 a URL user name of millions of backslash pairs, is replaced by one fixed note and is never printed
 in part. Threat 6 in the threat model has the full list.
 
@@ -8238,9 +8250,12 @@ in part. Threat 6 in the threat model has the full list.
   This is measured on those shapes, not proven for every input. The dense 1 MB page in
   `test/surfaces/scrub-redaction-time.test.ts` took 0.6 to 0.9 s through `scrubString` on
   2026-12-09, on a shared eight-core machine under a load of 11 to 19. With the quoted value and
-  URL parameter shapes added to it later that day, it took 0.8 to 1.8 s under a load of 27 to 30.
-  The test holds the growth ratio and a 10 s limit for that page. The shapes and the functions are listed in the threat model,
-  Threat 9, "Credential-dense input".
+  URL parameter shapes added to it later that day, it took 0.8 to 1.8 s under a load of 27 to 30,
+  and with runs of escaped marks and of short parameters added on 2026-12-10, 0.8 s under a load
+  of 17. The slowest single shape at 1 MB is credential-like parameters back to back, 1.5 to 1.9 s.
+  The test holds the growth ratio, a 10 s limit for that page, and the ratio of short parameters at
+  1 MB, and runs each timing in a worker thread with a 90 s deadline. The shapes and the functions
+  are listed in the threat model, Threat 9, "Credential-dense input".
 
 ### Accessibility tree lookups
 
