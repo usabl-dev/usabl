@@ -25,6 +25,7 @@ const UNICODE_HYPHEN = String.fromCodePoint(0x2010);
 const NON_BREAKING_HYPHEN = String.fromCodePoint(0x2011);
 const EM_DASH = String.fromCodePoint(0x2014);
 const ELLIPSIS = String.fromCodePoint(0x2026);
+const MODIFIER_TURNED_COMMA = String.fromCodePoint(0x2bb);
 
 function tokens(texts: string[]): AnnouncementToken[] {
   if (texts.length === 1) {
@@ -195,6 +196,29 @@ describe('a clause also ends at a spaced dash, an ellipsis, and a closing quote 
   });
 
   it.each([...ends, ...notEnds])('in calibration, %j in %j meets: %s', (required, texts, expected) => {
+    expect(calibrationMeets(required, texts)).toBe(expected);
+  });
+});
+
+describe('"unable" and "cannot" negate, and the modifier letter turned comma is an apostrophe', () => {
+  // "unable" was not a negating word, so a page that said it could not save met "save". The
+  // modifier letter turned comma stays a letter when normalizing, so "isnʻt" was one word that no
+  // rule read. "cannot" was already a negating word; its row keeps it one.
+  const cases: Case[] = [
+    ['save', ['Unable to save your changes'], false],
+    ['saved', ['Changes cannot be saved'], false],
+    ['saved', ['Saved. Unable to sync'], true],
+    ['sync', ['Saved. Unable to sync'], false],
+    ['checked', [`Box isn${MODIFIER_TURNED_COMMA}t checked`], false],
+    ['saved', [`Changes won${MODIFIER_TURNED_COMMA}t be saved`], false],
+    ['saved', [`Plan${MODIFIER_TURNED_COMMA}t saved`], true],
+  ];
+
+  it.each(cases)('in the voice lane, %j in %j meets: %s', (required, texts, expected) => {
+    expect(obligationSatisfied([required], tokens(texts))).toBe(expected);
+  });
+
+  it.each(cases)('in calibration, %j in %j meets: %s', (required, texts, expected) => {
     expect(calibrationMeets(required, texts)).toBe(expected);
   });
 });

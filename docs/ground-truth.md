@@ -1335,17 +1335,19 @@ that is exactly "on" or "off" is met only by a state of the stop, never by the n
 
 Negation. A match does not count when a negating word comes up to three words before it, in the
 same announcement and the same clause. The negating words are "not", "partially", "cannot",
-"no", "never", and "nothing", and a contraction of "not" made from one of these stems: isn,
-wasn, aren, weren, don, doesn, didn, can, couldn, won, wouldn, shouldn, hasn, haven, hadn,
+"unable", "no", "never", and "nothing", and a contraction of "not" made from one of these stems:
+isn, wasn, aren, weren, don, doesn, didn, can, couldn, won, wouldn, shouldn, hasn, haven, hadn,
 mustn, needn, ain, mightn, shan, daren, and oughtn. A contraction counts when it is typed with
-an apostrophe that normalizing removes, such as ' or ’, or with the modifier letter apostrophe ʼ. "isnt" with no
-apostrophe, or "isnʹt" with the modifier letter prime, is not read as a contraction, so "Box
-isnt checked" still meets "checked". "Column T selected" and "Plan T saved" are not
-contractions, so they meet "selected" and "saved". So "not checked" does not meet "checked",
-while it does meet "not checked"; "Changes could not be saved", "Couldn't be saved", "No changes
-saved", "Nothing was saved", and "Never saved" do not meet "saved"; "Message not yet sent" does
-not meet "sent"; "Cannot save" does not meet "save"; and "Partially saved" does not meet
-"saved".
+an apostrophe that normalizing removes, such as ' or ’, or with the modifier letter apostrophe ʼ
+or the modifier letter turned comma ʻ. "isnt" with no apostrophe, or "isnʹt" with the modifier
+letter prime, is not read as a contraction, so "Box isnt checked" still meets "checked".
+"Column T selected" and "Plan T saved" are not contractions, so they meet "selected" and
+"saved". So "not checked" does not meet "checked", while it does meet "not checked"; "Changes
+could not be saved", "Changes cannot be saved", "Couldn't be saved", "No changes saved",
+"Nothing was saved", and "Never saved" do not meet "saved"; "Message not yet sent" does not meet
+"sent"; "Cannot save" and "Unable to save your changes" do not meet "save"; and "Partially
+saved" does not meet "saved". A negating word after the match does not reach it, so "Saved.
+Unable to sync" meets "saved".
 
 Reading stops at the start of the announcement that holds the match (the name, the role, one
 state, or one live text), at the end of a clause, and at the word "but". A clause ends at a

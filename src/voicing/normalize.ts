@@ -5,7 +5,9 @@
  */
 import type { AnnouncementToken } from '../contracts/index.js';
 
-const MODIFIER_APOSTROPHE = String.fromCodePoint(0x02bc);
+// Letters a page can type as the apostrophe of a contraction: the modifier letter apostrophe and
+// the modifier letter turned comma. Normalizing keeps letters, so "isnʼt" stays one word.
+const APOSTROPHE_LETTERS: readonly string[] = [String.fromCodePoint(0x02bc), String.fromCodePoint(0x02bb)];
 
 /**
  * Words usabl says only as a state, which names also often hold: "on" and "off" for a switch, as
@@ -30,8 +32,9 @@ export const STATE_ONLY_WORDS: readonly string[] = ['on', 'off'];
  *   a reader can say "partially checked" for a mixed box, and a page can say "Partially saved".
  * - contractionStems: one of these joined to "t" by an apostrophe is a negating word. Normalizing
  *   turns the apostrophe in "isn't" into a space, so "isn't" compares as the two words "isn t". The
- *   modifier letter apostrophe is a letter, so "isnʼt" keeps it and stays one word. Only these stems
- *   count, so "Column T" and "Plan T" are not read as contractions.
+ *   modifier letter apostrophe and the modifier letter turned comma are letters, so "isnʼt" keeps
+ *   one and stays one word. Only these stems count, so "Column T" and "Plan T" are not read as
+ *   contractions.
  * - hyphenPrefixes: one of these joined by a hyphen to the word after it says the opposite of that
  *   word, as in "un-checked" and "Non-compliant". normalizeToken joins the two into one word, so
  *   "un-checked" compares as "unchecked" and the plain word is not a whole word there. A prefix
@@ -53,7 +56,7 @@ export const NEGATION: Readonly<{
   clauseEnds: readonly string[];
   clauseDashes: readonly string[];
 }> = {
-  words: ['not', 'partially', 'cannot', 'no', 'never', 'nothing'],
+  words: ['not', 'partially', 'cannot', 'unable', 'no', 'never', 'nothing'],
   contractionStems: [
     'isn',
     'wasn',
@@ -89,7 +92,7 @@ export const NEGATION: Readonly<{
 
 // Whether the word at index in words negates what follows it: a negating word, the "t" of a
 // contraction typed with an apostrophe that normalizing made a space, or a contraction typed with
-// the modifier letter apostrophe.
+// an apostrophe letter.
 function negatingWord(words: readonly string[], index: number): boolean {
   const word = words[index];
   if (word === undefined) {
@@ -102,8 +105,10 @@ function negatingWord(words: readonly string[], index: number): boolean {
     const stem = words[index - 1];
     return stem !== undefined && NEGATION.contractionStems.includes(stem);
   }
-  const ending = `${MODIFIER_APOSTROPHE}t`;
-  return word.endsWith(ending) && NEGATION.contractionStems.includes(word.slice(0, -ending.length));
+  return APOSTROPHE_LETTERS.some((apostrophe) => {
+    const ending = `${apostrophe}t`;
+    return word.endsWith(ending) && NEGATION.contractionStems.includes(word.slice(0, -ending.length));
+  });
 }
 
 // The hyphen, the Unicode hyphen, and the non-breaking hyphen.
