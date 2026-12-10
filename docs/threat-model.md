@@ -2835,7 +2835,10 @@ GitHub token can at worst stage a package that a person must still approve.
   `package/package.json`. That file must name `usabl` at the tag's version, its
   `publishConfig` must hold nothing but `access`, and it must have no top-level `tag` field.
   npm 11.21.3 stages under that field's value when it is set, in place of the tag the workflow
-  chose (`libnpmpublish`, `manifest.tag || defaultTag`). A limit: `npm pack` writes a pax extended
+  chose (`libnpmpublish`, `manifest.tag || defaultTag`). It must have no top-level `versions`
+  field either. npm keeps such a field in the manifest it publishes, and
+  `npm view usabl versions` prints the field of the manifest `latest` names, when it has one,
+  in place of the registry's list of versions. A limit: `npm pack` writes a pax extended
   header for a file name outside plain ASCII and for a path too long to split into the ustar name
   and prefix fields. The check refuses it, so such a release stops before staging, with a
   message that names the cause and says how to find the file. The job then
@@ -2846,9 +2849,13 @@ GitHub token can at worst stage a package that a person must still approve.
   itself. It never passes `--force`. Neither an input nor a package.json field sets the tag.
   The workflow sets no npm config, and no config from the repository reaches npm. npm also
   reads config the runner image may supply: a global, user, or project config file, or an
-  environment variable. So before it stages, the step stops if the environment sets
-  `https_proxy`, `http_proxy`, `proxy`, or `NODE_EXTRA_CA_CERTS`, in any letter case. It stops
-  unless `npm config get tag` gives `latest`. And it stops if
+  environment variable. So a step of its own, before the Stage step, checks the runner. When it
+  refuses, the runner skips the Stage step, and the note for a failure after staging does not
+  run. It stops if the environment sets `https_proxy`, `http_proxy`, `proxy`,
+  `NODE_EXTRA_CA_CERTS`, or `NODE_TLS_REJECT_UNAUTHORIZED`, in any letter case. It stops
+  unless `npm config get tag` gives `latest`, and it then prints no tag value: it says the
+  command did not print `latest`, or, when `usage` is set, that npm printed its help text in
+  place of the tag. And it stops if
   `npm config list --no-json --no-long` shows any of these keys in any config layer: `tag`,
   even `latest`, and `force`, which turn off npm's check against a lower version (below);
   `registry` and `scope`, which can pick another host for the upload; `offline`,
@@ -2858,8 +2865,12 @@ GitHub token can at worst stage a package that a person must still approve.
   `https-proxy`, because a proxy could drop that read alone; and `strict-ssl`, `ca`, and
   `cafile`, which can let a host that is not the registry answer for it.
   `NODE_EXTRA_CA_CERTS` adds trusted certificates to Node's own list, which npm uses for every
-  request when no `ca` is set, so it does what `ca` does. npm 11.21.3 uses `https_proxy` for
-  the registry, which it reaches over `https:`. It uses `http_proxy` and `proxy` only for
+  request when no `ca` is set, so it does what `ca` does. npm ignores
+  `NODE_TLS_REJECT_UNAUTHORIZED`, because it sets certificate checks from `strict-ssl`. Node's
+  `fetch`, which the step's own read below uses, does not: with the variable set to `0`, it
+  read from a server with a self-signed certificate (measured with Node 22.22.2). So the step
+  refuses it too. npm 11.21.3 uses `https_proxy` for the registry, which it reaches over
+  `https:`. It uses `http_proxy` and `proxy` only for
   `http:` addresses, which none of these requests use, so refusing them costs nothing on a
   hosted runner. The step names each key or variable it finds and never its value, which can
   hold a password or a path. With npm 11.21.3, `offline` made that read fail (ENOTCACHED). A
@@ -2867,52 +2878,88 @@ GitHub token can at worst stage a package that a person must still approve.
   read or staged. `cache` is still refused, because a cache folder could hold a planted entry.
   No other npm setting is known to change the tag, the upload host, or these checks here: the
   stage command line sets `access`, `provenance`, and `--ignore-scripts`, which win over config.
-  Node's own environment variables other than `NODE_EXTRA_CA_CERTS`, such as `NODE_OPTIONS`,
-  and the resolver's, such as `LOCALDOMAIN` and `RES_OPTIONS`, are outside these checks. Each
-  needs a hostile runner image or environment, which could also replace npm. The list leaves
-  out npm's built-in defaults, and `--no-long` keeps them out when config sets `long`, so with
-  none of these settings it shows none of these keys. `--no-json` keeps the list in text form:
-  config can set `json`, and the JSON form shows the default tag too, on no line the check
-  reads. A setting such as `usage`, which makes npm print its help in place of the config,
-  fails the tag check.
+  Node's own environment variables other than `NODE_EXTRA_CA_CERTS` and
+  `NODE_TLS_REJECT_UNAUTHORIZED`, such as `NODE_OPTIONS`, and the resolver's, such as
+  `LOCALDOMAIN` and `RES_OPTIONS`, are outside these checks. Each needs a hostile runner image
+  or environment, which could also replace npm. The list leaves out npm's built-in defaults,
+  and `--no-long` keeps them out when config sets `long`, so with none of these settings it
+  shows none of these keys. `--no-json` keeps the list in text form: config can set `json`,
+  and the JSON form shows the default tag too, on no line the check reads.
 
-  Then the step reads the published versions of `usabl` itself, with
-  `npm view usabl versions --json`, from the public registry and with no token, within 120
-  seconds. The workflow writes no token, and npm 11.21.3 exchanges the OIDC token only in the
-  stage command, which runs later in its own process (read in its source, not run). For a
-  plain version, the step stops unless the version is greater than every published plain
-  version, compared by number, with prereleases left out and deprecated versions counted. A
-  prerelease stages under `next`, so it is not compared. The step also stops, and names the
-  cause, when the read fails, takes more than 120 seconds, or gives anything but a non-empty
-  JSON list of versions in the strict form above. So the check against a lower version no
-  longer rests on npm's own read, which npm skips without a word when it fails (below). npm's
-  check stays as a second layer. The job then fails unless npm reports the staged integrity as
-  the tarball's sha512, then writes the tag, commit, version, dist-tag, sha256, sha512, stage
+  Then the same step reads the published versions of `usabl` itself, within 120 seconds. It
+  reads the registry's package document, `https://registry.npmjs.org/usabl`, with Node's
+  `fetch`, and takes the keys of its `versions` object. `fetch` reads no npm config, and the
+  step sets no header, so the read carries no token, whatever the runner's npm config holds (a
+  test plants a token for the registry in a user config file), and no npm setting changes
+  where the read goes. The read runs before the Stage step, and npm 11.21.3 exchanges the OIDC
+  token only in the stage command (read in its source, not run). The step does not use
+  `npm view usabl versions`, which prints the `versions` field of the manifest `latest` names
+  when that manifest has one, so a published manifest could give it a false list. What the
+  read trusts: the answer of the host at `registry.npmjs.org` over TLS, checked against Node's
+  own list of certificate authorities, which the refused `NODE_EXTRA_CA_CERTS` and
+  `NODE_TLS_REJECT_UNAUTHORIZED` would change. For a plain version, the step stops unless the
+  version is greater than every published plain version, compared by number, with prereleases
+  left out and deprecated versions counted. A prerelease stages under `next`, so it is not
+  compared. The step also stops, and names the cause, when the read fails, takes more than 120
+  seconds, answers with a status other than 200 (it follows no redirect), sends more than 16
+  MiB, or gives anything but a package document for `usabl` whose `versions` object lists at
+  least one version. When a listed version is not in the strict form above, the step names
+  it, in quotes and in printable ASCII only, so registry text cannot start a new log line or a
+  workflow command, and says that a rerun reads the same list. So the check against a lower
+  version no longer rests on npm's own read, which npm skips without a word when it fails
+  (below). npm's check stays as a second layer. The Stage step then picks the dist-tag and
+  stages, and refuses nothing itself. The job then fails unless npm reports the staged
+  integrity as the tarball's sha512, then writes the tag, commit, version, dist-tag, sha256, sha512, stage
   id, and the release checklist's six steps, in the checklist's order, to the run summary. A
   test fails if the summary's steps and the checklist's steps differ.
 - The file contains no direct publish command. A test pins that, the job conditions as exact
   strings, `--ignore-scripts` on every npm install, pack, publish, and stage except the build
   job's `npm ci`, no expression inside any `run` script, and an allowlist of the stage job's
-  commands. The allowlist test also fails, and names the form, on any `run` script in the
-  workflow that holds a form its shell reader does not read: a backtick, a `$(` other than the
-  ten forms the workflow uses, `<(`, `>(`, `eval`, `exec`, `xargs`, `find -exec`, or `source`
-  or `.` of a file. The tests also run the manifest step on crafted tarballs, the `verify`
-  program on crafted certificates, and the stage step with npm config planted where a runner
-  could supply it, read by the real npm: the `NPM_CONFIG_` and `npm_config_` environment
-  variables, a user config file, a global config file, and a project config file in the package
-  folder. Each gets the tag `latest`, `next`, and another value, and `force`, and each file
-  also gets an empty tag. A user config file gets each other refused key, and five cases set a
-  refused environment variable: `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `proxy`, and
-  `NODE_EXTRA_CA_CERTS`. For each refused key and variable, a test checks that the message
-  names it alone and not its value. Two more cases plant `json` with a tag of `latest`, and
-  `usage`, and two plant `long` alone, which must still stage. A stand-in for `npm view`
-  answers the step's own read: today's registry, against which `0.3.0-rc.1` and `0.3.0` both
-  stage, a lower, an equal, and a higher plain version, only prereleases, `0.0.0` alone,
-  versions that order differently by number and as text, a failed read, a read that timed out,
-  and output that is not a non-empty list of versions. The tests fail on `continue-on-error`,
-  an `exit` other than `exit 1`, a workflow or job `env`, a registry setting, an `.npmrc`
-  write, any npm config command but the two reads of the tag and of the config list, or a
-  write to `GITHUB_ENV`.
+  commands. These tests read each `run` script with a small shell reader in the test file. The
+  reader is a check on this repository's own workflow, not a general shell parser, and bash
+  runs forms it does not read. So the allowlist test also fails, and names the form, on any
+  `run` script in the workflow that holds one of these forms. It refuses each form outright
+  and does not try to read it:
+  - A backtick, a `$(` other than the nine forms the workflow uses, `<(`, and `>(`, which run
+    a command; `eval` and `exec`, which run their arguments; `xargs` and `find -exec`, which
+    run a command for each input; and `source` or `.` of a file.
+  - Arithmetic, because bash evaluates an array index inside a value, and a `$(` in that index
+    runs a command: `$[`, `((`, `let`, `declare` and `typeset`, which can set a variable to
+    arithmetic, the test operators `-eq`, `-ne`, `-lt`, `-le`, `-gt`, `-ge`, and `-v`, and the
+    expansions `${name:offset}`, `${name[index]}`, and `${!name}`.
+  - A transformation such as `${name@P}`, whose prompt expansion runs a `$(` in a value.
+  - A function definition, with `()` or `function`, which could take the name of an allowed
+    command such as `echo`.
+  - `node -e "..."`, which runs code from a variable rather than from the workflow text.
+
+  Each form in the last four items was measured: in bash 5.3, a line in that form ran a
+  stand-in command, and the reader did not see it. No test shows that this list holds every
+  form that can hide a command. `publish.yml` is a guarded path, so the owner's review of
+  every change to it is the control, and these tests help that review. The tests also run the
+  manifest step on crafted tarballs, the `verify` program on crafted certificates, and the
+  stage job's check step and Stage step with npm config planted where a runner could supply
+  it, read by the real npm: the `NPM_CONFIG_` and
+  `npm_config_` environment variables, a user config file, a global config file, and a project
+  config file in the package folder. Each gets the tag `latest`, `next`, and another value, and
+  `force`, and each file also gets an empty tag. A user config file gets each other refused
+  key, and six cases set a refused environment variable: `HTTPS_PROXY`, `https_proxy`,
+  `HTTP_PROXY`, `proxy`, `NODE_EXTRA_CA_CERTS`, and `NODE_TLS_REJECT_UNAUTHORIZED`. For each
+  refused key and variable, a test checks that the message names it alone and not its value.
+  Two more cases plant `json` with a tag of `latest`, and `usage`, and two plant `long` alone,
+  which must still stage. Two check that the tag message prints no tag value, and that it says
+  npm printed its help when `usage` is set. A stand-in registry on 127.0.0.1 answers the step's
+  own read, and the tests put its address in place of the registry's: today's registry,
+  against which `0.3.0-rc.1` and `0.3.0` both stage, a lower, an equal, a higher, and a
+  deprecated higher plain version, only prereleases, `0.0.0` alone, versions that order
+  differently by number and as text, a `latest` manifest whose own `versions` field lists only
+  lower versions, a registry that does not listen, one that stops before or during its answer,
+  answers other than 200 and a redirect, a body over 16 MiB, answers that are not a package
+  document for `usabl` with a `versions` object, an empty `versions` object, and listed
+  versions not in the strict form. They check that the read sends no `authorization` or
+  `cookie` header, also with a token for the registry in the runner's npm config. The tests
+  fail on `continue-on-error`, an `exit` other than `exit 1`, a workflow or job `env`, a
+  registry setting, an `.npmrc` write, any npm config command but the two reads of the tag and
+  of the config list, or a write to `GITHUB_ENV`.
 - The `verify` run, after approval, fails unless the live integrity equals the value from the
   staging run's summary, the provenance signature verifies, and the signing certificate names
   this repository, `.github/workflows/publish.yml` at the tag, the commit the tag points at now, a
@@ -2988,11 +3035,12 @@ npm 11.21.3 were not measured.
 - That a release candidate staged under `next` leaves `latest` where it was after approval.
   On 2026-12-09 the registry had `latest` at `0.0.0`.
 - That a GitHub-hosted runner sets none of the npm keys or environment variables the stage
-  step refuses. If one does, the step stops before staging, and no release can stage until that
+  job refuses. If one does, the job stops before staging, and no release can stage until that
   setting is removed.
-- That the stage step's own read of the published versions works on a GitHub-hosted runner.
-  On 2026-12-10 the same command, run once from a workstation with npm 11.21.3 and no token,
-  printed `0.0.0-stage` and `0.0.0`. If the read fails on the runner, the step stops before
+- That the stage job's own read of the published versions works on a GitHub-hosted runner.
+  On 2026-12-10 the same read, run once from a workstation with the `fetch` of Node 22.22.2 and
+  no token, got status 200 and a package document of 3269 bytes whose `versions` object has
+  the keys `0.0.0-stage` and `0.0.0`. If the read fails on the runner, the job stops before
   staging.
 
 Only a first real release can prove these. So the checklist says the first release should be a
@@ -3008,9 +3056,9 @@ not run). It does not compare with where `latest` points. An explicit `--tag`, e
 (`lib/commands/publish.js` line 126 turns it off when any config layer holds `tag`; read, not
 run). `force` in any npm config skips it too (lines 128 and 176). That is why the workflow
 passes no `--tag` for a plain version and sets no npm config, why the manifest check refuses
-every `publishConfig` key but `access`, and why the stage step stops when npm config on the
+every `publishConfig` key but `access`, and why the stage job stops when npm config on the
 runner sets `tag` at all, even to `latest`, or sets `force`, or sets one of the other keys
-listed above. `npm config get tag` gives `latest` either way, so the step also reads
+listed above. `npm config get tag` gives `latest` either way, so the job also reads
 `npm config list`. Both reads were run here with npm 10.9.7 and 11.21.3 for each refused key.
 npm 10.9.7 picks the tag and the registry from the same keys, and it has no stage command and
 no check against a lower version. npm's own check has limits. npm skips it without a word when
@@ -3018,7 +3066,7 @@ it cannot read the package from the registry, for example on a registry or netwo
 read slower than `fetch-timeout`, because it then sees no published versions (lines 277 to
 279). It ignores a deprecated higher version. And its read runs after the OIDC exchange and
 carries the exchanged token, so a registry that refused that token for a read would turn the
-check off on every run (read, not run). So the stage step makes its own read first, with no
+check off on every run (read, not run). So the stage job makes its own read first, with no
 token, and stops when that read fails, and it counts deprecated versions too. npm's check is
 the second layer, and the checklist still tells the owner to reject a version lower than the
 current `latest`.
