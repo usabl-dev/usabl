@@ -2286,7 +2286,7 @@ usabl.routes.json      <span class="c">// the route manifest</span></code></pre>
     <li><b>Decide and emit</b>Three verdicts block the assistant: <code>regression</code>, <code>approval_required</code> and <code>not_covered</code>.</li>
   </ol>
 
-  <p>The process always exits 0. Blocking is communicated in the protocol payload, not through the exit code, because a non-zero exit from a hook means the hook itself is broken and the assistant should ignore it.</p>
+  <p>The process exits 0 for every stop it answers. It exits 2 when its command line is refused, such as for an unknown flag. Blocking is communicated in the protocol payload, not through the exit code, because a non-zero exit from a hook means the hook itself is broken and the assistant should ignore it.</p>
 
   <div class="tw">
     <table>

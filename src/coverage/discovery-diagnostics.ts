@@ -149,15 +149,15 @@ export function formatUnresolvableImport(entry: UnresolvableImport): string {
 }
 
 /**
- * The sentence for an alias import that resolved more than one way. The app's configs and the
- * repository root's configs map it to different places, and usabl cannot run the build to learn
- * which one wins.
+ * The sentence for an alias import that resolved more than one way. Two configs, such as two
+ * tsconfig files of one folder, or the app's configs and the repository root's configs, map it to
+ * different places, and usabl cannot run the build to learn which one applies.
  */
 export function aliasConfigConflictReason(entry: { specifier: string; targets: readonly string[]; candidates: readonly string[] }): string {
   return (
     `'${entry.specifier}' resolves more than one way: the tsconfig and Vite configs usabl reads map it to ${entry.targets.join(', ')}. ` +
     `usabl cannot tell which one the build uses, so it follows every file found (${entry.candidates.join(', ')}). ` +
-    'Make the app configs and the repository root configs map this alias to one folder'
+    'Make the configs that map this alias map it to one folder'
   );
 }
 
