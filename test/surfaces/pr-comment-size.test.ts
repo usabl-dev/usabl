@@ -310,8 +310,9 @@ describe('pull request comment size', () => {
 
   it('cuts the tiers in order, from the end of the comment within a tier', () => {
     // Two items of every tier, each with a word that appears only in it. The bound is lowered step
-    // by step from the whole body to nothing, and at every step a cut item must have every item of
-    // a lower tier cut before it, and every later item of its own tier.
+    // by step from where the rest of the comment no longer fits as it is down to nothing, and at
+    // every step a cut item must have every item of a lower tier cut before it, and every later
+    // item of its own tier.
     const gatingWhy = (index: number): string => `why-gate-${index}`;
     // The first pass reserves room for the cut lines, so it cuts a little more than it must. The
     // announcements are made longer than that reserve, so the step where only they are cut exists.
@@ -347,10 +348,12 @@ describe('pull request comment size', () => {
     });
     const config = { noiseBudget: { default: 1000 } } as never;
     // Each tier, lowest priority first, with its items in the order the comment prints them.
+    // Advisory findings come first: they never gate, so where the rest of the comment does not fit
+    // as it is, they are the first items the cut reaches.
     const tiers: Array<{ name: string; items: string[] }> = [
+      { name: 'advisory', items: ['`axe/adv-0`', '`axe/adv-1`'] },
       { name: 'announcement', items: ['#### `ann-0`', '#### `ann-1`'] },
       { name: 'note', items: ['ref: `note-0`', 'ref: `note-1`'] },
-      { name: 'advisory', items: ['`axe/adv-0`', '`axe/adv-1`'] },
       { name: 'recorded', items: ['`axe/rec-0`', '`axe/rec-1`'] },
       { name: 'floor-notice', items: ['floor-0', 'floor-1'] },
       { name: 'gap', items: ['ref: `gap-1`', 'ref: `gap-2`'] },
@@ -364,6 +367,14 @@ describe('pull request comment size', () => {
         expect(whole, `${tier.name} item ${marker} is in the whole comment`).toContain(marker);
       }
     }
+    // Where the rest of the comment fits as it is, the tiers below recorded debt go in the order
+    // they had before advisory findings carried a note, and the next test walks those bounds. This
+    // one walks the bounds below them, where the rest does not fit and advisory findings go first.
+    const wholeLines = whole.split('\n');
+    const heading = wholeLines.indexOf('### Advisory (non-gating)');
+    const afterSection = wholeLines.findIndex((line, index) => index > heading && line.startsWith('### ')) - 1;
+    const restSize =
+      Buffer.byteLength([...wholeLines.slice(0, heading - 1), ...wholeLines.slice(afterSection)].join('\n'), 'utf8') + 1;
 
     // What the comment shows at one bound, checked against the order.
     const stateAt = (limit: number): { markdown: string; shown: boolean[][] } => {
@@ -394,19 +405,26 @@ describe('pull request comment size', () => {
     const allWhole = (shown: boolean[][], from: number): boolean =>
       shown.slice(from).every((items) => items.every((isShown) => isShown));
 
-    // The order holds at evenly spaced bounds from the whole body down to nothing.
+    // The order holds at evenly spaced bounds from the largest one where the rest does not fit down
+    // to nothing.
     const steps = 40;
     for (let step = 0; step <= steps; step += 1) {
-      stateAt(Math.round(((whole.length + 1) * (steps - step)) / steps));
+      stateAt(Math.round(((restSize - 1) * (steps - step)) / steps));
     }
 
-    // For each tier, the largest bound at which every lower tier is cut. There, this tier and every
-    // higher one must still be whole: each tier is reached on its own, in this order. The cut set
-    // only grows as the bound shrinks, so a binary search finds that bound.
+    // At the largest of those bounds, every advisory finding is cut and the cut has reached no tier
+    // above announcements.
     expect(allWhole(stateAt(whole.length + 1).shown, 0)).toBe(true);
-    for (let tierIndex = 1; tierIndex < tiers.length; tierIndex += 1) {
+    const top = stateAt(restSize - 1).shown;
+    expect(allCut(top, 1), 'every advisory finding is cut where the rest does not fit').toBe(true);
+    expect(allWhole(top, 2), 'no tier above announcements is cut there').toBe(true);
+
+    // For each later tier, the largest bound at which every lower tier is cut. There, this tier and
+    // every higher one must still be whole: each tier is reached on its own, in this order. The cut
+    // set only grows as the bound shrinks, so a binary search finds that bound.
+    for (let tierIndex = 2; tierIndex < tiers.length; tierIndex += 1) {
       let low = 0;
-      let high = whole.length + 1;
+      let high = restSize - 1;
       while (high - low > 1) {
         const middle = Math.floor((low + high) / 2);
         if (allCut(stateAt(middle).shown, tierIndex)) low = middle;
@@ -425,6 +443,7 @@ describe('pull request comment size', () => {
         expect(lowest).not.toContain(marker);
       }
     }
+    // The note under the verdict counts every item left out, the 2 advisory findings included.
     expect(lowest).toContain('_This comment was shortened to stay under the size usabl posts, so 14 items are not shown. Each section says what it left out.');
     expect(lowest).toContain('- 2 more gating findings not shown here, to keep this comment under the size usabl posts.');
     expect(lowest).toContain('- 2 more findings not shown here, to keep this comment under the size usabl posts.');
@@ -435,6 +454,116 @@ describe('pull request comment size', () => {
     expect(lowest).toContain('usabl-result');
     expect(lowest.split(UNTRUSTED_FRAME_START).length).toBe(lowest.split(UNTRUSTED_FRAME_END).length);
   });
+
+  it('near the bound, cuts announcements, notes, and excluded files before advisory findings, and nothing above them', () => {
+    // Where the rest of the comment fits as it is, the tiers below recorded debt go in the order
+    // they had before advisory findings carried a note: announcements, disclosed notes, excluded
+    // files, then advisory findings, which take the room that is left. Nothing above them is cut.
+    // Where the rest does not fit, every advisory finding goes first. The advisory findings are
+    // long, so that near the bound the cut reaches into the notes and the excluded files.
+    const withNotes = (id: string, note: string): ScreenScan => ({
+      ...screen(id, Array.from({ length: 4 }, (_, index) => stop(index, `stop ${index} on ${id} `.repeat(8)))),
+      notes: [{ ref: note, reason: 'a check did not read a frame' }],
+    });
+    const lowTiers = result({
+      findings: [
+        finding({ rule: 'gate-0', elementKey: 'g0', why: 'why-gate-0' }),
+        finding({ rule: 'gate-1', elementKey: 'g1', why: 'why-gate-1' }),
+        finding({ rule: 'rec-0', elementKey: 'r0', status: 'carried' }),
+        finding({ rule: 'adv-0', elementKey: 'a0', evidenceClass: 'preview', fix: 'f'.repeat(500) }),
+        finding({ rule: 'adv-1', elementKey: 'a1', evidenceClass: 'model-judgment', fix: 'f'.repeat(500) }),
+      ],
+      floorUnconfirmed: [{ screenId: 'floor-0', rules: ['image-alt'], barriers: 1 }],
+      coverage: {
+        changedFiles: [],
+        affected: [],
+        unresolvedFiles: [],
+        gaps: [
+          { ref: 'gap-0', state: 'unresolved', reason: 'no route reaches it' },
+          { ref: 'gap-1', state: 'unresolved', reason: 'no route reaches it' },
+        ],
+        nothingToCheck: false,
+        excludedFiles: Array.from({ length: 4 }, (_, index) => ({
+          ref: `docs/excluded-${index}.md`,
+          reason: `reason-${index % 2} ${'This file is not a UI file. '.repeat(4)}`,
+        })),
+      },
+      screens: [withNotes('ann-0', 'note-0'), withNotes('ann-1', 'note-1')],
+    });
+    const config = { noiseBudget: { default: 1000 } } as never;
+    const size = (markdown: string): number => Buffer.byteLength(markdown, 'utf8') + 1;
+    const whole = projectPrCommentWithin(lowTiers, config, Number.MAX_SAFE_INTEGER);
+    // The size of the rest of the comment: the whole comment without its advisory section and the
+    // blank line before it.
+    const wholeLines = whole.split('\n');
+    const heading = wholeLines.indexOf('### Advisory (non-gating)');
+    const afterSection = wholeLines.findIndex((line, index) => index > heading && line.startsWith('### ')) - 1;
+    const restSize = size([...wholeLines.slice(0, heading - 1), ...wholeLines.slice(afterSection)].join('\n'));
+    expect(restSize).toBeLessThan(size(whole));
+
+    // Each lower tier outside the advisory section, with its items in the order the comment prints them.
+    const lower = [
+      ['#### `ann-0`', '#### `ann-1`'],
+      ['ref: `note-0`', 'ref: `note-1`'],
+      ['file: `docs/excluded-0.md`', 'file: `docs/excluded-1.md`'],
+    ];
+    const above = ['`axe/gate-0`', '`axe/gate-1`', 'why-gate-0', 'why-gate-1', '`axe/rec-0`', 'floor-0', 'ref: `gap-1`'];
+    const advisory = ['`axe/adv-0`', '`axe/adv-1`'];
+    let announcementCutWithEveryAdvisory = false;
+    let excludedCutWithAnAdvisory = false;
+    // Limits where the cut stops part way through the notes, and through the excluded files.
+    const stopsWithin = [false, false];
+    const failures: string[] = [];
+    for (let limit = restSize; limit < size(whole); limit += 1) {
+      const markdown = projectPrCommentWithin(lowTiers, config, limit);
+      if (size(markdown) > limit) failures.push(`limit ${limit}: over the limit`);
+      for (const marker of above) {
+        if (!markdown.includes(marker)) failures.push(`limit ${limit}: ${marker} is cut`);
+      }
+      const shown = lower.map((items) => items.map((marker) => markdown.includes(marker)));
+      shown.forEach((items, tierIndex) => {
+        items.forEach((isShown, itemIndex) => {
+          if (isShown) return;
+          for (let below = 0; below < tierIndex; below += 1) {
+            if (shown[below]!.some(Boolean)) failures.push(`limit ${limit}: tier ${tierIndex} is cut before tier ${below}`);
+          }
+          if (items.slice(itemIndex + 1).some(Boolean)) failures.push(`limit ${limit}: tier ${tierIndex} is not cut from the end`);
+        });
+      });
+      if (shown[1]![0] && !shown[1]![1]) stopsWithin[0] = true;
+      if (shown[2]![0] && !shown[2]![1]) stopsWithin[1] = true;
+      const advisoryShown = advisory.map((marker) => markdown.includes(marker));
+      if (advisoryShown[1] && !advisoryShown[0]) failures.push(`limit ${limit}: advisory findings are not shown from the front`);
+      if (!shown[0]![1] && advisoryShown.every(Boolean)) announcementCutWithEveryAdvisory = true;
+      if (!shown[2]![1] && advisoryShown[0]) {
+        excludedCutWithAnAdvisory = true;
+        if (!/^- \d+ more groups? of excluded files not shown here/mu.test(markdown)) {
+          failures.push(`limit ${limit}: excluded files are cut and not counted`);
+        }
+      }
+      // The note under the verdict counts every item left out, and only when something outside the
+      // advisory section was cut.
+      const note = /so (\d+) items? (?:is|are) not shown/.exec(markdown);
+      const counted = markdown
+        .split('\n')
+        .map((line) => /^- (\d+) more .* not shown here, to keep this comment under the size usabl posts\.$/.exec(line)?.[1])
+        .reduce((total, count) => total + Number(count ?? 0), 0);
+      const restCut = shown.some((items) => items.some((isShown) => !isShown));
+      if (restCut !== (note !== null)) failures.push(`limit ${limit}: the note under the verdict is ${note ? 'printed' : 'missing'}`);
+      if (note !== null && Number(note[1]) !== counted) failures.push(`limit ${limit}: the note counts ${note[1]}, the sections ${counted}`);
+    }
+    expect(failures.slice(0, 5)).toEqual([]);
+    expect(announcementCutWithEveryAdvisory).toBe(true);
+    expect(excludedCutWithAnAdvisory).toBe(true);
+    expect(stopsWithin).toEqual([true, true]);
+
+    // Below that, where the rest does not fit as it is, advisory findings are the lowest tier.
+    for (let limit = restSize - 300; limit < restSize; limit += 7) {
+      const markdown = projectPrCommentWithin(lowTiers, config, limit);
+      expect(markdown, `limit ${limit}`).not.toContain('`axe/adv-0`');
+      expect(markdown, `limit ${limit}`).toContain('- 2 more findings not shown here, to keep this comment under the size usabl posts.');
+    }
+  }, 60_000);
 
   it('says how many gating findings show only their first line once their detail is cut', () => {
     const long = 'y'.repeat(300);
