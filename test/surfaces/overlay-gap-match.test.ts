@@ -51,8 +51,8 @@ function resultWith(
 ): Result {
   return {
     schemaVersion: 'usabl.result.v1',
-    verdict: 'unverified',
-    summary: 'unverified: a screen was not covered',
+    verdict: 'not_covered',
+    summary: 'not covered: a screen was not checked',
     screens: [],
     coverage: {
       changedFiles: ['src/agenda.tsx'],
