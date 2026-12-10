@@ -412,6 +412,27 @@
 
 ### Changed
 
+- Advisory findings now show on every surface, in a group of their own named "Advisory
+  (non-gating)" with the same note everywhere: usabl does not block on these, they come from
+  checks that are not approved to block a run, and usabl has not confirmed them as
+  accessibility barriers. They come from voice lane classes no team promoted, the silent change
+  rule, the optional engines, and requirements no person has approved yet. A preview voice
+  finding is the common case. `usabl check` lists them after the blocking and recorded groups,
+  at most 20 by name. The overlay gives them a third group and no longer files them under
+  "Recorded, not blocking". A blocked stop lists them after the accessibility barriers, only in
+  the room the accessibility barriers leave, so they never push one out of the message, and a
+  stop that is let through says how many there are and how to see them; in Claude Code the
+  person sees that line, in Cursor it is in the hook output log. The pull request comment adds
+  the note under its advisory heading. Near its size limit, when the rest of the comment fits as
+  it is, announcements, notes, and excluded files are cut as they were before this change for
+  the same Result, and counted, nothing above them is cut, and advisory findings and their note
+  take only the room that is left. When it does not, every advisory finding is left out first
+  and the cut goes on through the other tiers as before, so a gating finding keeps its line and
+  its detail wherever it kept them before this change for the same Result. The advisory heading
+  never shows with nothing under it. Gate effect: none.
+  Advisory findings never block, and no verdict, exit code, receipt, floor, or baseline changes.
+  A voice finding whose class a team promoted is deterministic and shows as blocking.
+
 - Each accessibility tree lookup for a selector now fetches only the document node and its direct
   children from the browser, not the whole document tree. On a test page of 7,206 elements the
   data a lookup receives fell from 1.7 MB to 0.14 MB. On that one test page, on a loaded machine,

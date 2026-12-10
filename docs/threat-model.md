@@ -2446,6 +2446,14 @@ outside every table as the control in an accepted row. Either way a new barrier 
   evidence holds no names and no values. Its output is preview and helper-only: it never reaches
   the gate, a receipt, or CI.
 
+- Voicing lane findings on the surfaces: a voice finding carries page text, such as the observed
+  announcement, and every surface seals it by the same carrier rule as any other finding. It is
+  scrubbed, framed for a model on the stop hook, neutralized on the terminal, put in a code span
+  inside the frame on the pull request comment, and set as text on the overlay. A preview voice
+  finding is listed in each surface's advisory group and never blocks; the stop hook's allow line
+  for advisory findings holds a count and usabl's own words only. Tests feed markup, an
+  instruction, and a credential-shaped value through a voice finding on each surface.
+
 - Voicing lane: the stop role rule (`voicing/stop-no-role`) drives no step of its own. It reads the
   accessibility tree the browser computes over CDP at each keyboard walk stop, and its scroll facts
   in an isolated world. After the walk it finds each failing stop's element again by its path in
