@@ -14,6 +14,7 @@ import {
   EARLIER_DOCS_GATE_WORKFLOW,
   EARLIER_GATE_WORKFLOW,
   gateWorkflowFor,
+  LATEST_GATE_TEXT,
   PREVIOUS_GATE_TEXT,
   type EarlierText,
   USABL_DOCS_GATE_WORKFLOW_PATH,
@@ -40,6 +41,10 @@ export interface BranchedWorkflow {
   // the same way. A draft put back to it is usabl's own draft: doctor reads it as this draft, and
   // install rewrites it. Empty when there is none.
   previous: EarlierText;
+  // The parts the newest change added, as [this draft, the draft before it]. `previous` and the
+  // download fix go further back from the draft before it. Absent when the newest change is the one
+  // `previous` already puts back.
+  latest?: EarlierText;
 }
 
 export const GATE_BRANCHED: BranchedWorkflow = {
@@ -50,6 +55,7 @@ export const GATE_BRANCHED: BranchedWorkflow = {
   draftFor: gateWorkflowFor,
   earlierFor: () => EARLIER_GATE_WORKFLOW,
   previous: PREVIOUS_GATE_TEXT,
+  latest: LATEST_GATE_TEXT,
 };
 
 export const DOCS_GATE_BRANCHED: BranchedWorkflow = {
@@ -60,6 +66,7 @@ export const DOCS_GATE_BRANCHED: BranchedWorkflow = {
   draftFor: docsGateWorkflowFor,
   earlierFor: () => EARLIER_DOCS_GATE_WORKFLOW,
   previous: PREVIOUS_GATE_TEXT,
+  latest: LATEST_GATE_TEXT,
 };
 
 /** The branch a workflow file names in its trigger, or null when it names none usabl can read. */
@@ -95,7 +102,7 @@ export function earlierDraftPin(raw: string | null, workflow: BranchedWorkflow):
 export function branchFor(raw: string | null, workflow: BranchedWorkflow, defaultBranch: DefaultBranch): string {
   const fallback = defaultBranch.kind === 'found' ? defaultBranch.name : 'main';
   if (isEarlierDraft(raw, workflow)) return branchNamedBy(raw, workflow) ?? fallback;
-  if (classifyBranchedWorkflow(raw, workflow.event, workflow.draftFor, workflow.previous) === 'drifted') return fallback;
+  if (classifyBranchedWorkflow(raw, workflow.event, workflow.draftFor, workflow.previous, workflow.latest ?? []) === 'drifted') return fallback;
   return branchNamedBy(raw, workflow) ?? fallback;
 }
 

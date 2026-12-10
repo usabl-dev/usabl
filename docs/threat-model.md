@@ -2842,10 +2842,14 @@ same holds for `usabl check`, which keeps no pins: a rewound ref reads as an old
 deleted ref reads as no history. With no ref, the output says that a local run cannot tell a
 deleted history ref from one never fetched and that CI reads the ref it fetches. Which records
 apply is still read from the base's commits as git stores them, not through the checked reader.
-So a `.git/shallow` file that names a commit of main between the base and the scanned commit, a
-loose main commit overwritten with the same bytes minus its parent line, and a forward record that
-marks a fixed identity intermittent each still give a slot back before the first stop and in
-`usabl check`; during a session the accepted debt pin blocks them. What the pin cannot catch: a
+So a loose main commit overwritten with the same bytes minus its parent line, and a forward record
+that marks a fixed identity intermittent, each still give a slot back before the first stop and in
+`usabl check`; during a session the accepted debt pin blocks them. A `.git/shallow` file no longer
+does: git then reports the clone as shallow, tracking is off with cause `shallow`, and a change that
+shows an accessibility barrier the committed floor accepts is a coverage gap, not a pass. That
+holds in the Stop hook and in `usabl check --trusted-ref` too. Both read the history through a
+reader that wraps the git one. Each wrapper passes every reader method on, a test fails when one is
+not, and a reader that cannot answer is read as shallow. What the pin cannot catch: a
 change before the first stop of a session that leaves the history readable, since the first stop
 then pins the raised debt; `usabl check`, which keeps no pins; and pins an older usabl wrote, or a
 session whose first stop ended before its run (a stop that blocked on a scope gap, or the exit for a
@@ -2861,7 +2865,16 @@ trusted branch this clone records for origin, so a fetch older than the pull req
 an older tip than CI does. A tip moved before the first stop of a session cannot be caught
 locally, as for the history ref, and `usabl check` without `--branch-scope` judges only the ref it
 is given. CI, which reads the tip itself, catches both. The accepted debt drift message says to
-merge main in, not to delete the pin, when the user switched to a branch that is behind main. The shallow file is still read so an honestly shallow clone keeps working. Deleting the pin
+merge main in, not to delete the pin, when the user switched to a branch that is behind main. A
+clone git reports as shallow, with a history branch, turns tracking off with its own cause and
+does not fall back to the committed floor quietly: the gate raises a not-covered gap for any
+finding that floor accepts, so a forged shallow file gives a gap, not a pass, before the first stop
+and in `usabl check` too, with or without `--trusted-ref`. A shallow CI checkout with a history
+branch gets the same gap; the generated workflows check out with `fetch-depth: 0`, and a test pins
+that. Two setups are newly blocked by this, until the full history is fetched: the Stop hook in a
+shallow clone, and a hand-written CI workflow that checks out with a short depth and fetches
+`usabl/history`. The gap tells each to run `git fetch --unshallow` or to check out with
+`fetch-depth: 0`. Deleting the pin
 file resets the baseline with no message, as for every pin. In a blobless partial clone the record blobs are not
 local and usabl never fetches, so a local run there fails until they are fetched. CI fetches the
 ref and checks every object it fetches, so it is not affected by any of these.
@@ -2870,6 +2883,33 @@ A forged history can also still lower counts and block pull requests (denial of 
 false green). A ruleset on `usabl/history` that blocks force pushes and deletion and
 allows updates only from the default-branch job closes most of that, and signing records with the
 workflow identity would close the rest. Both are optional hardening, not built.
+
+**The overdue debt policy as a gate input.** With `debtPolicy.enforce` on, the run gives the gate
+a deadline for each accepted identity and the gate blocks a change that touches a screen with
+overdue debt. The attacks are: a change that turns the policy off, moves a `due` date, or edits
+the clock so its own overdue debt does not block; a deadline list that names page text; and an
+old receipt that skips the check. Controls: the policy and the floor are read from the trusted
+ref in CI and under the guard, so a change that edits `usabl.config.json` or
+`.usabl-evidence.json` is judged by the trusted copies and needs approval. The clock is the run's
+injected `now`, never read inside the gate. The gate checks every deadline field on input (screen
+id grammar, ISO-8601 UTC times, a known source) and refuses a list it cannot read. Each deadline
+carries the element key the floor already holds, and that key never leaves the gate input: the
+Result, comment, and summary show only screen, rule, counts, and dates, and the comment frames
+them as untrusted data. The policy can only add a reason to block: it never
+lowers a floor or clears a gap. An age the run cannot tell is never read as "not overdue": with
+`maxAgeDays` set, accepted debt on a touched screen with no first-seen date (tracking off for any
+cause, a `.git/shallow` file among them, or a screen main never fully scanned) is a named coverage
+gap, so an agent that hides the history cannot turn an overdue block into a pass. With the policy
+on, a receipt without a `debtDueAt` does not verify, and one whose time has come fails, so the Stop
+hook runs a full check. That time includes the end of a live waiver over debt on a checked screen
+that the run did not see, so a receipt does not outlive the waiver that let it pass. Residual risk:
+a forged history that resets first-seen dates can delay a `maxAgeDays` deadline (this threat,
+above); a `due` date cannot be moved that way. `usabl debt overdue` on main checks only due dates
+when tracking is off, and says so. With tracking on, debt on a screen no full scan of main has seen
+has no first-seen date, so `maxAgeDays` sets it no deadline there; the report says how many
+accessibility barriers that leaves unchecked. It decides no pull request. Tests: `test/gate/overdue.test.ts`,
+`test/history/run-policy.test.ts`, `test/gate/history-unapplied.test.ts`, and
+`test/intake/config-debt-policy.test.ts`.
 
 ---
 

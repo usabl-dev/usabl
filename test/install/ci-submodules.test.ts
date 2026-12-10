@@ -18,7 +18,9 @@ import {
   classifyGateWorkflow,
   docsGateWorkflowFor,
   EARLIER_GATE_WORKFLOW,
+  earlierForm,
   gateWorkflowFor,
+  LATEST_GATE_TEXT,
   pinEngineRef,
   USABL_DOCS_GATE_WORKFLOW,
   USABL_DOCS_GATE_WORKFLOW_PATH,
@@ -30,6 +32,7 @@ import {
   classifyHistoryWorkflow,
   historyWorkflow,
   installCi,
+  LATEST_HISTORY_TEXT,
   USABL_HISTORY_WORKFLOW,
   USABL_HISTORY_WORKFLOW_PATH,
 } from '../../src/install/history-ci.js';
@@ -185,9 +188,11 @@ describe('install --ci without a .gitmodules file', () => {
 
   it('keeps every draft without submodules byte for byte as main wrote it', () => {
     for (const branch of ['main', 'trunk'] as const) {
-      expect(sha256(gateWorkflowFor(branch)), branch).toBe(MAIN_DRAFT_DIGESTS[branch].gate);
-      expect(sha256(docsGateWorkflowFor(branch)), branch).toBe(MAIN_DRAFT_DIGESTS[branch].docs);
-      expect(sha256(historyWorkflow(branch)), branch).toBe(MAIN_DRAFT_DIGESTS[branch].history);
+      // The gates gained the full fetch of a missing base commit. Everything else is the bytes main wrote.
+      expect(sha256(earlierForm(gateWorkflowFor(branch), LATEST_GATE_TEXT)), branch).toBe(MAIN_DRAFT_DIGESTS[branch].gate);
+      expect(sha256(earlierForm(docsGateWorkflowFor(branch), LATEST_GATE_TEXT)), branch).toBe(MAIN_DRAFT_DIGESTS[branch].docs);
+      // The history draft gained the overdue-debt job. Everything else is the bytes main wrote.
+      expect(sha256(earlierForm(historyWorkflow(branch), LATEST_HISTORY_TEXT)), branch).toBe(MAIN_DRAFT_DIGESTS[branch].history);
     }
   });
 

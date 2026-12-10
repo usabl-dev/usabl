@@ -10,6 +10,7 @@
  * runDoctor always exits 0 when it renders a report, because a missing surface is information,
  * not a doctor failure, and doctor must never become a second verdict authority.
  */
+import { FAILSAFE_SCHEMA, load } from 'js-yaml';
 import type { InstallFs } from '../install/index.js';
 import { planOverlay } from '../install/overlay.js';
 import { planClaude, type TimeoutProblem } from '../install/claude.js';
@@ -45,6 +46,7 @@ import { parseUsablConfig } from '../intake/config.js';
 import { uiFileGlobsRefusal } from '../intake/ui-file-globs.js';
 import type { UsablConfig } from '../contracts/index.js';
 import { parseEvidenceFloor } from '../evidence/floor.js';
+import { policyOn, policySentence } from '../history/policy.js';
 import { scannerNamesText, scannerVersionFix, unreadableScanners } from '../evidence/receipt.js';
 import type { ScannerVersions } from '../contracts/index.js';
 import { EVIDENCE_FLOOR_PATH } from '../baseline/index.js';
@@ -91,6 +93,7 @@ const SESSION_LABEL = `authenticated session (${STORAGE_STATE_ENV_VAR} or ${SESS
 const ROUTES_LABEL = 'route manifest (usabl.routes.json)';
 const EVIDENCE_FLOOR_LABEL = `evidence floor (${EVIDENCE_FLOOR_PATH})`;
 const WAIVERS_LABEL = `waiver ledger (${WAIVERS_PATH})`;
+const DEBT_POLICY_LABEL = 'overdue debt policy (debtPolicy in usabl.config.json)';
 const OVERLAY_LABEL = 'dev overlay plugin (Vite or webpack)';
 const STOP_HOOK_LABEL = 'claude stop hook (.claude/settings.json)';
 // One report per installed skill, so a missing or drifted usabl-fix skill is not hidden behind
@@ -126,6 +129,7 @@ const WORKFLOW_EXTENSIONS = ['yml', 'yaml'] as const;
 // every length here, matches any new workflow name.
 const NEW_WORKFLOW_STEMS = ['', '[', '[[', '[[[[[[[[', '['.repeat(40)];
 const READINESS_SIGNALS_LABEL = 'readiness signals (reachedWhen on screens with floored debt)';
+const REQUIRED_JOB_LABEL = `required check (one ${REQUIRED_CHECK} job in ${WORKFLOWS_DIR}/)`;
 
 // Four states, and unknown is first class. wired is a positive confirmation. missing is a
 // confident absence. drifted is present-but-not-what-usabl-expects. unknown is "cannot
@@ -198,11 +202,11 @@ function isFsReadError(error: unknown): boolean {
   return error instanceof Error && typeof (error as { code?: unknown }).code === 'string';
 }
 
-async function guardRead(
+async function guardRead<T extends SurfaceReport | null>(
   id: string,
   label: string,
-  collect: () => Promise<SurfaceReport>,
-): Promise<SurfaceReport> {
+  collect: () => Promise<T>,
+): Promise<T | SurfaceReport> {
   // Wrap each collector so an unexpected file-system read error becomes an honest unknown
   // rather than crashing the whole report to exit 4. Only fs errors are absorbed; a
   // programmer error re-throws so it is never masked as a surface state.
@@ -427,6 +431,35 @@ async function collectEvidenceFloor(deps: DoctorDeps): Promise<SurfaceReport> {
     };
   }
   return { id: 'evidence-floor', label: EVIDENCE_FLOOR_LABEL, state: 'wired', nextStep: '' };
+}
+
+/**
+ * The overdue debt policy, reported only when it is on, so a repository without it sees the report
+ * it always saw. On with no deadline, nothing is overdue, and the report says so and how to set
+ * one. A config doctor cannot read is the config report's to name, so this one is left out then.
+ */
+async function collectDebtPolicy(deps: DoctorDeps): Promise<SurfaceReport | null> {
+  const raw = await deps.fs.readFile(deps.configPath);
+  if (raw === null) return null;
+  let policy;
+  try {
+    policy = parseUsablConfig(raw).debtPolicy;
+  } catch {
+    return null;
+  }
+  if (!policyOn(policy)) return null;
+  let dueDates = 0;
+  const floorText = await deps.fs.readFile(EVIDENCE_FLOOR_PATH);
+  if (floorText !== null) {
+    try {
+      dueDates = parseEvidenceFloor(JSON.parse(floorText)).entries.filter((entry) => entry.due !== undefined).length;
+    } catch {
+      // The evidence floor report names a floor that does not parse.
+    }
+  }
+  const sentence = policySentence(policy, dueDates);
+  const hasDeadline = policy.maxAgeDays !== undefined || dueDates > 0;
+  return { id: 'debt-policy', label: DEBT_POLICY_LABEL, state: hasDeadline ? 'wired' : 'missing', nextStep: sentence };
 }
 
 /**
@@ -1290,6 +1323,103 @@ async function collectWorkflowOwners(deps: DoctorDeps, branch: string): Promise<
   return { id: 'workflow-owners', label: WORKFLOW_OWNERS_LABEL, state: 'wired', nextStep: '' };
 }
 
+// The value at an own key of a plain mapping, or undefined for anything else.
+function ownField(value: unknown, key: string): unknown {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  return Object.prototype.hasOwnProperty.call(value, key) ? (value as Record<string, unknown>)[key] : undefined;
+}
+
+// The required job of a usabl 0.2.0 gate. usabl-required took its place as the required check in
+// 0.2.2, and the gate still has a job named usabl-policy, so a 0.2.0 gate left beside it shares that
+// job's name, and a branch rule that still requires usabl-policy matches either.
+const REQUIRED_JOB_0_2_0 = 'usabl-policy';
+
+// Which of the names a usabl gate's required job has had a workflow file defines: a job whose key is
+// the name, or whose name is. The file is read with the failsafe schema, which reads every value as
+// text and builds no custom type. A file that reader refuses counts for a name its text holds
+// anywhere, so a file usabl reads differently from GitHub never hides a second gate.
+function gateJobsIn(raw: string): { required: boolean; policy: boolean } {
+  let parsed: unknown;
+  try {
+    parsed = load(raw, { schema: FAILSAFE_SCHEMA });
+  } catch {
+    return { required: raw.includes(REQUIRED_CHECK), policy: raw.includes(REQUIRED_JOB_0_2_0) };
+  }
+  const jobs = ownField(parsed, 'jobs');
+  if (typeof jobs !== 'object' || jobs === null || Array.isArray(jobs)) return { required: false, policy: false };
+  const defines = (name: string): boolean => Object.entries(jobs).some(([key, job]) => key === name || ownField(job, 'name') === name);
+  return { required: defines(REQUIRED_CHECK), policy: defines(REQUIRED_JOB_0_2_0) };
+}
+
+// The app gate and the docs gate usabl writes both define usabl-required and usabl-policy, and a
+// repository may run both, so that pair alone is not a second gate. The file at the docs gate path
+// is that docs gate only when it is a docs gate draft this version recognises. An old gate saved
+// there, or a copy of the app gate, is a second gate like any file under another name.
+function couldBeSecondGate(files: readonly string[], docsGateRecognised: boolean): boolean {
+  const pair = (file: string): boolean => file === USABL_GATE_WORKFLOW_PATH || (docsGateRecognised && file === USABL_DOCS_GATE_WORKFLOW_PATH);
+  return files.length > 1 && files.some((file) => !pair(file));
+}
+
+// GitHub runs every workflow file in .github/workflows/, and branch protection matches the required
+// check by name. So an old gate left there under another name after an upgrade runs on each pull
+// request, and its job can stand in for the current gate's. This report is present only when more
+// than one file defines the job, or when a file usabl cannot read could be the second one, so a
+// repository with one gate sees the report it saw before.
+async function collectRequiredJobs(deps: DoctorDeps): Promise<SurfaceReport | null> {
+  const files = [...(await deps.fs.glob(WORKFLOW_EXTENSIONS.map((ext) => `${WORKFLOWS_DIR}/*.${ext}`)))].sort();
+  const defining: string[] = [];
+  // The files with a usabl-policy job and no usabl-required job: the shape of a 0.2.0 gate.
+  const policyOnly: string[] = [];
+  const unreadable: string[] = [];
+  let docsGateRecognised = false;
+  for (const file of files) {
+    let raw: string | null;
+    try {
+      raw = await deps.fs.readFile(file);
+    } catch (error) {
+      if (!isFsReadError(error)) throw error;
+      unreadable.push(file);
+      continue;
+    }
+    if (raw === null) continue;
+    const jobs = gateJobsIn(raw);
+    if (jobs.required || jobs.policy) defining.push(file);
+    if (jobs.policy && !jobs.required) policyOnly.push(file);
+    if (file === USABL_DOCS_GATE_WORKFLOW_PATH) {
+      const state = classifyDocsGateWorkflow(raw);
+      docsGateRecognised = state === 'wired' || state === 'unpinned';
+    }
+  }
+  if (couldBeSecondGate(defining, docsGateRecognised)) {
+    const cleanUp = `If one of them is an old gate, remove it: delete it, or move it out of ${WORKFLOWS_DIR}/ (git keeps the old version).`;
+    return {
+      id: 'required-job',
+      label: REQUIRED_JOB_LABEL,
+      state: 'drifted',
+      nextStep:
+        policyOnly.length === 0
+          ? `More than one workflow file defines a job named ${REQUIRED_CHECK}: ${defining.join(', ')}. ` +
+            `GitHub runs every workflow file in ${WORKFLOWS_DIR}/, and branch protection matches the required check by name, so the ${REQUIRED_CHECK} job in one file can stand in for the one in another. ` +
+            cleanUp
+          : `More than one workflow file defines a usabl gate's required job: ${defining.join(', ')}. ` +
+            `${policyOnly.join(', ')} ${policyOnly.length === 1 ? 'has' : 'have'} a ${REQUIRED_JOB_0_2_0} job and no ${REQUIRED_CHECK} job, as a usabl 0.2.0 gate does, whose required check was ${REQUIRED_JOB_0_2_0}. ` +
+            `GitHub runs every workflow file in ${WORKFLOWS_DIR}/, so an old gate there still runs on each pull request, and branch protection matches a required check by name, so a job in one file can stand in for the job of the same name in another. ` +
+            cleanUp,
+    };
+  }
+  if (unreadable.length > 0 && couldBeSecondGate([...defining, ...unreadable], docsGateRecognised)) {
+    return {
+      id: 'required-job',
+      label: REQUIRED_JOB_LABEL,
+      state: 'unknown',
+      nextStep:
+        `usabl could not read ${unreadable.join(', ')}, so it cannot confirm that only one workflow file defines a job named ${REQUIRED_CHECK}. ` +
+        `Check by hand that no old gate is left in ${WORKFLOWS_DIR}/.`,
+    };
+  }
+  return null;
+}
+
 // A guarded prefix, leading and trailing slashes stripped, so a directory entry and a file entry
 // compare the same way.
 function normalizePolicyPath(path: string): string {
@@ -1499,6 +1629,11 @@ export async function collectDoctorReport(deps: DoctorDeps): Promise<SurfaceRepo
   const labels = await readBranchLabels(deps);
   // The git report sits with the other tools usabl runs, after the browser and its sandbox.
   const gitReports = deps.probeGitVersion === undefined ? [] : [collectGitVersion(await deps.probeGitVersion())];
+  // Present only when the overdue debt policy is on. A read that fails leaves it out; the config
+  // and evidence floor reports name those failures.
+  const debtPolicy = await collectDebtPolicy(deps).catch(() => null);
+  // Present only when more than one workflow file could define the required job.
+  const requiredJobs = await guardRead('required-job', REQUIRED_JOB_LABEL, () => collectRequiredJobs(deps));
   return [
     await guardRead('config', CONFIG_LABEL, () => collectConfig(deps)),
     await guardRead('session', SESSION_LABEL, () => collectSession(deps)),
@@ -1509,6 +1644,7 @@ export async function collectDoctorReport(deps: DoctorDeps): Promise<SurfaceRepo
     await guardRead('evidence-floor', EVIDENCE_FLOOR_LABEL, () => collectEvidenceFloor(deps)),
     await guardRead('readiness-signals', READINESS_SIGNALS_LABEL, () => collectReadinessSignals(deps)),
     await guardRead('waivers', WAIVERS_LABEL, () => collectWaivers(deps)),
+    ...(debtPolicy === null ? [] : [debtPolicy]),
     await guardRead('overlay', OVERLAY_LABEL, () => collectOverlay(deps)),
     await guardRead('stop-hook', STOP_HOOK_LABEL, () => collectStopHook(deps)),
     ...skillReports,
@@ -1516,6 +1652,7 @@ export async function collectDoctorReport(deps: DoctorDeps): Promise<SurfaceRepo
     await guardRead('ci', labels.ci, () => collectCi(deps, labels.ci)),
     await guardRead('docs-ci', labels.docsCi, () => collectDocsCi(deps, labels.docsCi)),
     await guardRead('history-ci', labels.historyCi, () => collectHistoryCi(deps, labels.historyCi)),
+    ...(requiredJobs === null ? [] : [requiredJobs]),
     await guardRead('branch-rule', branchRuleLabel(labels.target), () => collectBranchRule(deps, labels.target)),
     await guardRead('workflow-owners', WORKFLOW_OWNERS_LABEL, () => collectWorkflowOwners(deps, labels.target.name)),
     await guardRead('policy-scope', POLICY_SCOPE_LABEL, () => collectPolicyScope(deps)),

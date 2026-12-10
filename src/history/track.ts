@@ -28,6 +28,7 @@
  */
 import type { EvidenceFloor, FloorEntry } from '../contracts/index.js';
 import { FLOOR_VERSION, identityKey } from '../primitives/identity.js';
+import { canonicalize } from '../primitives/canonical.js';
 import { compareCodeUnits } from '../primitives/sortKey.js';
 import { floorHashOf, identityId, type HistoryIdentity, type HistoryRecord, type HistoryScreen } from './record.js';
 
@@ -64,8 +65,9 @@ interface Observation {
  * `records` must already be the ones that apply: written on main at the base commit or one of its
  * ancestors, in the order they were appended.
  */
-export function trackDebt(floor: EvidenceFloor, records: readonly HistoryRecord[]): DebtTrack {
+export function trackDebt(floor: EvidenceFloor, appended: readonly HistoryRecord[]): DebtTrack {
   const hash = floorHashOf(floor);
+  const records = oncePerScan(appended);
   // Identities whose 16 character hashes collide on one screen cannot be told apart in a record, so
   // they are not tracked and keep their full count.
   const idUses = new Map<string, number>();
@@ -107,6 +109,25 @@ export function trackDebt(floor: EvidenceFloor, records: readonly HistoryRecord[
     floor.scope === undefined ? { version: floor.version, entries } : { version: floor.version, scope: floor.scope, entries };
   // Code-unit order, so the identities read the same on every machine whatever its locale.
   return { floor: effective, identities: identities.sort((a, b) => compareCodeUnits(identityKey(a.entry), identityKey(b.entry))) };
+}
+
+/**
+ * The records with each scan once, in append order. A rerun of the append job can add the same
+ * record twice, and two copies of one scan would read as the two consecutive observations that
+ * confirm a fix. A copy has the same commit, the same time, and the same content, so it is compared
+ * whole. A later scan of the same commit has a later time and still counts. The first copy is kept,
+ * so the order of the rest does not change.
+ */
+function oncePerScan(records: readonly HistoryRecord[]): HistoryRecord[] {
+  const seen = new Set<string>();
+  const kept: HistoryRecord[] = [];
+  for (const record of records) {
+    const key = canonicalize(record);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kept.push(record);
+  }
+  return kept;
 }
 
 /**

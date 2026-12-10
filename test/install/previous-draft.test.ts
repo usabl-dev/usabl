@@ -18,13 +18,15 @@ import {
   docsGateWorkflowFor,
   earlierForm,
   gateWorkflowFor,
+  LATEST_GATE_CHANGE,
+  LATEST_GATE_TEXT,
   pinEngineRef,
   PREVIOUS_GATE_TEXT,
   TIMEOUT_TEXT,
   USABL_DOCS_GATE_WORKFLOW_PATH,
   USABL_GATE_WORKFLOW_PATH,
 } from '../../src/install/ci.js';
-import { classifyHistoryWorkflow, historyWorkflow, installCi, USABL_HISTORY_WORKFLOW_PATH } from '../../src/install/history-ci.js';
+import { classifyHistoryWorkflow, historyWorkflow, installCi, LATEST_HISTORY_TEXT, USABL_HISTORY_WORKFLOW_PATH } from '../../src/install/history-ci.js';
 import { installDocsCi } from '../../src/install/docs-ci.js';
 import { NO_GIT } from '../../src/install/repo-git.js';
 import { collectDoctorReport, type SurfaceReport } from '../../src/doctor/index.js';
@@ -38,8 +40,9 @@ const CONFIG = JSON.stringify({ appBaseUrl: 'http://127.0.0.1:9000' });
 const APP = { 'usabl.config.json': CONFIG, 'package.json': JSON.stringify({ scripts: { dev: 'vite' } }) };
 const GITMODULES = '[submodule "lib"]\n\tpath = lib\n\turl = https://github.com/example/lib.git\n';
 
-// No earlier draft set a time limit, so each is built from this draft with the limits taken out.
-const beforeLimits = (draft: string): string => earlierForm(draft, TIMEOUT_TEXT);
+// No earlier draft set a time limit or fetched the base commit with its full history, so each is
+// built from this draft with the full fetch put back first and then the limits taken out.
+const beforeLimits = (draft: string): string => earlierForm(earlierForm(draft, LATEST_GATE_TEXT), TIMEOUT_TEXT);
 const previousGate = (branch: string, submodules = false): string =>
   earlierForm(beforeLimits(gateWorkflowFor(branch, submodules)), PREVIOUS_GATE_TEXT);
 const previousDocsGate = (branch: string, submodules = false): string =>
@@ -94,7 +97,7 @@ async function doctor(files: Record<string, string>, id: 'ci' | 'docs-ci'): Prom
 }
 
 const REWROTE = (path: string): string =>
-  `Rewrote ${path}. It held the unedited draft an earlier 0.3.0 build wrote, whose Enforce accessibility step said to look for accessibility barriers on every result that is not a pass. This draft names what holds the merge. This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.`;
+  `Rewrote ${path}. It held the unedited draft an earlier 0.3.0 build wrote, whose Enforce accessibility step said to look for accessibility barriers on every result that is not a pass. This draft names what holds the merge. This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.${LATEST_GATE_CHANGE}`;
 const REVIEW = 'Review the file and commit it: the change is only on disk until you do.';
 
 describe('the previous form usabl recognises', () => {
@@ -129,13 +132,18 @@ describe('doctor and the previous form', () => {
     { path: USABL_DOCS_GATE_WORKFLOW_PATH, draft: docsGateWorkflowFor, classify: classifyDocsGateWorkflow, install: installDocsCi,
       digests: ['8132d1cf69e1d936da50460e7f1974d6c145a625946552549539aef3d93d8905', 'e2ef167c143b74b08ee027383a2a3f009afac08a3c06ebad620c60216c5a8c8a'] },
     { path: USABL_HISTORY_WORKFLOW_PATH, draft: historyWorkflow, classify: classifyHistoryWorkflow, install: installCi,
-      digests: ['3d2ddc38df25911ecff221bd929a066825ec6e6b95ab52e679b706b684b075a9', '2bcf3110e3f0ac9ad9345d71f493ef26816ffaae790bf8f44e99b32a262c379c'] },
+      digests: ['3d2ddc38df25911ecff221bd929a066825ec6e6b95ab52e679b706b684b075a9', '2bcf3110e3f0ac9ad9345d71f493ef26816ffaae790bf8f44e99b32a262c379c'],
+      // The history draft gained the overdue-debt job after the download fix, so the draft with the
+      // earlier download script also had no such job.
+      latest: LATEST_HISTORY_TEXT },
   ];
 
   it.each(workflows)('upgrades the exact earlier download script in $path and preserves the pin', async workflow => {
     for (const submodules of [false, true]) {
       const current = workflow.draft('trunk', submodules);
-      const earlier = beforeLimits(current).replaceAll('await out.writeFile(chunk);', 'await out.write(chunk);');
+      // The overdue-debt job is taken out before the limits, the same order install uses.
+      const before = 'latest' in workflow ? earlierForm(current, workflow.latest) : current;
+      const earlier = beforeLimits(before).replaceAll('await out.writeFile(chunk);', 'await out.write(chunk);');
       expect(sha256(earlier)).toBe(workflow.digests[Number(submodules)]);
       expect(workflow.classify(earlier)).toBe('unpinned');
       const pinned = pinEngineRef(earlier, OTHER_SHA);

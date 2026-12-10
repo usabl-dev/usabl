@@ -3,7 +3,7 @@
  * It performs egress hygiene only.
  * It must never mint a verdict and must never mutate the raw Result used for receipts.
  */
-import type { Result } from '../contracts/index.js';
+import type { OverdueDebtEntry, Result } from '../contracts/index.js';
 import { isJudgeDisclosure } from '../judge/disclosure.js';
 import { boundField } from '../output/bounded-text.js';
 import { credentialKeyWords, credentialParameterValues, ELEMENT_KEY_RULE, SCREEN_ID_KEY_RULE } from '../primitives/credential-query.js';
@@ -1117,6 +1117,18 @@ export function scrubOutboundData<T>(value: T): T {
   return scrubUnknown(value, (text) => stripUrlSecrets(scrubString(text))) as T;
 }
 
+// One overdue debt line, copied field by field so a new field never reaches egress unchecked.
+function scrubOverdueEntry(entry: OverdueDebtEntry): OverdueDebtEntry {
+  return {
+    screenId: scrubString(entry.screenId),
+    rule: scrubString(entry.rule),
+    barriers: entry.barriers,
+    due: scrubString(entry.due),
+    source: entry.source,
+    ageDays: entry.ageDays,
+  };
+}
+
 /**
  * Returns a scrubbed clone of a Result for surfaces.
  * Cloning preserves raw in-memory evidence for receipt re-checks and keeps scrubbing honest at egress.
@@ -1180,6 +1192,17 @@ export function scrubResult(result: Result): Result {
                     detail: result.debt.mainTip.detail === null ? null : scrubString(result.debt.mainTip.detail),
                   },
                 }),
+          },
+        }),
+    // Screen ids, rule names, counts, closed words, and times, copied field by field. A screen id
+    // can come from a route literal in the application, so the strings are scrubbed.
+    ...(result.overdueDebt === undefined
+      ? {}
+      : {
+          overdueDebt: {
+            blocking: result.overdueDebt.blocking.map(scrubOverdueEntry),
+            elsewhere: result.overdueDebt.elsewhere.map(scrubOverdueEntry),
+            nextDue: result.overdueDebt.nextDue === null ? null : scrubString(result.overdueDebt.nextDue),
           },
         }),
     // A boolean, a whole number, and a hex digest, all checked, so nothing here can carry page

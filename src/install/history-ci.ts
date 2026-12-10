@@ -41,6 +41,7 @@ import {
   applyWorkflowPlan,
   classifyBranchedWorkflow,
   composeCiReport,
+  configTurnsDebtPolicyOn,
   EARLIER_ENGINE_TEXT,
   PREVIOUS_DOWNLOAD_TEXT,
   earlierForm,
@@ -49,6 +50,7 @@ import {
   hasSubmodules,
   GATE_SUBMODULE_STEPS,
   JOB_TIMEOUT_MINUTES,
+  LATEST_GATE_CHANGE,
   runsOnWithLimit,
   TIMEOUT_TEXT,
   submodulesNote,
@@ -87,6 +89,61 @@ ${PLACE_ENGINE_BESIDE_APP}`;
 // repository with submodules it reads and serves their files too.
 const SCAN_SUBMODULE_LINES = `          # This repository has submodules. The scan reads and serves their files too.
 ${SUBMODULE_SETTING}`;
+
+/**
+ * The job that reports overdue accessibility debt on the default branch as its own check. It runs
+ * after the append, so it reads the history with the record just written, and it still runs when
+ * the scan or the append failed, so the report never waits on the application. It runs nothing but
+ * the checked engine, reads only, and adds no permission. It decides no pull request: the check
+ * fails when debt is overdue under debtPolicy in usabl.config.json, and passes when the policy is
+ * off. It names no branch: it runs whenever the scan job was not skipped, which is on the default
+ * branch only, so this text is the same for every branch.
+ */
+export const OVERDUE_DEBT_JOB = `
+  overdue-debt:
+    # Reports overdue accessibility debt on the default branch as its own check. It runs no
+    # application code and writes nothing. It fails when debt is overdue under debtPolicy in
+    # usabl.config.json, and with exit 4 when the floor, the config, the waivers, or the history
+    # cannot be read. It passes when the policy is off. Pull requests are judged by the gate, and
+    # this job never runs on one, so do not make it a required check.
+    if: \${{ !cancelled() && needs.usabl-engine.result == 'success' && needs.history-scan.result != 'skipped' }}
+    needs: [usabl-engine, history-scan, history-append]
+${runsOnWithLimit(JOB_TIMEOUT_MINUTES.overdueDebt)}
+    permissions:
+      contents: read
+      # Only the artifact fetch uses this: it lists this run's artifacts and downloads the engine.
+      actions: read
+    env:
+      ENGINE_TREE_DIGEST: \${{ needs.usabl-engine.outputs.engine_tree_digest }}
+    steps:
+      - name: Checkout the default branch without running it
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+          # setup-node turns npm caching on by itself when package.json names npm. A cache can be
+          # written by pull request code, so every job turns it off by name.
+          package-manager-cache: false
+
+${trustedEngineSteps(TRUSTED_ENGINE_STEP, UNPACK_ENGINE_IN_TEMP)}
+
+      - name: Report overdue accessibility debt
+        run: |
+          # Fetch the history the append job just pushed, then report. Exit 1 means some accessibility
+          # debt is overdue; the report lists it by screen and rule. The checkout keeps no credentials,
+          # so in a private repository the fetch fails; the full checkout already fetched the branch.
+${ENGINE_CHECK}
+          git fetch --no-tags origin "+refs/heads/usabl/history:refs/remotes/origin/usabl/history" || echo "git fetch of usabl/history failed; the report reads the copy the full checkout fetched, if there is one"
+          node "\${RUNNER_TEMP}/usabl-engine/dist/cli.js" debt overdue
+`;
+
+/** What the draft before the overdue-debt job held in its place: nothing. */
+export const LATEST_HISTORY_TEXT: EarlierText = [[OVERDUE_DEBT_JOB, '']];
 
 /**
  * The history workflow for an app whose default branch is `branch`. The name goes into the trigger
@@ -297,7 +354,7 @@ ${ENGINE_CHECK}
           done
           echo "could not push the history record after 3 attempts"
           exit 1
-`;
+${OVERDUE_DEBT_JOB}`;
 }
 
 /** The history workflow for an app whose default branch is main. */
@@ -307,10 +364,13 @@ const PREVIOUS_HISTORY_TEXT: EarlierText = [...PREVIOUS_DOWNLOAD_TEXT, [HISTORY_
     # make later runs stricter, never greener, because the history can only lower the debt a run
     # accepts.`]];
 
-// What an earlier 0.3.0 build wrote in place of these parts: no time limit on any job, comments and
-// step names that said main for the default branch, and the engine step with no guard for a
-// repository named usabl.
+// What an earlier 0.3.0 build wrote in place of these parts: no overdue-debt job, no time limit on
+// any job, comments and step names that said main for the default branch, and the engine step with
+// no guard for a repository named usabl. The overdue-debt job is taken out before the time limits.
+// The job has its own limit, so taking the limits out first would change the job's text, the job
+// would then match nothing here and stay in, and no earlier draft would be recognized.
 const EARLIER_HISTORY_TEXT: EarlierText = [
+  ...LATEST_HISTORY_TEXT,
   ...TIMEOUT_TEXT,
   [
     '    # A second scan of an unchanged default branch confirms a fix without waiting for the next merge.\n',
@@ -347,6 +407,7 @@ export const HISTORY_BRANCHED: BranchedWorkflow = {
     return branch === null ? null : earlierHistoryWorkflow(branch);
   },
   previous: PREVIOUS_HISTORY_TEXT,
+  latest: LATEST_HISTORY_TEXT,
 };
 
 /** Every workflow usabl writes, in the order the agreement step names them. */
@@ -363,7 +424,7 @@ export function historyBranchOf(raw: string): string | null {
  * commit SHA. The placeholder reads as unpinned, and any other change as drifted.
  */
 export function classifyHistoryWorkflow(raw: string | null): GateWorkflowState {
-  return classifyBranchedWorkflow(raw, 'push', historyWorkflow, PREVIOUS_HISTORY_TEXT);
+  return classifyBranchedWorkflow(raw, 'push', historyWorkflow, PREVIOUS_HISTORY_TEXT, LATEST_HISTORY_TEXT);
 }
 
 export async function planHistoryCi(fs: InstallFs, engineRef: string | null = null, branch = 'main', submodules = false): Promise<CiPlan> {
@@ -375,6 +436,7 @@ export async function planHistoryCi(fs: InstallFs, engineRef: string | null = nu
     earlierHistoryWorkflow(branch),
     historyWorkflow(branch, !submodules),
     PREVIOUS_HISTORY_TEXT,
+    LATEST_HISTORY_TEXT,
   );
 }
 
@@ -386,8 +448,14 @@ function submodulesNotes(steps: readonly string[]): string[] {
   return steps.length === 0 ? [] : [submodulesNote(steps)];
 }
 
+// What the newest change to the history draft added, for the line install prints when it rewrites
+// an earlier draft. It starts with a space; see applyWorkflowPlan.
+const OVERDUE_JOB_CHANGE =
+  ' This draft adds the overdue-debt job, which reports overdue accessibility debt on the default branch as its own check. It reads only and needs no new permission.';
+
 const HISTORY_NOTES = [
   `${USABL_HISTORY_WORKFLOW_PATH} scans the default branch after each merge and once a day, and records what it saw on the usabl/history branch, so a fixed accessibility barrier closes its slot in the accepted debt on its own.`,
+  "Its overdue-debt job reports overdue accessibility debt on the default branch as its own check, after each scan of the default branch. It also runs when the scan or the append failed. It fails when the overdue debt policy in usabl.config.json is on and some debt is overdue. It exits 4 when the floor, the config, the waivers, or the history cannot be read, and it fails when its engine step fails. Do not make overdue-debt a required check: it never runs on a pull request, so a required check would hold every pull request. Turn the policy on with usabl debt policy on.",
   "Its history-append job needs contents: write, the one permission tracking needs. It runs no application code. To keep that write on the history branch only, add a ruleset for usabl/history that blocks force pushes and deletion. If you cannot grant the permission, leave this file out: every run then says tracking is off and keeps today's behavior.",
 ];
 
@@ -416,13 +484,15 @@ export async function installCi(fs: InstallFs, pin: EnginePin = NO_BUILD_RECORD,
     GATE_BRANCHED.earlierFor(gateRaw),
     GATE_BRANCHED.draftFor(gateBranch, !submodules),
     GATE_BRANCHED.previous,
+    GATE_BRANCHED.latest,
   );
-  const gate = await applyWorkflowPlan(fs, gatePlan, pin, gateDraft, 'gate workflow');
+  const gate = await applyWorkflowPlan(fs, gatePlan, pin, gateDraft, 'gate workflow', undefined, LATEST_GATE_CHANGE);
   const branch = branchFor(await fs.readFile(USABL_HISTORY_WORKFLOW_PATH), HISTORY_BRANCHED, defaultBranch);
   const historyDraft = historyWorkflow(branch, submodules);
   const history = await applyWorkflowPlan(
     fs, await planHistoryCi(fs, engineRef, branch, submodules), pin, historyDraft, 'history workflow',
     '. This draft explains which application supplies the history measurements.',
+    OVERDUE_JOB_CHANGE,
   );
   const branchFacts = branchReport(
     [
@@ -458,5 +528,11 @@ export async function installCi(fs: InstallFs, pin: EnginePin = NO_BUILD_RECORD,
     ]) : []),
     ...branchFacts.notes,
   ];
-  return composeCiReport({ applied: [gate, history], pin, notes, setupSteps });
+  return composeCiReport({
+    applied: [{ ...gate, kind: 'gate' }, { ...history, kind: 'history' }],
+    pin,
+    notes,
+    setupSteps,
+    debtPolicyOn: await configTurnsDebtPolicyOn(fs),
+  });
 }

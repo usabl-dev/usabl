@@ -34,12 +34,14 @@ describe('the history workflow', () => {
   });
 
   it('scans with read access only, and writes in a job that needs the scan', () => {
-    expect(Object.keys(parsed.jobs)).toEqual(['usabl-engine', 'history-scan', 'history-append']);
+    expect(Object.keys(parsed.jobs)).toEqual(['usabl-engine', 'history-scan', 'history-append', 'overdue-debt']);
     expect(parsed.jobs['usabl-engine']!.permissions).toEqual({ contents: 'read' });
     // actions: read is for the artifact fetch only: it lists this run's artifacts and downloads them.
     expect(parsed.jobs['history-scan']!.permissions).toEqual({ contents: 'read', actions: 'read' });
     expect(parsed.jobs['history-append']!.permissions).toEqual({ contents: 'write', actions: 'read' });
     expect(parsed.jobs['history-append']!.needs).toEqual(['usabl-engine', 'history-scan']);
+    // The overdue debt report reads only, like the scan.
+    expect(parsed.jobs['overdue-debt']!.permissions).toEqual({ contents: 'read', actions: 'read' });
   });
 
   it('builds the engine with the same job as the gate, from the public repository with no token', () => {
@@ -49,7 +51,7 @@ describe('the history workflow', () => {
   });
 
   it('checks the engine archive against the engine job digest before either job runs it', () => {
-    for (const id of ['history-scan', 'history-append']) {
+    for (const id of ['history-scan', 'history-append', 'overdue-debt']) {
       const steps = parsed.jobs[id]!.steps;
       const fetch = steps.findIndex((step) => step.env?.['ARTIFACT_NAME'] === 'usabl-engine');
       expect(fetch, id).toBeGreaterThan(-1);
@@ -63,7 +65,7 @@ describe('the history workflow', () => {
 
   it('never extracts an artifact with actions/download-artifact, and checks the engine tree before each engine run', () => {
     expect(USABL_HISTORY_WORKFLOW).not.toMatch(/uses: actions\/download-artifact/);
-    for (const id of ['history-scan', 'history-append']) {
+    for (const id of ['history-scan', 'history-append', 'overdue-debt']) {
       expect(parsed.jobs[id] as Job & { env?: Record<string, string> }).toMatchObject({
         env: { ENGINE_TREE_DIGEST: '${{ needs.usabl-engine.outputs.engine_tree_digest }}' },
       });
@@ -96,7 +98,7 @@ describe('the history workflow', () => {
         }
       }
     }
-    expect(setups).toBe(3);
+    expect(setups).toBe(4);
   });
 
   it('runs the application only in the job that cannot write', () => {

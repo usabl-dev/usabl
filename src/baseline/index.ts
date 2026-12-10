@@ -686,6 +686,41 @@ function credentialKeyRefusal(floor: EvidenceFloor, carriedKeys: ReadonlySet<str
   return { exitCode: 2, wrote: false, message: formatCredentialKeyRefusal(found), entryCount: 0 };
 }
 
+/**
+ * The due dates of the entries this baseline writes from its scans. With --due, each one gets that
+ * date: the person accepting the debt says when it must be fixed. Without it, an entry keeps the
+ * due date its identity had on the floor being replaced, so a plain re-baseline never drops a
+ * deadline. Carried entries are copied from that floor as they are, with their own due date.
+ */
+function withDueDates(stable: StableFloor, previous: PreviousFloor, due: string | undefined): StableFloor {
+  const before = new Map<string, string>();
+  if (previous.kind === 'floor') {
+    for (const entry of previous.floor.entries) if (entry.due !== undefined) before.set(identityKey(entry), entry.due);
+  }
+  // Entries written from scans carry no due date of their own.
+  const entries = stable.entries.map((entry): FloorEntry => {
+    const kept = due ?? before.get(identityKey(entry));
+    return kept === undefined ? entry : { ...entry, due: kept };
+  });
+  return { ...stable, entries };
+}
+
+// The line a report adds when --due set the date. It says which entries got it: the ones written
+// from the scans. An entry carried from the floor being replaced keeps the due date it had, because
+// this baseline did not see that debt and so did not accept it again.
+function dueLine(due: string | undefined, written: number, carried: number): string[] {
+  if (due === undefined) return [];
+  const entries = (count: number): string => `${count} entr${count === 1 ? 'y' : 'ies'}`;
+  const kept =
+    carried === 0
+      ? ''
+      : ` The ${entries(carried)} carried from the floor it replaces keep${carried === 1 ? 's' : ''} the due date ${carried === 1 ? 'it' : 'they'} had, or none.`;
+  return [
+    `the ${entries(written)} this baseline wrote from its scans ${written === 1 ? 'is' : 'are'} due ${due}.${kept} With the ` +
+      'overdue debt policy on, a pull request that touches the screen of debt past its due date is blocked.',
+  ];
+}
+
 /** Adds the carried entries to a floor, keeping its sort order. */
 function floorOf(stable: StableFloor, carried: FloorEntry[], scope: 'partial' | null): EvidenceFloor {
   const entries = sortBy([...stable.entries, ...carried], findingKey);
@@ -696,7 +731,8 @@ export async function runBaseline(
   deps: Deps,
   config: UsablConfig,
   floorFs: BaselineFs,
-  opts: { trustedRef?: string; partial?: boolean } = {},
+  // due: when the debt this baseline accepts must be fixed, as ISO-8601 UTC. See withDueDates.
+  opts: { trustedRef?: string; partial?: boolean; due?: string } = {},
 ): Promise<BaselineOutcome> {
   const trustedRef = opts.trustedRef ?? 'HEAD';
   const dirtyGuardedPaths = await checkGuard(deps, trustedRef);
@@ -793,7 +829,7 @@ export async function runBaseline(
     // Keying on entry.screenId is sound only because every provider stamps a draft's screenId from
     // the scan context, never from page-derived data. If a provider ever set screenId from the page,
     // a gapped screen's finding could carry a cleanly scanned screen's id and slip into this floor.
-    const stable = stableFloor(first, second, (screenId) => cleanScreenIds.has(screenId), carriedKeys);
+    const stable = withDueDates(stableFloor(first, second, (screenId) => cleanScreenIds.has(screenId), carriedKeys), previous, opts.due);
     const partialFloor = floorOf(stable, carried, 'partial');
     const partialRefusal = credentialKeyRefusal(partialFloor, carriedKeys);
     if (partialRefusal !== null) return partialRefusal;
@@ -806,18 +842,21 @@ export async function runBaseline(
       exitCode: 0,
       wrote: true,
       entryCount: partialFloor.entries.length,
-      message: formatPartialReport(
-        partialFloor.entries.length,
-        coveredScreens,
-        skippedScreens,
-        stable.intermittent,
-        carried,
-        unplacedFileLines([first.coverage, second.coverage]),
-      ),
+      message: [
+        formatPartialReport(
+          partialFloor.entries.length,
+          coveredScreens,
+          skippedScreens,
+          stable.intermittent,
+          carried,
+          unplacedFileLines([first.coverage, second.coverage]),
+        ),
+        ...dueLine(opts.due, stable.entries.length, carried.length),
+      ].join('\n'),
     };
   }
 
-  const stable = stableFloor(first, second, () => true, carriedKeys);
+  const stable = withDueDates(stableFloor(first, second, () => true, carriedKeys), previous, opts.due);
   const floor = floorOf(stable, carried, null);
   const refusal = credentialKeyRefusal(floor, carriedKeys);
   if (refusal !== null) return refusal;
@@ -826,6 +865,9 @@ export async function runBaseline(
     exitCode: 0,
     wrote: true,
     entryCount: floor.entries.length,
-    message: formatSuccessReport(floor.entries.length, stable.intermittent, carried),
+    message: [
+      formatSuccessReport(floor.entries.length, stable.intermittent, carried),
+      ...dueLine(opts.due, stable.entries.length, carried.length),
+    ].join('\n'),
   };
 }

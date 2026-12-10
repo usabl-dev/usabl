@@ -23,7 +23,7 @@ import { fixOrAbsence, isBlockingBarrier, UNRECOGNIZED_GAP_STATE } from '../outp
 import { ADVISORY_HEADING, ADVISORY_NOTE, isAdvisoryFinding } from '../output/disclosure.js';
 import { unconfirmedNotice } from '../output/floor-notice.js';
 import { hasKnownLimits, screenNotes } from '../output/notes.js';
-import { debtSentence, trackingOffSentence } from '../output/debt.js';
+import { debtSentence, overdueFacts, overdueLabels, overdueNextStep, overdueWarningSentence, trackingOffSentence } from '../output/debt.js';
 import {
   applyNoiseBudget,
   formatCollapsedGroupCount,
@@ -335,7 +335,9 @@ function baseRequirementsLine(result: Result, reasons: ApprovalReasons, accessib
 function renderNoVerdict(result: Result, limit: number): string {
   const line = describeVerdict(result);
   if (result.exitCode === 0 && result.coverage.nothingToCheck) {
-    const idle = [COMMENT_MARKER, `## usabl report: ${formatVerdictWord(line)}`, '', line.meaning];
+    // A change with nothing to check still gets the overdue debt warning, when the policy found some.
+    const warning = overdueWarningSentence(result.overdueDebt);
+    const idle = [COMMENT_MARKER, `## usabl report: ${formatVerdictWord(line)}`, '', line.meaning, ...(warning === null ? [] : ['', escapeMarkdown(warning)])];
     const excluded = renderExcludedFiles(result);
     if (excluded === null) {
       return idle.join('\n');
@@ -1081,6 +1083,34 @@ function renderFloorUnconfirmed(result: Result): CommentSection | null {
   );
 }
 
+// Overdue accessibility debt on the screens this change touches, which blocks it, one framed line
+// per screen and rule, then what to do. Printed only when the overdue debt policy found some. The
+// screen id and rule are values the Result carried, so they sit inside the untrusted frame; the
+// counts, dates, and next step are this file's own words. Overdue debt elsewhere is one warning
+// line, printed by renderOverdueWarning.
+function renderOverdueBlocking(result: Result): CommentSection | null {
+  const overdue = result.overdueDebt;
+  if (overdue === undefined || !Array.isArray(overdue.blocking) || overdue.blocking.length === 0) {
+    return null;
+  }
+  return section(
+    ['### Overdue accessibility debt', escapeMarkdown('This change touches screens with overdue accessibility debt, so it is blocked.'), UNTRUSTED_FRAME_START],
+    overdue.blocking.map((entry) => {
+      const { screen, rule } = overdueLabels(entry);
+      // Keep the cause of the block with the gating findings.
+      return item([framedLine({ label: 'overdue', value: `${screen}, ${rule}: ${overdueFacts(entry)}`, cap: 'notice' })], [], 'gating');
+    }),
+    ['', escapeMarkdown(overdueNextStep(overdue.blocking)), ''],
+    { one: 'overdue line', many: 'overdue lines' },
+    [UNTRUSTED_FRAME_END],
+  );
+}
+
+function renderOverdueWarning(result: Result): string[] {
+  const warning = overdueWarningSentence(result.overdueDebt);
+  return warning === null ? [] : [escapeMarkdown(warning), ''];
+}
+
 // What this change did to the accepted debt, and whether automatic tracking is on. Printed only
 // when the floor holds debt or the change fixed some, because a line about no debt is noise. The
 // sentences are this file's own prose and are escaped; the detail of an unreadable history is a
@@ -1398,7 +1428,8 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
       ...renderJudge(safe),
     ]),
     { kind: 'cut-note' },
-    fixed(['', ...renderReceipt(safe), '', ...renderConformance(safe), '', ...renderDebt(safe)]),
+    fixed(['', ...renderReceipt(safe), '', ...renderConformance(safe), '', ...renderDebt(safe), ...renderOverdueWarning(safe)]),
+    ...optional(renderOverdueBlocking(safe)),
     ...findingSections,
     blank,
     ...optional(renderFloorUnconfirmed(safe)),
