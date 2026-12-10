@@ -28,6 +28,8 @@ const EM_DASH = String.fromCodePoint(0x2014);
 const ELLIPSIS = String.fromCodePoint(0x2026);
 const NBSP = String.fromCodePoint(0xa0);
 const RIGHT_DOUBLE_QUOTE = String.fromCodePoint(0x201d);
+const ZERO_WIDTH_SPACE = String.fromCodePoint(0x200b);
+const SOFT_HYPHEN = String.fromCodePoint(0xad);
 // "Delete" in Han characters. Each place in a run of them is a word edge, so it matches there.
 const DELETE_IN_HAN = String.fromCodePoint(0x524a, 0x9664);
 
@@ -60,6 +62,11 @@ const SHAPES: readonly Shape[] = [
     DELETE_IN_HAN,
     (length) => `not ${fill(DELETE_IN_HAN, length)}`,
   ],
+  // The other patterns that read page text: the negating prefix, the invisible characters, and the
+  // punctuation that normalizing turns into a space.
+  ['negating prefixes joined by hyphens', 'checked', (length) => fill('un-non-', length)],
+  ['invisible characters between letters', 'saved', (length) => `Saved ${fill(`s${ZERO_WIDTH_SPACE}${SOFT_HYPHEN}`, length)}`],
+  ['a run of punctuation', 'saved', (length) => `Saved ${fill('#%&*', length)} x`],
 ];
 
 // The mixed text puts the shapes last first, so the voice lane reads every negated match before the
@@ -83,9 +90,9 @@ const MAX_GROWTH_RATIO = 4;
 
 // Each shape, both readings, all trials, took 0.5 to 18.5 seconds under loads from 7 to 26 on eight
 // cores. The shapes with many short clauses take longest. With the old clause pattern and negation
-// rule, 10 of the 14 shapes did not finish in 60 seconds or more, and one more grew 8.9 times. The
-// deadline is about six times the slowest shape. It only stops a slow pattern from holding the run;
-// the growth ratio is the real guard.
+// rule, 10 shapes did not finish in 60 seconds or more, and one more grew 8.9 times. The deadline is
+// about six times the slowest shape. It only stops a slow pattern from holding the run; the growth
+// ratio is the real guard.
 const SHAPE_DEADLINE_MS = 120_000;
 
 let workerCode = '';
