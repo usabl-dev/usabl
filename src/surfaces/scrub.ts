@@ -6,7 +6,7 @@
 import type { Result } from '../contracts/index.js';
 import { isJudgeDisclosure } from '../judge/disclosure.js';
 import { boundField } from '../output/bounded-text.js';
-import { credentialParameterValues, ELEMENT_KEY_RULE } from '../primitives/credential-query.js';
+import { credentialKeyWords, credentialParameterValues, ELEMENT_KEY_RULE, SCREEN_ID_KEY_RULE } from '../primitives/credential-query.js';
 import { neutralizeWithEdits } from '../primitives/neutralize.js';
 
 // The untrusted-text frame markers.
@@ -1253,6 +1253,59 @@ export function scrubPublishedResult(result: Result): Result {
  */
 export function printedIdentity(identity: string, field: 'screenId' | 'elementKey'): string {
   return boundField(scrubString(identity), field);
+}
+
+// What a message prints in place of a rule id it does not show, and the one line that says why.
+export const HIDDEN_RULE_ID = 'a rule id that is not shown';
+export const HIDDEN_RULE_ID_REASON =
+  `${HIDDEN_RULE_ID}: it has characters a rule id does not use, such as URL parameter marks, ` +
+  'a credential-like word, or more than 120 characters, so it could hold a value.';
+const MAX_SHOWN_RULE_ID = 120;
+// Letters and digits, with -, _, ., / or : between them.
+const RULE_ID_SHAPE = /^[A-Za-z0-9]+(?:[-_./:]+[A-Za-z0-9]+)*$/;
+
+/**
+ * The rule id as a message prints it, or null when it is not shown. A rule id comes from the
+ * committed floor, so a floor edited by hand or written by another engine can put a token there.
+ * It is shown only when it has the shape of a rule id and the credential key check finds no
+ * credential-like word in it. Each part between `/` and `:` is read as a URL parameter name, so
+ * `api_key/SECRETVALUE` reads as the name `api_key` and is not shown.
+ */
+export function shownRuleId(rule: string): string | null {
+  if (rule.length > MAX_SHOWN_RULE_ID || !RULE_ID_SHAPE.test(rule)) return null;
+  const asParameterNames = `?${rule.split(/[/:]/).join('&')}`;
+  if (credentialKeyWords(asParameterNames, SCREEN_ID_KEY_RULE).length > 0) return null;
+  return scrubString(rule);
+}
+
+/** A rule id as a line prints it: the rule id when it is shown, and HIDDEN_RULE_ID when not. */
+export function printedRuleId(rule: string): string {
+  return shownRuleId(rule) ?? HIDDEN_RULE_ID;
+}
+
+// The screen as a message prints it when its URL parameters are removed. Everything from the first
+// mark that can start a URL parameter, or from an escape that can hide one, is removed, so no
+// parameter reaches the message in any form.
+const PARAMETER_START = /[?#;&=%\\]/;
+
+export function screenWithoutParameters(screenId: string): string {
+  const at = screenId.search(PARAMETER_START);
+  return at < 0 ? screenId : screenId.slice(0, at);
+}
+
+/** A screen id, already without its URL parameters where that was needed, as a line prints it. */
+export function shownScreen(shown: string): string {
+  return shown.length > 0 ? printedIdentity(shown, 'screenId') : '(the id starts with a URL parameter)';
+}
+
+/**
+ * A screen id as a message prints it: whole when none of its URL parameters has a credential-like
+ * name under the screen id rule, and without its URL parameters when one has; then scrubbed and cut
+ * to the screen id limit. The scrub alone reads only the long credential words, so a parameter such
+ * as ?code= would otherwise print its value.
+ */
+export function printedScreen(screenId: string): string {
+  return shownScreen(credentialKeyWords(screenId, SCREEN_ID_KEY_RULE).length > 0 ? screenWithoutParameters(screenId) : screenId);
 }
 
 /**

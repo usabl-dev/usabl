@@ -19,6 +19,10 @@ import { testConfig } from '../helpers.js';
 const POISON = 'SECRETPOISON';
 const FRAME_END = '[END UNTRUSTED TEXT]';
 const LONG_ID = `orders/${'a'.repeat(10_000)}`;
+// A made-up value the scrub has no pattern for, so only the rule id check and the screen id rule
+// keep it out of a message. Built in two parts so no secret scan reads it as a credential.
+const VALUE = 'Q7v' + 'K2mZp9';
+const LONG_RULE = 'x'.repeat(5_000);
 
 class MemoryBaselineFs {
   readonly writes: Array<{ path: string; contents: string }> = [];
@@ -150,6 +154,48 @@ describe('floor and debt messages', () => {
       expect(line).toContain('[shortened,');
       expect(line.length).toBeLessThan(TEXT_CAPS.screenId + 600);
     }
+  });
+
+  it('hides a credential-like rule id and a 5,000 character rule id in the kept lines', () => {
+    for (const rule of [`api_key/${VALUE}`, LONG_RULE]) {
+      const text = keptUnconfirmedLines([{ screenId: 'orders', entries: 1, barriers: 1, rules: new Set([rule]) }]).join('\n');
+      expect(text).toContain('on screen orders (a rule id that is not shown)');
+      expect(text).toContain('a rule id that is not shown: it has characters a rule id does not use');
+      expect(text).not.toContain(VALUE);
+      expect(longestLine(text)).toBeLessThan(600);
+    }
+  });
+
+  it('prints a screen id without its credential parameters in the kept and removed lines', () => {
+    const lines = [
+      ...keptUnconfirmedLines([{ ...screen, screenId: `orders?code=${VALUE}` }]),
+      ...removedUnconfirmedLines([{ ...screen, screenId: `orders?code=${VALUE}` }]),
+    ];
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('on screen orders (color-contrast)');
+    expect(lines[1]).toContain('on screen orders was removed');
+    expect(lines.join('\n')).not.toContain(VALUE);
+  });
+
+  it('hides a credential-like rule id, a 5,000 character rule id, and a credential parameter in the usabl debt rows', () => {
+    const entries: FloorEntry[] = [
+      { screenId: `orders?code=${VALUE}`, layer: 'axe', rule: 'label', elementKey: null, identityBasis: 'count', count: 1 },
+      { screenId: 'orders', layer: 'axe', rule: `api_key/${VALUE}`, elementKey: null, identityBasis: 'count', count: 1 },
+      { screenId: 'orders', layer: 'axe', rule: LONG_RULE, elementKey: null, identityBasis: 'count', count: 1 },
+    ];
+    const floor: EvidenceFloor = { version: 3, entries };
+    const report = debtReport({ floor, effectiveFloor: floor, read: off('no-history', null), identities: [] }, '2026-11-10T00:00:00.000Z');
+
+    const text = formatDebtReport(report);
+
+    const rows = text.split('\n').filter((line) => line.startsWith('- orders'));
+    expect(rows).toHaveLength(3);
+    expect(rows.filter((row) => row.startsWith('- orders, a rule id that is not shown: 1 barrier'))).toHaveLength(2);
+    expect(rows).toContainEqual(expect.stringMatching(/^- orders, label: 1 barrier/u));
+    expect(text).toContain('a rule id that is not shown: it has characters a rule id does not use');
+    expect(text).not.toContain(VALUE);
+    expect(longestLine(text)).toBeLessThan(600);
+    expect(report.rows.map((row) => row.rule)).toContain(LONG_RULE);
   });
 
   it('cuts a long screen id in the usabl debt rows', () => {

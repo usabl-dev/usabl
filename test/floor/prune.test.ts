@@ -594,6 +594,28 @@ describe('runFloorPrune round two', () => {
     }
   });
 
+  it('prints a screen id without its credential parameters and hides a credential-like rule id', async () => {
+    // A made-up value the scrub has no pattern for. Built in two parts so no secret scan reads it.
+    const value = 'Q7v' + 'K2mZp9';
+    const id = `orders?code=${value}`;
+    const entry = { screenId: id, layer: 'axe', rule: `api_key/${value}`, elementKey: null, identityBasis: 'count' as const, count: 1 };
+    const deps = makeFakeDeps({
+      ...withPolicyFiles({ '.usabl-evidence.json': JSON.stringify({ version: 2, entries: [entry] }) }),
+      scans: { [id]: { ...scanWith([]), screenId: id } },
+    });
+    const config = testConfig({ surfaces: [{ id, url: 'http://127.0.0.1:5173/orders', files: ['fixtures/app/src/ClustersPage.tsx'] }] });
+
+    const kept = await runFloorPrune(deps, config, new MemoryFloorFs());
+    expect(kept.keptUnconfirmedCount).toBe(1);
+    expect(kept.message).toContain('on screen orders (a rule id that is not shown)');
+    expect(kept.message).not.toContain(value);
+
+    const removed = await runFloorPrune(deps, config, new MemoryFloorFs(), { unconfirmed: true });
+    expect(removed.removedUnconfirmedCount).toBe(1);
+    expect(removed.message).toContain('1 of them (1 barrier) on screen orders was removed');
+    expect(removed.message).not.toContain(value);
+  });
+
   it('scans docs pages too, so a docs entry can be confirmed or removed on purpose', async () => {
     const manifest = JSON.stringify({
       format: 'asciidoc-modular',

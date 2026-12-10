@@ -20,7 +20,16 @@ import { runWithFloorGaps } from '../run.js';
 import { EVIDENCE_FLOOR_PATH, parseEvidenceFloor } from '../evidence/floor.js';
 import { groupByScreen, isUnconfirmedAbsence, keptUnconfirmedLines, observeFloor } from '../floor/unconfirmed.js';
 import { boundField } from '../output/bounded-text.js';
-import { printedIdentity, scrubOutboundData, scrubString } from '../surfaces/scrub.js';
+import {
+  HIDDEN_RULE_ID,
+  HIDDEN_RULE_ID_REASON,
+  printedScreen,
+  screenWithoutParameters,
+  scrubOutboundData,
+  scrubString,
+  shownRuleId,
+  shownScreen,
+} from '../surfaces/scrub.js';
 import { checkGuard } from '../trust/guard.js';
 
 // Re-exported for the commands that already import it from here. It is defined with the parser.
@@ -249,29 +258,6 @@ function placeholderCarry(previous: PreviousFloor, carried: FloorEntry[]): Floor
   return carried.filter((entry) => entry.identityBasis !== 'count');
 }
 
-// What a refusal prints in place of a rule id it does not show, and the one line that says why.
-const HIDDEN_RULE_ID = 'a rule id that is not shown';
-const HIDDEN_RULE_ID_REASON =
-  `${HIDDEN_RULE_ID}: it has characters a rule id does not use, such as URL parameter marks, ` +
-  'a credential-like word, or more than 120 characters, so it could hold a value.';
-const MAX_SHOWN_RULE_ID = 120;
-// Letters and digits, with -, _, ., / or : between them.
-const RULE_ID_SHAPE = /^[A-Za-z0-9]+(?:[-_./:]+[A-Za-z0-9]+)*$/;
-
-/**
- * The rule id as every refusal in this file prints it, or null when it is not shown. A rule id comes
- * from the committed floor, so a floor edited by hand or written by another engine can put a token
- * there. It is shown only when it has the shape of a rule id and the credential key check finds no
- * credential-like word in it. Each part between `/` and `:` is read as a URL parameter name, so
- * `api_key/SECRETVALUE` reads as the name `api_key` and is not shown.
- */
-function shownRuleId(rule: string): string | null {
-  if (rule.length > MAX_SHOWN_RULE_ID || !RULE_ID_SHAPE.test(rule)) return null;
-  const asParameterNames = `?${rule.split(/[/:]/).join('&')}`;
-  if (credentialKeyWords(asParameterNames, SCREEN_ID_KEY_RULE).length > 0) return null;
-  return scrubString(rule);
-}
-
 /**
  * The lines of an older floor refusal: each screen without its URL parameters, its rules, and how
  * many entries it holds. These refusals run before the credential key check, so a screen id here can
@@ -331,32 +317,6 @@ interface CredentialKeyFound {
   screen: string;
   rule: string;
   words: Set<string>;
-}
-
-// The screen as the refusal prints it. Everything from the first mark that can start a URL
-// parameter, or from an escape that can hide one, is removed, so no parameter reaches the message
-// in any form.
-const PARAMETER_START = /[?#;&=%\\]/;
-
-function screenWithoutParameters(screenId: string): string {
-  const at = screenId.search(PARAMETER_START);
-  return at < 0 ? screenId : screenId.slice(0, at);
-}
-
-/** A screen id, already without its URL parameters where that was needed, as a line prints it. */
-function shownScreen(shown: string): string {
-  return shown.length > 0 ? printedIdentity(shown, 'screenId') : '(the id starts with a URL parameter)';
-}
-
-/**
- * A screen id as every line in this file prints it, apart from the refusals above that always
- * remove URL parameters: whole when none of its URL parameters has a credential-like name under
- * the screen id rule, and without its URL parameters when one has; then scrubbed and cut to the
- * screen id limit. The scrub alone reads only the long credential words, so a parameter such as
- * ?code= would otherwise print its value.
- */
-function printedScreen(screenId: string): string {
-  return shownScreen(credentialKeyWords(screenId, SCREEN_ID_KEY_RULE).length > 0 ? screenWithoutParameters(screenId) : screenId);
 }
 
 /**
@@ -523,7 +483,17 @@ function formatSuccessReport(entryCount: number, intermittent: IntermittentGroup
     'after merge, matching findings carry; a new identity, or more barriers at a recorded one, gates.',
     ...formatStability(intermittent),
     ...keptUnconfirmedLines(groupByScreen(carried)),
-  ].join('\n');
+  ]
+    .filter(reasonOnce)
+    .join('\n');
+}
+
+/**
+ * The stability lines and the kept lines can each end with the line that says why a rule id is not
+ * shown. A report says it once, where it first applies.
+ */
+function reasonOnce(line: string, at: number, lines: readonly string[]): boolean {
+  return line !== HIDDEN_RULE_ID_REASON || lines.indexOf(line) === at;
 }
 
 /**
@@ -639,7 +609,7 @@ function formatPartialReport(
   lines.push(...unplaced);
   lines.push(...formatStability(intermittent));
   lines.push(...keptUnconfirmedLines(groupByScreen(carried)));
-  return lines.join('\n');
+  return lines.filter(reasonOnce).join('\n');
 }
 
 /**

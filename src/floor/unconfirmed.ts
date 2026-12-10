@@ -15,7 +15,7 @@ import type { FloorEntry, RenderEvidence, ScreenScan } from '../contracts/index.
 import { deterministicCountsByIdentity, floorEntryAbsent, paydownConfirmed, renderEvidenceOf } from '../gate/index.js';
 import { identityKey, type IdentityScheme } from '../primitives/identity.js';
 import { sortBy } from '../primitives/sortKey.js';
-import { printedIdentity, scrubString } from '../surfaces/scrub.js';
+import { HIDDEN_RULE_ID_REASON, printedRuleId, printedScreen, shownRuleId } from '../surfaces/scrub.js';
 
 /** Absent entries on one screen that the run cannot confirm were fixed. */
 export interface UnconfirmedOnScreen {
@@ -78,18 +78,25 @@ export function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-/** The lines for entries a command kept because the run cannot confirm they were fixed. */
+/**
+ * The lines for entries a command kept because the run cannot confirm they were fixed. A screen id
+ * and a rule id are printed the way baseline prints them, because these lines report entries
+ * carried from the committed floor, which a hand edit can fill with anything. When a rule id is not
+ * shown, one more line says why.
+ */
 export function keptUnconfirmedLines(screens: readonly UnconfirmedOnScreen[]): string[] {
-  return screens.map((screen) => {
+  const lines = screens.map((screen) => {
     const they = screen.entries === 1 ? 'it' : 'they';
     const are = screen.entries === 1 ? 'is' : 'are';
     return (
       `kept ${plural(screen.entries, 'floor entry', 'floor entries')} (${plural(screen.barriers, 'barrier', 'barriers')}) ` +
-      `on screen ${printedIdentity(screen.screenId, 'screenId')} (${[...screen.rules].sort().map((rule) => scrubString(rule)).join(', ')}) ` +
+      `on screen ${printedScreen(screen.screenId)} (${[...screen.rules].sort().map(printedRuleId).join(', ')}) ` +
       `that this run did not see, because nothing shows that part of the page rendered, so ${they} ${are} not ` +
       `claimed fixed. If ${they} ${are} fixed, add a reachedWhen signal for this screen or run usabl floor prune --unconfirmed.`
     );
   });
+  const anyHidden = screens.some((screen) => [...screen.rules].some((rule) => shownRuleId(rule) === null));
+  return anyHidden ? [...lines, HIDDEN_RULE_ID_REASON] : lines;
 }
 
 /** The lines for entries prune removed because the operator passed --unconfirmed. */
@@ -98,7 +105,7 @@ export function removedUnconfirmedLines(screens: readonly UnconfirmedOnScreen[])
     const one = screen.entries === 1;
     return (
       `${screen.entries} of them (${plural(screen.barriers, 'barrier', 'barriers')}) on screen ` +
-      `${printedIdentity(screen.screenId, 'screenId')} ${one ? 'was' : 'were'} removed because you passed --unconfirmed: ` +
+      `${printedScreen(screen.screenId)} ${one ? 'was' : 'were'} removed because you passed --unconfirmed: ` +
       `this run did not see ${one ? 'it' : 'them'} and cannot show that part of the page rendered.`
     );
   });
