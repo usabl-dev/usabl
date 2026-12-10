@@ -23,6 +23,7 @@ import {
 import { historyWorkflow, installCi, LATEST_HISTORY_TEXT, USABL_HISTORY_WORKFLOW_PATH } from '../../src/install/history-ci.js';
 import { installDocsCi } from '../../src/install/docs-ci.js';
 import { NO_GIT } from '../../src/install/repo-git.js';
+import { setDebtPolicy } from '../../src/history/policy.js';
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
 const OTHER_SHA = 'fedcba9876543210fedcba9876543210fedcba98';
@@ -197,5 +198,96 @@ describe('install with a kept engine pin', () => {
     expect(withPolicy.message).not.toContain(JOINED_CAUSE);
     expect(withoutPolicy.message).not.toContain('debtPolicy');
     expect(withoutPolicy.message).not.toContain('keeps the engine pin');
+  });
+});
+
+describe('install with a kept engine pin, file by file', () => {
+  const KEPT_GATE = pinEngineRef(PREVIOUS_GATE, OTHER_SHA);
+  const KEPT_HISTORY = pinEngineRef(PREVIOUS_HISTORY, OTHER_SHA);
+  const NOT_APPLIED = 'does not apply the policy';
+
+  it('says nothing about the policy after usabl debt policy off, which keeps the key with enforce false', async () => {
+    const full = {
+      ...APP_BASE,
+      uiFileGlobs: ['src/**'],
+      discovery: { routerFile: 'src/App.tsx', wideBlastGlobs: [] },
+      surfaces: [],
+      guardedPaths: ['usabl.config.json'],
+      debtPolicy: { enforce: true, maxAgeDays: 90 },
+    };
+    const off = setDebtPolicy(`${JSON.stringify(full, null, 2)}\n`, false);
+    if (off.kind !== 'changed') throw new Error('the policy did not turn off');
+    expect(JSON.parse(off.text).debtPolicy).toEqual({ enforce: false, maxAgeDays: 90 });
+    const fs = memoryFs({ ...app({}), 'usabl.config.json': off.text, [USABL_GATE_WORKFLOW_PATH]: KEPT_GATE, [USABL_HISTORY_WORKFLOW_PATH]: KEPT_HISTORY });
+
+    const result = await installCi(fs, FILLED, NO_GIT);
+
+    expect(result.message).toContain(keptNote(USABL_GATE_WORKFLOW_PATH, gateWorkflowFor('main')));
+    expect(result.message).not.toContain(NOT_APPLIED);
+    expect(result.message).not.toContain('applies it only with an engine');
+    // The overdue-debt job runs whether the policy is on or off, so its line stays.
+    expect(result.message).toContain(overdueJobNote(USABL_HISTORY_WORKFLOW_PATH));
+  });
+
+  it('gives only the gate line when only the gate kept a pin', async () => {
+    // The gate is an earlier draft that kept its pin. The history workflow is written fresh with the
+    // build commit, so its overdue-debt job has the command and nothing about it fails.
+    const fs = memoryFs({ ...WITH_POLICY, [USABL_GATE_WORKFLOW_PATH]: KEPT_GATE });
+
+    const result = await installCi(fs, FILLED, NO_GIT);
+
+    expect(fs.store[USABL_HISTORY_WORKFLOW_PATH]).toBe(pinEngineRef(historyWorkflow('main'), SHA));
+    expect(result.message).toContain(keptNote(USABL_GATE_WORKFLOW_PATH, gateWorkflowFor('main')));
+    expect(result.message).toContain(gatePolicyNote(USABL_GATE_WORKFLOW_PATH));
+    expect(result.message).not.toContain('runs usabl debt overdue');
+    expect(result.message).not.toContain(JOINED_CAUSE);
+  });
+
+  it('gives only the history line when only the history workflow kept a pin', async () => {
+    // The gate is written fresh with the build commit, so it applies the policy.
+    const fs = memoryFs({ ...WITH_POLICY, [USABL_HISTORY_WORKFLOW_PATH]: KEPT_HISTORY });
+
+    const result = await installCi(fs, FILLED, NO_GIT);
+
+    expect(fs.store[USABL_GATE_WORKFLOW_PATH]).toBe(pinEngineRef(gateWorkflowFor('main'), SHA));
+    expect(result.message).toContain(keptNote(USABL_HISTORY_WORKFLOW_PATH, historyWorkflow('main')));
+    expect(result.message).toContain(overdueJobNote(USABL_HISTORY_WORKFLOW_PATH));
+    expect(result.message).not.toContain(NOT_APPLIED);
+    expect(result.message).not.toContain('applies it only with an engine');
+  });
+
+  it('says nothing about the policy for the docs gate when the policy is off', async () => {
+    for (const config of [WITHOUT_POLICY, app({ ...APP_BASE, debtPolicy: { enforce: false } })]) {
+      const fs = memoryFs({ ...config, [USABL_DOCS_GATE_WORKFLOW_PATH]: pinEngineRef(PREVIOUS_DOCS_GATE, OTHER_SHA) });
+
+      const result = await installDocsCi(fs, FILLED, NO_GIT);
+
+      expect(result.message).toContain(keptNote(USABL_DOCS_GATE_WORKFLOW_PATH, docsGateWorkflowFor('main')));
+      expect(result.message).not.toContain(NOT_APPLIED);
+      expect(result.message).not.toContain('overdue-debt');
+    }
+  });
+
+  it('says the overdue-debt job fails with a kept history pin when the policy is off or absent', async () => {
+    for (const config of [WITHOUT_POLICY, app({ ...APP_BASE, debtPolicy: { enforce: false } })]) {
+      // Rewritten from an earlier draft, and left alone as this draft pinned to another commit.
+      for (const history of [KEPT_HISTORY, pinEngineRef(historyWorkflow('main'), OTHER_SHA)]) {
+        const fs = memoryFs({ ...config, [USABL_HISTORY_WORKFLOW_PATH]: history });
+
+        const result = await installCi(fs, FILLED, NO_GIT);
+
+        expect(result.message).toContain(overdueJobNote(USABL_HISTORY_WORKFLOW_PATH));
+        expect(result.message).not.toContain(NOT_APPLIED);
+      }
+    }
+  });
+
+  it('says it without a build commit too', async () => {
+    const result = await installCi(memoryFs({ ...WITHOUT_POLICY, [USABL_HISTORY_WORKFLOW_PATH]: KEPT_HISTORY }), DIRTY, NO_GIT);
+
+    expect(result.message).toContain(
+      `The overdue-debt job in ${USABL_HISTORY_WORKFLOW_PATH} ${OVERDUE_JOB_FAILS} ` +
+        `If the pin in ${USABL_HISTORY_WORKFLOW_PATH} is older, move it to a usabl-dev/usabl commit from this version or later.`,
+    );
   });
 });

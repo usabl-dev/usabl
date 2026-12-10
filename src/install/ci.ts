@@ -1450,29 +1450,46 @@ function keptPinNote(path: string, keptPin: string, pin: EnginePin & { kind: 'fi
   return `${path} keeps the engine pin ${keptPin}, which is not ${pin.sha}, the commit this usabl ${pin.version} was built from. To move it, edit line ${engineRefLineNumber(draft)}.`;
 }
 
-// An engine from before the overdue debt policy reads a config that sets debtPolicy without an error
-// and drops it, so CI would pass a change the local CLI and the Stop hook block. It also has no
-// "usabl debt overdue", so the history workflow's overdue-debt job fails. A kept pin may be newer
-// than this build, so the line says to move it only if it is older.
-function keptPinPolicyNote(paths: readonly string[], pin: EnginePin): string {
-  const where = paths.join(' and ');
+// An engine from before the overdue debt policy has two gaps, and each one shows in one file. Its
+// judge reads a config that sets debtPolicy without an error and drops it, so a gate with that
+// engine passes a change the local CLI and the Stop hook block; that matters only when the policy is
+// on. It has no "usabl debt overdue", so the history workflow's overdue-debt job fails after every
+// scan, with the policy on or off. A kept pin may be newer than this build, so each line says to
+// move the pin only if it is older.
+function movePin(path: string, pin: EnginePin, built: string): string {
+  return pin.kind === 'filled'
+    ? `If the pin in ${path} is older, move it to ${pin.sha}${built} or a later commit.`
+    : `If the pin in ${path} is older, move it to a usabl-dev/usabl commit from this version or later.`;
+}
+
+// What the report says of a gate or docs gate that kept a pin when the policy is on.
+function keptGatePinNote(path: string, pin: EnginePin): string {
   const needs =
     pin.kind === 'filled'
-      ? `need an engine at ${pin.sha}, the commit this usabl ${pin.version} was built from, or a later commit.`
-      : 'need an engine from this version of usabl or later.';
-  const move =
-    pin.kind === 'filled'
-      ? `If the pin in ${where} is older, move it to ${pin.sha} or a later commit.`
-      : `If the pin in ${where} is older, move it to a usabl-dev/usabl commit from this version or later.`;
+      ? `an engine at ${pin.sha}, the commit this usabl ${pin.version} was built from, or a later commit`
+      : 'an engine from this version of usabl or later';
   return (
-    `${CONFIG_PATH} sets debtPolicy. The overdue debt policy and the overdue-debt job ${needs} ` +
-    'An older engine drops debtPolicy without an error, so CI does not apply the policy while the local CLI and the Stop hook do, and it has no usabl debt overdue command, so the overdue-debt job fails. ' +
-    move
+    `The overdue debt policy in ${CONFIG_PATH} is on, and the judge in ${path} applies it only with ${needs}. ` +
+    'An older engine drops debtPolicy without an error, so that gate does not apply the policy while the local CLI and the Stop hook do. ' +
+    movePin(path, pin, '')
   );
 }
 
-/** Whether usabl.config.json sets debtPolicy. A file that is absent or not JSON sets nothing. */
-export async function configSetsDebtPolicy(fs: InstallFs): Promise<boolean> {
+// What the report says of a history workflow that kept a pin, whatever the policy.
+function keptHistoryPinNote(path: string, pin: EnginePin): string {
+  return (
+    `The overdue-debt job in ${path} runs usabl debt overdue, which an engine from before this version of usabl does not have. ` +
+    'With an older pin, that job fails after each scan of the default branch, whether the overdue debt policy is on or off. ' +
+    movePin(path, pin, pin.kind === 'filled' ? `, the commit this usabl ${pin.version} was built from,` : '')
+  );
+}
+
+/**
+ * Whether usabl.config.json turns the overdue debt policy on: debtPolicy.enforce is true. After
+ * "usabl debt policy off" the key stays with enforce false, which turns nothing on. A file that is
+ * absent or not JSON turns nothing on.
+ */
+export async function configTurnsDebtPolicyOn(fs: InstallFs): Promise<boolean> {
   const raw = await fs.readFile(CONFIG_PATH);
   if (raw === null) return false;
   let parsed: unknown;
@@ -1481,7 +1498,9 @@ export async function configSetsDebtPolicy(fs: InstallFs): Promise<boolean> {
   } catch {
     return false;
   }
-  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) && Object.prototype.hasOwnProperty.call(parsed, 'debtPolicy');
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
+  const policy: unknown = Reflect.get(parsed, 'debtPolicy');
+  return typeof policy === 'object' && policy !== null && !Array.isArray(policy) && Reflect.get(policy, 'enforce') === true;
 }
 
 /** The step the report lists when files still hold the placeholder: why, and the line in each. */
@@ -1628,18 +1647,25 @@ export async function applyWorkflowPlan(
 }
 
 /**
+ * What a workflow file does with the engine: a gate (the app gate or the docs gate) judges pull
+ * requests, and the history workflow scans the default branch and runs the overdue-debt job.
+ */
+export type WorkflowKind = 'gate' | 'history';
+
+/**
  * The report for one install run. It states each file's outcome, then the facts that matter for
  * what was written, then only the steps still needed: the pin when a file holds the placeholder,
  * the setup steps the caller found, and, when anything was written, commit, the branch rule, and a
  * pull request. The result exits 2 when any file was refused.
  */
 export function composeCiReport(input: {
-  applied: readonly AppliedWorkflow[];
+  applied: ReadonlyArray<AppliedWorkflow & { kind: WorkflowKind }>;
   pin: EnginePin;
   notes: readonly string[];
   setupSteps: readonly string[];
-  // Whether usabl.config.json sets debtPolicy, which needs an engine from this version or later.
-  debtPolicy: boolean;
+  // Whether usabl.config.json turns the overdue debt policy on, which a gate applies only with an
+  // engine from this version or later.
+  debtPolicyOn: boolean;
 }): InstallResult {
   const results = input.applied.map((entry) => entry.result);
   const written = results.filter((result) => result.action === 'written');
@@ -1675,8 +1701,17 @@ export function composeCiReport(input: {
       }
     }
   }
-  const policyNotes = input.debtPolicy && kept.length > 0 ? [keptPinPolicyNote(kept.map((entry) => entry.result.path), input.pin)] : [];
-  const notes = [...pinNotes, ...policyNotes, ...(written.length > 0 ? input.notes : [])];
+  // Each kept pin gets the line for what its own file does with an older engine: a gate does not
+  // apply the policy, which matters only when the policy is on, and the history workflow's
+  // overdue-debt job fails whatever the policy.
+  const olderEngineNotes = kept.flatMap((entry) =>
+    entry.kind === 'history'
+      ? [keptHistoryPinNote(entry.result.path, input.pin)]
+      : input.debtPolicyOn
+        ? [keptGatePinNote(entry.result.path, input.pin)]
+        : [],
+  );
+  const notes = [...pinNotes, ...olderEngineNotes, ...(written.length > 0 ? input.notes : [])];
   const sections = [results.map((result) => result.message).join('\n')];
   if (notes.length > 0) sections.push(notes.join('\n'));
   if (steps.length > 0) sections.push(['Next steps:', ...steps.map((step, index) => `${index + 1}. ${step}`)].join('\n'));
@@ -1732,11 +1767,11 @@ export function appGateSetupSteps(app: AppOrigin): string[] {
 export async function writeCi(fs: InstallFs, plan: CiPlan, pin: EnginePin = NO_BUILD_RECORD): Promise<InstallResult> {
   const app = await readAppOrigin(fs);
   return composeCiReport({
-    applied: [await applyWorkflowPlan(fs, plan, pin, USABL_GATE_WORKFLOW, 'gate workflow', undefined, LATEST_GATE_CHANGE)],
+    applied: [{ ...(await applyWorkflowPlan(fs, plan, pin, USABL_GATE_WORKFLOW, 'gate workflow', undefined, LATEST_GATE_CHANGE)), kind: 'gate' }],
     pin,
     notes: appGateNotes(app),
     setupSteps: appGateSetupSteps(app),
-    debtPolicy: await configSetsDebtPolicy(fs),
+    debtPolicyOn: await configTurnsDebtPolicyOn(fs),
   });
 }
 
@@ -1758,11 +1793,11 @@ export const DOCS_GATE_SETUP_STEPS: readonly string[] = [
 // takes the default branch from git and adds the steps that depend on it.
 export async function writeDocsCi(fs: InstallFs, plan: CiPlan, pin: EnginePin = NO_BUILD_RECORD): Promise<InstallResult> {
   return composeCiReport({
-    applied: [await applyWorkflowPlan(fs, plan, pin, USABL_DOCS_GATE_WORKFLOW, 'docs gate workflow', undefined, LATEST_GATE_CHANGE)],
+    applied: [{ ...(await applyWorkflowPlan(fs, plan, pin, USABL_DOCS_GATE_WORKFLOW, 'docs gate workflow', undefined, LATEST_GATE_CHANGE)), kind: 'gate' }],
     pin,
     notes: DOCS_GATE_NOTES,
     setupSteps: DOCS_GATE_SETUP_STEPS,
-    debtPolicy: await configSetsDebtPolicy(fs),
+    debtPolicyOn: await configTurnsDebtPolicyOn(fs),
   });
 }
 

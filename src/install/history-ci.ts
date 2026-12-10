@@ -41,7 +41,7 @@ import {
   applyWorkflowPlan,
   classifyBranchedWorkflow,
   composeCiReport,
-  configSetsDebtPolicy,
+  configTurnsDebtPolicyOn,
   EARLIER_ENGINE_TEXT,
   PREVIOUS_DOWNLOAD_TEXT,
   earlierForm,
@@ -528,5 +528,11 @@ export async function installCi(fs: InstallFs, pin: EnginePin = NO_BUILD_RECORD,
     ]) : []),
     ...branchFacts.notes,
   ];
-  return composeCiReport({ applied: [gate, history], pin, notes, setupSteps, debtPolicy: await configSetsDebtPolicy(fs) });
+  return composeCiReport({
+    applied: [{ ...gate, kind: 'gate' }, { ...history, kind: 'history' }],
+    pin,
+    notes,
+    setupSteps,
+    debtPolicyOn: await configTurnsDebtPolicyOn(fs),
+  });
 }

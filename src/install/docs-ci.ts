@@ -12,7 +12,7 @@ import { DOCS_MANIFEST_PATH } from '../init/docs/index.js';
 import {
   applyWorkflowPlan,
   composeCiReport,
-  configSetsDebtPolicy,
+  configTurnsDebtPolicyOn,
   DOCS_GATE_NOTES,
   DOCS_GATE_SETUP_STEPS,
   engineRefFor,
@@ -65,5 +65,5 @@ export async function installDocsCi(fs: InstallFs, pin: EnginePin = NO_BUILD_REC
     ...(submodules && docsGate.result.action !== 'refused' ? [submodulesNote(GATE_SUBMODULE_STEPS)] : []),
     ...branchFacts.notes,
   ];
-  return composeCiReport({ applied: [docsGate], pin, notes, setupSteps, debtPolicy: await configSetsDebtPolicy(fs) });
+  return composeCiReport({ applied: [{ ...docsGate, kind: 'gate' }], pin, notes, setupSteps, debtPolicyOn: await configTurnsDebtPolicyOn(fs) });
 }
