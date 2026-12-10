@@ -49,7 +49,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     summary: 'Check the screens your change touches and print the verdict.',
     flags: [
       { name: '--json', help: 'Print the full result as JSON instead of text.' },
-      { name: '--self-check', help: 'Print an advisory result that always exits 0.' },
+      { name: '--self-check', help: 'Print an advisory result. Exits 0 for any result, 2 or 4 if it cannot run.' },
       STATIC_ONLY_FLAG,
       {
         name: '--trusted-ref',

@@ -41,6 +41,7 @@ import { DOCS_GATE_BRANCHED, GATE_BRANCHED, earlierDraftPin, type BranchedWorkfl
 import { HISTORY_BRANCHED } from '../install/history-ci.js';
 import { compileCodeownersPattern, readCodeownersLine, type CodeownersMatch } from '../primitives/match-codeowners.js';
 import { parseConfiguredManifest } from '../coverage/route-manifest.js';
+import { missingRoutesStepForDoctor } from '../init/routes-advice.js';
 import { parseUsablConfig } from '../intake/config.js';
 import { uiFileGlobsRefusal } from '../intake/ui-file-globs.js';
 import type { UsablConfig } from '../contracts/index.js';
@@ -396,7 +397,7 @@ async function collectRoutes(deps: DoctorDeps): Promise<SurfaceReport> {
       id: 'routes',
       label: ROUTES_LABEL,
       state: 'missing',
-      nextStep: 'No usabl.routes.json. Run "usabl init" to create the route manifest.',
+      nextStep: await missingRoutesStepForDoctor(deps.fs, deps.configPath),
     };
   }
   return {

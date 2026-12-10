@@ -23,7 +23,7 @@ const UNREAD: ViteServer = { port: { unread: true }, https: { unread: true } };
 // Wrappers the parser keeps around an expression that do not change its value.
 const TRANSPARENT = new Set(['TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'ParenthesizedExpression']);
 
-function unwrap(node: AstNode | null): AstNode | null {
+export function unwrap(node: AstNode | null): AstNode | null {
   let current = node;
   while (current !== null && TRANSPARENT.has(current.type)) current = child(current, 'expression');
   return current;
@@ -39,7 +39,7 @@ function keyName(property: AstNode): string | null {
 
 // The value written under `name` in an object literal. `unread` when a spread or a computed key
 // after the last plain write could replace it, or when a method or getter supplies it.
-function propertyValue(object: AstNode, name: string): AstNode | null | 'unread' {
+export function propertyValue(object: AstNode, name: string): AstNode | null | 'unread' {
   let value: AstNode | null | 'unread' = null;
   for (const property of children(object, 'properties')) {
     if (property.type === 'SpreadElement') {
@@ -59,7 +59,7 @@ function propertyValue(object: AstNode, name: string): AstNode | null | 'unread'
 
 // The object a function returns: an arrow with an object body, or a block whose last statement
 // returns one.
-function returnedObject(fn: AstNode): AstNode | null {
+export function returnedObject(fn: AstNode): AstNode | null {
   const body = unwrap(child(fn, 'body'));
   if (body?.type === 'ObjectExpression') return body;
   if (body?.type !== 'BlockStatement') return null;
@@ -69,7 +69,7 @@ function returnedObject(fn: AstNode): AstNode | null {
 }
 
 // The module-level const initializer for a name, when exactly one declares it.
-function topLevelConst(program: AstNode, name: string): AstNode | null {
+export function topLevelConst(program: AstNode, name: string): AstNode | null {
   const found: AstNode[] = [];
   for (const statement of children(program, 'body')) {
     const declaration = statement.type === 'ExportNamedDeclaration' ? child(statement, 'declaration') : statement;
