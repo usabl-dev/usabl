@@ -23,6 +23,12 @@
  *   with a boolean `signalHeld` and a real Set of string `elementSlots`. It is copied the same way,
  *   so the gate asks only its own Map and Sets. Dropping it would be quiet: every absent floored
  *   barrier would read as unconfirmed, and a library caller's pay-down would never happen.
+ * - `debtDeadlines` is optional. When present it must be a list of deadlines whose times are
+ *   ISO-8601 UTC, because the gate compares them with `now` as text, as it compares a waiver's
+ *   expiry. Absent means the overdue debt policy is off.
+ * - `debtHistoryUnapplied` is optional. When present it must be a gap reason that is not empty.
+ * - `debtAgeUnknown` is optional. When present it must hold a gap reason that is not empty and a
+ *   list of identities, each with a screen id that follows the id grammar.
  *
  * Reading once is the point of the copy. A getter that returned a checked value to the check and
  * a different value to the gate would otherwise put an unchecked value in the verdict.
@@ -33,7 +39,7 @@
  *
  * This unit validates input only. It must never decide a verdict.
  */
-import type { GateInput, RenderEvidence } from '../contracts/index.js';
+import type { DebtAgeUnknown, DebtDeadline, GateInput, RenderEvidence } from '../contracts/index.js';
 import { parseEvidenceFloor } from '../evidence/floor.js';
 import { parseWaiver, type WaiverOrigin } from '../evidence/waivers.js';
 import { assertIdField, InputRefusedError } from '../intake/input-refusal.js';
@@ -69,6 +75,9 @@ export function checkGateInput(input: GateInput): GateInput {
   const rawNow: unknown = input.now;
   const rawScreens: unknown = input.cleanlyScannedScreens;
   const rawEvidence: unknown = input.renderEvidence;
+  const rawDeadlines: unknown = input.debtDeadlines;
+  const rawUnapplied: unknown = input.debtHistoryUnapplied;
+  const rawAgeUnknown: unknown = input.debtAgeUnknown;
 
   const floor = parseEvidenceFloor(rawFloor, { source: SOURCE, path: 'floor' });
 
@@ -117,10 +126,112 @@ export function checkGateInput(input: GateInput): GateInput {
   }
 
   const renderEvidence = rawEvidence === undefined ? undefined : checkRenderEvidence(rawEvidence);
+  const debtDeadlines = rawDeadlines === undefined ? undefined : checkDebtDeadlines(rawDeadlines);
+  const debtHistoryUnapplied = rawUnapplied === undefined ? undefined : reasonText('debtHistoryUnapplied', rawUnapplied);
+  const debtAgeUnknown = rawAgeUnknown === undefined ? undefined : checkDebtAgeUnknown(rawAgeUnknown);
 
   const checked: GateInput = { coverage, guardDivergedPaths, drafts, floor, waivers, now: rawNow, cleanlyScannedScreens };
   if (renderEvidence !== undefined) checked.renderEvidence = renderEvidence;
+  if (debtDeadlines !== undefined) checked.debtDeadlines = debtDeadlines;
+  if (debtHistoryUnapplied !== undefined) checked.debtHistoryUnapplied = debtHistoryUnapplied;
+  if (debtAgeUnknown !== undefined) checked.debtAgeUnknown = debtAgeUnknown;
   return checked;
+}
+
+/**
+ * Checks the identities of unknown age and returns a copy built from what was checked. A field is
+ * named by position, never by its element key, which carries page text.
+ */
+function checkDebtAgeUnknown(raw: unknown): DebtAgeUnknown {
+  if (typeof raw !== 'object' || raw === null) {
+    throw new InputRefusedError('debtAgeUnknown', `${SOURCE} debtAgeUnknown must be an object.`);
+  }
+  const record = raw as Record<string, unknown>;
+  const reason = reasonText('debtAgeUnknown.reason', record['reason']);
+  const identities = list('debtAgeUnknown.identities', record['identities']).map((value, index) => {
+    const at = `debtAgeUnknown.identities[${index}]`;
+    if (typeof value !== 'object' || value === null) {
+      throw new InputRefusedError(at, `${SOURCE} ${at} must be an object.`);
+    }
+    const identity = value as Record<string, unknown>;
+    const screenId = identity['screenId'];
+    const rule = identity['rule'];
+    const elementKey = identity['elementKey'];
+    assertIdField(SOURCE, `${at}.screenId`, screenId);
+    if (typeof rule !== 'string') {
+      throw new InputRefusedError(`${at}.rule`, `${SOURCE} ${at}.rule must be a string.`);
+    }
+    if (elementKey !== null && typeof elementKey !== 'string') {
+      throw new InputRefusedError(`${at}.elementKey`, `${SOURCE} ${at}.elementKey must be a string or null.`);
+    }
+    return { screenId: screenId as string, rule, elementKey };
+  });
+  return { reason, identities };
+}
+
+/**
+ * A gap reason handed in by the run. A gap must never have an empty reason, so an empty one is
+ * refused rather than read as no gap.
+ */
+function reasonText(field: string, value: unknown): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new InputRefusedError(field, `${SOURCE} ${field} must be a sentence that is not empty.`);
+  }
+  return value;
+}
+
+const DEADLINE_SOURCES: ReadonlySet<unknown> = new Set(['max-age', 'due-date']);
+
+function isoUtc(value: unknown, field: string): string {
+  if (typeof value !== 'string') {
+    throw new InputRefusedError(field, `${SOURCE} ${field} must be an ISO-8601 UTC timestamp.`);
+  }
+  try {
+    assertIso8601Utc(value, `${SOURCE} ${field}`);
+  } catch (err) {
+    throw new InputRefusedError(field, err instanceof Error ? err.message : String(err));
+  }
+  return value;
+}
+
+/**
+ * Checks the overdue debt deadlines and returns a copy built from what was checked. A due date
+ * and a first-seen time are compared with `now` as text, so each must be ISO-8601 UTC, the same
+ * rule a waiver's expiry follows. A field is named by position, never by its element key, which
+ * carries page text.
+ */
+function checkDebtDeadlines(raw: unknown): DebtDeadline[] {
+  return list('debtDeadlines', raw).map((value, index) => {
+    const at = `debtDeadlines[${index}]`;
+    if (typeof value !== 'object' || value === null) {
+      throw new InputRefusedError(at, `${SOURCE} ${at} must be an object.`);
+    }
+    const record = value as Record<string, unknown>;
+    const screenId = record['screenId'];
+    const rule = record['rule'];
+    const elementKey = record['elementKey'];
+    const source = record['source'];
+    const firstSeen = record['firstSeen'];
+    assertIdField(SOURCE, `${at}.screenId`, screenId);
+    if (typeof rule !== 'string') {
+      throw new InputRefusedError(`${at}.rule`, `${SOURCE} ${at}.rule must be a string.`);
+    }
+    if (elementKey !== null && typeof elementKey !== 'string') {
+      throw new InputRefusedError(`${at}.elementKey`, `${SOURCE} ${at}.elementKey must be a string or null.`);
+    }
+    const due = isoUtc(record['due'], `${at}.due`);
+    if (!DEADLINE_SOURCES.has(source)) {
+      throw new InputRefusedError(`${at}.source`, `${SOURCE} ${at}.source must be max-age or due-date.`);
+    }
+    return {
+      screenId: screenId as string,
+      rule,
+      elementKey,
+      due,
+      source: source as DebtDeadline['source'],
+      firstSeen: firstSeen === null ? null : isoUtc(firstSeen, `${at}.firstSeen`),
+    };
+  });
 }
 
 /**

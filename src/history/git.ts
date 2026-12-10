@@ -199,6 +199,9 @@ export function makeHistoryGit(options: { cwd?: string; ref?: string } = {}): Hi
     ancestorsAmong(commits, of) {
       return ancestorsIn(cwd, commits, of);
     },
+    async isShallow() {
+      return (await git(cwd, ['rev-parse', '--is-shallow-repository'])).trim() === 'true';
+    },
     async commitsAfter(of, since) {
       // The commits main gained after `since`, as a list of ids only. The commit-graph file is not
       // read, as in isAncestor, and the ids go after --end-of-options.

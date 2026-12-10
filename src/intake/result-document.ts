@@ -42,6 +42,8 @@ import type {
   FloorUnconfirmed,
   JudgeDisclosure,
   MainTipDebt,
+  OverdueDebt,
+  OverdueDebtEntry,
   ProviderNote,
   Receipt,
   Result,
@@ -483,6 +485,10 @@ function receipt(value: unknown, field: string): Receipt {
   if (has(source, 'waiverExpiresAt')) {
     out.waiverExpiresAt = isoUtcOrNull(source['waiverExpiresAt'], at(field, 'waiverExpiresAt'));
   }
+  // Present only when the overdue debt policy was on, so it is left absent otherwise.
+  if (has(source, 'debtDueAt')) {
+    out.debtDueAt = isoUtcOrNull(source['debtDueAt'], at(field, 'debtDueAt'));
+  }
   if (has(source, 'signature')) out.signature = text(source['signature'], at(field, 'signature'));
   return out;
 }
@@ -517,7 +523,7 @@ function unconfirmed(value: unknown, field: string): FloorUnconfirmed {
   };
 }
 
-const TRACKING_OFF = ['no-reader', 'no-history', 'unreadable', 'old-floor', 'no-base'] as const;
+const TRACKING_OFF = ['no-reader', 'no-history', 'unreadable', 'old-floor', 'no-base', 'shallow'] as const;
 
 function debt(value: unknown, field: string): DebtStatus {
   const source = record(value, field);
@@ -540,6 +546,29 @@ function debt(value: unknown, field: string): DebtStatus {
     oldestOpenDays: wholeOrNull(source['oldestOpenDays'], at(field, 'oldestOpenDays')),
     intermittent: whole(source['intermittent'], at(field, 'intermittent')),
     ...(has(source, 'mainTip') ? { mainTip: mainTip(source['mainTip'], at(field, 'mainTip')) } : {}),
+  };
+}
+
+// Present only when the overdue debt policy was on. Screen ids, rules, counts, and times only.
+function overdueDebt(value: unknown, field: string): OverdueDebt {
+  const source = record(value, field);
+  const entry = (item: unknown, itemField: string): OverdueDebtEntry => {
+    const row = record(item, itemField);
+    const due = isoUtcOrNull(row['due'], at(itemField, 'due'));
+    if (due === null) refuse(at(itemField, 'due'), 'must be an ISO-8601 UTC time');
+    return {
+      screenId: text(row['screenId'], at(itemField, 'screenId')),
+      rule: text(row['rule'], at(itemField, 'rule')),
+      barriers: whole(row['barriers'], at(itemField, 'barriers')),
+      due,
+      source: oneOf(row['source'], at(itemField, 'source'), ['max-age', 'due-date'] as const),
+      ageDays: wholeOrNull(row['ageDays'], at(itemField, 'ageDays')),
+    };
+  };
+  return {
+    blocking: list(source['blocking'], at(field, 'blocking'), entry),
+    elsewhere: list(source['elsewhere'], at(field, 'elsewhere'), entry),
+    nextDue: isoUtcOrNull(source['nextDue'], at(field, 'nextDue')),
   };
 }
 
@@ -653,6 +682,7 @@ function readResult(value: unknown): Result {
     floorHeadroom: list(source['floorHeadroom'], 'floorHeadroom', headroom),
     floorUnconfirmed: list(source['floorUnconfirmed'], 'floorUnconfirmed', unconfirmed),
     ...(has(source, 'debt') ? { debt: debt(source['debt'], 'debt') } : {}),
+    ...(has(source, 'overdueDebt') ? { overdueDebt: overdueDebt(source['overdueDebt'], 'overdueDebt') } : {}),
     ...(has(source, 'judge') ? { judge: judge(source['judge'], 'judge') } : {}),
   };
 }

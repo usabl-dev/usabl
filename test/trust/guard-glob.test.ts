@@ -787,14 +787,26 @@ describe('the requirements folder', REAL_GIT, () => {
 
   const config: UsablConfig = { ...configWith(['policy/']), requirements: 'requirements (v2)' };
   const files = {
-    'requirements (v2)/flows.yaml': 'flows: []\n',
+    'requirements (v2)/flows.yaml': `version: 1
+requirements:
+  - id: home-heading
+    kind: content
+    surface: home
+    description: Check the heading on the home page.
+    assertion:
+      type: content
+      selector: h1
+      expectedText: Welcome
+    approved: true
+`,
     'policy/rules.json': '{}\n',
     'src/App.tsx': 'export {}\n',
   };
 
   it('guards the folder as a path, locally and in CI', async () => {
     root = await repoWith(config, files);
-    await write(root, 'requirements (v2)/flows.yaml', 'flows: [changed]\n');
+    const name = 'requirements (v2)/flows.yaml';
+    await write(root, name, files[name].replace('expectedText: Welcome', 'expectedText: Home'));
     await write(root, 'src/App.tsx', 'export const changed = 1\n');
     const local = await run(realDeps(root), config);
     expect(local.dirtyGuardedPaths).toEqual(['requirements (v2)/flows.yaml']);

@@ -5,7 +5,19 @@
 - `.github/workflows/usabl-gate.yml`, the pull request gate. Its `usabl-required` job is
   the check to require on your protected branch.
 - `.github/workflows/usabl-history.yml`, which scans your default branch after each merge
-  and once a day and records what it saw on a `usabl/history` branch.
+  and once a day and records what it saw on a `usabl/history` branch. Its `overdue-debt` job
+  then runs `usabl debt overdue` as its own check, after each scan of the default branch. It
+  also runs when the scan or the append failed. It fails when the overdue debt policy in
+  `usabl.config.json` is on and some accessibility debt on the default branch is past its
+  deadline. It exits 4 when the floor, the config, the waivers, or the history cannot be read,
+  and it fails when its engine step fails. It passes when the policy is off. It reads only and
+  runs no application code. It decides no pull request; the gate blocks a pull request that
+  touches a screen with overdue debt. Do not make `overdue-debt` a required check: it never
+  runs on a pull request, so a required check would hold every pull request. Turn the policy on
+  with `usabl debt policy on`, and set a deadline with `debtPolicy.maxAgeDays` or
+  `usabl baseline --due <date>`. The policy and the `overdue-debt` job need an engine pin from
+  this version or later; an older pin drops `debtPolicy` without an error, so CI does not apply
+  the policy while the local CLI and the Stop hook do.
 
 Run it from your app's root, after `usabl init` has written `usabl.config.json`:
 
@@ -140,9 +152,12 @@ The command prints a short note when it adds the setting. What it means for you:
     secret unless a token is added to its checkout for a private submodule.
   - **The file is now yours to keep up.** The token line is a hand edit. `usabl doctor` then
     reports the workflow as different from the usabl draft, and `usabl install --ci` (or
-    `--docs-ci`) refuses to update the file. On each usabl upgrade, move the file aside, run
-    the command so it writes the new draft, add the token lines back to the same steps, and
-    review the difference before you commit it.
+    `--docs-ci`) refuses to update the file. On each usabl upgrade, move the file out of
+    `.github/workflows/` or delete it (git keeps the old version), run the command so it writes
+    the new draft, add the token lines back to the same steps, and review the difference before
+    you commit it. Do not leave the old file in `.github/workflows/` under another name: GitHub
+    runs every workflow file there, so its `usabl-required` job can stand in for the new required
+    check.
 - **Cost.** Every run clones every submodule, changed or not, in `build-app` at the head
   commit and in the judge with full history.
 - **A removed submodule.** A pull request that removes a submodule whose folder a glob can
@@ -279,6 +294,33 @@ to get the limits: the command rewrites the file to this draft, keeps its engine
 branch, and says it now sets a time limit on every job. Each earlier draft described above is
 rewritten with the limits too. A file you edited is refused, as before.
 
+The gates earlier 0.3.0 builds wrote also fetched a missing base commit with depth 1 in the
+judge. The base commit is missing after a force-push of the base branch. That fetch made the
+full clone shallow, so the run ended as the shallow clone gap, whose advice
+(`fetch-depth: 0`) was already in the file. `usabl doctor` reads that draft, unedited, as
+usabl's own, so it does not tell you the file is out of date. Run `usabl install --ci` (or
+`--docs-ci`) again: the command rewrites the gate to this draft, whose judge fetches that commit
+with its full history. It keeps the engine pin and the branch, and says the fetch changed. Each
+earlier draft described above gets the full fetch too. A file you edited is refused, as before.
+
+A rewrite keeps the engine pin, but the overdue debt policy and the `overdue-debt` job need an
+engine pin from this version or later, so move a pin the file kept from an earlier build: an older
+pin drops `debtPolicy` without an error, so CI does not apply the policy while the local CLI and
+the Stop hook do.
+
+A gate from usabl 0.2.x also fetched the base branch with depth 1 when the clone lacked it. That
+gate is not a draft this version recognises: `usabl doctor` reports it as drifted, and `usabl
+install --ci` (or `--docs-ci`) refuses to change it and exits 2. Move the file out of
+`.github/workflows/` or delete it (git keeps the old version), and run the command again, so it
+writes this draft. Do not only rename it: GitHub runs every workflow file in `.github/workflows/`,
+so the old gate would still run on each pull request. A 0.2.2 gate's `usabl-required` job can
+stand in for the new required check. A 0.2.0 gate has no `usabl-required` job: its required job is
+`usabl-policy`, the name of a job in the new gate too, so the old job can stand in for that job's
+check. `usabl doctor` warns when another workflow file there also defines a job named
+`usabl-required`, or a `usabl-policy` job as a 0.2.0 gate does. The new draft takes the engine
+commit this usabl was built from. The pin must be a commit from this version or later, because the
+new draft calls commands a 0.2.x engine does not have. Review the change before you commit it.
+
 ## When the gate fails
 
 The "Enforce accessibility" step in the judge (`usabl-scan`) fails for every result that is not
@@ -298,6 +340,37 @@ a pass, and prints one line that says what holds the merge. Each line starts
   `missing; the judge did not publish one, so there is no usabl comment; see the usabl-scan log`.
 
 Only a regression has accessibility barriers. `usabl-required` blocks the merge in every case.
+
+The "Enforce policy" step in `usabl-policy` fails when a guarded file changed and no code owner
+has approved this head yet. An approval clears that. It also fails when the pull request changes
+the design requirements (a requirement file, or the `requirements` entry in `usabl.config.json`)
+and they do not load at the pull request's head. It then prints
+`blocked: the design requirements do not load at the head of this pull request.`, one line for each
+file with its error, and exit 3. An approval does not clear that: fix the files in the pull request
+and push. A pull request that repairs requirements that do not load on the base branch passes once
+a code owner approves it, because its head loads.
+
+The judge reads the requirements from the base branch. When they do not load there, no screen is
+checked: every pull request that changes a UI file is blocked as not covered until a pull request
+repairs them. A pull request that changes no UI file and no guarded file still passes, and its
+usabl comment says the requirements on the base branch do not load.
+
+**A shallow checkout.** The generated workflows check out with `fetch-depth: 0`, so usabl can
+walk every commit of your default branch. If you write your own workflow, or change the
+checkout, and it checks out with a short depth (`actions/checkout` uses depth 1 when you set
+none) while `usabl/history` is fetched, usabl cannot tell which debt history records apply. A
+change that shows an accessibility barrier the evidence floor accepts then ends as a coverage
+gap, "This clone is shallow", until the full history is there. Set `fetch-depth: 0` on the
+checkout, or run `git fetch --unshallow` before `usabl check`. The Stop hook in a shallow local
+clone gives the same gap, with the same fix.
+
+If the base branch was force-pushed after the pull request event, the base commit can be on no
+branch, so the judge's full checkout does not hold it. The judge then fetches that one commit with
+its full history, so its clone stays complete. If that fetch fails, the judge job fails and
+`usabl-required` blocks; update the pull request from its base branch, or push to it, so the next
+run names a base commit on the branch. A gate an earlier 0.3.0 build wrote fetched that commit
+with depth 1 instead; run `usabl install --ci` (or `--docs-ci`) again to get the full fetch (see
+"After an earlier 0.3.0 build").
 
 ## Time limits
 
@@ -330,6 +403,7 @@ the source of GitHub's open-source runner. This has not run on a real GitHub run
 | `usabl-required`                          | gate and docs gate | `USABL_REQUIRED_TIMEOUT_MINUTES`       | 5                 |
 | `history-scan`                            | history            | `USABL_HISTORY_SCAN_TIMEOUT_MINUTES`   | 90                |
 | `history-append`                          | history            | `USABL_HISTORY_APPEND_TIMEOUT_MINUTES` | 10                |
+| `overdue-debt`                            | history            | `USABL_OVERDUE_DEBT_TIMEOUT_MINUTES`   | 10                |
 
 `history-scan` gets more than the judge because it installs the app, starts it, and scans in
 one job, where the gate splits that work between `build-app` and `usabl-scan`.
@@ -340,7 +414,9 @@ expects, so it blocks and names the job, for example
 `the usabl-scan job was cancelled on this pull_request event, and it must be success`. If
 `usabl-required` itself runs out of time, its check is not a success, which blocks too. When
 the judge runs out of time there may be no usabl comment; read the `usabl-scan` log. When
-`history-scan` runs out of time, `history-append` is skipped and no record is written.
+`history-scan` runs out of time, `history-append` is skipped and no record is written. When
+`overdue-debt` runs out of time, its check is cancelled and gives no overdue debt report; it
+never runs on a pull request, so it holds no merge.
 
 ### Change a limit
 
@@ -386,16 +462,26 @@ If you edit a `timeout-minutes:` line in the file instead, the file is yours to 
   first line that differs, which is your edit: "Refusing to overwrite
   .github/workflows/usabl-gate.yml: it differs from the usabl draft, and the first difference
   is at line N". `install --ci` still writes its other workflow when that one is usabl's own.
-- On each usabl upgrade, move the file aside and run the command so it writes the new draft.
-  Put your edit back, check that the engine pin is the commit you chose (the new draft takes
-  the commit this usabl was built from), and review the difference before you commit it.
+- On each usabl upgrade, move the file out of `.github/workflows/` or delete it (git keeps the
+  old version), and run the command so it writes the new draft. Do not leave the old file there
+  under another name: GitHub runs every workflow file in `.github/workflows/`, so its
+  `usabl-required` job can stand in for the new required check. Put your edit back. The new draft
+  takes the commit this usabl was built from. The engine pin must be a commit from this version
+  or later, because the new draft calls commands an older engine may not have. Review the
+  difference before you commit it.
 
 ## Settings you may need
 
 - `USABL_APP_BUILD_COMMAND` and `USABL_APP_BUILD_DIR`, repository variables, when your app
   does not build with `npm run build` into `dist`.
 - The history workflow's `history-append` job needs `contents: write`. If you cannot grant
-  it, leave `usabl-history.yml` out; every run then says tracking is off.
+  it, leave `usabl-history.yml` out; every run then says tracking is off. The `overdue-debt`
+  job needs only `contents: read` and `actions: read`. A workflow from an earlier usabl that has
+  no `overdue-debt` job is still recognised: `usabl install --ci` adds the job, keeps the
+  engine pin, and says it added the job. The job runs `usabl debt overdue`, which needs an engine
+  pin from this version or later: with an older pin it fails after each scan of the default
+  branch, whether the policy is on or off, so move the pin. The command says so when the file
+  keeps a pin that is not the commit this usabl was built from.
 - A screen URL or `appBaseUrl` with a query string or a fragment in the committed
   `usabl.config.json` gets a warning in the judge's log, which names the field and never the
   value. The verdict does not change. If the query holds a token, remove it and reach the

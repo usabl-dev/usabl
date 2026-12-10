@@ -6,10 +6,13 @@
  */
 import { compileCodeownersPattern, readCodeownersLine, type CodeownersMatch } from '../primitives/match-codeowners.js';
 import { REPLACEMENT_CHARACTER } from '../primitives/tree-names.js';
-import type { GitReader, Result } from '../contracts/index.js';
+import type { BoundedTextRead, FsGlob, GitReader, Result, UsablConfig } from '../contracts/index.js';
 import { guardScopeAtRefs } from '../trust/guard.js';
 import { InputRefusedError } from '../intake/input-refusal.js';
+import { loadRequirements, type LoadRequirementsResult } from '../intake/load.js';
+import { overlayRequirementsFs } from '../intake/overlay-fs.js';
 import { parseResultDocument } from '../intake/result-document.js';
+import { scrubString } from './scrub.js';
 
 export interface PolicyReview {
   userLogin: string;
@@ -26,6 +29,10 @@ export interface PolicyGit {
   show(ref: string, path: string): Promise<string | null>;
   lsFilesUnder(ref: string, prefixes: readonly string[]): Promise<string[]>;
   listEntries: GitReader['listEntries'];
+  // Optional, as on the git reader. Without blobSize a requirement file is sized from its text, and
+  // without commitOf each ref is read by its name.
+  blobSize?(ref: string, path: string): Promise<number | null>;
+  commitOf?(ref: string): Promise<string | null>;
 }
 
 export interface PolicyEnforceDeps {
@@ -46,8 +53,10 @@ export class GithubAnswerError extends Error {
   }
 }
 
+// 0 passes. 2 needs a CODEOWNERS approval of the head, which an approval clears. 3 is a head whose
+// requirements do not load, which no approval clears. 4 is a Result that reached no verdict.
 export interface EnforceOutcome {
-  exitCode: 0 | 2 | 4;
+  exitCode: 0 | 2 | 3 | 4;
   message: string;
 }
 
@@ -182,9 +191,210 @@ export async function enforcePolicy(result: Result, deps: PolicyEnforceDeps): Pr
 
   // Git refs are the policy source of truth. A forged stdin verdict cannot skip CODEOWNERS.
   const scope = await guardScopeAtRefs(deps.git, deps.trustedRef, deps.pr.headSha);
-  const outcome = await decidePolicy(scope.diverged, deps);
+  // The requirements a pull request changes must load at its head. This is decided before any
+  // review is read, so no approval can pass it. The config and the requirements folder are always
+  // guarded, so a pull request with no guarded change cannot have changed what the loader reads.
+  const unloaded = scope.diverged.length === 0 ? null : await headRequirementsRefusal(deps);
+  const outcome = unloaded ?? (await decidePolicy(scope.diverged, deps));
   // Each entry the guard read wide is named in every outcome, with how to write it.
   return scope.readWide.length === 0 ? outcome : { ...outcome, message: `${outcome.message}. ${scope.readWide.join(' ')}` };
+}
+
+const CONFIG_PATH = 'usabl.config.json';
+
+// The requirements entry of the config at one ref: no entry (or no config), a folder name, or a
+// config usabl cannot read as a JSON object with a string entry.
+type RequirementsEntry = { kind: 'none' } | { kind: 'folder'; name: string } | { kind: 'unreadable' };
+
+async function requirementsEntryAt(git: PolicyGit, ref: string): Promise<RequirementsEntry> {
+  const raw = await git.show(ref, CONFIG_PATH);
+  if (raw === null) {
+    return { kind: 'none' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (!isRecord(parsed)) {
+    return { kind: 'unreadable' };
+  }
+  const value = parsed['requirements'];
+  if (value === undefined) {
+    return { kind: 'none' };
+  }
+  return typeof value === 'string' ? { kind: 'folder', name: value } : { kind: 'unreadable' };
+}
+
+function folderOf(entry: RequirementsEntry): string | undefined {
+  return entry.kind === 'folder' ? entry.name : undefined;
+}
+
+// The policy check never reads requirements from its checkout. Every read under the requirements
+// folder goes to git at the ref, and the loader reads nothing outside that folder.
+const GIT_ONLY = (): Promise<never> => Promise.reject(new Error('the policy check reads requirements from git objects only'));
+const NO_WORKING_TREE: FsGlob = { readFile: GIT_ONLY, glob: GIT_ONLY };
+
+interface RequirementsAtRef {
+  loaded: LoadRequirementsResult;
+  // The files the loader listed, in its order. Empty when it listed none.
+  listed: string[];
+  // The reader the loader used, which reads each file once.
+  reader: FsGlob;
+  config: UsablConfig;
+}
+
+/**
+ * The requirements at one ref, loaded the way the CI judge loads them at the base: the loader, its
+ * size limit, and the reader over git objects that the judge uses, here pinned to this ref. The
+ * loader reads only the requirements entry of a config, so the rest of this one is a placeholder.
+ */
+async function loadRequirementsAt(git: PolicyGit, ref: string, folder: string | undefined): Promise<RequirementsAtRef> {
+  const config: UsablConfig = {
+    appBaseUrl: '',
+    uiFileGlobs: [],
+    discovery: { routerFile: '', wideBlastGlobs: [] },
+    surfaces: [],
+    guardedPaths: [],
+    ...(folder === undefined ? {} : { requirements: folder }),
+  };
+  const { blobSize, commitOf } = git;
+  const atRef = overlayRequirementsFs(
+    NO_WORKING_TREE,
+    {
+      show: (at, path) => git.show(at, path),
+      lsFiles: (at, prefix) => git.lsFilesUnder(at, [prefix]),
+      ...(blobSize === undefined ? {} : { blobSize: (at: string, path: string) => blobSize.call(git, at, path) }),
+      ...(commitOf === undefined ? {} : { commitOf: (at: string) => commitOf.call(git, at) }),
+    },
+    config,
+    ref,
+  );
+  const reads = new Map<string, Promise<BoundedTextRead | null>>();
+  const readTextUpTo = atRef.readTextUpTo;
+  const reader: FsGlob =
+    readTextUpTo === undefined
+      ? atRef
+      : {
+          ...atRef,
+          readTextUpTo: (path, maxBytes) => {
+            const key = `${String(maxBytes)}\u0000${path}`;
+            let read = reads.get(key);
+            if (read === undefined) {
+              read = readTextUpTo.call(atRef, path, maxBytes);
+              reads.set(key, read);
+            }
+            return read;
+          },
+        };
+  const listed: string[] = [];
+  const globUnder = reader.globUnder;
+  const recording: FsGlob =
+    globUnder === undefined
+      ? reader
+      : {
+          ...reader,
+          globUnder: async (under, patterns) => {
+            const found = await globUnder.call(reader, under, patterns);
+            listed.push(...found);
+            return found;
+          },
+        };
+  return { loaded: await loadRequirements(recording, config), listed, reader, config };
+}
+
+// Whether the pull request changed what the loader reads: the folder the config names, the files
+// listed under it, or any one of those files, by its mode and object id as git stores it.
+async function loaderInputChanged(
+  deps: PolicyEnforceDeps,
+  base: RequirementsAtRef,
+  head: RequirementsAtRef,
+): Promise<boolean> {
+  if (base.config.requirements !== head.config.requirements) {
+    return true;
+  }
+  if (base.listed.length !== head.listed.length || base.listed.some((path, index) => path !== head.listed[index])) {
+    return true;
+  }
+  if (head.listed.length === 0) {
+    return false;
+  }
+  const [atBase, atHead] = await Promise.all([
+    deps.git.listEntries(deps.trustedRef, head.listed, { recursive: false }),
+    deps.git.listEntries(deps.pr.headSha, head.listed, { recursive: false }),
+  ]);
+  return head.listed.some((path) => {
+    const before = atBase.get(path);
+    const after = atHead.get(path);
+    return before === undefined || after === undefined || before.mode !== after.mode || before.id !== after.id;
+  });
+}
+
+// How many files the refusal names. The rest are counted.
+const MAX_NAMED_REQUIREMENT_FAILURES = 20;
+
+/**
+ * Refuses a pull request that changes the requirements when they do not load at its head. The
+ * requirements are read as data, only to see whether they load, and never applied, so this can only
+ * add a block and a pull request still cannot grade itself. Once merged, requirements that do not
+ * load stop the judge from checking any later change that touches a UI file, so this is exit 3,
+ * which no approval clears, and never exit 2. A pull request that leaves the requirements as the
+ * base has them is decided as before, even when they do not load there, and so is one that
+ * repairs them: its head loads.
+ */
+async function headRequirementsRefusal(deps: PolicyEnforceDeps): Promise<EnforceOutcome | null> {
+  const [baseEntry, headEntry] = await Promise.all([
+    requirementsEntryAt(deps.git, deps.trustedRef),
+    requirementsEntryAt(deps.git, deps.pr.headSha),
+  ]);
+  // Without a readable config at the head, usabl cannot tell which folder the head names. That
+  // config is a changed guarded file, so the approval it needs is decided below, as before.
+  if (headEntry.kind === 'unreadable') {
+    return null;
+  }
+  const head = await loadRequirementsAt(deps.git, deps.pr.headSha, folderOf(headEntry));
+  if (head.loaded.ok) {
+    return null;
+  }
+  // A base config usabl cannot read gives no folder to compare, so the head's is taken as changed.
+  if (baseEntry.kind !== 'unreadable') {
+    const base = await loadRequirementsAt(deps.git, deps.trustedRef, folderOf(baseEntry));
+    if (!(await loaderInputChanged(deps, base, head))) {
+      return null;
+    }
+  }
+  return { exitCode: 3, message: await headRefusalMessage(head, head.loaded.reason) };
+}
+
+/**
+ * The refusal names each file that does not load on its own, with its error, up to a bound, and
+ * counts the rest. When every file loads on its own, the set fails as a whole, such as a
+ * requirement id two files repeat or a folder with no requirement file, and the loader's reason for
+ * the whole set is named. Each reason comes from the loader, which scrubs it, and the message is
+ * scrubbed again whole.
+ */
+async function headRefusalMessage(head: RequirementsAtRef, wholeReason: string): Promise<string> {
+  const failing: string[] = [];
+  for (const file of head.listed) {
+    const one: FsGlob = { ...head.reader, glob: () => Promise.resolve([file]), globUnder: () => Promise.resolve([file]) };
+    const loaded = await loadRequirements(one, head.config);
+    if (!loaded.ok) {
+      failing.push(loaded.reason);
+    }
+  }
+  const reasons = failing.length > 0 ? failing : [wholeReason];
+  const named = reasons.slice(0, MAX_NAMED_REQUIREMENT_FAILURES);
+  const rest = reasons.length - named.length;
+  // One line for each file. Scrubbing puts each reason on one line.
+  return [
+    'blocked: the design requirements do not load at the head of this pull request.',
+    ...named.map((reason) => `  - ${scrubString(reason)}`),
+    ...(rest > 0 ? [`  - ${String(rest)} more file${rest === 1 ? ' does' : 's do'} not load.`] : []),
+    'This pull request changes the requirements. Fix the requirements in this pull request, then push. An approval ' +
+      'does not clear this: once merged, requirements that do not load stop usabl from checking any later change ' +
+      'that touches a UI file',
+  ].join('\n');
 }
 
 async function decidePolicy(dirtyGuardedPaths: string[], deps: PolicyEnforceDeps): Promise<EnforceOutcome> {

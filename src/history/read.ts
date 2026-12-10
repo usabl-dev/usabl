@@ -17,6 +17,9 @@
 import type { DebtTrackingOff, HistoryReader } from '../contracts/index.js';
 import { MissingCommitError, MissingObjectError, ObjectMismatchError } from '../deps/worktree.js';
 import { HistoryObjectError, HistoryRefusedError, isHistoryFile, parseHistoryFile, type HistoryRecord } from './record.js';
+import { SHALLOW_UNKNOWN_DETAIL } from './shallow-text.js';
+
+export { SHALLOW_UNKNOWN_DETAIL };
 
 /**
  * The records that apply at the tip of the trusted branch, read with the base's. `not-judged` when
@@ -30,6 +33,10 @@ export type TipRead =
 export type HistoryRead =
   | { kind: 'off'; cause: DebtTrackingOff; detail: string | null; head: string | null }
   | { kind: 'on'; head: string; base: string; records: HistoryRecord[]; tip?: TipRead };
+
+const SHALLOW_DETAIL =
+  'this clone is shallow, so git cannot list every commit of main and usabl cannot tell which history records ' +
+  'apply. Fetch the full history with git fetch --unshallow, or check out with fetch-depth: 0.';
 
 export function off(cause: DebtTrackingOff, head: string | null, detail: string | null = null): HistoryRead {
   return { kind: 'off', cause, detail, head };
@@ -55,6 +62,22 @@ export async function readHistory(reader: HistoryReader | undefined, baseRef: st
     return off('unreadable', null, readFailure(err) ?? `git could not resolve ${reader.ref}`);
   }
   if (head === null) return off('no-history', null);
+
+  // A shallow clone cannot list every commit of main, so records on commits past its cut would not
+  // apply, and the run would still say tracking is on. Without them, two absences can release debt
+  // that an older record would have marked intermittent. So tracking is off, with its own cause. It
+  // is checked before the base, because a shallow clone can also lack the base. The run does not
+  // fall back to the committed floor quietly: the gate gets a gap for any finding that floor
+  // accepts (see historyUnappliedReason in tracking.ts). CI checks out with fetch-depth 0. A reader
+  // that cannot answer is read as shallow, never as a full clone: a wrapper that drops the method
+  // makes the CI judge or the Stop hook read a shallow clone's cut history as complete and verify a
+  // change a full clone blocks. A failed answer is unreadable.
+  if (reader.isShallow === undefined) return off('shallow', head, SHALLOW_UNKNOWN_DETAIL);
+  try {
+    if ((await reader.isShallow()) === true) return off('shallow', head, SHALLOW_DETAIL);
+  } catch (err) {
+    return off('unreadable', head, readFailure(err) ?? 'git could not tell whether this clone is shallow');
+  }
 
   let base: string | null;
   try {
