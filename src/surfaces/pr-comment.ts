@@ -254,9 +254,70 @@ function headlineFor(verdict: Verdict): string {
 }
 
 // A run with a region the team listed as one the keyboard walk cannot read has known limits, and
-// the headline says so, so a reviewer never takes the verdict for a check of the whole screen.
-function projectHeadline(verdict: Verdict, knownLimits: boolean): string {
-  return `## usabl report: ${headlineFor(verdict)}${knownLimits ? ', with known limits' : ''}`;
+// the headline says so, so a reviewer never takes the verdict for a check of the whole screen. An
+// approval held because the requirements at the base do not load says that too, so the verdict
+// word does not read as a change someone can approve.
+function projectHeadline(verdict: Verdict, knownLimits: boolean, requirementsUnloaded: boolean): string {
+  const notes = [
+    ...(knownLimits ? ['with known limits'] : []),
+    ...(requirementsUnloaded ? ['the requirements at the base do not load'] : []),
+  ];
+  return `## usabl report: ${headlineFor(verdict)}${notes.map((note) => `, ${note}`).join('')}`;
+}
+
+// The gate writes its approval line as the summary of an approval_required Result, with the reasons
+// apart (approvalSummary in src/gate/index.ts): the guarded paths that changed, and requirements
+// that could not be loaded. The comment reads those words only to choose which true sentences to
+// print. It decides nothing. A summary in any other form reads as a guarded change, as before.
+const APPROVAL_LEAD = 'approval required: ';
+const REQUIREMENTS_UNLOADED = 'the requirements could not be loaded';
+const GUARDED_PATHS_CHANGED = /^\d+ guarded path\(s\) changed$/u;
+
+interface ApprovalReasons {
+  guardedChanged: boolean;
+  requirementsUnloaded: boolean;
+}
+
+function approvalReasons(result: Result): ApprovalReasons {
+  if (result.verdict !== 'approval_required' || !result.summary.startsWith(APPROVAL_LEAD)) {
+    return { guardedChanged: true, requirementsUnloaded: false };
+  }
+  const reasons = (result.summary.slice(APPROVAL_LEAD.length).split('; accessibility ')[0] ?? '').split('; ');
+  const requirementsUnloaded = reasons.includes(REQUIREMENTS_UNLOADED);
+  return { guardedChanged: !requirementsUnloaded || reasons.some((reason) => GUARDED_PATHS_CHANGED.test(reason)), requirementsUnloaded };
+}
+
+// An idle run: no accessibility verdict, exit 0, and nothing to check.
+function isIdleRun(result: Result): boolean {
+  return result.accessibilityVerdict === null && result.accessibilityExitCode === 0 && result.coverage.nothingToCheck;
+}
+
+/**
+ * What is true when the requirements did not load. In CI the judge loads them only at the base, so
+ * this pull request did not break them, and no screen is checked until they load. An idle run
+ * changed no UI file, so nothing was checked; the gate does not hold it for the requirements, and
+ * when it changed no guarded file there is nothing to approve. A run that changed a UI file is
+ * blocked as not covered, with every other such pull request.
+ */
+function baseRequirementsLine(result: Result, reasons: ApprovalReasons, accessibility: string): string {
+  const repaired = 'the requirements at the base are repaired. Coverage gaps names the file and why it does not load.';
+  if (isIdleRun(result)) {
+    const unchecked =
+      excludedCount(result) > 0
+        ? 'Every changed file usabl would check was left out on purpose, so nothing was checked on this run.'
+        : 'No UI file changed, so nothing was checked on this run.';
+    return [
+      'The design requirements at the base do not load, so usabl applies none of them.',
+      unchecked,
+      ...(reasons.guardedChanged ? [] : ['This pull request changed no guarded file.']),
+      `Every pull request that changes a UI file is blocked until ${repaired}`,
+    ].join(' ');
+  }
+  return [
+    'The design requirements at the base do not load. usabl applies none of them, so no screen was checked on this run.',
+    ...(reasons.guardedChanged ? [] : [`Accessibility on this run: **${accessibility}**.`]),
+    `Every pull request that changes a UI file, this one included, is blocked until ${repaired}`,
+  ].join(' ');
 }
 
 // A Result with no verdict is one of two opposite facts, and the shared verdict line tells them
@@ -311,9 +372,15 @@ function renderAccessibilitySplit(result: Result): string[] {
   }
   const accessibility =
     result.accessibilityVerdict === null ? 'IDLE' : headlineFor(result.accessibilityVerdict);
+  const reasons = approvalReasons(result);
   return [
-    '',
-    `Policy changed. Accessibility on this run: **${accessibility}**. Merge still needs a CODEOWNERS user approval of this head from someone other than the pull request author.`,
+    ...(reasons.guardedChanged
+      ? [
+          '',
+          `Policy changed. Accessibility on this run: **${accessibility}**. Merge still needs a CODEOWNERS user approval of this head from someone other than the pull request author.`,
+        ]
+      : []),
+    ...(reasons.requirementsUnloaded ? ['', baseRequirementsLine(result, reasons, accessibility)] : []),
   ];
 }
 
@@ -329,6 +396,16 @@ function renderReceipt(result: Result): string[] {
     `- runnerVersion: ${inlineCode(carriedWord(result.receipt.runnerVersion, 'receipt'))}`,
     `- mintedAt: ${inlineCode(carriedWord(result.receipt.mintedAt, 'receipt'))}`,
   ];
+}
+
+// An idle run held only because the requirements at the base do not load changed nothing a code
+// owner could approve and checked nothing, so "yes" would say this change is what blocks.
+function blockedWord(result: Result, blocked: boolean): string {
+  const reasons = approvalReasons(result);
+  if (blocked && reasons.requirementsUnloaded && !reasons.guardedChanged && isIdleRun(result)) {
+    return 'not by this change. The requirements at the base block every pull request that changes a UI file';
+  }
+  return blocked ? 'yes' : 'no';
 }
 
 function renderConformance(result: Result): string[] {
@@ -349,7 +426,7 @@ function renderConformance(result: Result): string[] {
     `- deterministic: new ${wholeNumber(summary.deterministic.new)}${newSplit(summary)}, carried ${wholeNumber(summary.deterministic.carried)}, waived ${wholeNumber(summary.deterministic.waived)}, fixed ${wholeNumber(summary.deterministic.fixed)}`,
     `- judged: model-judgment ${wholeNumber(summary.judged.modelJudgment)}, preview ${wholeNumber(summary.judged.preview)}`,
     `- not evaluated: unresolved files ${wholeNumber(summary.notEvaluated.unresolvedFiles)}, gaps ${wholeNumber(summary.notEvaluated.gaps)}`,
-    `- blocked: ${summary.blocked ? 'yes' : 'no'}`,
+    `- blocked: ${blockedWord(result, summary.blocked)}`,
   ];
   // The count is carried by the Result, so it is printed only once it is really a whole number.
   // A count is the one kind of carried value a code span would make harder to read, and a whole
@@ -1314,7 +1391,12 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
   // Every section is printed for a real verdict, "none" included: under a real verdict an empty
   // section is a fact about the run, where under no verdict it would read as a clean one.
   const parts: CommentPart[] = [
-    fixed([COMMENT_MARKER, projectHeadline(safe.verdict, hasKnownLimits(safe)),...renderAccessibilitySplit(safe), ...renderJudge(safe)]),
+    fixed([
+      COMMENT_MARKER,
+      projectHeadline(safe.verdict, hasKnownLimits(safe), approvalReasons(safe).requirementsUnloaded),
+      ...renderAccessibilitySplit(safe),
+      ...renderJudge(safe),
+    ]),
     { kind: 'cut-note' },
     fixed(['', ...renderReceipt(safe), '', ...renderConformance(safe), '', ...renderDebt(safe)]),
     ...findingSections,
