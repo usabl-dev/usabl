@@ -14,7 +14,8 @@ import { buildGuardedSet, checkGuard } from '../../src/trust/guard.js';
 const VERDICT_RULE_FILES = ['src/coverage/completeness.ts', 'src/surfaces/policy-enforce.ts'];
 
 // The gate for a CI other than GitHub Actions turns usabl's results into the exit code that passes
-// or blocks a change for every team that runs it, so CODEOWNERS names an owner for it.
+// or blocks a change for every team that runs it, so CODEOWNERS names an owner for it, and this
+// repository's config guards it like the verdict rule files.
 const OWNED_GATE_FILES = ['ci/usabl-gate.sh'];
 
 async function repoFile(path: string): Promise<string> {
@@ -56,8 +57,24 @@ describe("this repository's verdict rule files", () => {
 
 describe('the gate script for other CI systems', () => {
   for (const path of OWNED_GATE_FILES) {
+    it(`reports a change to ${path} as a guarded change`, async () => {
+      const configBytes = await repoFile('usabl.config.json');
+      const deps = makeFakeDeps({
+        files: { 'usabl.config.json': configBytes, [path]: '#!/bin/sh\nexit 0\n' },
+        headContents: { 'usabl.config.json': configBytes, [path]: '#!/bin/sh\nexit 4\n' },
+      });
+      await expect(checkGuard(deps)).resolves.toEqual([path]);
+    });
+
     it(`gives ${path} an explicit owner rule in CODEOWNERS`, async () => {
       expect(hasExplicitOwner(await repoFile('.github/CODEOWNERS'), path)).toBe(true);
     });
   }
+
+  it('adds nothing to the built-in list every repository gets', () => {
+    const builtIn = buildGuardedSet({ guardedPaths: [] });
+    for (const path of OWNED_GATE_FILES) {
+      expect(builtIn).not.toContain(path);
+    }
+  });
 });
