@@ -9,6 +9,7 @@
  * before any screen opens. Every case that cannot run stops before the engine checks anything. The
  * real-browser cases, a verified screen and a regression, are in usabl-gate.real.integration.test.ts.
  */
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
@@ -204,6 +205,157 @@ describe('ci/usabl-gate.sh exit codes', { timeout: 180_000 }, () => {
     expect(run.stdout).toContain(MARKER);
   });
 
+  for (const contents of ['example data', 'changed data']) {
+    it(`checks hydrated LFS bytes for ${contents}`, async () => {
+      const expected = 'example data';
+      const hash = createHash('sha256').update(expected).digest('hex');
+      const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${hash}\nsize ${expected.length}\n`;
+      const s = await scenario({ 'asset.bin': pointer });
+      await writeFile(join(s.repo, 'asset.bin'), contents);
+      const run = await runGate(s.repo, s.inputs);
+      if (contents === expected) expect(run.code, run.stderr).toBe(0);
+      else expectCouldNotRun(run, /asset\.bin/);
+    });
+  }
+
+  it('honors the checkout line ending from the home configuration', async () => {
+    const s = await scenario({ 'README.md': 'changed\n' });
+    const home = join(work, 'home-crlf');
+    await mkdir(home);
+    await writeFile(join(home, '.gitconfig'), '[core]\n autocrlf = true\n');
+    await writeFile(join(s.repo, 'README.md'), 'changed\r\n');
+    const run = await runGate(s.repo, { ...s.inputs, HOME: home });
+    expect(run.code, run.stderr).toBe(0);
+  });
+
+  it('accepts an LFS pointer left in the checkout', async () => {
+    const hash = createHash('sha256').update('data').digest('hex');
+    const s = await scenario({ 'asset.bin': 'version https://git-lfs.github.com/spec/v1\noid sha256:' + hash + '\nsize 4\n' });
+    const run = await runGate(s.repo, s.inputs);
+    expect(run.code, run.stderr).toBe(0);
+  });
+
+  it('refuses a symlink in place of an LFS file', async () => {
+    const hash = createHash('sha256').update('data').digest('hex');
+    const s = await scenario({ 'asset.bin': 'version https://git-lfs.github.com/spec/v1\noid sha256:' + hash + '\nsize 4\n' });
+    const target = join(work, 'linked-asset');
+    await writeFile(target, 'data');
+    const file = join(s.repo, 'asset.bin');
+    await rm(file);
+    await symlink(target, file);
+    expectCouldNotRun(await runGate(s.repo, s.inputs), /asset\.bin/);
+  });
+
+  it('refuses a pointer with an LFS extension when the disk content differs', async () => {
+    const hash = createHash('sha256').update('data').digest('hex');
+    const pointer = 'version https://git-lfs.github.com/spec/v1\next-0-example sha256:' + hash + '\noid sha256:' + hash + '\nsize 4\n';
+    const s = await scenario({ 'asset.bin': pointer });
+    await writeFile(join(s.repo, 'asset.bin'), 'data');
+    expectCouldNotRun(await runGate(s.repo, s.inputs), /LFS extension/);
+  });
+
+  it('refuses a changed line even when the checkout uses CRLF', async () => {
+    const s = await scenario({ 'README.md': 'original\n' });
+    const home = join(work, 'home-crlf-edited');
+    await mkdir(home);
+    await writeFile(join(home, '.gitconfig'), '[core]\n autocrlf = true\n');
+    await writeFile(join(s.repo, 'README.md'), 'modified\r\n');
+    expectCouldNotRun(await runGate(s.repo, { ...s.inputs, HOME: home }), /README\.md/);
+  });
+
+  it('reports a guarded file with checkout line endings to the policy gate', async () => {
+    const s = await scenario({ 'README.md': 'changed\n' });
+    const home = join(work, 'home-crlf-guarded');
+    await mkdir(home);
+    await writeFile(join(home, '.gitconfig'), '[core]\n autocrlf = true\n');
+    const config = join(s.repo, 'usabl.config.json');
+    await writeFile(config, readFileSync(config, 'utf8').replace(/\n/g, '\r\n'));
+    const run = await runGate(s.repo, { ...s.inputs, HOME: home });
+    expect(run.code, run.stderr + run.stdout).toBe(2);
+    expect(run.stdout + run.stderr).toContain('usabl.config.json');
+  });
+
+  it('refuses unknown checkout line endings and a path used as a locale', async () => {
+    const s = await scenario({ 'README.md': 'changed\n' });
+    const home = join(work, 'home-invalid-eol');
+    await mkdir(home);
+    await writeFile(join(home, '.gitconfig'), '[core]\n eol = unknown\n');
+    expectCouldNotRun(await runGate(s.repo, { ...s.inputs, HOME: home }), /core\.eol/);
+    expectCouldNotRun(await runGate(s.repo, { ...s.inputs, LC_TIME: '/tmp/locale' }), /locale/);
+  });
+
+  it('accepts a custom filter only from the runner system configuration', async () => {
+    const s = await scenario({ '.gitattributes': 'asset.txt filter=uppercase\n', 'asset.txt': 'EXAMPLE\n' });
+    await writeFile(join(s.repo, 'asset.txt'), 'example\n');
+    const home = join(work, 'home-uppercase');
+    await mkdir(home);
+    const config = '[filter "uppercase"]\n clean = tr a-z A-Z\n';
+    await writeFile(join(home, '.gitconfig'), config);
+    expectCouldNotRun(await runGate(s.repo, { ...s.inputs, HOME: home }), /asset\.txt.*uppercase/);
+    const bin = join(work, 'system-filter-bin');
+    const system = join(work, 'system-gitconfig');
+    await mkdir(bin);
+    await writeFile(system, config);
+    const gitPath = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+    // Point this test runner at its own system config without changing the host.
+    await writeFile(join(bin, 'git'), '#!/bin/sh\nGIT_CONFIG_SYSTEM=' + shellQuoted(system) + ' exec ' + shellQuoted(gitPath) + ' "$@"\n', { mode: 0o755 });
+    const inputs = { ...s.inputs, HOME: home, PATH: bin + ':' + RUNNER_PATH, USABL_OUT: s.out + '-system' };
+    const run = await runGate(s.repo, inputs);
+    expect(run.code, run.stderr + run.stdout).toBe(0);
+  });
+
+  it.skipIf(spawnSync('git', ['lfs', 'version']).status !== 0)('accepts a file hydrated by Git LFS in a fresh local clone', async () => {
+    const s = await scenario({ 'README.md': 'changed\n' });
+    git(s.repo, 'lfs', 'install', '--local', '--skip-repo');
+    git(s.repo, 'lfs', 'track', '*.bin');
+    const data = Buffer.alloc(4096, 7);
+    const head = await commitFiles(s.repo, { 'asset.bin': data });
+    const clone = s.repo + '-clone';
+    // Use a home that contains only the normal LFS filter configuration.
+    const home = join(work, 'home-lfs');
+    await mkdir(home);
+    const env = { ...process.env, HOME: home };
+    const install = spawnSync('git', ['lfs', 'install', '--skip-repo'], { cwd: home, env, encoding: 'utf8' });
+    expect(install.status, install.stderr).toBe(0);
+    const checkout = spawnSync('git', ['clone', '--quiet', s.repo, clone], { env, encoding: 'utf8' });
+    expect(checkout.status, checkout.stderr).toBe(0);
+    expect(git(clone, 'show', 'HEAD:asset.bin')).toContain('oid sha256:');
+    expect(readFileSync(join(clone, 'asset.bin'))).toEqual(data);
+    const run = await runGate(clone, { ...s.inputs, USABL_HEAD: head, HOME: home });
+    expect(run.code, run.stderr + run.stdout).toBe(0);
+  });
+
+  it('rejects an empty explicit line-ending setting', async () => {
+    const s = await scenario({ 'README.md': 'changed\n' });
+    const home = join(work, 'home-empty-eol');
+    await mkdir(home);
+    await writeFile(join(home, '.gitconfig'), '[core]\n eol =\n');
+    expectCouldNotRun(await runGate(s.repo, { ...s.inputs, HOME: home }), /core\.eol/);
+  });
+
+  it('compares a pointer-like text file with an extra field as ordinary text', async () => {
+    const hash = createHash('sha256').update('data').digest('hex');
+    const s = await scenario({ 'asset.bin': 'version https://git-lfs.github.com/spec/v1\noid sha256:' + hash + '\nsize 4\nextra field\n' });
+    await writeFile(join(s.repo, 'asset.bin'), 'data');
+    expectCouldNotRun(await runGate(s.repo, s.inputs), /asset\.bin/);
+  });
+
+  it('refuses an unset home folder', async () => {
+    const s = await scenario({ 'README.md': 'changed\n' });
+    const run = spawnSync('sh', [GATE_SCRIPT], {
+      cwd: s.repo, env: { PATH: RUNNER_PATH, ...s.inputs }, encoding: 'utf8',
+    });
+    expectCouldNotRun({ code: run.status, stdout: run.stdout, stderr: run.stderr }, /HOME/);
+  });
+
+  it('stops with exit 4 if the shell returns from a failed bootstrap exec', () => {
+    const script = readFileSync(GATE_SCRIPT, 'utf8');
+    const commands = script.replaceAll('\\\n', ' ').split('\n');
+    const execLines = commands.flatMap((line, index) => line.trimStart().startsWith('exec ') ? [index] : []);
+    expect(execLines).toHaveLength(3);
+    for (const index of execLines) expect(commands[index + 1]?.trim()).toBe('exit 4');
+  });
+
   it('takes its inputs from arguments as well as from plain environment variables', async () => {
     const s = await scenario({ 'README.md': 'An app, now documented.\n' });
     const run = await runGate(s.repo, {}, [
@@ -223,7 +375,7 @@ describe('ci/usabl-gate.sh exit codes', { timeout: 180_000 }, () => {
     const s = await scenario({ 'policy/rules.json': '{"version":2}\n' });
     const run = await runGate(s.repo, s.inputs);
     expect(run.code, run.stdout + run.stderr).toBe(2);
-    expect(run.stdout).toMatch(/usabl gate: block \(exit 2\)/);
+    expect(run.stdout, run.stderr).toMatch(/usabl gate: block \(exit 2\)/);
     expect(run.stdout).toMatch(/code owner/);
     expect(resultOf(s.out).verdict).toBe('approval_required');
     // The script's own lines, after the report, name the path usabl decided from.
