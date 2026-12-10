@@ -13,19 +13,29 @@
   4 when it could not run. The base must be the commit the trusted ref names, never the merge
   base, and a trusted ref name must be a ref of exactly that name, so a tag cannot stand in for
   it. Its first command runs it again under `env -i` with only its inputs, `PATH`, `HOME`,
-  `TMPDIR`, and the locale, so no `LD_LIBRARY_PATH`, `NODE_OPTIONS`, `GIT_` variable, shell
-  setting, or exported function from the job makes a program load code the change commits. Before
-  it runs any program, it checks that every `PATH` entry, `HOME`, and `TMPDIR` is absolute and
-  outside the checkout and the result folder; it then checks the real path of every program it
-  runs, so a link into the checkout is refused, and its own git calls read no settings from the
-  home folder and no replace refs. On exit 2 it prints each guarded path usabl decided from. A
+  `TMPDIR`, `PLAYWRIGHT_BROWSERS_PATH`, and the locale, so no `LD_LIBRARY_PATH`, `NODE_OPTIONS`,
+  `GIT_` variable, shell setting, or exported function from the job makes a program load code the
+  change commits. Before it runs any program, it checks that every `PATH` entry, and `HOME`,
+  `TMPDIR`, and `PLAYWRIGHT_BROWSERS_PATH` when set, is absolute, not empty, and outside the
+  checkout and the result folder; an empty `HOME` would make Playwright look for Chromium in the
+  checkout. It then checks the real path of every program it runs, so a link into the checkout is
+  refused, and its own git calls read no settings from the home folder and no replace refs. Before
+  the judge runs, git reads every tracked file again into a new index made from the head commit,
+  and a file whose bytes are not the head commit's exits 4 and is named, so a replace ref the
+  clone fetched or a file changed after checkout cannot hide a guarded edit. This took 0.8 to 2
+  seconds on this repository. A repository whose files git changes at checkout through a setting
+  in the home folder, such as Git LFS, another filter, or `core.autocrlf`, is refused; the guide
+  says how to clone for the step. On exit 2 it prints each guarded path usabl decided from. A
   missing base commit or trusted ref, a shallow or sparse clone, a file marked skip-worktree or
   assume-unchanged, a short trusted ref name, a checkout not at the head or with changes or
   ignored files, an engine or result folder inside the checkout, and a run from standard input all
-  exit 4, never 0. It cannot read approvals, post a comment, or check the branch rule, and it
-  cannot undo `SHELLOPTS` settings bash reads before the first line, or a replace ref the CI's
-  clone fetched. The CI gate guide lists each protection the generic recipe loses, the variables
-  that pass, when a team may let exit 2 through, and says the judge job needs a fresh machine.
+  exit 4, never 0. It cannot read approvals, post a comment, check the branch rule, or sign the
+  judge in. It cannot undo settings bash reads before the first line: `SHELLOPTS` with `onecmd`
+  or `noexec`, tracing with an exported `PS4` that runs a command, and under `bash`, `BASH_ENV`
+  and a function named `exec`. It compares paths by their letters as written, so a file system
+  that ignores letter case is not covered, and it passes the locale values unchecked. The CI gate
+  guide lists each protection the generic recipe loses, the variables that pass, when a team may
+  let exit 2 through, and says the judge job needs a fresh machine.
   `.github/CODEOWNERS` names an owner for the script, and this repository's `usabl.config.json`
   guards it. Not yet run on a hosted CI. Gate effect: none for the GitHub workflows.
 - `usabl verify calibration [--transcripts <file> ...] [--json]`: compares usabl's voice
