@@ -5,10 +5,11 @@
  */
 import type { Result, UsablConfig } from '../contracts/index.js';
 import { assembleBoundedMessage, boundField } from '../output/bounded-text.js';
-import { isBlockingBarrier } from '../output/disclosure.js';
+import { ADVISORY_HEADING, ADVISORY_SOURCE, isAdvisoryFinding, isBlockingBarrier } from '../output/disclosure.js';
 import { applyNoiseBudget, resolveNoiseBudgetDefault } from '../output/noise-budget.js';
 import { blockingCauses, describeVerdict, formatVerdictWord } from '../output/verdict-line.js';
 import {
+  advisoryLines,
   barrierLines,
   excludedFilePieces,
   guardedFileLines,
@@ -358,6 +359,11 @@ function buildBlockMessage(result: Result, ctx: HookContext, config?: UsablConfi
   // string shortens with a visible note and the counts around it stay whole. See barrierLines for
   // what a barrier prints outside the frame and what inside it.
   const barriers = barrierLines(view);
+  // The advisory findings follow the blocking list under their own heading, bounded by the same
+  // noise budget. The blocking message is fitted first, and the advisory findings get only the
+  // room that is left (see assembleBoundedMessage). They never change the decision, which the
+  // caller made from the verdict before this message was built.
+  const advisory = advisoryLines(applyNoiseBudget(result.findings.filter(isAdvisoryFinding), budget, 'advisory findings'));
 
   const gapPieces = notEvaluatedPieces(result);
   // The floor notices close the frame. Like gap lines they limit what the run can claim, so they
@@ -380,9 +386,33 @@ function buildBlockMessage(result: Result, ctx: HookContext, config?: UsablConfi
     pieces,
     keepPieces,
     ...barriers,
+    ...advisory,
     tailPieces,
     frame: frameUntrustedBlock,
   });
+}
+
+/**
+ * The line an allow carries when the run found advisory findings: how many, that usabl does not
+ * block on them, and the command that lists them. Empty when there are none, so every other allow
+ * reads as it always did.
+ *
+ * It is one line and never a list. An allow lets the assistant stop, and listing findings there
+ * would read as work left to do. The line holds a count and usabl's own words only, so it needs no
+ * frame. The runner adds it to an allow's notices, which Claude Code shows to the person in a
+ * systemMessage and Cursor writes to its hook output log. Neither reaches the agent, and neither
+ * asks it to keep working.
+ */
+export function advisoryAllowNotice(result: Result, check: CheckCommand): string[] {
+  const findings: unknown = result.findings;
+  const count = Array.isArray(findings) ? (findings as Result['findings']).filter(isAdvisoryFinding).length : 0;
+  if (count === 0) {
+    return [];
+  }
+  return [
+    `${ADVISORY_HEADING}: usabl also reported ${count} finding${count === 1 ? '' : 's'} from ${ADVISORY_SOURCE}. ` +
+      `usabl does not block on these. Run ${check} to see them.`,
+  ];
 }
 
 /** What the stop hook did with session pins before it took the receipt fast path. */

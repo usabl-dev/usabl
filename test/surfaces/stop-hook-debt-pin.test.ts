@@ -377,6 +377,23 @@ describe('the accepted debt rose during a session', { timeout: REAL_PROCESS_BUDG
     await expectDebtDrift(pins);
   });
 
+  it('says how many advisory findings the run had when it lets a drift continuation through', async () => {
+    const pins = memoryPinStore();
+    const main = await setUp();
+    await firstStopRegression(pins);
+    await shallowAtM(main);
+    // A preview finding on the scanned screen. It never blocks, so the allow only counts it.
+    state.drafts = [
+      ...TWO_DIALOGS,
+      dialogAt(3, { screenId: 'other', rule: 'intake:dialog-announces/missing-announcement', evidenceClass: 'preview' }),
+    ];
+    const active = await stop(pins, 's1', true);
+    expect(active.stdout + active.stderr).toMatch(/NOT verified - accepted debt drift/u);
+    expect(active.stdout + active.stderr).toContain(
+      'Advisory (non-gating): usabl also reported 1 finding from checks that are not approved to block a run.',
+    );
+  });
+
   it('does not answer a later stop from a receipt minted while the debt was higher', async () => {
     const pins = memoryPinStore();
     const main = await setUp();
