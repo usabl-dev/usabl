@@ -26,11 +26,12 @@
  * because a menu, a select, or a ripple can change the page on pointerdown, and Playwright hovers
  * before it presses; for a key, the keydown. At that moment the world records the control and its
  * path, the element that has focus, both counters, which read at rest was current, the address, and
- * the control the pointer left to reach this one, and drains its capture, so speech from before the
- * action is never credited to it. Regions that wrote outside every window are kept as background
- * regions. A key, typed text, or a wheel between a hover and its click ends the hover's snapshot,
- * so the click takes a new one at its press. A page change with no input does not end it, so the
- * press drains the capture again: speech between a hover and its press is never the click's. From
+ * the hints of the control the pointer left to reach this one that opened while the pointer was on
+ * it, and drains its capture, so speech from before the action is never credited to it. Regions
+ * that wrote outside every window are kept as background regions. A key, typed text, or a wheel
+ * between a hover and its click ends the hover's snapshot, so the click takes a new one at its
+ * press. A page change with no input does not end it, so the press drains the capture again:
+ * speech between a hover and its press is never the click's. From
  * the click event on, the world notes which elements the control names through aria-describedby
  * change: those are the action's own. What changed in them before it, on pointerdown, mousedown,
  * or the focus those give, belongs to the hover.
@@ -160,6 +161,9 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
   // The control under the pointer at its last move, so a click knows which control the pointer
   // left to reach it.
   let pointerControl = null;
+  // For that control: the elements it named through aria-describedby when the pointer reached it,
+  // whether each was rendered then, and the ones a mutation touched since.
+  let pointerHints = null;
   // The control the last press landed on, until its click.
   let pressedOn = null;
   let keyGroup = null;
@@ -255,9 +259,13 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
     textLength: (element.textContent || '').length,
   });
   const sameRenderState = (a, b) => a.rendered !== null && a.rendered === b.rendered && a.textLength === b.textLength;
-  // Marks each described element a mutation touched since the click it was read at.
+  // Marks each described element a mutation touched since it was read: at a click, or when the
+  // pointer reached the control that names it.
   const noteDescribedChanges = (records) => {
     const trackers = new Set();
+    if (pointerHints !== null) {
+      trackers.add(pointerHints);
+    }
     for (const seq of openWindows) {
       const row = rows.get(seq);
       if (row && row.described) {
@@ -366,14 +374,38 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
     lastPointer.y = event.screenY;
     return moved;
   };
-  // The pointer reached a control. The snapshot taken then also records the control the pointer
-  // left to reach it, whose hint may close inside this action's window.
+  const hintTracker = (control) => {
+    const elements = describedOf(control);
+    return { elements, states: elements.map(renderState), changed: new Set() };
+  };
+  // The elements the control under the pointer names that opened while the pointer was on it: a
+  // mutation touched them, or they went from not rendered to rendered. Only those are hints the
+  // hover opened. A node shown all along, which the next control may hide, is not among them.
+  const openedHints = (tracker) => {
+    if (tracker === null) {
+      return [];
+    }
+    return tracker.elements.filter((element, index) => {
+      if (tracker.changed.has(element)) {
+        return true;
+      }
+      const then = tracker.states[index];
+      return then !== undefined && then.rendered === false && renderState(element).rendered === true;
+    });
+  };
+  // The pointer reached a control. The snapshot taken then also records the hints of the control
+  // the pointer left to reach it that opened while the pointer was there, since such a hint may
+  // close inside this action's window.
   const pointerOn = (event) => {
     const { control, first } = controlOf(event);
-    const left = pointerControl !== null && pointerControl !== control ? pointerControl : null;
-    pointerControl = control;
+    let leftOpened = [];
+    if (control !== pointerControl) {
+      leftOpened = openedHints(pointerHints);
+      pointerControl = control;
+      pointerHints = control ? hintTracker(control) : null;
+    }
     if (pointerSnap === null || pointerSnap.control !== control) {
-      pointerSnap = { control, snap: { ...snapshot(control, first), left } };
+      pointerSnap = { control, snap: { ...snapshot(control, first), leftOpened } };
     }
     return control;
   };
@@ -708,10 +740,10 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
       return found.slice(0, 32);
     },
     // For a click: the elements that the control the pointer left to reach this one names through
-    // aria-describedby.
+    // aria-describedby and that opened while the pointer was on that control.
     leftHints: (seq) => {
       const row = rows.get(seq);
-      return row && row.left ? describedOf(row.left) : [];
+      return row && Array.isArray(row.leftOpened) ? row.leftOpened : [];
     },
     background: () => ({ regions: [...background], unknown: backgroundUnknown }),
     href: () => String(location.href),
@@ -734,6 +766,7 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
       pointerSnap = null;
       pointerPressed = false;
       pointerControl = null;
+      pointerHints = null;
       pressedOn = null;
       lastPointer.x = null;
       lastPointer.y = null;

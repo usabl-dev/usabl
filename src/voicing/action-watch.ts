@@ -317,7 +317,8 @@ export async function startActionWatch(pw: PwPage): Promise<ActionWatchSession> 
   // The node ids of a list of elements the world gives for an action. The world reads them from the
   // DOM: the elements the acted control's aria-controls names, which the browser does not give for
   // ids inside a shadow root; the elements it names through aria-describedby that changed after the
-  // click event; and those the control the pointer left names.
+  // click event; and those the control the pointer left names that opened while the pointer was on
+  // it.
   const heldList = async (contextId: number, seq: number, which: 'controlled' | 'describedChanged' | 'leftHints'): Promise<number[]> => {
     const list = `__usablWatch.${which}(${String(seq)})`;
     const count = readNumber(await evaluate(contextId, `${list}.length`)) ?? 0;

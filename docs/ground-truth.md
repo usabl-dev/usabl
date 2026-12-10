@@ -1761,9 +1761,13 @@ or another key, which have no hover:
   described node on `pointerdown` or `mousedown`, rather than in its click handler, gets that change
   exempted for a click.
 - A node that the control the pointer just left names through `aria-describedby` is left out of
-  both reads when it closes or hides in the click's window. When the pointer moves from one control
-  with a hint straight to the next, the first hint closes after the snapshot on the second control,
-  so without this rule its closing would be a change no one heard. Nothing else about that node is
+  both reads when it closes or hides in the click's window, but only if it opened while the pointer
+  was on that control: the world saw it change, or go from not rendered to rendered, after the
+  pointer reached that control. When the pointer moves from one control with a hint straight to the
+  next, the first hint closes after the snapshot on the second control, so without this rule its
+  closing would be a change no one heard. A node shown all along is no hint the hover opened: when
+  the next control hides it, as a Dismiss button hides a message that Details names, that is a
+  finding, the same as with the pointer coming from anywhere else. Nothing else about that node is
   exempt: a hint that changes and stays shown counts.
 
 No hover rule covers the page around the control: a tooltip or a described node that holds the

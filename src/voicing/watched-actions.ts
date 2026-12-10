@@ -108,8 +108,9 @@ export interface WatchedActionFacts {
   // When the watch kept no record from the click, every node the control names is here. Absent
   // means none.
   describedChanged?: readonly number[];
-  // For a click: the nodes the control the pointer just left names through aria-describedby, as
-  // when the pointer moves from one control with a hint straight to the next. Absent means none.
+  // For a click: the nodes the control the pointer just left names through aria-describedby and
+  // that opened while the pointer was on it, as when the pointer moves from one control with a hint
+  // straight to the next. A node shown all along is not among them. Absent means none.
   leftHints?: readonly number[];
   observation: ActionStepObservation;
   background: BackgroundRegions;
@@ -177,13 +178,14 @@ function shownIn(nodes: readonly AxTreeNode[], nodeId: number): boolean {
  * a node the acted control names through aria-describedby is left out, unless it changed after the
  * click event, which is no longer the hover (the press and the focus it gives come before it, and
  * stay with the hover); and a node the control the pointer just left names through
- * aria-describedby is left out when it closes in the window, as a hint does when the pointer leaves
- * its control for the next one. The acted control's aria-controls, as the watch read it from the
- * DOM, joins the relation the browser gives, which leaves out ids inside a shadow root. No hover
- * rule covers the page around the control: a tooltip or a described node that holds the control,
- * or is the control, stays in, and so does a described node that is a landmark. And aria-controls
- * that names an element holding the node, or a landmark, is dropped from that node's list, so the
- * rule's own exemption for a controlled panel cannot cover the page around it.
+ * aria-describedby, and that opened while the pointer was on that control, is left out when it
+ * closes in the window, as a hint does when the pointer leaves its control for the next one. The
+ * acted control's aria-controls, as the watch read it from the DOM, joins the relation the browser
+ * gives, which leaves out ids inside a shadow root. No hover rule covers the page around the
+ * control: a tooltip or a described node that holds the control, or is the control, stays in, and
+ * so does a described node that is a landmark. And aria-controls that names an element holding the
+ * node, or a landmark, is dropped from that node's list, so the rule's own exemption for a
+ * controlled panel cannot cover the page around it.
  */
 function watchedTrees(
   before: AxTreeRead,
