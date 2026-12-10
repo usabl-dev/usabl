@@ -69,6 +69,14 @@ async function coverageOf(files: Record<string, string>): Promise<Coverage> {
   return computeCoverage(fsOf({ ...app, ...files }), config, ['src/components/Card.tsx']);
 }
 
+// The same app in apps/web of a monorepo, with its own tsconfig.json.
+const webConfig: UsablConfig = { ...config, uiFileGlobs: ['apps/web/src/**/*.tsx'], discovery: { routerFile: 'apps/web/src/router.tsx', wideBlastGlobs: [] } };
+const web: Record<string, string> = {
+  'usabl.routes.json': ROUTES('apps/web/src/Home.tsx', 'apps/web/src/Settings.tsx', 'apps/web/src/About.tsx'),
+  'apps/web/tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@/*': ['./src/*'] } }, include: ['src'] }),
+  ...Object.fromEntries(Object.entries(app).filter(([file]) => file.startsWith('src/')).map(([file, text]) => [`apps/web/${file}`, text])),
+};
+
 // Nuxt 4. Its root tsconfig.json sets no extends: it lists four configs that `nuxt prepare` writes
 // into .nuxt, which git ignores, so the CI check never has them.
 const nuxt4Config: UsablConfig = {
@@ -512,13 +520,6 @@ describe('a references graph of committed configs', () => {
   }
   const packageNames = (count: number): string[] => Array.from({ length: count }, (_, index) => `./packages/p${index}`);
 
-  const webConfig: UsablConfig = { ...config, uiFileGlobs: ['apps/web/src/**/*.tsx'], discovery: { routerFile: 'apps/web/src/router.tsx', wideBlastGlobs: [] } };
-  const web: Record<string, string> = {
-    'usabl.routes.json': ROUTES('apps/web/src/Home.tsx', 'apps/web/src/Settings.tsx', 'apps/web/src/About.tsx'),
-    'apps/web/tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@/*': ['./src/*'] } }, include: ['src'] }),
-    ...Object.fromEntries(Object.entries(app).filter(([file]) => file.startsWith('src/')).map(([file, text]) => [`apps/web/${file}`, text])),
-  };
-
   for (const [count, each] of [
     [10, 5],
     [20, 2],
@@ -553,6 +554,49 @@ describe('a references graph of committed configs', () => {
     expect(past.gaps).toEqual([]);
     expect(noteRefs(past)).toEqual(['tsconfig.json']);
     expect(past.discoveryNotes?.[0]?.reason.slice(0, SHOWN)).toMatch(/1000/u);
+  });
+});
+
+// The repository root of a monorepo often lists every package in references. TypeScript applies a
+// package's config only to that package's files, so in the root set usabl reads the root's own
+// configs and only the listed configs whose folder holds the router file.
+describe('the root configs of a monorepo', () => {
+  const solution = referencing('./packages/server', './apps/web');
+  const changeCard = async (files: Record<string, string>): Promise<Coverage> =>
+    computeCoverage(fsOf({ ...web, 'tsconfig.json': solution, ...files }), webConfig, ['apps/web/src/components/Card.tsx']);
+
+  it('a package whose config extends a package gives no every-screen note for the web app', async () => {
+    const cov = await changeCard({
+      'packages/server/tsconfig.json': JSON.stringify({ extends: '@tsconfig/node20/tsconfig.json', compilerOptions: { composite: true }, include: ['src'] }),
+    });
+    expect(screens(cov)).toEqual(['home', 'settings']);
+    expect(cov.gaps).toEqual([]);
+    expect(cov.discoveryNotes).toBeUndefined();
+  });
+
+  it('two packages that each map @/ to their own src give no conflict note', async () => {
+    const server = JSON.stringify({ compilerOptions: { composite: true, paths: { '@/*': ['./src/*'] } }, include: ['src'] });
+    for (const files of [
+      { 'packages/server/tsconfig.json': server },
+      { 'packages/server/tsconfig.json': server, 'packages/server/src/components/Card.tsx': 'export const Card = 3;' },
+    ]) {
+      const cov = await changeCard(files);
+      const label = Object.keys(files).join(' ');
+      expect(screens(cov), label).toEqual(['home', 'settings']);
+      expect(cov.gaps, label).toEqual([]);
+      expect(cov.discoveryNotes, label).toBeUndefined();
+    }
+  });
+
+  it('a listed config whose folder holds the router file is still read', async () => {
+    const files = { ...web, 'tsconfig.json': referencing('./apps/web'), 'apps/web/tsconfig.json': JSON.stringify({ references: [{ path: './tsconfig.app.json' }] }) };
+    const cov = await computeCoverage(
+      fsOf({ ...files, 'apps/web/tsconfig.app.json': JSON.stringify({ compilerOptions: { paths: { '@/*': ['./src/*'] } }, include: ['src'] }) }),
+      webConfig,
+      ['apps/web/src/components/Card.tsx'],
+    );
+    expect(screens(cov)).toEqual(['home', 'settings']);
+    expect(cov.discoveryNotes).toBeUndefined();
   });
 });
 
