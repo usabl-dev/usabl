@@ -31,6 +31,24 @@ re-baseline to green.
   requirements YAML from `--trusted-ref`, not working tree bytes.
 - The requirements root is also read from trusted-ref `usabl.config.json`, so a
   PR cannot rewrite the requirements path to bypass baseline intake providers.
+- A pull request cannot merge requirements that do not load. The judge never applies the head's
+  requirements, so it judged a head that broke them against the base copy, and an owner's
+  approval passed the policy job. After the merge, every pull request that changes a UI file was
+  blocked as not covered, and one that changes none passed with a comment that asked for an
+  approval nobody could give. Now `usabl enforce policy` loads the requirements at the head, from
+  git objects, with the judge's loader and size limit, whenever the pull request changes the
+  `requirements` entry of `usabl.config.json` or a requirement file under it. It reads them only
+  to see whether they load and never applies them, so it can only add a block. When they do not
+  load it exits 3 before it reads any review, so no approval clears it, and it names each file and
+  its error, scrubbed. A pull request that repairs requirements that do not load at the base passes
+  with a code owner's approval, because its head loads. One that leaves them as the base has them
+  is decided as before.
+- Requirements that already do not load at the base stop every scan, so every pull request that
+  changes a UI file is not covered and blocks until a pull request repairs them. A pull request that
+  changes no UI file and no guarded file passes; its comment says the requirements at the base do
+  not load and that nothing was checked. Limit: a head `usabl.config.json` that is not a JSON object
+  with a string `requirements` entry is not loaded. It is a changed guarded file, so it still needs
+  a code owner's approval.
 - A trusted ref that is not in the repository, such as a base commit a shallow clone lacks, is an
   error, never an absent file, so missing policy is never read as no policy. The git reader reads
   a trusted file from git objects only: the commit the ref names, each tree on the path, and the

@@ -4078,6 +4078,35 @@ their own.
    stay on the Result. No receipt. The gate also mints `accessibilityVerdict`
    and `accessibilityExitCode` (never 2) so CI can split policy approval from
    accessibility enforcement.
+
+   In CI the judge loads the requirements only at the base and never applies the head's. A
+   requirements file that does not load therefore does different things at the base and at the
+   head of a pull request:
+
+   - **At the base.** No screen is scanned. A pull request that changes a UI file is
+     `not_covered` and blocks, whatever else it changes. A pull request that changes no UI file
+     is idle: it has no accessibility verdict, and `usabl-policy` asks only for approvals of the
+     guarded paths the pull request changed. So the GitHub gate passes a pull request that
+     changes no UI file and no guarded file, even though its verdict is `approval_required`. Its
+     comment says what is true: the requirements at the base do not load, nothing was checked,
+     the pull request changed no guarded file, and every pull request that changes a UI file is
+     blocked until the base is repaired. It does not say that policy changed, that the merge needs
+     an approval, or that this change blocks it. A pull request that repairs the requirements is a
+     guarded change: it needs a code owner's approval, and its head must load (below).
+   - **At the head.** When a pull request changes the `requirements` entry of
+     `usabl.config.json`, or adds, removes, or changes a requirement file under that folder,
+     `usabl enforce policy` loads the requirements at the head from git objects, with the loader
+     and the size limit the judge uses at the base. It reads them only to see whether they load,
+     never to apply them, so it can only add a block and a pull request still cannot grade itself.
+     When they do not load, it exits 3 before it reads any review, and prints
+     `blocked: the design requirements do not load at the head of this pull request.`, then one
+     line for each file with its error (up to 20, then a count), scrubbed, and says the fix is in
+     the pull request. No approval clears it, because once merged, requirements that do not load
+     stop usabl from checking any later change that touches a UI file. Exit 2 stays the code an
+     approval clears. A pull request that leaves the requirements as the base has them is decided
+     as before, even when they do not load at the base. A head `usabl.config.json` that is not a
+     JSON object with a string `requirements` entry is not loaded: it is a changed guarded file,
+     and it needs an approval as before.
 2. **Coverage.** If `nothingToCheck`, return `verdict: null`, exit 0, no browser, and
    a summary like "nothing to check (no UI-touching files)."
 3. **Run checks.** For every affected surface, run providers, collect Drafts. Do not
@@ -6325,7 +6354,9 @@ lines.
   verdict. GitHub stays out of `run()`. `enforce accessibility` exits 0 on no accessibility
   verdict only when the Result also says nothing was to check (`coverage.nothingToCheck` is
   exactly true), which is the idle run. No verdict with exit 0 on any other Result exits 4 with
-  "accessibility: no verdict", the way the comment and the Stop hook read it.
+  "accessibility: no verdict", the way the comment and the Stop hook read it. `enforce policy`
+  exits 3 when a pull request changes the design requirements and they do not load at its head
+  (section 9, Verdict computation, step 1). No approval clears exit 3.
 - Both read the Result as a document someone else wrote, so both check the whole document against
   the Result contract before they use any of it: every list is a list, every count is a whole
   number, every enum value is one of its values, and every nested object has the fields the
@@ -7151,7 +7182,16 @@ any comment, so a comment by another app that quotes the marker is left alone, a
 a new comment instead. Every workflow in the repository posts under the same login, so the step
 cannot tell its own comment from another workflow's that starts with the marker; one that quotes
 the marker further down is left alone. On
-`approval_required` the comment stays loud after the policy check is green.
+`approval_required` the comment stays loud after the policy check is green. When the requirements
+did not load (section 9, Verdict computation, step 1), the headline adds `, the requirements at the
+base do not load`, and a line under it says what that means for this run: on an idle run, that
+nothing was checked and every pull request that changes a UI file is blocked until the base is
+repaired; on a run that changed a UI file, that no screen was checked and this pull request is
+blocked with the others. The policy line ("Policy changed ... needs a CODEOWNERS user approval")
+is printed only when the summary also counts changed guarded paths. On an idle run with no
+changed guarded path, the conformance line reads `blocked: not by this change` and says the
+requirements at the base block every pull request that changes a UI file. The comment reads these
+reasons from the gate's approval line in the summary and decides nothing from them.
 
 **Size bound.** GitHub refuses a comment body over 65,536, and the required check then fails
 with no comment. The comment body, counted with the newline the CLI writes after it, is at most
