@@ -28,6 +28,8 @@ const EM_DASH = String.fromCodePoint(0x2014);
 const ELLIPSIS = String.fromCodePoint(0x2026);
 const NBSP = String.fromCodePoint(0xa0);
 const RIGHT_DOUBLE_QUOTE = String.fromCodePoint(0x201d);
+// "Delete" in Han characters. Each place in a run of them is a word edge, so it matches there.
+const DELETE_IN_HAN = String.fromCodePoint(0x524a, 0x9664);
 
 /** The unit repeated to the given length. */
 function fill(unit: string, length: number): string {
@@ -36,8 +38,10 @@ function fill(unit: string, length: number): string {
 
 type Shape = readonly [name: string, required: string, build: (length: number) => string];
 
-// Each shape a pattern in the voice lane has to stay linear on. A long run of closing brackets or
-// of white space made the old clause pattern read the rest of the run at each place in it.
+// Each shape the voice lane has to stay linear on. A long run of closing brackets or of white space
+// made the old clause pattern read the rest of the run at each place in it. A clause that holds the
+// required word many times made the old negation rule read the clause up to each match, and many
+// clauses made it read every clause start before each match.
 const SHAPES: readonly Shape[] = [
   ['a run of closing brackets', 'saved', (length) => `Saved ${fill(')', length)} x`],
   ['a run of closing quotes after a mark, with no white space after it', 'saved', (length) => `Saved.${fill(`"${RIGHT_DOUBLE_QUOTE}`, length)}x`],
@@ -49,11 +53,24 @@ const SHAPES: readonly Shape[] = [
   ['a run of ellipses', 'saved', (length) => `Saved ${fill(ELLIPSIS, length)} x`],
   ['an ellipsis, then a run of closing brackets', 'saved', (length) => `Saved${ELLIPSIS}${fill(')', length)}x`],
   ['many ellipses with spaces', 'saved', (length) => `Not ${fill(`${ELLIPSIS} `, length)}saved`],
+  ['a negated required word many times in one clause', 'saved', (length) => fill('not saved ', length)],
+  ['a negated required word many times in short clauses', 'saved', (length) => fill('Not saved. ', length)],
+  [
+    'a negating word before a long run of a script written without spaces',
+    DELETE_IN_HAN,
+    (length) => `not ${fill(DELETE_IN_HAN, length)}`,
+  ],
 ];
 
+// The mixed text puts the shapes last first, so the voice lane reads every negated match before the
+// first match that counts.
 const ALL_SHAPES: readonly Shape[] = [
   ...SHAPES,
-  ['every shape above, one after another', 'saved', (length) => SHAPES.map(([, , shape]) => shape(length / SHAPES.length)).join(' ')],
+  [
+    'every shape above, one after another',
+    'saved',
+    (length) => [...SHAPES].reverse().map(([, , shape]) => shape(length / SHAPES.length)).join(' '),
+  ],
 ];
 
 const SHORT_LENGTH = 100_000;
@@ -64,10 +81,11 @@ const TRIALS = 3;
 // scrub time test chose 4 for the same comparison, from ratios seen up to 1.9 under a load above 20.
 const MAX_GROWTH_RATIO = 4;
 
-// Each shape, both readings, all trials, took 0.6 to 18.5 seconds under a load of 21 to 26 on eight
-// cores. The shapes with many short clauses take longest. The old clause pattern did not finish 8 of
-// the 11 shapes in 60 seconds. The deadline is about six times the slowest shape. It only stops a
-// slow pattern from holding the run; the growth ratio is the real guard.
+// Each shape, both readings, all trials, took 0.5 to 18.5 seconds under loads from 7 to 26 on eight
+// cores. The shapes with many short clauses take longest. With the old clause pattern and negation
+// rule, 10 of the 14 shapes did not finish in 60 seconds or more, and one more grew 8.9 times. The
+// deadline is about six times the slowest shape. It only stops a slow pattern from holding the run;
+// the growth ratio is the real guard.
 const SHAPE_DEADLINE_MS = 120_000;
 
 let workerCode = '';

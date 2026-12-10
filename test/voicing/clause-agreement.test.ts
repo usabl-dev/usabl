@@ -1,12 +1,12 @@
 /**
- * The clause split that reads each place in the text a fixed number of times must split every text
- * exactly where the old split did, so the voice lane and calibration give the same answers as
- * before. Inputs are generated from a fixed seed, so a run is the same every time, and kept short so
- * the old split finishes.
+ * The clause split and the negation reading that read each place in the text a fixed number of
+ * times must give exactly the answers the old ones gave, so the voice lane and calibration give the
+ * same answers as before. Inputs are generated from a fixed seed, so a run is the same every time,
+ * and kept short so the old code finishes.
  */
 import { describe, expect, it } from 'vitest';
-import { normalizeClauses } from '../../src/voicing/normalize.js';
-import { referenceNormalizeClauses } from '../support/voice-clause-reference.js';
+import { negatedAt, normalizeClauses, type NormalizedClauses } from '../../src/voicing/normalize.js';
+import { referenceNegatedAt, referenceNormalizeClauses } from '../support/voice-clause-reference.js';
 
 // A small fixed-seed generator, so every run tests the same cases.
 function generator(seed: number): () => number {
@@ -101,5 +101,60 @@ describe('the clause split', () => {
     }
     // Many texts are split inside one text, so the comparison reads real clause ends.
     expect(split).toBeGreaterThan(5_000);
+  });
+});
+
+const MODIFIER_APOSTROPHE = cp(0x2bc);
+const MODIFIER_TURNED_COMMA = cp(0x2bb);
+const DELETE_IN_HAN = cp(0x524a) + cp(0x9664);
+
+// Every negating word, the stop word, contraction stems and a lone "t", contractions typed with an
+// apostrophe or an apostrophe letter, a stem that is not one, runs of a script written without
+// spaces, a word longer than any the rule names, and plain words.
+const WORDS = [
+  'not', 'no', 'never', 'nothing', 'partially', 'cannot', 'unable', 'but', 'Not', 'NO',
+  'isn', 'won', 'can', 'mightn', 'oughtn', 't', 't', "isn't", `won${RIGHT_QUOTE}t`,
+  `isn${MODIFIER_APOSTROPHE}t`, `won${MODIFIER_TURNED_COMMA}t`, `Plan${MODIFIER_APOSTROPHE}t`, 'Plan',
+  'saved', 'saved', 'checked', 'a', 'be', 'x'.repeat(14), DELETE_IN_HAN, DELETE_IN_HAN.repeat(3),
+];
+
+// What comes after a word: mostly a space, sometimes a clause end or a near miss.
+const AFTER_WORDS = [' ', ' ', ' ', ' ', ' ', '. ', ', ', ' - ', `${ELLIPSIS} `, '.) ', '  ', '-', ''];
+
+function generatedSentence(random: () => number): string {
+  const count = 1 + Math.floor(random() * 12);
+  let text = '';
+  for (let index = 0; index < count; index += 1) text += pick(random, WORDS) + pick(random, AFTER_WORDS);
+  return text;
+}
+
+/** The first place where the two readings differ, or null, and how many places the old one negates. */
+function compareReadings(clauses: NormalizedClauses): { difference: number | null; negated: number } {
+  let negated = 0;
+  for (let index = 0; index <= clauses.text.length; index += 1) {
+    const expected = referenceNegatedAt(clauses, index);
+    if (negatedAt(clauses, index) !== expected) return { difference: index, negated };
+    if (expected) negated += 1;
+  }
+  return { difference: null, negated };
+}
+
+describe('the negation reading', () => {
+  // A few seconds alone, and well past the 5 second default under load. The case gets a limit
+  // well above its time.
+  it('reads every place of 10,000 generated texts the same way as before', { timeout: COMPARISON_LIMIT_MS }, () => {
+    const random = generator(20261211);
+    let negatedTexts = 0;
+    for (let index = 0; index < 10_000; index += 1) {
+      const texts = Array.from({ length: 1 + Math.floor(random() * 3) }, () => generatedSentence(random));
+      const clauses = normalizeClauses(texts);
+      const split = compareReadings(clauses);
+      expect(split.difference, JSON.stringify(texts)).toBeNull();
+      // The same text read as one clause, as calibration reads plain normalized text.
+      expect(compareReadings({ text: clauses.text, clauseStarts: [0] }).difference, JSON.stringify(texts)).toBeNull();
+      if (split.negated > 0) negatedTexts += 1;
+    }
+    // Many texts hold a negated word, so the comparison reads real negations.
+    expect(negatedTexts).toBeGreaterThan(3_000);
   });
 });

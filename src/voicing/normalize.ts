@@ -90,20 +90,15 @@ export const NEGATION: Readonly<{
   clauseDashes: ['-', String.fromCodePoint(0x2013), String.fromCodePoint(0x2014)],
 };
 
-// Whether the word at index in words negates what follows it: a negating word, the "t" of a
-// contraction typed with an apostrophe that normalizing made a space, or a contraction typed with
-// an apostrophe letter.
-function negatingWord(words: readonly string[], index: number): boolean {
-  const word = words[index];
-  if (word === undefined) {
-    return false;
-  }
+// Whether a word negates what follows it: a negating word, the "t" of a contraction typed with an
+// apostrophe that normalizing made a space, whose stem is the word before it, or a contraction
+// typed with an apostrophe letter.
+function negatingWord(word: string, wordBefore: string | undefined): boolean {
   if (NEGATION.words.includes(word)) {
     return true;
   }
   if (word === 't') {
-    const stem = words[index - 1];
-    return stem !== undefined && NEGATION.contractionStems.includes(stem);
+    return wordBefore !== undefined && NEGATION.contractionStems.includes(wordBefore);
   }
   return APOSTROPHE_LETTERS.some((apostrophe) => {
     const ending = `${apostrophe}t`;
@@ -203,30 +198,92 @@ export function normalizeClauses(texts: ReadonlyArray<string | null>): Normalize
   return { text, clauseStarts };
 }
 
+// The longest word the negation rule can tell from another: a negating word, a stop word, or a
+// contraction stem with an apostrophe letter and "t". A longer word is none of these.
+const LONGEST_RULE_WORD = Math.max(
+  ...NEGATION.words.map((word) => word.length),
+  ...NEGATION.stopWords.map((word) => word.length),
+  ...NEGATION.contractionStems.map((stem) => stem.length + 2),
+);
+
+// Where each space is in a normalized text, found once for each text the negation rule reads.
+const SPACES = new WeakMap<NormalizedClauses, readonly number[]>();
+
+function spacesIn(clauses: NormalizedClauses): readonly number[] {
+  const known = SPACES.get(clauses);
+  if (known !== undefined) {
+    return known;
+  }
+  const spaces: number[] = [];
+  for (let at = clauses.text.indexOf(' '); at >= 0; at = clauses.text.indexOf(' ', at + 1)) {
+    spaces.push(at);
+  }
+  SPACES.set(clauses, spaces);
+  return spaces;
+}
+
+// How many numbers in an ascending list are at most limit.
+function countAtMost(ascending: readonly number[], limit: number): number {
+  let low = 0;
+  let high = ascending.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if ((ascending[middle] ?? 0) <= limit) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low;
+}
+
+const WHITE_SPACE = /\s/u;
+
 /**
  * Whether a match that starts at index in the normalized text is negated by the rule in NEGATION.
  * Up to NEGATION.window words before the match are read, nearest first, inside the clause that
  * holds the start of the match. A match that starts inside a run of a script written without spaces
  * reads the part of the run before it as one word.
+ *
+ * Page text can hold a match at every word, so each call reads only the few words it needs. It
+ * finds the clause and the words by searching lists of where they start, and it reads a word only
+ * when it is short enough to be one the rule names. Before, each call read the clause from its
+ * start, so a clause of 40,000 characters that said "not saved" again and again took 3.7 seconds.
  */
 export function negatedAt(clauses: NormalizedClauses, index: number): boolean {
-  let start = 0;
-  for (const clauseStart of clauses.clauseStarts) {
-    if (clauseStart > index) {
-      break;
-    }
-    start = clauseStart;
+  const text = clauses.text;
+  const clause = countAtMost(clauses.clauseStarts, index);
+  let start = clause === 0 ? 0 : (clauses.clauseStarts[clause - 1] ?? 0);
+  let end = Math.min(index, text.length);
+  // White space at either end is not a word, as trim reads it.
+  while (start < end && WHITE_SPACE.test(text[start] ?? '')) {
+    start += 1;
   }
-  const before = clauses.text.slice(start, index).trim();
-  if (before.length === 0) {
+  while (end > start && WHITE_SPACE.test(text[end - 1] ?? '')) {
+    end -= 1;
+  }
+  if (end <= start) {
     return false;
   }
-  const words = before.split(' ');
-  for (let at = words.length - 1; at >= 0 && at >= words.length - NEGATION.window; at -= 1) {
-    if (NEGATION.stopWords.includes(words[at] ?? '')) {
+  // The words between spaces, nearest first: the window, and one more for the stem of a "t". A word
+  // longer than any the rule names is read as an empty word, which no rule names either.
+  const spaces = spacesIn(clauses);
+  const words: string[] = [];
+  for (let next = countAtMost(spaces, end - 1); words.length <= NEGATION.window; next -= 1) {
+    const space = next > 0 ? (spaces[next - 1] ?? -1) : -1;
+    const wordStart = space >= start ? space + 1 : start;
+    words.push(end - wordStart > LONGEST_RULE_WORD ? '' : text.slice(wordStart, end));
+    if (wordStart === start) {
+      break;
+    }
+    end = space;
+  }
+  for (let at = 0; at < words.length && at < NEGATION.window; at += 1) {
+    const word = words[at] ?? '';
+    if (NEGATION.stopWords.includes(word)) {
       return false;
     }
-    if (negatingWord(words, at)) {
+    if (negatingWord(word, words[at + 1])) {
       return true;
     }
   }
