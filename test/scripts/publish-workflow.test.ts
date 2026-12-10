@@ -62,7 +62,8 @@ function allSteps(workflow: Workflow): Array<{ job: string; step: Step }> {
 // Reads shell text from `start`. Quoted text becomes STR, so the words of a message or an
 // inline program are not read as commands. Each command substitution, also one inside double
 // quotes, is pushed to `chunks` and becomes SUBST. Comments are dropped. With `inner`, the scan
-// stops at the parenthesis that closes the substitution.
+// stops at the parenthesis that closes the substitution. An escaped ; & or | is a plain
+// character in bash, so it becomes \_ and is never read as an operator.
 function scan(
   src: string,
   start: number,
@@ -75,7 +76,8 @@ function scan(
   while (i < src.length) {
     const c = src[i];
     if (c === "\\") {
-      out += src[i + 1] === "\n" ? " " : src.slice(i, i + 2);
+      const next = src[i + 1] ?? "";
+      out += next === "\n" ? " " : /[;&|]/.test(next) ? "\\_" : src.slice(i, i + 2);
       i += 2;
     } else if (c === "'") {
       const end = src.indexOf("'", i + 1);
@@ -130,7 +132,9 @@ function scan(
 // bash reads [[ as a test only where a command starts: at the start, after ; & | or a line
 // break, and after the keywords if, then, elif, else, do, while, until, and ! when those start
 // a command too. Anywhere else [[ is a plain word, so `echo ! [[ ; curl x ; echo ]]` runs curl.
-// The reader treats [[ as a test only in those places.
+// The reader treats [[ as a test only in those places. A | or & right after < or > is part of
+// a redirection such as >| or <&, not the start of a command, so `echo >| [[ && curl x` runs
+// curl too.
 function commands(run: string): string[] {
   const chunks: string[] = [];
   const [top] = scan(run, 0, false, chunks);
@@ -140,7 +144,7 @@ function commands(run: string): string[] {
     const bare = chunk
       .replace(/\s*\d?>>?&?\s*[^\s;|&]+/g, "")
       .replace(
-        /(?<=(?:^|[;&|\n])(?:\s*(?:if|then|elif|else|do|while|until|!)(?=\s))*\s*)\[\[ [^\n]*? \]\]/g,
+        /(?<=(?:^|\n|(?<![<>])[;&|])(?:\s*(?:if|then|elif|else|do|while|until|!)(?=\s))*\s*)\[\[ [^\n]*? \]\]/g,
         (test) => test.replace(/[|&;]/g, " "),
       );
     for (const piece of bare.split(/\n|;|&&|\|\||\|/)) {
@@ -932,8 +936,51 @@ describe("publish workflow", () => {
         if (word === "npm") return !stageNpmForms.some((form) => form.test(command));
         // Inline code only. Never a file, so nothing from the tarball runs.
         if (word === "node") return !/^node -e STR( |$)/.test(command);
+        // find runs a command with -exec, so it has one form: list the folder.
+        if (word === "find") return command !== "find . -mindepth 1";
         return false;
       });
+  }
+
+  // Every command substitution in the workflow's run scripts, as scan reads it: quoted text is
+  // STR. Any other form fails the test below, so a new one is read and added on purpose.
+  const substitutions = new Set([
+    "node -p STR",
+    "sha256sum STR | cut -dSTR -f1",
+    "find . -mindepth 1 | wc -l",
+    "openssl dgst -sha512 -binary STR | base64 -w0",
+    "npm --version",
+    "npm config get tag",
+    "npm config list --no-json",
+    "node -e STR STR STR STR",
+    "node -e STR STR",
+  ]);
+
+  // Shell forms the reader does not read. A backtick and <( and >( run a command the way $( does,
+  // eval and exec run their arguments, xargs and find -exec run a command for each input, and
+  // source or . runs a file. The test does not try to parse them: it fails on any run script in
+  // the workflow that holds one, and names the form. A $( is allowed only in the forms above.
+  // JavaScript's .exec( and find's -exec are not the shell's exec.
+  function forbiddenForms(run: string): string[] {
+    const found: string[] = [];
+    if (run.includes("`")) found.push("backtick");
+    for (const match of run.matchAll(/\$\(/g)) {
+      const [body] = scan(run, (match.index ?? 0) + 2, true, []);
+      const form = body.replace(/\s+/g, " ").trim();
+      if (!substitutions.has(form)) found.push(`$(${form})`);
+    }
+    if (run.includes("<(")) found.push("<(");
+    if (run.includes(">(")) found.push(">(");
+    if (/(?<![\w.$-])eval\b/.test(run)) found.push("eval");
+    if (/(?<![\w.$-])exec\b/.test(run)) found.push("exec");
+    if (/\bxargs\b/.test(run)) found.push("xargs");
+    if (/(?<!\w)-(?:exec|execdir|ok|okdir)\b/.test(run)) found.push("find -exec");
+    if (
+      /(?:^|[;&|(!{]|\b(?:if|then|elif|else|do|while|until)\b)[ \t]*(?:source|\.)[ \t]+\S/m.test(run)
+    ) {
+      found.push("source or . of a file");
+    }
+    return found;
   }
 
   it("keeps repository code out of the stage job: an allowlist of commands", () => {
@@ -958,6 +1005,11 @@ describe("publish workflow", () => {
     const runText = runs.join("\n");
     expect(runText).not.toMatch(/require\(\s*["'][./]/);
     expect(runText).not.toMatch(/\bimport\(/);
+
+    // The reader cannot see a command in these forms, in any job, so none may appear.
+    for (const { job, step } of allSteps(workflow)) {
+      expect(forbiddenForms(step.run ?? ""), `${job}: ${step.name}`).toEqual([]);
+    }
   });
 
   // bash reads [[ as a test only where a command starts. After another word it is a plain
@@ -976,8 +1028,69 @@ describe("publish workflow", () => {
     expect(commands(line)).toEqual([first, "npm run build", last]);
   });
 
-  it.each(hiddenCommands)("fails the stage job allowlist for: %s", (line) => {
-    expect(notAllowed([line])).toEqual(["npm run build"]);
+  // In these lines the ; & or | before [[ is escaped or part of a redirection such as >| or <&,
+  // so [[ does not start a command, and bash runs npm run build.
+  const hiddenAfterEscapeOrRedirection = [
+    "echo >| [[ && npm run build ; echo ]]",
+    "echo <& [[ || npm run build ; echo ]]",
+    "echo \\; [[ ; npm run build ; echo ]]",
+    "echo \\& [[ && npm run build ; echo ]]",
+    "echo \\| [[ && npm run build ; echo ]]",
+    "echo x\\;[[ ; npm run build ; echo ]]",
+  ];
+
+  it.each(hiddenAfterEscapeOrRedirection)("reads npm run build as a command in: %s", (line) => {
+    expect(commands(line)).toContain("npm run build");
+    expect(commands(line).at(-1)).toBe("echo ]]");
+  });
+
+  it.each([...hiddenCommands, ...hiddenAfterEscapeOrRedirection])(
+    "fails the stage job allowlist for: %s",
+    (line) => {
+      expect(notAllowed([line])).toEqual(["npm run build"]);
+    },
+  );
+
+  it("allows find in the stage job only to list the package folder", () => {
+    expect(notAllowed(['[ "$(find . -mindepth 1 | wc -l)" != "1" ]'])).toEqual([]);
+    expect(notAllowed(["find . -mindepth 1 -delete"])).toEqual(["find . -mindepth 1 -delete"]);
+    expect(notAllowed(["find / -name x"])).toEqual(["find / -name x"]);
+  });
+
+  // Each line holds a form the reader cannot read, and the check names it.
+  const forbidden: Array<[string, string]> = [
+    ["backtick", "echo `npm run build`"],
+    ["backtick", 'echo "`npm run build`"'],
+    ["$(npm run build)", 'echo "$(npm run build)"'],
+    ["$(npm config list)", 'config_list="$(npm config list)"'],
+    ["$((1 + 1))", "echo $((1 + 1))"],
+    ["<(", "cat <(npm run build)"],
+    [">(", "echo x > >(npm run build)"],
+    ["eval", 'eval "npm run build"'],
+    ["exec", "exec npm run build"],
+    ["exec", "echo x; exec 3>file"],
+    ["xargs", "echo build | xargs npm run"],
+    ["find -exec", "find . -mindepth 1 -exec npm run build ;"],
+    ["find -exec", "find . -mindepth 1 -execdir npm run build {} +"],
+    ["source or . of a file", "source ./steps.sh"],
+    ["source or . of a file", ". ./steps.sh"],
+    ["source or . of a file", 'echo x; . "${RUNNER_TEMP}/steps.sh"'],
+    ["source or . of a file", "if true; then . steps.sh; fi"],
+  ];
+
+  it.each(forbidden)("finds %s in: %s", (name, line) => {
+    expect(forbiddenForms(line)).toEqual([name]);
+  });
+
+  it("finds no forbidden form in the shapes the workflow uses", () => {
+    for (const line of [
+      'if [ "$(find . -mindepth 1 | wc -l)" != "1" ]; then',
+      'node -e \'const match = /^([0-7]+)$/.exec(text);\' "${TARBALL}"',
+      'echo "Tag ${GITHUB_REF_NAME} does not match. Run it again."',
+      'actual="$(sha256sum "${TARBALL}" | cut -d\' \' -f1)"',
+    ]) {
+      expect(forbiddenForms(line), line).toEqual([]);
+    }
   });
 
   it("checks the package, its manifest, and the pinned npm before it stages", () => {
