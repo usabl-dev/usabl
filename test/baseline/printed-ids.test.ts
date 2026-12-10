@@ -13,8 +13,17 @@ import { runBaseline } from '../../src/baseline/index.js';
 import { keptUnconfirmedLines, removedUnconfirmedLines } from '../../src/floor/unconfirmed.js';
 import { off } from '../../src/history/read.js';
 import { debtReport, formatDebtReport } from '../../src/history/report.js';
+import { shownRuleId } from '../../src/surfaces/scrub.js';
 import { TEXT_CAPS } from '../../src/output/bounded-text.js';
 import { testConfig } from '../helpers.js';
+
+describe('printed requirement rule ids', () => {
+  it('shows a final part that names the requirement', () => {
+    for (const rule of ['intake:auth-login', 'intake:password-reset', 'intake:zip-code']) {
+      expect(shownRuleId(rule)).toBe(rule);
+    }
+  });
+});
 
 const POISON = 'SECRETPOISON';
 const FRAME_END = '[END UNTRUSTED TEXT]';

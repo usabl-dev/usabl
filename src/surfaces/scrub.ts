@@ -1259,7 +1259,7 @@ export function printedIdentity(identity: string, field: 'screenId' | 'elementKe
 export const HIDDEN_RULE_ID = 'a rule id that is not shown';
 export const HIDDEN_RULE_ID_REASON =
   `${HIDDEN_RULE_ID}: it has characters a rule id does not use, such as URL parameter marks, ` +
-  'a credential-like word, or more than 120 characters, so it could hold a value.';
+  'a credential-like name followed by another part, or more than 120 characters, so it could hold a value.';
 const MAX_SHOWN_RULE_ID = 120;
 // Letters and digits, with -, _, ., / or : between them.
 const RULE_ID_SHAPE = /^[A-Za-z0-9]+(?:[-_./:]+[A-Za-z0-9]+)*$/;
@@ -1267,13 +1267,12 @@ const RULE_ID_SHAPE = /^[A-Za-z0-9]+(?:[-_./:]+[A-Za-z0-9]+)*$/;
 /**
  * The rule id as a message prints it, or null when it is not shown. A rule id comes from the
  * committed floor, so a floor edited by hand or written by another engine can put a token there.
- * It is shown only when it has the shape of a rule id and the credential key check finds no
- * credential-like word in it. Each part between `/` and `:` is read as a URL parameter name, so
- * `api_key/SECRETVALUE` reads as the name `api_key` and is not shown.
+ * Hide an id when a credential-like name precedes a value separated by a slash or colon.
+ * A final part can name a requirement such as password-reset.
  */
 export function shownRuleId(rule: string): string | null {
   if (rule.length > MAX_SHOWN_RULE_ID || !RULE_ID_SHAPE.test(rule)) return null;
-  const asParameterNames = `?${rule.split(/[/:]/).join('&')}`;
+  const asParameterNames = `?${rule.split(/[/:]/).slice(0, -1).join('&')}`;
   if (credentialKeyWords(asParameterNames, SCREEN_ID_KEY_RULE).length > 0) return null;
   return scrubString(rule);
 }
