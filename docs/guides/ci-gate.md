@@ -517,7 +517,8 @@ What each input means for the judge:
   16 MB, this took 0.8 to 2 seconds on a busy machine.
 
   A checked-out Git LFS file passes when its size and SHA-256 match its committed pointer.
-  A checkout that keeps the pointer also passes. The script reads the checkout's line-ending
+  A checkout that keeps the pointer also passes. The same check runs inside each populated submodule
+  against the commit its parent records. The script reads the checkout's line-ending
   settings. It skips filter programs in the home configuration. A custom filter that changes
   the stored bytes must be installed in the runner's system configuration. The gate checks the clone and each populated submodule for local filter settings
   before comparing working files. A local filter setting blocks the check. The policy check compares guarded files byte for byte. Checking out a committed LF
@@ -1293,16 +1294,17 @@ checkout_crlf=$(line_setting core.autocrlf) || could_not_run "git could not read
 checkout_eol=$(line_setting core.eol) || could_not_run "git could not read core.eol"
 
 # Check the configuration of every populated submodule before Git compares working files.
-# The index lists the submodule paths even when .gitmodules does not name them.
-(
+# The index lists the submodule paths and their commits even when .gitmodules does not name them.
+checkouts=$(
   cd / || exit 1
   HOME=/dev/null XDG_CONFIG_HOME=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=none GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 \
-    "$node_bin" - "$git_bin" "$here" <<'NODE'
+    "$node_bin" - "$git_bin" "$here" "$head" <<'NODE'
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const [, , git, root] = process.argv;
-const pending = [root];
+const [, , git, root, head] = process.argv;
+const pending = [[root, head]];
+const checked = [];
 const seen = new Set();
 const gitlink = Buffer.from('160000 ');
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -1310,10 +1312,12 @@ function read(repo, args) {
   return spawnSync(git, ['-c', 'core.fsmonitor=', '-c', 'core.hooksPath=/dev/null', ...args],
     { cwd: repo, maxBuffer: Infinity });
 }
-function check(repo) {
-  const name = JSON.stringify(path.relative(root, repo)).replace(/[^\x20-\x7e]/g,
+function shown(repo) {
+  return JSON.stringify(path.relative(root, repo)).replace(/[^\x20-\x7e]/g,
     c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
-  const where = repo === root ? 'the clone' : 'submodule ' + name;
+}
+function check(repo) {
+  const where = repo === root ? 'the clone' : 'submodule ' + shown(repo);
   const top = read(repo, ['rev-parse', '--show-toplevel']);
   if (top.status !== 0 || decoder.decode(top.stdout).replace(/\n$/, '') !== repo) {
     throw new Error('could not confirm the working directory of ' + where);
@@ -1340,12 +1344,14 @@ function check(repo) {
     if (tab < 0) throw new Error('could not read a submodule path in ' + where);
     const child = path.join(repo, decoder.decode(entry.subarray(tab + 1)));
     const stat = fs.lstatSync(child, { throwIfNoEntry: false });
-    if (!stat) continue;
+    if (!stat) throw new Error('the submodule directory is missing: ' + shown(child));
     if (!stat.isDirectory() || fs.realpathSync(child) !== child) {
-      throw new Error('a submodule path does not name its own directory in ' + where);
+      throw new Error('the submodule path does not name its own directory: ' + shown(child));
     }
     if (fs.lstatSync(path.join(child, '.git'), { throwIfNoEntry: false })) {
-      pending.push(child);
+      const record = /^160000 ([0-9a-f]+) 0$/.exec(entry.subarray(0, tab).toString('ascii'));
+      if (!record) throw new Error('could not read the recorded submodule commit in ' + where);
+      pending.push([child, record[1]]);
     } else if (fs.readdirSync(child).length) {
       throw new Error('a nonempty submodule directory has no Git checkout in ' + where);
     }
@@ -1353,12 +1359,14 @@ function check(repo) {
 }
 try {
   while (pending.length) {
-    const repo = pending.pop();
+    const [repo, commit] = pending.pop();
     if (!seen.has(repo)) {
       seen.add(repo);
       check(repo);
+      checked.push([repo, commit]);
     }
   }
+  process.stdout.write(JSON.stringify(checked));
 } catch (error) {
   console.error(error.code ? 'could not read a submodule directory' : error.message);
   process.exitCode = 1;
@@ -1368,7 +1376,7 @@ NODE
 
 # Check the index and untracked files separately. A tracked file on disk may hold the
 # content of a committed LFS pointer. Step 4 verifies it against the pointer.
-run_git diff-index --cached --quiet "$head" -- || could_not_run "the checkout has staged changes"
+run_git diff-index --cached --quiet --ignore-submodules=dirty "$head" -- || could_not_run "the checkout has staged changes"
 changes=$(run_git ls-files --others --exclude-standard) || could_not_run "git could not list untracked files"
 [ -z "$changes" ] || could_not_run "the checkout has changes git does not ignore: an untracked file"
 ignored=$(run_git ls-files --others --ignored --exclude-standard) || could_not_run "git could not list ignored files"
@@ -1406,68 +1414,111 @@ cli=$engine_real/dist/cli.js
 [ -f "$archive" ] || could_not_run "the build archive $archive is not a file"
 "$mkdir_bin" "$out" 2>/dev/null || could_not_run "could not make the folder for the result, $out. It must not exist yet, and the folder that holds it must"
 
-# Every tracked file on disk holds the head commit's bytes. git status trusts the time and size it
-# recorded for each file, so it misses a file whose bytes changed while those stayed the same, and a
-# file that a replace ref the clone fetched made the checkout write with other bytes. So git reads
-# every tracked file again, into a new index made from the head commit with no replace ref, kept in
-# the folder for the result and removed after. Any file still listed holds other bytes.
-(
-  GIT_INDEX_FILE=$out/head.index
-  export GIT_INDEX_FILE
-  run_git read-tree "$head" && run_git update-index -q --refresh && run_git diff-files --raw --no-abbrev -z --ignore-submodules=none > "$out/head-differs"
-) || could_not_run "git could not compare the files in the checkout with the head commit"
-differs=$(cd "$out" && "$node_bin" - "$out/head-differs" "$out/head.index" "$here" "$git_bin" <<'NODE'
+# Compare every populated checkout with its recorded commit using a fresh index.
+# A parent Git diff cannot verify a hydrated LFS file inside a submodule.
+printf '%s\n' "$checkouts" > "$out/head-checkouts" || could_not_run "could not write the checkout list"
+differs=$(cd "$out" && "$node_bin" - "$here" "$git_bin" <<'NODE'
 const fs = require("node:fs");
 const { createHash } = require("node:crypto");
-const { execFileSync } = require("node:child_process");
+const { execFileSync, spawnSync } = require("node:child_process");
 const path = require("node:path");
-const [, , records, index, root, git] = process.argv;
-const environment = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "none" };
-const readGit = (...args) => execFileSync(git, args, { cwd: root, env: environment, encoding: "utf8" });
-async function matchesPointer(oid, name) {
-  const blobSize = Number(readGit("cat-file", "-s", oid));
+const [, , root, git] = process.argv;
+const index = path.resolve("head.index");
+const environment = { ...process.env, HOME: "/dev/null", XDG_CONFIG_HOME: "/dev/null", GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_ALLOW_PROTOCOL: "none", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" };
+const settings = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "hook.post-index-change.enabled=false",
+  "-c", "filter.lfs.process=", "-c", "filter.lfs.clean=", "-c", "filter.lfs.required=false"];
+const decoder = new TextDecoder("utf-8", { fatal: true });
+let mismatchCount = 0;
+function noteMismatch(name, reason = "") {
+  mismatchCount++;
+  if (mismatchCount <= 10) {
+    const text = JSON.stringify(name) + reason;
+    console.log("      " + text.replace(/[^\x20-\x7e]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")));
+  }
+}
+function readGit(repo, ...args) {
+  return execFileSync(git, [...settings, ...args], { cwd: repo, env: environment, encoding: "utf8", maxBuffer: Infinity });
+}
+function checkoutSettings(repo) {
+  const args = [];
+  for (const [key, allowed] of [["core.autocrlf", ["true", "false", "input"]], ["core.eol", ["lf", "crlf", "native"]]]) {
+    // Read only these data values from the complete config. Every compare below excludes home filters.
+    const value = spawnSync(git, ["config", "--no-includes", "--get", key], { cwd: repo, encoding: "utf8" });
+    if (value.status === 1) continue;
+    const text = value.stdout.replace(/\n$/, "");
+    if (value.status !== 0 || !allowed.includes(text)) throw new Error("could not read " + key);
+    args.push("-c", key + "=" + text);
+  }
+  return args;
+}
+async function matchesPointer(repo, oid, name) {
+  const blobSize = Number(readGit(repo, "cat-file", "-s", oid));
   if (blobSize >= 1024) return false;
-  const pointer = readGit("cat-file", "blob", oid);
+  const pointer = readGit(repo, "cat-file", "blob", oid);
   if (pointer.startsWith("version https://git-lfs.github.com/spec/v1\n") && /^ext-/m.test(pointer)) return "unsupported LFS extension";
   const match = /^version https:\/\/git-lfs.github.com\/spec\/v1\noid sha256:([0-9a-f]{64})\nsize (0|[1-9][0-9]*)\n?$/.exec(pointer);
   if (!match || match[0] !== pointer) return false;
-  const file = path.join(root, name);
+  const file = path.join(repo, name);
   const st = fs.lstatSync(file, { bigint: true });
   if (!st.isFile() || st.size !== BigInt(match[2])) return false;
   const hash = createHash("sha256");
   for await (const chunk of fs.createReadStream(file, { flags: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW })) hash.update(chunk);
   return hash.digest("hex") === match[1];
 }
-async function main() {
-  const data = new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(records));
-  const fields = data.split("\0");
-  if (fields.pop() !== "" || fields.length % 2) throw new Error("invalid git output");
-  let count = 0;
-  for (let i = 0; i < fields.length; i += 2) {
-    const [, before, after, oid] = /^:(\d{6}) (\d{6}) ([0-9a-f]+) [0-9a-f]+ [A-Z]$/.exec(fields[i]) || [];
-    const name = fields[i + 1];
-    let reason = "";
-    if (before === after && ["100644", "100755"].includes(before)) {
-      const match = await matchesPointer(oid, name);
-      if (match === true) continue;
-      if (typeof match === "string") reason = " (" + match + ")";
-      if (!reason) {
-        const fields = readGit("check-attr", "--cached", "-z", "filter", "--", name).split("\0");
-        const filter = fields[2];
-        if (filter && !["unset", "unspecified", "lfs"].includes(filter)) {
-          reason = " (filter " + JSON.stringify(filter) + " must be installed in the system configuration)";
+async function verify(repo, commit) {
+  const prefix = path.relative(root, repo);
+  if (prefix) {
+    const current = readGit(repo, "rev-parse", "--verify", "HEAD^{commit}").trimEnd();
+    const staged = readGit(repo, "diff-index", "--cached", "--name-only", "-z", "--ignore-submodules=dirty", commit, "--");
+    const untracked = readGit(repo, "ls-files", "--others", "-z");
+    if (current !== commit || staged || untracked) {
+      noteMismatch(prefix, " (submodule commit, index or untracked files differ)");
+      return;
+    }
+  }
+  const options = [...settings, ...checkoutSettings(repo), "-c", "core.sparseCheckout=false"];
+  const compare = (...args) => execFileSync(git, [...options, ...args],
+    { cwd: repo, env: { ...environment, GIT_INDEX_FILE: index }, maxBuffer: Infinity });
+  try {
+    compare("read-tree", commit);
+    compare("update-index", "-q", "--refresh");
+    const raw = compare("diff-files", "--raw", "--no-abbrev", "-z", "--ignore-submodules=all");
+    const fields = decoder.decode(raw).split("\0");
+    if (fields.pop() !== "" || fields.length % 2) throw new Error("invalid git output");
+    for (let i = 0; i < fields.length; i += 2) {
+      const header = /^:(\d{6}) (\d{6}) ([0-9a-f]+) [0-9a-f]+ [A-Z]$/.exec(fields[i]);
+      if (!header) throw new Error("invalid git entry");
+      const [, before, after, oid] = header;
+      const name = fields[i + 1];
+      let reason = "";
+      if (before === after && (before === "100644" || before === "100755")) {
+        const match = await matchesPointer(repo, oid, name);
+        if (match === true) continue;
+        if (typeof match === "string") {
+          reason = " (" + match + ")";
+        } else {
+          const filter = readGit(repo, "check-attr", "--cached", "-z", "filter", "--", name).split("\0")[2];
+          if (filter && !["unset", "unspecified", "lfs"].includes(filter)) {
+            reason = " (filter " + JSON.stringify(filter) + " must be installed in the system configuration)";
+          }
         }
       }
+      noteMismatch(path.join(prefix, name), reason);
     }
-    count++;
-    if (count <= 10) console.log("      " + (JSON.stringify(name) + reason).replace(/[^\x20-\x7e]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")));
+  } finally {
+    fs.rmSync(index, { force: true });
   }
-  if (count > 10) console.log("      and " + (count - 10) + " more");
-  for (const file of [records, index]) fs.unlinkSync(file);
+}
+async function main() {
+  const checkouts = JSON.parse(fs.readFileSync("head-checkouts", "utf8"));
+  fs.unlinkSync("head-checkouts");
+  for (const [repo, commit] of checkouts) await verify(repo, commit);
+  if (mismatchCount > 10) console.log("      and " + (mismatchCount - 10) + " more");
 }
 main().catch(() => { process.exitCode = 1; });
 NODE
-) || could_not_run "could not verify the files that differ from the head commit"
+) || could_not_run "could not verify the tracked files against their recorded commits"
 [ -z "$differs" ] ||
   could_not_run "a file in the checkout is not the head commit's file, though git status can read clean. Check its content, mode, LFS pointer size and SHA-256, or the administrator's filter settings" "$differs"
 

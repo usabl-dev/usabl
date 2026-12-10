@@ -12,7 +12,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -364,6 +364,28 @@ describe('ci/usabl-gate.sh exit codes', { timeout: 180_000 }, () => {
     git(nested, 'config', '--unset', 'filter.example.required');
     const clean = await runGate(s.repo, { ...s.inputs, USABL_HEAD: head, USABL_OUT: s.out + '-clean' });
     expect(clean.code, clean.stderr + clean.stdout).toBe(0);
+  });
+
+  it('verifies hydrated content at the commit recorded for a submodule', async () => {
+    const s = await scenario({ 'README.md': 'changed\n' });
+    const source = join(work, 'lfs-submodule-source');
+    await mkdir(source);
+    git(source, 'init', '-q', '-b', 'main');
+    const data = 'nested sample';
+    const oid = createHash('sha256').update(data).digest('hex');
+    const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize ${data.length}\n`;
+    await commitFiles(source, { 'asset.bin': pointer });
+    git(s.repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source, 'child');
+    const head = await commitFiles(s.repo, {});
+    const asset = join(s.repo, 'child', 'asset.bin');
+    await writeFile(asset, data);
+    const inputs = { ...s.inputs, USABL_HEAD: head };
+    const valid = await runGate(s.repo, inputs);
+    expect(valid.code, valid.stderr + valid.stdout).toBe(0);
+    await writeFile(asset, 'nested samplE');
+    expectCouldNotRun(await runGate(s.repo, { ...inputs, USABL_OUT: s.out + '-changed' }), /child\/asset\.bin/);
+    await rename(join(s.repo, 'child'), join(work, 'removed-child'));
+    expectCouldNotRun(await runGate(s.repo, { ...inputs, USABL_OUT: s.out + '-missing' }), /missing: "child"/);
   });
 
   it('disables the configured index-change hook for temporary index writes', () => {

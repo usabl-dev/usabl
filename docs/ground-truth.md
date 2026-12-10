@@ -7172,7 +7172,9 @@ index made from the head commit, with `GIT_NO_REPLACE_OBJECTS=1`, and names up t
 bytes differ, each as a JSON string of printable ASCII. The script accepts a hydrated Git LFS file only when the size and SHA-256 match
 its committed pointer. It checks line endings with the checkout settings. Custom filter programs
 must come from the runner's system configuration. The gate checks local settings in the clone and
-each populated submodule before it compares files. Temporary index writes disable Git's index-change hook.
+each populated submodule before it compares files. It checks each populated submodule against the commit
+recorded by its parent. The same size and SHA-256 checks apply to its hydrated LFS files.
+A missing submodule directory stops the check. Temporary index writes disable Git's index-change hook.
 The policy check still compares guarded files
 byte for byte. A change from LF to CRLF at checkout can return exit 2 and name the file. A wrong guess is exit 4, never 0: an input that is missing or malformed,
 a commit id whose length is not the repository's hash length, a run outside the top of the
