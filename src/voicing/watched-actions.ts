@@ -104,8 +104,9 @@ export interface WatchedActionFacts {
   // a web component would otherwise not be the control speaking for itself. Absent means none.
   controls?: readonly number[];
   // For a click: the nodes the acted control names through aria-describedby that changed after the
-  // press, or that the control named only after it. Such a node is judged like any other node. When
-  // the watch saw no press for the click, every node the control names is here. Absent means none.
+  // click event, or that the control named only after it. Such a node is judged like any other node.
+  // When the watch kept no record from the click, every node the control names is here. Absent
+  // means none.
   describedChanged?: readonly number[];
   // For a click: the nodes the control the pointer just left names through aria-describedby, as
   // when the pointer moves from one control with a hint straight to the next. Absent means none.
@@ -174,7 +175,8 @@ function shownIn(nodes: readonly AxTreeNode[], nodeId: number): boolean {
  * clicks, which can open a hint. A node with role tooltip is left out of both reads with everything
  * under it, for every action. The other hover rules cover a click only, since a key has no hover:
  * a node the acted control names through aria-describedby is left out, unless it changed after the
- * press, which is no longer the hover; and a node the control the pointer just left names through
+ * click event, which is no longer the hover (the press and the focus it gives come before it, and
+ * stay with the hover); and a node the control the pointer just left names through
  * aria-describedby is left out when it closes in the window, as a hint does when the pointer leaves
  * its control for the next one. The acted control's aria-controls, as the watch read it from the
  * DOM, joins the relation the browser gives, which leaves out ids inside a shadow root. No hover

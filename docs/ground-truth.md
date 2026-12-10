@@ -1743,13 +1743,18 @@ other hover rules cover pointer effects only, so they apply to a `click` and nev
 or another key, which have no hover:
 
 - A node the acted control names through `aria-describedby` is left out of both reads with
-  everything under it, but only for what changed in it before the click's `pointerdown`, the hover
-  part. The world notes each described node that changes from the press on, and each node the
-  control starts or stops naming then. Such a node is judged like any other node. So an error that
-  Save writes into its own described node, with no live region, is a finding for a click, for Enter,
-  and for Space. A hint shown on `mouseenter` before the press stays exempt. A hint that opens after
-  a delay longer than the gap between the hover and the press (Playwright presses right after it
-  moves) changes after the press, so it can now be a finding.
+  everything under it, but only for what changed in it before the `click` event is dispatched, the
+  hover part. The effects of `pointerdown` and `mousedown`, and of the focus they give the control,
+  come before the `click` event and stay with the hover. The world notes each described node that
+  changes from the `click` event on, and each node the control starts or stops naming then. Such a
+  node is judged like any other node. So an error that Save writes into its own described node in
+  its click handler, with no live region, is a finding for a click, for Enter, and for Space. A hint
+  shown on `mouseenter`, or on the focus a click gives, as a password field's rules are, stays
+  exempt: a keyboard user hears that description when focus arrives. A hint that opens after a delay
+  longer than the gap between the hover and the click (Playwright clicks right after it moves)
+  changes after the `click` event, so it can be a finding. The cost: a page that changes a
+  described node on `pointerdown` or `mousedown`, rather than in its click handler, gets that change
+  exempted for a click.
 - A node that the control the pointer just left names through `aria-describedby` is left out of
   both reads when it closes or hides in the click's window. When the pointer moves from one control
   with a hint straight to the next, the first hint closes after the snapshot on the second control,

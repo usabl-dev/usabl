@@ -30,8 +30,10 @@
  * action is never credited to it. Regions that wrote outside every window are kept as background
  * regions. A key, typed text, or a wheel between a hover and its click ends the hover's snapshot,
  * so the click takes a new one at its press. A page change with no input does not end it, so the
- * press drains the capture again: speech between a hover and its press is never the click's. From the press on, the world notes which elements the
- * control names through aria-describedby change: those are the action's own, not the hover's.
+ * press drains the capture again: speech between a hover and its press is never the click's. From
+ * the click event on, the world notes which elements the control names through aria-describedby
+ * change: those are the action's own. What changed in them before it, on pointerdown, mousedown,
+ * or the focus those give, belongs to the hover.
  *
  * A pointer event at the same screen position as the one before is not input: the browser sends
  * such events when the page changes under a pointer that did not move.
@@ -158,9 +160,8 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
   // The control under the pointer at its last move, so a click knows which control the pointer
   // left to reach it.
   let pointerControl = null;
-  // From a press until its click: the elements the pressed control names through aria-describedby,
-  // and the ones among them that changed after the press.
-  let press = null;
+  // The control the last press landed on, until its click.
+  let pressedOn = null;
   let keyGroup = null;
   let forwardedClick = false;
   const lastPointer = { x: null, y: null };
@@ -244,16 +245,13 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
     }
     return false;
   };
-  // Marks each described element a mutation touched since the press it was read at.
+  // Marks each described element a mutation touched since the click it was read at.
   const noteDescribedChanges = (records) => {
     const trackers = new Set();
-    if (press !== null) {
-      trackers.add(press);
-    }
     for (const seq of openWindows) {
       const row = rows.get(seq);
-      if (row && row.press) {
-        trackers.add(row.press);
+      if (row && row.described) {
+        trackers.add(row.described);
       }
     }
     for (const tracker of trackers) {
@@ -394,13 +392,11 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
     }
     pointerPressed = true;
     const control = pointerOn(event);
+    pressedOn = control;
     // Speech between a hover and its press is never the click's: a timer or the test's own
     // evaluate can announce while the pointer rests on the control. So the capture is drained here
     // again, as the hover's snapshot drained it.
     drainToBackground();
-    // What the hover opened is done now. A change to a described element after this is the
-    // action's own.
-    press = { control, elements: describedOf(control), changed: new Set() };
     countInput();
   };
   const onClick = (event) => {
@@ -427,17 +423,19 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
     const { control, first } = controlOf(event);
     const hovered = pointerSnap !== null && pointerSnap.control === control;
     const snap = hovered ? pointerSnap.snap : snapshot(control, first);
-    // With no press seen on this control, nothing tells the hover from the action.
-    const pressed = press !== null && press.control === control ? press : null;
-    // A click that reuses a hover's snapshot with no press seen drains the capture here instead.
-    if (hovered && pressed === null) {
+    // A click that reuses a hover's snapshot with no press seen on this control drains the capture
+    // here instead.
+    if (hovered && pressedOn !== control) {
       drainToBackground();
     }
     pointerSnap = null;
     pointerPressed = false;
-    press = null;
+    pressedOn = null;
     countInput();
-    begin('click', snap, false, { press: pressed });
+    // The click is the boundary for the elements the control names through aria-describedby. What
+    // changed in them before it, on pointerdown, on mousedown, or on the focus those give, belongs
+    // to the hover. What changes in them from here on is the action's own.
+    begin('click', snap, false, { described: { elements: describedOf(control), changed: new Set() } });
     forwardedClick = true;
     setTimeout(() => {
       forwardedClick = false;
@@ -668,9 +666,9 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
       return relatedBy(row ? row.control : null, 'aria-controls', 'ariaControlsElements');
     },
     // For a click: the elements the control names through aria-describedby that changed after the
-    // press, or that it names now and did not name at the press, or named then and does not now.
-    // What the hover opened before the press is not among them. With no press seen, every element
-    // the control names is among them.
+    // click event, or that it names now and did not name at the click, or named then and does not
+    // now. What the hover, the press, and the focus it gives opened before the click is not among
+    // them. With no record from the click, every element the control names is among them.
     describedChanged: (seq) => {
       const row = rows.get(seq);
       const control = row ? row.control : null;
@@ -678,12 +676,13 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
         return [];
       }
       const now = describedOf(control);
-      if (!row.press) {
+      const described = row.described;
+      if (!described) {
         return now;
       }
-      const found = [...row.press.changed];
-      for (const element of [...now, ...row.press.elements]) {
-        if (!found.includes(element) && !(now.includes(element) && row.press.elements.includes(element))) {
+      const found = [...described.changed];
+      for (const element of [...now, ...described.elements]) {
+        if (!found.includes(element) && !(now.includes(element) && described.elements.includes(element))) {
           found.push(element);
         }
       }
@@ -716,7 +715,7 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
       pointerSnap = null;
       pointerPressed = false;
       pointerControl = null;
-      press = null;
+      pressedOn = null;
       lastPointer.x = null;
       lastPointer.y = null;
       installed = install();
