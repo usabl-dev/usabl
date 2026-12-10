@@ -209,9 +209,14 @@ silent pass.
    test, so letting an unrelated broken screen hide "you broke this" would quiet usabl exactly
    when it has the most useful thing to say. Both verdicts block, and the summary line reports
    the gap count under either verdict, so a partial run is never presented as a whole one.
-6. **Stop hook and self-check always exit 0.** They never block through an exit code. The
-   stop hook blocks by emitting a `{ decision: 'block' }` object on stdout, so a wedged
-   hook can never trap the operator with a non-zero exit.
+6. **Stop hook and self-check exit 0 for any result they reach.** They never block through
+   an exit code. The stop hook exits 0 for every stop it answers, a failed check included,
+   and blocks by emitting a `{ decision: 'block' }` object on stdout, so a wedged hook can
+   never trap the operator with a non-zero exit. Self-check exits 0 for any result it
+   reaches, a failed run included, and 2 or 4 when it cannot run: 2 when there is no
+   `usabl.config.json`, and 4 when another error stops it before it reaches a result, such
+   as a config it cannot parse. Both exit 2 when the command line is refused, such as for an
+   unknown flag.
 
 **Rip-out tie-in:** Silent failures that look like "everything passed" are worse than
 noisy failures. Teams disable tools that lie about success.
@@ -237,10 +242,12 @@ not by weakening the tool.
 
 - **No observe mode.** When usabl is on, `not_covered` blocks and regressions block.
   Existing known debt is in the evidence floor, not silently passing.
-- **There is no advise mode.** No switch turns gating off. The `model-judgment` evidence
-  class exists in the type system for a future advisory lane, but v0.2.0 wires no
-  model-judgment producer, so nothing currently surfaces as advisory-only. Every provider
-  that runs emits deterministic evidence, and deterministic findings gate.
+- **There is no advise mode.** No switch turns gating off. Deterministic findings gate.
+  Only findings from checks that are not approved to block a run are advisory: voice lane
+  findings whose class no team promoted, silent change findings, findings from the optional
+  engines, and findings from a requirement no person has approved yet, including the one
+  that says it could not be checked. Every surface lists them in an "Advisory (non-gating)"
+  group of their own, and they never block. Nothing produces `model-judgment` findings yet.
 - **Waivers are the debt path.** One finding, one owner, one expiry. Not "this page
   is advisory." An expired waiver is inert; the finding is then carried if the floor holds
   its identity and blocks only if it is new against the floor.

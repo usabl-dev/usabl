@@ -1762,11 +1762,15 @@ the tool errored, not because the page is accessible.
   read above the repository: a brace group with `..` is refused, and a glob result that is
   absolute or leaves the repository is dropped.
 
-  Not handled: a tsconfig `paths` entry that names one file rather than a `/*` pair, and paths
-  inherited through `extends` from a file such as `tsconfig.base.json`, are not read. An import
-  of the package by its name still counts. A workspace package that declares its own
-  `workspaces`, a nested workspace root as Yarn Berry allows, is not read as a root, so the
-  packages it lists are found only when a root pattern also matches them. Markdown files in a
+  Not handled: this check reads the path aliases of a package's own configs, the configs they
+  extend or list in `references` inside the package folder, and the repository root's
+  `tsconfig.json` (or `jsconfig.json` when the root has no `tsconfig.json`), `tsconfig.app.json`,
+  and the configs they list in `references`. It does not read the `paths` a package's tsconfig
+  inherits from a config above the package folder, the usual monorepo shape
+  `../../tsconfig.base.json`, unless a root config reads them too. An import of the package by its name still counts. A workspace package
+  that declares its own `workspaces`, a nested workspace root as Yarn Berry allows, is not read as
+  a root, so the packages it lists are found only when a root pattern also matches them. Markdown
+  files in a
   dependency are exempt and never gap. That is an accepted miss for a package that ships Markdown
   the app renders, such as help text read with a `?raw` import.
 
@@ -2434,6 +2438,13 @@ outside every table as the control in an accepted row. Either way a new barrier 
   values and no removed node's name, so page script cannot answer for it and a deleted row's data
   does not reach output.
 
+- Voicing lane findings on the surfaces: a voice finding carries page text, such as the observed
+  announcement, and every surface seals it by the same carrier rule as any other finding. It is
+  scrubbed, framed for a model on the stop hook, neutralized on the terminal, put in a code span
+  inside the frame on the pull request comment, and set as text on the overlay. A preview voice
+  finding is listed in each surface's advisory group and never blocks; the stop hook's allow line
+  for advisory findings holds a count and usabl's own words only. Tests feed markup, an
+  instruction, and a credential-shaped value through a voice finding on each surface.
 - Voicing lane: the stop role rule (`voicing/stop-no-role`) drives no step of its own. It reads the
   accessibility tree the browser computes over CDP at each keyboard walk stop, and its scroll facts
   in an isolated world. After the walk it finds each failing stop's element again by its path in

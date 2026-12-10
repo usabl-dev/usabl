@@ -1322,7 +1322,138 @@ At the stop named by an obligation's `afterStep`, the structural tier checks tha
 control has an accessible name, that it has the `focusedRole` when one is given, and that a
 live region received some text when `mustAnnounce` is true. The voicing tier checks that the
 words of that stop, the focused control's name, role, and states and the live text, hold every
-`requiredTokens` word, compared without case or punctuation in any script. Two checks prove
+`requiredTokens` word, compared without case or punctuation in any script. Before it compares,
+`normalizeToken` removes invisible format characters that a reader skips, such as the soft
+hyphen, the zero width space and joiners, and the bidi marks (every default-ignorable
+character). So a word that a soft hyphen splits on the page is whole again: "Ge", a soft hyphen,
+and "speichert" meets "gespeichert". It then joins a negating prefix to the word after its hyphen (see Negation below)
+and turns other punctuation into spaces. A required phrase counts only as whole words: the text
+on each side of it must be the start or end of the words, or a space. So "unchecked" does not
+meet "checked", "undeleted" does not meet "deleted", and "unsaved" does not meet "saved". A
+phrase can still run across two announcements, such as the name and the role. A required phrase
+that is exactly "on" or "off" is met only by a state of the stop, never by the name or live text
+(see the states below).
+
+Negation. A match does not count when a negating word comes up to three words before it, in the
+same announcement and the same clause. The negating words are "not", "partially", "cannot",
+"unable", "no", "never", and "nothing", and a contraction of "not" made from one of these stems:
+isn, wasn, aren, weren, don, doesn, didn, can, couldn, won, wouldn, shouldn, hasn, haven, hadn,
+mustn, needn, ain, mightn, shan, daren, and oughtn. A contraction counts when it is typed with
+an apostrophe that normalizing removes, such as ' or ’, or with the modifier letter apostrophe ʼ
+or the modifier letter turned comma ʻ. "isnt" with no apostrophe, or "isnʹt" with the modifier
+letter prime, is not read as a contraction, so "Box isnt checked" still meets "checked".
+"Column T selected" and "Plan T saved" are not contractions, so they meet "selected" and
+"saved". So "not checked" does not meet "checked", while it does meet "not checked"; "Changes
+could not be saved", "Changes cannot be saved", "Couldn't be saved", "No changes saved",
+"Nothing was saved", and "Never saved" do not meet "saved"; "Message not yet sent" does not meet
+"sent"; "Cannot save" and "Unable to save your changes" do not meet "save"; and "Partially
+saved" does not meet "saved". A negating word after the match does not reach it, so "Saved.
+Unable to sync" meets "saved".
+
+Reading stops at the start of the announcement that holds the match (the name, the role, one
+state, or one live text), at the end of a clause, and at the word "but". A clause ends at a
+period, comma, semicolon, colon, question mark, exclamation mark, or ellipsis character (…)
+followed by white space in the raw text, read before normalizing removes it. A closing quote or
+bracket can come between the mark and the white space. A hyphen, an en dash, or an em dash with
+white space on both sides also ends a clause; a dash with no white space beside it does not. So
+a checkbox named "Do not notify" or "No email" still meets "checked", a toggle named "NOT", as in
+a query builder, meets "button", "Not a member? Your draft is saved", "Don't forget: changes
+saved", "No connection – changes saved locally", `You chose "Not now." Saved`,
+`(Not now.) Saved`, and "Not now… Saved" meet "saved", and "not only saved but synced" meets
+"synced".
+
+The rule reads words and punctuation, not meaning, so some negated words still count. A clause
+end inside a negated sentence stops the reading there: "Your file could not, at this time, be
+saved" meets "saved", and so does the same sentence with spaced dashes in place of the commas.
+An ellipsis does the same: "Could not… be saved" meets "saved", as "Could not... be saved" with
+three periods does. A spaced dash ends a clause even inside a range or a name, so a negating word
+before the dash does not reach a word after it: "No 1 - 5 saved" and "Not Smith - Jones saved"
+meet "saved", and "No 2023 – 2024 results" meets "results". A negating word four or more words
+back is not read: "Changes were not able to be saved" meets "saved".
+
+A negating prefix, "un" or "non", joined by a hyphen to the word after it makes one word with
+it: "un-checked" compares as "unchecked", so it does not meet "checked", and "Non-compliant" does
+not meet "compliant". A prefix that does not negate splits at the hyphen as before, so
+"pre-checked" still meets "checked". Only the hyphen, the Unicode hyphen (U+2010), and the
+non-breaking hyphen (U+2011) join a prefix to the word. An underscore, an en dash, or another
+dash splits as before, and so does any other prefix, so "un_saved" still meets "saved",
+"un–checked" written with an en dash still meets "checked", and "Row de-selected" still meets
+"selected". Punctuation inside a number splits it too, so "10.0 errors" still meets "0 errors".
+
+The voice lane and calibration read this one rule, `NEGATION` in `src/voicing/normalize.ts`, for
+every phrase. It reads English only: "nicht gespeichert" still meets "gespeichert". Missing a
+match is the safe side, since it gives a finding, never a pass.
+
+Write each required word whole, as the reader says it. Whole-word matching, the negation rule,
+and the state rule refuse some matches a requirement author might expect. Each one gives a
+finding, never a pass, but a promoted class blocks on it:
+
+- Another form of a word does not meet it: "delete" does not meet "deleted", "item" does not
+  meet "items", and "success" does not meet "successfully".
+- A word up to three words after a negating word in a name or live text does not count, even
+  when the negation is part of a name: "Do not disturb" does not meet "disturb", and "Not now"
+  does not meet "now". Require the whole phrase, such as "do not disturb". Required "not
+  available" and "cannot save" still meet.
+- The negation rule reads words, not meaning, so a word it reaches does not count even where
+  the sentence does not negate it: "not only saved but synced" does not meet "saved", and
+  "Don't refresh until saved" does not meet "saved". "No" used as a number sign without a period
+  reads as the negating word, so "Invoice No 5 saved" does not meet "saved", while "Invoice No. 5
+  saved" does.
+- A hyphenated word with a negating prefix is one word: require "non-compliant" or
+  "noncompliant", since "non compliant" with a space does not meet it. Write the hyphen the way
+  the page does: a page that writes "Non–compliant" with an en dash does not meet a required
+  "non-compliant", because the en dash does not join the words. "UN" as an acronym reads as the
+  prefix "un", so "UN-Habitat" does not meet "UN Habitat", and a dangerous goods number
+  "UN-1203" compares as "un1203", so it does not meet "1203".
+- An invisible format character is removed, so the text on each side of it joins into one word.
+  Where a page uses a zero width space or a zero width non-joiner as a word break, in a script
+  written with spaces or in one not in the list of scripts written without spaces below, the
+  words join and a phrase misses. Javanese, and Persian typed with a non-joiner where another
+  writer types a space, are examples. Thai, Lao, Khmer, and Myanmar do not change, since every
+  edge there is already a word edge.
+- A required "on" or "off" alone is met only by the state of a switch at that stop. Live text
+  such as "Dark mode on" does not meet it; require the longer phrase, such as "dark mode on". A
+  library caller of `obligationSatisfied` that gives tokens without a `kind` never meets a bare
+  "on" or "off", since no token is known to be a state.
+- Korean is written with spaces, but its endings attach to the word, so "삭제" (delete) does not
+  meet "파일이 삭제되었습니다" (the file was deleted). Require the form the page says.
+
+Scripts written without spaces. Han, Hiragana, Katakana, Thai, Lao, Khmer, and Myanmar are
+written without spaces between words, so where a character in one of those scripts meets the
+phrase, on either side of the edge, that edge counts as a word edge. A longer word in those
+scripts still meets a shorter one inside it: "未削除" (not deleted) still meets "削除" (deleted),
+since the negation rule reads English only. Other scripts written without spaces, such
+as Javanese, Balinese, Yi, Tai Tham, New Tai Lue, and Tai Le, are not in that list, so they
+match by whole words: a phrase inside a longer run of one of them does not meet, which gives a
+finding, never a pass.
+
+The states in a stop are the words usabl says for the browser's states. They follow what a
+screen reader says where usabl knows it, but they are not a reader's exact words. A checkbox
+says "checked", "not checked", or "mixed", and so does any other control with a checked state,
+such as a radio button or a menu item checkbox, except a switch. A switch, which is any control
+the browser gives the role switch, a checkbox input with `role="switch"` included, says "on" or
+"off", the words screen readers use for a switch; no reader capture in the corpus covers a
+switch yet. A switch has no mixed state. Chromium gives `aria-checked="mixed"` on a switch as
+"false", so it says "off". The browser gives "mixed" only for a checkbox input with role switch
+that a script made indeterminate, and usabl says nothing for it, because no reader capture shows
+what a reader says there. Names often hold "on" and "off", as in a switch named "Turn on Wi-Fi",
+so a required phrase that is exactly "on" or "off" is met only by this state, never by the name
+or live text: that switch, when it is off, does not meet "on". Other state words have no such
+rule, so a state word in the name or live text meets it too: a checkbox named "Show checked
+items" that is not checked meets a required "checked". A toggle button says "pressed", "not
+pressed", or "mixed". A control that can expand says "expanded" or "collapsed". A field the
+browser marks invalid says "invalid". Chromium gives invalid as the text "true" for
+`aria-invalid` true, spelling, grammar, or any other word, and for a native field that fails its
+own check, such as an email field that holds "ed@", so each of these says "invalid". An empty
+required text field also fails its own check, but Chromium gives it as "false", so it says
+nothing, as a valid field does. Any other state is said by its name only
+when it is true, such as "selected", "required", or "disabled". Some of those are the browser's
+names and not words a reader says that way: "focusable", "focused", "settable", "multiline", and
+"readonly". A false "selected" is not said, because no reader capture in the corpus shows a
+reader saying it. The browser gives checked, pressed, and invalid as text, not as true or false,
+and the transcript reads that text. The keyboard walk uses the same words, so every keyboard
+walk stop in the result, the announcements in the pull request comment, and the announcement
+snippets in the docs output show them too. Two checks prove
 less than their names suggest. Because there is always one stop per step, the "focus did not
 reach the window" draft never fires on a scan; it fires only for a hand-built transcript. And
 `maxTabPath` is compared with the number of stops, which is the number of steps the contract
@@ -1332,7 +1463,9 @@ accessibility tree and the live-region capture (section 26).
 
 Preview by default. Both tiers emit `preview` drafts, with confidence `unverified`, unless the
 obligation's `class` is listed in `promotedObligations` in the trusted config. Preview never
-moves a verdict: the gate ignores it, and `checkPage` lists it as `advisory` (section 11.6). A draft about
+moves a verdict: the gate ignores it, `checkPage` lists it as `advisory` (section 11.6), and the
+terminal, the stop hook, the overlay, and the pull request comment list it in their advisory
+group (section 16). A promoted finding is deterministic, and each surface lists it as blocking. A draft about
 the whole contract, such as no stops at all or an over-long tab path, is deterministic only
 when every obligation class in the contract is promoted. No class has met the promotion bar,
 so nothing from this lane blocks a run until a person promotes a class. Under a trusted ref,
@@ -2619,8 +2752,9 @@ in this order:
    - a bare import, such as `tests/Widget`, that a `baseUrl` resolves to it. The compiler reads
      `baseUrl`, but a bundler reads it only with a plugin, and usabl cannot tell which one the build
      uses, so the import is not followed. The `baseUrl` is read from `tsconfig.json`,
-     `tsconfig.app.json`, and `jsconfig.json`, in the folder of the nearest tsconfig at or above the
-     router file and in the repository root;
+     `tsconfig.app.json`, and `jsconfig.json`, in the nearest folder at or above the router file
+     that holds one of them, in the folder above it when it holds only a `jsconfig.json` (see the
+     path aliases below), and in the repository root;
    - a bare import that no package explains: a `#` specifier, which package.json `imports` maps and
      which is never an npm package, or a name that is not a Node.js built-in module and whose
      package (its first segment, or `@scope/name`) is not declared in the dependency fields of a
@@ -2709,8 +2843,11 @@ excluded files, the idle line says "Every changed file usabl would check was lef
 in place of "No UI files changed", and the pull request comment and the Stop hook add a sentence
 that says how many files usabl left out and that a screen that renders one was not checked, so the
 run does not read as plain nothing to check. Near the comment's size bound, the excluded files are
-cut before any gap or finding, one group at a time, and a line counts the groups cut. A separate
-line counts the files past the list of 20, and says that is what it counts.
+cut before any gap and before any finding that is not advisory, one group at a time, and a line
+counts the groups cut. Advisory findings can go first in two cases: when the rest of the comment
+does not fit without them, and when the room left after the cut main would make is too small for
+them and their note (section 16). A separate line counts the files past the list of 20,
+and says that is what it counts.
 
 This rule has limits. usabl does not try to detect these loaders, and a test file loaded only
 through one of them is excluded:
@@ -2840,27 +2977,148 @@ still ends the path. A disclosure still quotes the import as written. A `?` or `
 A template literal with a `${...}` part inside `import()` is not read as a file name. It is a path
 built at run time, recorded as a load usabl cannot follow (see "Test files" above).
 
-An `@/` or `~/` import resolves through two sets of path aliases. usabl finds two folders on
-their own: the nearest folder at or above the router file that holds a `tsconfig.json` or a
-`tsconfig.app.json`, and the nearest one that holds a Vite config. Each is the repository root
-when no folder below it holds one. The tsconfig and the Vite config in those folders give the
-app's set. When either folder is below the root, the root `tsconfig.json`, `tsconfig.app.json`,
-and Vite config give a second set, read as they were before usabl looked in app folders, so
-aliases are never read from fewer places. usabl cannot run the build to learn which set the app
-uses. An import that the two sets map to different places resolves at each, every file found is
-linked, and coverage discloses it in `discoveryNotes`, printed as discovery notes that do not
-block. Within one set, a Vite alias comes first, in the order the config declares it, because
-the bundler applies it before anything else, so a Vite wildcard alias wins over a tsconfig entry
-for the same prefix. tsconfig `paths` fill in the prefixes Vite does not set. A tsconfig
-`extends` chain is followed through relative paths, nearest config first: `paths` comes whole
-from the nearest config that sets it, and its targets are read from the nearest `baseUrl`, or
-from the config that sets `paths` when no config sets one. An extends that names a package, such
-as `@tsconfig/node20`, is not read, because it resolves through `node_modules`. A `paths` entry
-with no wildcard, such as `"@/theme": ["src/styles/theme.ts"]`, maps that one specifier, and
-among the tsconfig entries it matches before a wildcard. An alias usabl does not read leaves its
-import unresolved, which is disclosed, never a silent pass. One case is not disclosed: an extension outside
-the list, such as `.web.tsx` added through `resolve.extensions`, is never probed, so a sibling
-with that extension is not seen and the file usabl did find is attributed.
+An `@/` or `~/` import resolves through the path aliases of the app's configs. usabl finds two
+folders on their own: the nearest folder at or above the router file that holds a
+`tsconfig.json`, a `tsconfig.app.json`, or a `jsconfig.json`, and the nearest one that holds a
+Vite config. Each is the repository root when no folder below it holds one. The tsconfig configs
+and the Vite config in those folders give the app's set. When the first folder holds only a
+`jsconfig.json`, the nearest folder above it that holds a `tsconfig.json` or a
+`tsconfig.app.json` gives one more set, with the app's Vite config. When either folder is below
+the root, the root's tsconfig configs and Vite config give one more set, read as they were before
+usabl looked in app folders, so aliases are never read from fewer places. The tsconfig configs of
+a folder are found as
+TypeScript finds them: `tsconfig.json`, or `jsconfig.json` when the folder has no
+`tsconfig.json`, then `tsconfig.app.json`, which usabl reads on its own because Vite and Angular
+apps keep their `paths` there. Each entry of a config's `references`, a path to a config file or
+to a folder whose `tsconfig.json` is read, is read as one more config, right after the config
+that lists it, with its own extends chain and its own `references`. As in TypeScript, a path
+that does not end with `.json` names a folder, a name with no `./` is still a path, and a config
+does not take the `references` of a config it extends. Each config is looked up once, so a
+`references` list that comes back to a config already read ends there, and a name that leads to a
+config already looked up adds nothing. In a set from a folder above the app's folder, such as the
+root of a monorepo that lists every package in `references`, usabl reads that folder's own configs
+and only the listed configs whose folder holds the router file. TypeScript applies a listed config
+only to the files it includes, so a package beside the app sets no alias the app's files use.
+
+TypeScript compiles each file with the one config that includes it, and it never merges the
+configs a folder holds or lists. usabl cannot run the build to learn which config includes a
+file, so each tsconfig keeps its own aliases. Within one config, the Vite aliases of its set come
+first, in the order the Vite config declares them, because the bundler applies them before
+anything else, so a Vite wildcard alias wins over a tsconfig entry for the same prefix. The
+config's `paths` fill in the prefixes Vite does not set. An import resolves through each config of
+each set that maps it, and every file found is linked. When the configs lead it to more than one
+file, coverage discloses it in `discoveryNotes`, printed as discovery notes that do not block.
+When the other configs lead it to no file, the plan is the same as with one config, and there is
+no note. A tsconfig
+`extends` chain is followed the way TypeScript follows it, nearest config first: `paths` comes
+whole from the nearest config that sets it, and its targets are read from the nearest `baseUrl`,
+or from the config that sets `paths` when no config sets one. A relative extends, one that starts
+with `./` or `../`, with a backslash read as a slash, is tried as written and then with `.json`
+added. A `paths` target or a `baseUrl` that starts with `${configDir}` is read from the folder of
+the config usabl started from, as TypeScript 5.5 and later read it. A `paths` entry with no
+wildcard, such as `"@/theme": ["src/styles/theme.ts"]`, maps that one specifier, and among the
+tsconfig entries it matches before a wildcard. A `tsconfig.json`, `tsconfig.app.json`, or
+`jsconfig.json`, each config a `references` entry names, and each config in their extends chains,
+is read as the compiler reads it: decoded
+as UTF-8, or as UTF-16 when it starts with a UTF-16 byte order mark (except a file reached
+through a symbolic link, and any file in a run where `usabl.routes.json` or `usabl.docs.json`
+differs from the trusted ref, as when a pull request adds a route, which are decoded as UTF-8
+only), and read as JSON with line
+comments, block comments, and trailing commas. A line comment ends at any line break TypeScript
+knows, U+2028 and U+2029 included. Every space TypeScript skips counts as a space, such as a
+no-break space, a form feed, or a byte order mark. Strings take TypeScript's escapes, such as
+`\x41`, and numbers take its forms, such as `0x1F` or `1_000`. An empty file, or one that holds
+only comments, reads as an empty object.
+
+An error in a committed config that the team can fix gives a `not-covered` gap that names the
+config, in a run that holds a changed UI file, so the run ends `not_covered`. That is:
+
+- a config that does not parse, or whose root is not an object;
+- an extends that comes back to a config already in its chain, is an empty string, is not a
+  string, or names something usabl cannot open as a file: a link that loops, a link to a device,
+  or a name with a NUL character;
+- a `references` that is not a list, an entry that is not an object, such as a number or a
+  string, an entry that is `null`, and a `path` that names something usabl cannot open as a file,
+  as above. A `references` of `null` is no references, and an entry that is an object with no
+  `path` string names no config and is skipped, as in TypeScript;
+- a `tsconfig.json`, `jsconfig.json`, or `tsconfig.app.json` that is there but that usabl cannot
+  open as a file, such as a link that loops or a link to a device. usabl reads it with the same
+  guard as an extends target, and the gap says to fix that file. A config usabl failed to open is
+  not opened again for that folder, so one such file gives one gap. When a `references` entry
+  reaches it first, the gap is on the config that lists it and names it. Otherwise the gap is on
+  the file itself.
+
+TypeScript reports an error for each of these, with three exceptions. For an extends name that
+ends with `.json`, TypeScript does not check that the target is a file: it reads a link to
+`/dev/null` as an empty config, with no error. usabl refuses every device, so there it gives a gap
+TypeScript does not report. TypeScript reads a top config only when it uses it, for example never
+a `tsconfig.app.json` that no config or command names, so it may not report one usabl cannot open.
+And a `references` entry that is `null` stops TypeScript with an internal error, not a reported
+one. All three exceptions fail closed, and only a committed link or a `null` entry can cause them. usabl may have missed an
+alias in such a config, so a screen that reaches a changed file only through it may not be in the
+plan, and when another screen reaches the same file, the plan would look complete. The gap is not
+narrowed to the imports that look affected, because an alias such as `@app/x` looks like a
+package name and its import is not disclosed at all. The gap reason starts with what to fix. A
+run with no changed UI file checks every screen for a dependency change, so there the file is a
+discovery note.
+
+When usabl cannot follow an extends or a `references` entry for a reason the team cannot fix in a
+committed file, it does not guess and it does not block. A run that changes a UI file checks every
+screen, every route and every surface, as a dependency change does, and a discovery note names
+the config and what usabl did not follow. That is:
+
+- an extends target that does not exist, and a `references` entry whose config does not exist.
+  When a `.gitignore` names a folder above that config, the note says a setup step, such as the
+  framework's, usually writes it. usabl reads only the plain lines of a `.gitignore`, with no
+  wildcard or escape, where a line that starts with `!` takes a name back, and it checks at most
+  the first 16 folders of the config's path, from the repository root. This changes only what the
+  note says, never the plan;
+- an extends that names a package, such as `@tsconfig/node20` or
+  `@vue/tsconfig/tsconfig.dom.json`, or any other name that does not start with `./` or `../`.
+  TypeScript reads it through `node_modules`, which usabl does not read, installed or not;
+- a `references` path into `node_modules`, installed or not. It is there only after an install,
+  which the CI gate's judge never runs;
+- an extends or a `references` path that leads outside the repository, or a full path such as
+  `/etc/tsconfig.json`;
+- a config past the tenth in one extends chain, the extends names past the fiftieth in one chain,
+  the configs past the fiftieth that the `references` of one folder's configs lead to, and the
+  `references` entries past the thousandth in one folder. A name that leads to a config already
+  looked up is not counted toward the fifty, so a monorepo whose packages list each other is read
+  in full.
+
+A note names a config that usabl did not follow only as the config writes it, in quotes, never as
+the path usabl builds from it. Building the path joins slashes, so a URL with a user name and
+password in it would no longer be in the form the scrub reads.
+
+The note says first why every screen is checked and that it costs scan time, then names at most
+three things usabl did not follow in a config, and counts the rest.
+
+Some frameworks keep their path aliases in a config they write in their setup step, such as
+`svelte-kit sync` or `nuxt prepare`, into a folder their `.gitignore` names:
+
+- SvelteKit: `tsconfig.json`, or `jsconfig.json` in a JavaScript project, extends
+  `./.svelte-kit/tsconfig.json`, which sets `$lib`;
+- Nuxt 3: `tsconfig.json` extends `./.nuxt/tsconfig.json`, which sets `~/` and `@/`;
+- Nuxt 4: the root `tsconfig.json` sets `"files": []` and lists `./.nuxt/tsconfig.app.json`,
+  `./.nuxt/tsconfig.server.json`, `./.nuxt/tsconfig.shared.json`, and
+  `./.nuxt/tsconfig.node.json` in `references`. The first sets `~/` and `@/`.
+
+The CI gate's judge reads the head as data and never runs that step, so in CI every pull request
+of such an app that changes a UI file checks every screen. A local run after the step plans only
+the screens the change reaches through the imports usabl follows. Checking every screen leaves no
+screen out, so it cannot give a wrong pass. It costs scan time, and the note says so. A changed
+UI file that no screen reaches through an import usabl read is still an `unresolved` gap. An app
+that sets `@/` in a `jsconfig.json` it commits, as a Vue CLI app does, has that alias read, so a
+screen that reaches a changed file through it is planned.
+
+Only an `@/` or `~/` import is followed through the path aliases in the plan, even when usabl read
+the config that sets them. An import through any other alias, such as SvelteKit's `$lib/x` or
+`@app/x`, is read as a package name: it is not followed and not disclosed. When no screen reaches
+a changed file, that file is an `unresolved` gap. When another screen reaches it, a screen that
+reaches the file only through such an alias can be left out of the plan while the run ends
+`verified`. An extension outside the list, such as `.web.tsx` added through
+`resolve.extensions`, is not disclosed either: it is never probed, so a sibling with that
+extension is not seen and the file usabl did find is attributed.
 
 ### Nothing to check vs not covered
 
@@ -5560,6 +5818,17 @@ command table in `src/surfaces/cli-commands.ts`, and a flag the table does not l
 command is refused with exit 2 and a pointer to `usabl <command> --help`, instead of being
 ignored. An unknown command exits 2 and points to `usabl help`. There is no `--version`.
 
+A command that needs `usabl.config.json` and finds no file at the path it reads refuses with exit
+2, the code for a request that cannot be run as asked, and says to run `usabl init` or pass
+`--config`. The error comes from the one config loader, so every command whose config read
+escapes to the entry point gives it, among them `check` (with or without a command, and with
+`--self-check` or `--json`), `brief`, `baseline`, `floor prune`, `drift`, `docs`,
+`history record`, and `session`. `verify sensitivity --app`
+already refused that way. A config that is there but cannot be read or parsed, and every other
+error a command does not handle, still exits 4. Both codes are failures: no workflow, hook, or
+helper treats either as a pass. `doctor` reports a missing config as a missing surface and exits
+0, and `comment` falls back to the default noise budget, as before.
+
 A local `usabl check` that ends in `approval_required` also prints the next step: commit the
 guarded files (a code owner approves them on a pull request). When no UI file changed, it
 says no screen was scanned and that `usabl baseline`, after the commit, scans every mapped
@@ -6230,9 +6499,9 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
   notice. So it covers every "NOT verified" allow, the "not configured" and "outside a work tree"
   allows, a run that failed, bypass, every continuation, the pin notices, the "NOT saved" receipt
   notice, and the invalid input message, and a verified or idle stop that carries a notice gets
-  the whole text. An idle stop means no UI file changed; it is not a failure to check, and a
-  message on every such stop would be noise. Carried values in it are scrubbed and framed as on
-  stderr. A verified or idle stop with no notice writes nothing to stdout. A block is sent
+  the whole text. The line that counts advisory findings is such a notice. An idle stop means no
+  UI file changed; it is not a failure to check, and a message on every such stop would be
+  noise. Carried values in it are scrubbed and framed as on stderr. A verified or idle stop with no notice writes nothing to stdout. A block is sent
   as before, as one decision object, and its notices follow on stderr. Cursor's stop hook
   answer has no field for the person: usabl answers `{}` and writes the notice to stderr, which
   Cursor does not show in the chat. It is in Cursor's hook output log (the Hooks output
@@ -6312,9 +6581,13 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
   surface was scanned. Never mint on a sample. The meaning line on every surface is
   "No new accessibility barrier blocks this change. It can proceed." and the stop hook allows with
   "VERIFIED (exit 0): the gate verified this change. You may stop.", followed by the
-  receipt's `sourceTree` inside the untrusted frame when there is a receipt, with advisory
-  findings shown adjacent when present. Not "no barriers": a verified run routinely
-  carries barriers the floor recorded.
+  receipt's `sourceTree` inside the untrusted frame when there is a receipt. When the run found
+  advisory findings, one line after the decision counts them and names the check that lists
+  them (section 16); in Claude Code that line makes the allow a `systemMessage` the person sees.
+  Not "no barriers": a verified run routinely carries barriers the floor recorded.
+- Advisory findings never block a stop. A block message lists them after the blocking list, in
+  their own labeled group. The blocking message is fitted first, and the advisory findings get
+  only the room that is left (section 16).
 - `regression`: block.
 - `approval_required`: block.
 - The next step names the work that is there. A new check usabl could not decide is a
@@ -6401,6 +6674,13 @@ client runs inside the tested page's own JavaScript realm, so the page can inter
 what the overlay shows; the gate computes the verdict and the CLI and CI enforce it. Oracle-preserving:
 mounts only when `navigator.webdriver` is false and `?usabl=off` is not present.
 
+The panel lists the findings on the current screen in up to three groups: "Findings that block
+this run", "Recorded, not blocking", and "Advisory (non-gating)", in that order, with the floor
+notices after the recorded group. The client carries `isBlockingBarrier` and `isAdvisoryFinding`
+into the page as their own source, so it sorts findings by the same rules as every other surface.
+Advisory findings are never counted as recorded, here or in the list of other screens (section
+16).
+
 The Vite plugin adds the overlay loader to the page only in `vite serve`. In `vite build`, and
 before Vite has resolved its config, `transformIndexHtml` returns the HTML unchanged, so a
 production bundle never carries a loader for `/__usabl/client.js`, a module only the dev server
@@ -6485,7 +6765,9 @@ then the finding sections `### New accessibility barriers` (new failing findings
 when the noise budget collapses it, then `### Coverage gaps`, then
 `### Disclosed, does not block` when any screen carries a provider note, and
 `### Announcements (current run)`. The notes section is disclosure only and never changes
-the verdict. The terminal summary, the self-check, and the Stop hook print the same notes
+the verdict. The advisory section lists preview and model-judgment findings, a preview voice
+finding among them, and when it holds one, the shared advisory note follows its heading in
+italics (section 16). The terminal summary, the self-check, and the Stop hook print the same notes
 after the gaps under `disclosed, does not block`. The known section lists carried and waived deterministic
 findings, each with its status, the same recorded debt the terminal and the overlay list. A
 collapsed group holds findings of one status and one confidence, failing groups first, and names its screen id and rule once, in its
@@ -6506,9 +6788,14 @@ than code units, or fewer code units than characters, so the body is under 65,53
 Every carried value is cut to a fixed length, marked `[shortened, N characters omitted]`.
 Coverage gaps are named up to 20 per state, and one line counts the rest of each state, as the
 transcript names up to 20 stops per screen. When the body is still over the bound, whole items
-are cut, lowest priority first: announcements, disclosed notes, advisory findings, recorded
-debt, notices for floored accessibility barriers not seen, gaps after the first of each state, the framed
-detail under a gating finding, and last a gating finding's first line. The marker, the verdict
+are cut, lowest priority first: announcements, disclosed notes, excluded files (one group of
+files that share a reason at a time), advisory findings, recorded debt and other findings that
+do not gate, notices for floored accessibility barriers not seen, gaps after the first of each
+state, the framed detail under a gating finding, and last a gating finding's first line. A
+comment with advisory findings follows that order only while the rest of it fits without its
+advisory section: the cut then stops before recorded debt, and the advisory findings take the
+room that is left. When the rest does not fit even without them, the advisory findings are cut
+first (section 16). The marker, the verdict
 line, the approval line, the judge line, the receipt, the conformance counts, the debt lines,
 and the first coverage gap of each state are never cut, so every gap state the run had stays
 named. Each section that lost items says how
@@ -7406,7 +7693,10 @@ another workspace package, is a `not-covered` gap and an unmapped file when it i
   repository root's, points into its folder.
 
 The source and alias checks run only for a package that leaves a changed package unreached by
-its declarations. The gap names the package and the fix: add the package's source to
+its declarations. For the root package, a reader that can list a folder lists the root's own
+files and each folder in it apart, and never enters `node_modules`, where an install keeps
+thousands of source files that were listed and then dropped. Like the glob it replaces, it enters
+no folder whose name starts with a dot and follows no link to a folder. The gap names the package and the fix: add the package's source to
 `uiFileGlobs` and list the file in the files of each surface that renders it. Test files and
 Markdown files are left out, as are files in the app's own package. Leaving Markdown out is an
 accepted miss: a package can ship Markdown the app renders, and a change to it reads as nothing
@@ -7448,6 +7738,19 @@ set `appBaseUrl` to the dev server's origin (protocol, host, and port). If the d
 surfaces, use that origin in each `surfaces[].url` and keep its route path.
 A port in another block, such as `preview.port`, or in a comment or a
 string, is never read as the dev server port.
+
+An app folder with no Vite config and a webpack config gets its port from `devServer.port` in that
+config, read the same way: the file is parsed, never run, and only a number literal counts. init
+reads the config whose name says dev, such as `webpack.dev.js`, then `webpack.config.*`, then the
+first by name. The exported config is `module.exports = ...` or `export default ...`: an object, a
+`const` that holds one, a function that returns one, or a webpack-merge `merge(...)` call whose
+last part is an object. A config that sets no port takes the webpack dev server default, port 8080
+over http, with a `Review:` note. A port set by code, a string port, a list of configs, or a merge
+whose last part is not an object takes that default too, and the note says usabl could not read
+the port. init does not read `devServer.https` or `devServer.server`, so the drafted origin is
+always http. `usabl install --ci` reads the same field with its own, wider rule (a string port, a
+module-level binding, or `process.env.NAME || <literal>`), so the two can name different ports for
+one config.
 
 **Drafts that would read as idle.** A config with empty `uiFileGlobs` treats no change as a UI
 change, so every run reads as nothing to check and no run can ever produce a verdict. `init`
@@ -7684,7 +7987,8 @@ Parsing refuses the file, as `approval_required` with a message that names the f
 to write, when: `steps` is empty; a step is another kind, a `press` has no key, a `click` has no
 selector, or a step has a field it does not use; `obligations` is empty; an `afterStep` is not a
 whole number from 0 to one less than the number of steps; `requiredTokens` is empty, or a token
-has no letter or digit in any script, because such a token compares as empty and would match
+has no letter or digit in any script once invisible format characters are removed, because such
+a token compares as empty and would match
 any announcement; `class` is empty after trimming; `focusedRole` is not a string or is empty
 after trimming; `maxTabPath` is not a positive whole number; `kind` does not match
 `assertion.type`; or any field is unknown.
@@ -8176,13 +8480,93 @@ What makes them cheap to add:
 
 ## 16. Advisory lane
 
-Findings with `evidenceClass: 'model-judgment'` are surfaced but never block.
+Findings with `evidenceClass: 'model-judgment'` or `'preview'` are advisory: they are surfaced
+but never block. These sources make `preview` findings:
+
+- the voice lane, unless a team promotes the obligation class (section 7.5);
+- the silent change rule, always;
+- the optional engines, Deque and Evinced, whose findings are all `preview` in this release
+  (section 7.7);
+- a requirement no person has approved yet: its checks, and the one finding that says it could
+  not be checked (`src/intake/requirement-approval.ts`).
+
+Nothing in usabl makes a `model-judgment` finding yet; one can only arrive in a Result document
+that usabl reads. None of these checks is approved to block a run. The shared predicate
+`isAdvisoryFinding` in `src/output/disclosure.ts` names them. It picks the group a
+finding is shown in and nothing else: whether a finding blocks still comes from
+`isBlockingBarrier`, which is false for every advisory finding. A promoted voice finding is
+`deterministic`, so every surface shows it as blocking, in the blocking group.
 
 ### How they appear
 
-- **Overlay:** shown in a separate "Advisory" section, visually distinct.
-- **PR comment:** grouped under `### Advisory (non-gating)` below the gating sections.
-- **CLI:** printed after the verdict with a label.
+Every surface shows advisory findings in a group of their own, never beside the findings that
+block and never beside recorded debt, which the gate accepted after a check that can block. The
+group is named "Advisory (non-gating)" and carries the same note everywhere: "usabl does not block
+on these. They come from checks that are not approved to block a run. usabl has not confirmed
+them as accessibility barriers." The last two sentences are worded to be true for every source
+above. Some advisory findings are definite failures, such as a Deque or Evinced violation or a
+failing check in a requirement a person wrote, so the note never says they are not accessibility
+barriers. It says usabl has not confirmed them.
+A voice finding carries page text, so each surface seals it exactly as it seals any other finding.
+With no advisory finding in a Result, every surface prints what it printed before this group
+existed.
+
+- **Overlay:** a third group, "Advisory (non-gating)", after the blocking group, the recorded
+  group, and the floor notices, with the note under its heading. The header names the advisory
+  findings on the current screen in their own sentence, and the badge counts them as "advisory
+  findings", never as recorded. A row's fix is headed "A possible fix". On the list of other
+  screens, each screen with advisory findings has a chip that counts them, and the lead sentence
+  on a verified run no longer calls them recorded.
+- **PR comment:** grouped under `### Advisory (non-gating)` below the gating sections, with the
+  note in italics under the heading when the section holds a finding. Near the size bound there
+  are two cases. When the rest of the comment fits as it is, the items outside the section are
+  cut as they were for the same Result before advisory findings carried the note:
+  announcements, disclosed notes, and excluded files, in that order, as many as went then. The
+  cut never goes on to recorded debt or anything above it, and if those cuts cannot bring the
+  comment under the bound, nothing outside the section is cut. The section then takes the room
+  that is left: all of the advisory findings when they fit, else as many from the front as fit
+  and a line that counts the rest. The note shows while at least one of them shows and is not
+  counted as an item. When none fits, the section is its heading and that line; when those two
+  lines do not fit either, the section is left out whole. When nothing outside the section was
+  cut, the note under the verdict is not printed; when something was, it counts the advisory
+  findings left out with every other item. When the rest does not fit as it is, every advisory
+  finding is left out first, as the lowest tier, and the cut goes on through the other tiers in
+  order. The section is then its heading and the line that counts them, and the note under the
+  verdict counts them with every other item left out. The cut then reaches each later tier at the
+  same point as when advisory findings were cut after announcements, notes, and excluded files,
+  so a gating finding keeps its line and its frame wherever it kept them then. The heading never
+  shows alone. At a limit far below the real one, where the comment is over even with everything
+  cut, the section is left out whole and the note under the verdict still counts its findings.
+  The conformance line counts advisory findings by class, as it always did.
+- **CLI:** `advisory (non-gating): N finding(s)` after the blocking and recorded groups and the
+  floor lines, then the note, one sentence per line, then each finding printed and bounded like
+  any other, with its fix labelled `possible fix`. At most 20 are named; the rest are counted, and
+  `usabl check --json` lists every one. The verdict line and the exit code do not change.
+- **Stop hook:** a block message lists the advisory findings after the blocking list, under a
+  scaffold line with the heading, the note, and "They are not part of the next step.", one group
+  per rule within the noise budget. Each headline names the number, the class, the status, and
+  the severity; the rule, the screen, and what a user experiences go inside the untrusted frame,
+  under labels that start with "advisory", so none reads as a piece of a numbered accessibility
+  barrier.
+  The message is first fitted to its budget without the advisory groups, so the blocking part
+  is exactly what it would be with no advisory finding. Advisory groups take only the room left:
+  all of them when they fit, else as many as fit, and the closing note counts the rest. A
+  message already shortened shows none of them. When not even the note's mention of them fits,
+  the message is the blocking message alone. Advisory findings alone never make the hook block
+  and never ask the agent to keep working: the decision comes from the verdict, which they
+  cannot move. Two allows carry one line after the decision when the run had advisory findings:
+  the allow that follows the verdict, and the continuation let through after accepted debt
+  drift. The line reads "Advisory (non-gating): usabl also reported N findings from checks that
+  are not approved to block a run. usabl does not block on these. Run usabl check to see them."
+  (with the check the stop names). In Claude Code it reaches the person through
+  `systemMessage`; the agent does not see it. In Cursor it goes to the hook output log only, as
+  every allow notice does, because Cursor's stop answer has no field for the person and a
+  `followup_message` would make the agent keep working. Other allows carry no such line, even
+  after a run that reached a result. A stored receipt allow scans nothing. The continuation let
+  through after a guard failure stops before the run, so there is no result to count. The
+  fail-open allow after a hook error does not carry it, and that includes an error after the
+  run, such as a receipt that could not be written. When the stop refused to read a path because
+  it is not a regular file, that refusal replaces the allow and its notices.
 - **Gate:** explicitly excluded from verdict computation.
 
 ### Sketches
@@ -8970,11 +9354,17 @@ imports it, and a test proves that. What exists:
   labeled so in the file and on every line of output. A capture file is read only when
   it is a regular file of at most 5 MB, so a pipe or a device is refused at once.
 - The token comparison: both sides normalized with `normalizeToken`, phrases matched on
-  word boundaries, `checked`, `pressed`, and `expanded` not counted right after "not" or
-  "partially", and role words read through a fixed word list per reader (Orca's today; a
-  reader with no list is read literally and the report says so). Only the one word
-  before a state word is read, so "not yet checked" still counts as checked, and only
-  English is handled. Per class and per reader it counts, in cases,
+  word boundaries, no phrase counted where the voice lane's negation rule (`NEGATION` in
+  `src/voicing/normalize.ts`, section 7.5) says it is negated, and role words read through a
+  fixed word list per reader (Orca's today; a reader with no list is read literally and the
+  report says so). Each utterance is normalized on its own, so the rule reads up to three words
+  before a phrase inside one utterance and one clause: "not yet checked" does not count as
+  checked, and only English is handled. Utterances carry no kind, so a bare "on" or "off" is read
+  from every word here, not only from a state as in the lane; no corpus case names either word.
+  Before a switch case is added to the corpus, the capture must keep which utterance is a state.
+  The matcher is still calibration's own: it
+  reads scripts written without spaces more strictly than the voice lane, so "USBメモリ" does
+  not count as "メモリ" here while it meets it in the lane. Per class and per reader it counts, in cases,
   both directions: the reader said it and usabl did not, and usabl said it and the
   reader did not (the false green). A usabl gap or a missing reader step never counts
   as agreement. For the rule classes, usabl's side is the rule's outcome. The JSON

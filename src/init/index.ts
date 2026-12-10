@@ -16,6 +16,7 @@ import { loadAliasConfig, resolveAliasSpecifier, type AliasMapping } from '../co
 import { workspacePackageDirs } from '../coverage/workspace-packages.js';
 import { withoutQueryOrHash } from '../coverage/import-graph.js';
 import { readViteServer, viteConfigReadable } from './vite-server.js';
+import { readWebpackPort } from './webpack-server.js';
 import { DRAFT_SURFACE_URL_STEP } from '../output/draft-origin.js';
 import { trimTrailingSlashes } from '../primitives/trailing-text.js';
 
@@ -480,6 +481,45 @@ function draftBaseUrl(viteFile: string | null, raw: string | null): { appBaseUrl
   return { appBaseUrl, notes };
 }
 
+// The webpack configs init looks at in an app folder, in every extension webpack-cli loads, as
+// install --overlay looks for them: webpack.config.* and a split layout such as webpack.dev.js.
+const WEBPACK_CONFIG_NAMES = ['js', 'cjs', 'mjs', 'ts', 'cts', 'mts'].map((ext) => `webpack.*.${ext}`);
+
+/**
+ * The webpack config whose dev server init reads: one whose name says dev, then webpack.config.*,
+ * then the first by name. Null when the app folder holds none.
+ */
+async function webpackDevConfig(fs: InitFs, dir: string): Promise<{ file: string; raw: string } | null> {
+  const found = [...new Set(await fs.glob(WEBPACK_CONFIG_NAMES.map((name) => under(dir, name))))].sort();
+  const base = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
+  const file =
+    found.find((path) => /^webpack\.(?:dev|development)\./u.test(base(path))) ??
+    found.find((path) => /^webpack\.config\./u.test(base(path))) ??
+    found[0];
+  const raw = file === undefined ? null : await fs.readFile(file);
+  return file === undefined || raw === null ? null : { file, raw };
+}
+
+/**
+ * The appBaseUrl to draft from a webpack config, read like the Vite one. The webpack dev server
+ * serves port 8080 when the config sets none, so that fills in a port the config leaves out or
+ * sets in a way usabl does not read, with a Review note. The protocol is always http here.
+ */
+function draftWebpackBaseUrl(file: string, raw: string): { appBaseUrl: string; notes: string[] } {
+  const { port, readable } = readWebpackPort(raw, file);
+  const shownFile = shownPath(file);
+  const appBaseUrl = `http://127.0.0.1:${'value' in port ? port.value : 8080}`;
+  const setIt = `Set appBaseUrl in usabl.config.json to your dev server's origin (protocol, host, and port). ${DRAFT_SURFACE_URL_STEP}`;
+  if ('value' in port) return { appBaseUrl, notes: [`Inferred appBaseUrl from ${shownFile}: port ${port.value}, http.`] };
+  if ('absent' in port) {
+    return { appBaseUrl, notes: [`Review: ${shownFile} has no devServer.port; using ${appBaseUrl}, the webpack dev server default port.`] };
+  }
+  const why = readable
+    ? `${shownFile} sets devServer.port with code usabl does not run, so it could not read it.`
+    : `usabl could not read the config that ${shownFile} exports, so it could not read devServer.port.`;
+  return { appBaseUrl, notes: [`Review: ${why} Using ${appBaseUrl}. ${setIt}`] };
+}
+
 export async function inferInit(fs: InitFs, options: InferInitOptions = {}): Promise<InitDraft> {
   const notes: string[] = [];
   const app = await chooseAppDir(fs, options.appDir);
@@ -508,7 +548,8 @@ export async function inferInit(fs: InitFs, options: InferInitOptions = {}): Pro
       break;
     }
   }
-  const base = draftBaseUrl(viteFile, viteRaw);
+  const webpack = viteFile === null ? await webpackDevConfig(fs, app.dir) : null;
+  const base = webpack === null ? draftBaseUrl(viteFile, viteRaw) : draftWebpackBaseUrl(webpack.file, webpack.raw);
   const appBaseUrl = base.appBaseUrl;
   notes.push(...base.notes);
 

@@ -419,10 +419,35 @@
 
 ### Changed
 
+- Advisory findings now show on every surface, in a group of their own named "Advisory
+  (non-gating)" with the same note everywhere: usabl does not block on these, they come from
+  checks that are not approved to block a run, and usabl has not confirmed them as
+  accessibility barriers. They come from voice lane classes no team promoted, the silent change
+  rule, the optional engines, and requirements no person has approved yet. A preview voice
+  finding is the common case. `usabl check` lists them after the blocking and recorded groups,
+  at most 20 by name. The overlay gives them a third group and no longer files them under
+  "Recorded, not blocking". A blocked stop lists them after the accessibility barriers, only in
+  the room the accessibility barriers leave, so they never push one out of the message, and a
+  stop that is let through says how many there are and how to see them; in Claude Code the
+  person sees that line, in Cursor it is in the hook output log. The pull request comment adds
+  the note under its advisory heading. Near its size limit, when the rest of the comment fits as
+  it is, announcements, notes, and excluded files are cut as they were before this change for
+  the same Result, and counted, nothing above them is cut, and advisory findings and their note
+  take only the room that is left. When it does not, every advisory finding is left out first
+  and the cut goes on through the other tiers as before, so a gating finding keeps its line and
+  its detail wherever it kept them before this change for the same Result. The advisory heading
+  never shows with nothing under it. Gate effect: none.
+  Advisory findings never block, and no verdict, exit code, receipt, floor, or baseline changes.
+  A voice finding whose class a team promoted is deterministic and shows as blocking.
+
 - Each accessibility tree lookup for a selector now fetches only the document node and its direct
   children from the browser, not the whole document tree. On a test page of 7,206 elements the
   data a lookup receives fell from 1.7 MB to 0.14 MB. On that one test page, on a loaded machine,
   a lookup took about 205 ms before and 29 ms after. It finds the same element as before.
+- A command run with no `usabl.config.json` at the path it reads, such as `usabl check` before
+  `usabl init`, now exits 2 (refused) instead of 4 (run failed). The message is the same: run
+  `usabl init`, or pass `--config`. A config that is there but cannot be read or parsed still
+  exits 4. Both codes are failures, so nothing that read 4 as a failure reads 2 as a pass.
 - `usabl install --ci` and `usabl install --docs-ci` set up submodules in the CI checkouts usabl
   reads or builds from when the repository has a `.gitmodules` file at install time. The build
   checkout ("Checkout pull request head" in `build-app`) and the judge's head checkout ("Checkout
@@ -551,6 +576,78 @@
 
 ### Fixed
 
+- Voice requirements match `requiredTokens` as whole words. A substring match took "unchecked"
+  for "checked", "undeleted" for "deleted", and "unsaved" for "saved", so a page that said the
+  opposite passed. A phrase can still run across two announcements. Write each required word
+  whole, as the reader says it: another form of a word no longer meets it, so "delete" does not
+  meet "deleted" and "item" does not meet "items", and a Korean stem no longer meets the word
+  with its ending, so "삭제" does not meet "삭제되었습니다". Han, Hiragana, Katakana, Thai, Lao,
+  Khmer, and Myanmar are written without spaces, so where one of them meets a match it counts as
+  before: "未削除" still meets "削除". Other scripts written without spaces, such as Javanese or
+  Tai Tham, now match by whole words, so a phrase inside a longer run of one of them no longer
+  meets. Invisible format characters, such as the soft hyphen, the zero width space, and the bidi
+  marks, are removed before comparing, so "un" and a soft hyphen before "checked" no longer meets
+  "checked". Where a page uses a zero width space or a zero width non-joiner as a word break in a
+  script written with spaces, the words now join and a phrase there no longer meets. Removing
+  them also makes a split word whole, so "Ge", a soft hyphen, and "speichert" now meets
+  "gespeichert". Gate effect: for a promoted class, an obligation met only inside a longer word
+  now fails and blocks, and an obligation whose word a soft hyphen or zero width space split on
+  the page can now pass where it failed; for a preview class, the preview finding appears or goes
+  away, and the verdict does not change.
+
+- usabl says the states a screen reader says for a control: "checked", "not checked", or "mixed"
+  for a checkbox, "on" or "off" for a switch, "pressed", "not pressed", or "mixed" for a toggle
+  button, "collapsed" for a control that can expand and is closed, and "invalid" for a field the
+  browser marks invalid. The browser gives checked, pressed, and invalid as text, so before this
+  none of them was said, not even for a checked box. "expanded" was already said. A false
+  "selected" is still not said. Names often hold "on" and "off", as in "Turn on alerts", so a
+  required "on" or "off" alone is met only by a switch's state at the stop, never by the name or
+  live text. A library caller of `obligationSatisfied` must give each token its `kind` for a bare
+  "on" or "off" to be met. These are the keyboard walk's words, so every keyboard walk stop in the
+  result, the announcements in the pull request comment, and the announcement snippets in the docs
+  output show them too; that changes no finding and no verdict. Gate effect: for a promoted
+  class, an obligation that names one of the new words can now pass where it always failed, and
+  an obligation that is exactly "on" or "off" and was met only by a name or live text now fails
+  and blocks; for a preview class, the preview finding goes away or appears, and the verdict does
+  not change.
+
+- A required word no longer counts when a negating word comes up to three words before it, in
+  the same announcement and the same clause. A clause ends at a period, comma, semicolon, colon,
+  question mark, exclamation mark, or ellipsis character followed by white space, with any closing
+  quotes or brackets between, and at a hyphen, en dash, or em dash with white space on both sides.
+  Reading also stops at "but". The negating words are "not", "partially", "cannot", "unable",
+  "no", "never", and "nothing", and a contraction of "not" from a fixed list of stems, such as
+  "isn't", "couldn't", "won't", or "mightn't". So "not checked" and "isn't checked" do not meet
+  "checked"; "Changes could not be saved", "No changes saved", and "Never saved" do not meet
+  "saved"; and "Cannot save" and "Unable to save your changes" do not meet "save".
+  "No connection – changes saved locally" and "(Not now.) Saved" still meet "saved". A required
+  "not checked" still meets "not checked", and a checkbox named "Do not notify" still meets
+  "checked", since the name is another announcement. A negating word in a name or live text
+  counts too, so "Do not disturb" no longer meets "disturb"; require "do not disturb". The rule
+  reads words, not meaning, so "not only saved but synced" no longer meets "saved", and "Invoice
+  No 5 saved", where "No" is a number sign, no longer meets "saved".
+
+- A negating prefix, "un-" or "non-", joined by a hyphen to the word after it makes one word with
+  it. So "un-checked" does not meet "checked" and "Non-compliant" does not meet "compliant", while
+  "pre-checked" still meets "checked". Only the hyphen, the Unicode hyphen, and the non-breaking
+  hyphen join. So "Non–compliant" written with an en dash no longer meets a required
+  "non-compliant", "UN-Habitat" no longer meets "UN Habitat", and "UN-1203" no longer meets "1203".
+  "un_saved", "un–checked" written with an en dash, and "Row de-selected" still meet the plain
+  word. `normalizeToken`, a library export, now gives other text for such input: "Non-compliant"
+  gives "noncompliant", and invisible format characters are removed. `usabl verify calibration`
+  reads the same negation rule as the voice lane for every phrase, where before it read only "not"
+  and "partially" before checked, pressed, and expanded. Joining the prefix also adds passes:
+  "Un-lock" now meets "unlock" and "Non-compliant" meets "noncompliant", where both missed before.
+  Gate effect for this entry and the one before it: for a promoted class, such an obligation now
+  fails and blocks, and an obligation for "unlock" or "noncompliant" on a page that writes the
+  hyphen can now pass where it failed; for a preview class, the preview finding appears or goes
+  away, and the verdict does not change.
+
+- A voice lane miss no longer says the required words were not present in the text it quotes. The
+  quote often held them, as in "Changes could not be saved" for a required "saved". The miss now
+  says at least one word was not met and gives the whole word, negation, and state rules. Gate
+  effect: none.
+
 - A finding's table row is now read on the page the check judged, before the PatternFly probes or
   a flow change the page. Before this, every row was read after the probes. A probe that opened a
   row disclosure, which inserted a detail row, moved the rows below it, and axe's selector then
@@ -601,6 +698,99 @@
   like `a.a.a` with no `://`, no longer stalls a scan: scrubbing it took time that grew with the
   square of its length, and now grows in proportion to it. Redaction and URL stripping output are
   unchanged.
+
+- usabl reads a `tsconfig.json`, `tsconfig.app.json`, or `jsconfig.json`, and each config of a
+  relative `extends` chain, the way TypeScript reads it: with comments and trailing commas, a line
+  comment that ends at any line break (U+2028 and U+2029 included), every space TypeScript skips
+  (a no-break space or a form feed, for example), TypeScript's string escapes such as `\x41`, its
+  number forms such as `0x1F`, an empty or comment-only file as an empty object, and a file that
+  starts with a UTF-16 byte order mark as UTF-16. An extends is found as TypeScript finds it: as
+  written, then with `.json` added, with a backslash read as a slash. A `paths` target or a
+  `baseUrl` that starts with `${configDir}` is read from the folder of the config usabl started
+  from. Before, such a config gave no path aliases, or the wrong ones, or a line comment hid the
+  alias after it, so a screen that reached a changed file only through an alias was left out of
+  the plan, and when another screen reached the same file, the run said nothing about it. Gate
+  effect: such a run can now plan more screens. One case can plan others in their place: when an
+  extends names `./base` and both `base` and `base.json` exist, usabl now reads `base`, as
+  TypeScript does, where it read `base.json` before.
+- usabl finds the configs of a folder as TypeScript finds them. It reads the path aliases in
+  `jsconfig.json` in a folder with no `tsconfig.json`, and it reads each entry of a config's
+  `references`, a config file or a folder that holds `tsconfig.json`, as one more config with its
+  own extends chain. When the app folder holds only `jsconfig.json`, the nearest folder above it
+  with a `tsconfig.json` or `tsconfig.app.json` is still read. In a folder above the app folder,
+  such as a monorepo root that lists every package, only that folder's own configs and the listed
+  configs whose folder holds the router file are read, since TypeScript applies a package's config
+  only to that package. Before, usabl read aliases only from `tsconfig.json` and
+  `tsconfig.app.json`. So in a Nuxt 4 app, whose root `tsconfig.json` lists its configs in
+  `references`, or a Vue CLI app with `@/` in `jsconfig.json`, a screen that reached a changed file
+  only through an alias was left out of the plan while the run ended `verified`. Gate effect: such
+  a run now plans that screen, or checks every screen when a config it lists cannot be followed,
+  as below.
+- Each tsconfig keeps its own path aliases. TypeScript compiles a file with the one config that
+  includes it and never merges the configs of a folder, and usabl cannot tell which config
+  includes a file, so an import is followed through every config that maps it. Before, the configs
+  of a folder were merged into one list where the first config read won a shared prefix, so a
+  config the app never uses, such as a `tsconfig.node.json` with its own `@/`, could hide the
+  app's mapping and drop a screen from the plan while the run ended `verified`. The conflict note
+  now shows only when the configs lead an import to more than one file, and asks to make the
+  configs that map the alias map it to one folder. Gate effect: such a run can now plan more
+  screens.
+- An error in a committed tsconfig that the team can fix is now a `not-covered` gap that names the
+  config, in any run that changes a UI file, so the run ends `not_covered`. That is a config that
+  does not parse or whose root is not an object; an extends that comes back to a config already in
+  its chain, is an empty string, is not a string, or names something usabl cannot open as a file,
+  such as a link that loops; a `references` that is not a list, an entry that is not an object or
+  is `null`, or a `path` usabl cannot open as a file; and a `tsconfig.json`, `jsconfig.json`, or
+  `tsconfig.app.json` that usabl cannot open as a file, which stopped the run with exit 4 before.
+  A `references` entry that is an object with no `path` string names no config, and usabl skips
+  it, as TypeScript does. One config usabl cannot open gives one gap. TypeScript reports each of
+  these as an error, with three exceptions: an extends name that ends with `.json` and is a link
+  to `/dev/null`, which TypeScript reads as an empty config; a top config TypeScript never reads,
+  such as a `tsconfig.app.json` no config names; and a `null` entry in `references`, which stops
+  TypeScript with an internal error. The gap reason starts with what to fix. Before, a screen that reached a changed file only through an alias in such a config could
+  drop out of the plan, and the run could end `verified` while that screen was never checked. A
+  run that changes no UI file checks every screen for a dependency change, so there the config is
+  a discovery note. Gate effect: such a run that was `verified` is now `not_covered`.
+- When usabl cannot follow a tsconfig extends or references entry for a reason no committed file
+  can fix, a run that changes a UI file now checks every screen, and a discovery note names the
+  config and what usabl did not follow. That is a config that does not exist, a package such as
+  `@tsconfig/node20` (installed or not), a `references` path into `node_modules`, a path that leads
+  outside the repository, a config past the tenth in one extends chain, the extends names past the
+  fiftieth in one chain, the configs past the fiftieth that the `references` of one folder's
+  configs lead to, and the `references` entries past the thousandth in one folder. A name that
+  leads to a config already looked up does not count toward the fifty. When a `.gitignore` names a
+  folder above a missing config, the note says a setup step, such as the framework's, usually
+  writes it; usabl reads only plain lines with no wildcard, and checks at most the first 16
+  folders of the path. The note says why and what it costs before it lists what was not followed,
+  and it names each config only as the config writes it, so the scrub still finds a password in a
+  URL-shaped name. Before, usabl read no aliases from such a config and planned only the
+  screens it traced, so a screen that reached a changed file only through one of its aliases could
+  be left out while the run ended `verified`. Gate effect: the config itself never blocks, but a
+  run that checks every screen can end `regression` for an accessibility barrier on a screen it did
+  not check before, or `not_covered` for a route in the router file that usabl cannot read, as a
+  dependency change can. In CI, where the judge never installs packages or runs a framework's setup
+  step, every pull request that changes a UI file now checks every screen, and takes longer, in: a
+  SvelteKit app, whose `tsconfig.json` or `jsconfig.json` extends `./.svelte-kit/tsconfig.json`; a
+  Nuxt 3 app, whose `tsconfig.json` extends `./.nuxt/tsconfig.json`; a Nuxt 4 app, whose
+  `tsconfig.json` lists four configs in `.nuxt/` in `references`; an app whose config extends a
+  package, such as a create-vue app (`@vue/tsconfig`), an Astro or Expo app, or one on an
+  `@tsconfig/*` base; and a repository whose root `tsconfig.json` extends a package, or lists in
+  `references` a config that does and whose folder holds the router file. An app whose configs
+  extend and list only configs committed in the repository, or none, such as a create-vite React,
+  Next.js, or Angular app, or a monorepo whose packages list each other in `references`, still
+  plans only the screens the change reaches.
+- `usabl check --help` and the docs said `--self-check` and the stop hook always exit 0. They now
+  say self-check exits 0 for any result it reaches, 2 with no `usabl.config.json`, and 4 when
+  another error stops it first, and that both exit 2 when the command line is refused.
+- `usabl doctor` and `usabl drift routes` no longer tell you to run `usabl init` for a
+  `usabl.routes.json` that init would not write. When the router file gives no route, they say how
+  to map screens by hand and name the new guide, `docs/guides/map-screens.md`.
+- `usabl init` reads the dev server port of a webpack app from `devServer.port` in its webpack
+  config, parsed and never run, so `appBaseUrl` and every generated `surfaces[].url` name that
+  port. A config that sets no port, or sets it in a way usabl does not read, gets the webpack
+  default, 8080, with a `Review:` note.
+- The workspace source scan of an app at the repository root no longer lists the files under
+  `node_modules`. It lists the same source files as before.
 - When `usabl init` cannot read the dev server's port, it tells you to update both `appBaseUrl`
   and each generated `surfaces[].url` in `usabl.config.json`. The CI setup instructions also
   tell you to keep each route path when changing the server address.
