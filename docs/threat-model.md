@@ -2854,8 +2854,8 @@ GitHub token can at worst stage a package that a person must still approve.
   run. It stops if the environment sets `https_proxy`, `http_proxy`, `proxy`,
   `NODE_EXTRA_CA_CERTS`, or `NODE_TLS_REJECT_UNAUTHORIZED`, in any letter case. It stops
   unless `npm config get tag` gives `latest`, and it then prints no tag value: it says the
-  command did not print `latest`, or, when `usage` is set, that npm printed its help text in
-  place of the tag. And it stops if
+  dist-tag in npm's config is not `latest`, or, when `usage` is set, that npm printed its help
+  text in place of the tag. And it stops if
   `npm config list --no-json --no-long` shows any of these keys in any config layer: `tag`,
   even `latest`, and `force`, which turn off npm's check against a lower version (below);
   `registry` and `scope`, which can pick another host for the upload; `offline`,
