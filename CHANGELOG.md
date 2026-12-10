@@ -12,7 +12,10 @@
   finding, and an action the watch cannot judge is a preview gap that names why, such as
   `stale baseline`, `overlapping actions`, `navigated`, or `unobserved change`. The result reports
   `observed: { actions, judged, gaps }` and a summary line, so a test that performed no trusted
-  action reads "0 actions observed", never clean. Evidence holds counts by role and the control's
+  action reads "0 actions observed", never clean. A hint the hover opened before a click's press is
+  not counted as a change; a change to a node the control names through `aria-describedby` after
+  the press, or under Enter or Space, is judged like any other. A watch is reported once: a second
+  `checkPage` call with the same watch throws. Evidence holds counts by role and the control's
   path, and no names or values. `checkPage` without a watch returns what it returned before. Gate
   effect: none. The watch's drafts are listed as advisory, are never counted in the page verdict,
   and never reach the gate, a receipt, or CI.
