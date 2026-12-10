@@ -590,7 +590,8 @@
   `?session=demo` or `;jsessionid=...`. The URL reaches the overlay with the value redacted while
   the live page still holds it, so the overlay hid the gap and said there were no findings on a
   screen usabl did not see. It now reads each redaction mark as the one value it replaced and
-  matches the rest of the address exactly. Gate effect: none; the overlay is advisory.
+  matches the rest of the address exactly. An exact path takes priority over a path with a hidden
+  value, so the current screen keeps its findings and coverage gaps. The overlay is advisory.
 
 - The scrub no longer throws `Maximum call stack size exceeded` on a run of millions of
   characters, such as 5.6 million characters of `eyJa-`, an open `secret="` before 8.4 million
@@ -601,9 +602,9 @@
 - `usabl baseline` now scrubs the screens its partial report lists, which it printed as written.
   Baseline, `usabl floor prune`, `usabl debt`, and the debt ledger table print a screen id without
   its URL parameters when one of them has a credential-like name under the screen id rule, such as
-  `?code=`, and print a rule id only when it has the shape of one and no credential-like word, so a
-  rule id such as `api_key/<value>`, or one of 5,000 characters, is not shown. A requirement rule id
-  with a short credential word, such as `intake:auth-login`, is not shown either. They cut a printed
+  `?code=`, and hide a rule id when a credential-like part names a value after it, as in
+  `api_key/<value>`. They also hide an id longer than 120 characters. A requirement name such as
+  `intake:auth-login` stays visible. They cut a printed
   screen id to 80 characters, and the ledger table cuts an element key to 400, each marked
   `[shortened, N characters omitted]`. The floor and the JSON keep them whole. Gate effect: none.
 
