@@ -1398,7 +1398,8 @@ comments.
   `#`, and matches the rest exactly, at both ends. The removed value never reaches the browser, and
   a ref with no mark is still matched exactly, so a gap for `/report?view=b` is never shown on
   `/report?view=a`. An exact match takes priority over a match with a hidden value. A hidden path value can span
-  a slash or the start of a query. When several marked paths match, the most literal characters win. Before, the overlay
+  a slash or the start of a query. When several marked paths match, the most literal characters win. A matching
+  query or fragment can identify the screen when affected routes overlap. Before, the overlay
   compared the two exactly. It hid that gap for a `?token=` value of eight characters or more and
   for a `password` or `secret` value of any length, and said there were no findings on a screen
   usabl did not see; with the parameter rule above, it would have hidden it for every name that

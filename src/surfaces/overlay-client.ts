@@ -268,7 +268,7 @@ export const overlayClientSource = `(() => {
     return count + ' ' + (count === 1 ? noun : noun + 's');
   }
 
-  // Compare a scan-time url to the live pathname on PATHNAME only.
+  // Read the pathname used to place a screen when no full location identifies it.
   //
   // The scan runs against one host (for example 127.0.0.1:5173) and the developer may open the app
   // on a different host or port. Host and port would never match across those two, so matching there
@@ -350,7 +350,9 @@ export const overlayClientSource = `(() => {
     // apart from a gap that names no screen at all.
     let currentScreenId = null;
     let bestPath = -1;
+    let bestLocation = -1;
     let currentScreenPath = null;
+    let currentScreenLocation = null;
     const otherScreenPaths = new Set();
     const screenPath = new Map();
     const screenIds = new Set();
@@ -371,10 +373,17 @@ export const overlayClientSource = `(() => {
       }
       // The scrub can leave a mark in the path, as in "/agenda;jsessionid=[REDACTED]", while the
       // live path still holds the value. matchesAcrossMarks reads each mark as that value.
-      const score = locationMatchScore(path, normalizedCurrent);
-      if (score > bestPath) {
-        bestPath = score;
+      const pathScore = locationMatchScore(path, normalizedCurrent);
+      if (pathScore < 0) continue;
+      // A declared query or fragment can distinguish screens that share a pathname.
+      // A page with an extra query still uses the best path if no scan-time location names it.
+      const locationScore = location !== path || location === currentLocation
+        ? locationMatchScore(location, currentLocation) : -1;
+      if (locationScore > bestLocation || (locationScore === bestLocation && pathScore > bestPath)) {
+        bestLocation = locationScore;
+        bestPath = pathScore;
         currentScreenId = screen.screenId;
+        currentScreenLocation = location;
         currentScreenPath = path;
       }
     }
@@ -452,7 +461,9 @@ export const overlayClientSource = `(() => {
     );
 
     otherScreenPaths.delete(currentScreenPath);
-    const gaps = gapsForScreen(payload, currentScreenId, currentLocation, screenIds, screenLocations, otherScreenPaths);
+    const gaps = gapsForScreen(payload, currentScreenId, currentLocation, {
+      screenIds, screenLocations, otherScreenPaths, currentScreenLocation,
+    });
 
     return {
       matched: currentScreenId !== null,
@@ -553,7 +564,7 @@ export const overlayClientSource = `(() => {
   // stands for the one value the scrub removed (see matchesAcrossMarks). A gap that matches neither
   // this screen nor any other affected screen is counted, so the panel can say that it does not
   // know where the gap belongs.
-  function gapsForScreen(payload, currentScreenId, currentLocation, screenIds, screenLocations, otherScreenPaths) {
+  function gapsForScreen(payload, currentScreenId, currentLocation, { screenIds, screenLocations, otherScreenPaths, currentScreenLocation }) {
     const gaps = (payload && payload.coverage && Array.isArray(payload.coverage.gaps))
       ? payload.coverage.gaps
       : [];
@@ -570,7 +581,8 @@ export const overlayClientSource = `(() => {
         const score = location === null ? -1 : locationMatchScore(location, currentLocation);
         if (score >= 0) {
           // A masked path can match the live page even when it names another affected screen.
-          if (currentScreenId !== null && otherScreenPaths.has(pathnameOf(gap.ref))) {
+          const namesOtherLocation = screenLocations.has(location) && location !== currentScreenLocation;
+          if (currentScreenId !== null && (namesOtherLocation || otherScreenPaths.has(pathnameOf(gap.ref)))) {
             continue;
           }
           if (score > bestGap) {

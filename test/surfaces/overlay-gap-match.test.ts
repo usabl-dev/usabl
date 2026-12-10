@@ -141,6 +141,26 @@ describe('the overlay places a gap on a screen whose url held a redacted value',
     }
   });
 
+  it.each([
+    ['/reset/[REDACTED]?view=one', '/reset/done?view=two', '/reset/done?view=one', '/reset/done?view=two'],
+    ['/reset/[REDACTED]#one', '/reset/done#two', '/reset/done#one', '/reset/done#two'],
+    ['/reset/done?view=[REDACTED]', '/reset/done?view=two', '/reset/done?view=one', '/reset/done?view=two'],
+    ['/reset/done#[REDACTED]', '/reset/done#two', '/reset/done#one', '/reset/done#two'],
+    ['/reset/[REDACTED]', '/reset/done', '/reset/start?tab=one', '/reset/done?tab=one'],
+  ])('places the gap from %s only on its matching page', (masked, specific, liveMasked, liveSpecific) => {
+    const affected = [{ screenId: 'masked', url: masked }, { screenId: 'specific', url: specific }];
+    for (const screens of [affected, [...affected].reverse()]) {
+      const payload = resultWith(screens, [masked]);
+      const own = onLivePage(payload, ORIGIN + liveMasked);
+      expect(own.currentScreenId).toBe('masked');
+      expect(own.gap?.ref).toBe(masked);
+      const other = onLivePage(payload, ORIGIN + liveSpecific);
+      expect(other.currentScreenId).toBe('specific');
+      expect(other.gap).toBeNull();
+      expect(other.unattributedGaps).toBe(0);
+    }
+  });
+
   it('still tells ?view=b apart from ?view=a, which hold no mark', () => {
     const views = (gapRef: string) =>
       projectOverlay(
