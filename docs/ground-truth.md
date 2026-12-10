@@ -2620,7 +2620,8 @@ in this order:
      `baseUrl`, but a bundler reads it only with a plugin, and usabl cannot tell which one the build
      uses, so the import is not followed. The `baseUrl` is read from `tsconfig.json`,
      `tsconfig.app.json`, and `jsconfig.json`, in the nearest folder at or above the router file
-     that holds one of them and in the repository root;
+     that holds one of them, in the folder above it when it holds only a `jsconfig.json` (see the
+     path aliases below), and in the repository root;
    - a bare import that no package explains: a `#` specifier, which package.json `imports` maps and
      which is never an npm package, or a name that is not a Node.js built-in module and whose
      package (its first segment, or `@scope/name`) is not declared in the dependency fields of a
@@ -2840,28 +2841,39 @@ still ends the path. A disclosure still quotes the import as written. A `?` or `
 A template literal with a `${...}` part inside `import()` is not read as a file name. It is a path
 built at run time, recorded as a load usabl cannot follow (see "Test files" above).
 
-An `@/` or `~/` import resolves through two sets of path aliases. usabl finds two folders on
-their own: the nearest folder at or above the router file that holds a `tsconfig.json`, a
-`tsconfig.app.json`, or a `jsconfig.json`, and the nearest one that holds a Vite config. Each is
-the repository root when no folder below it holds one. The tsconfig configs and the Vite config in
-those folders give the app's set. When either folder is below the root, the root's tsconfig
-configs and Vite config give a second set, read as they were before usabl looked in app folders,
-so aliases are never read from fewer places. The tsconfig configs of a folder are found as
+An `@/` or `~/` import resolves through the path aliases of the app's configs. usabl finds two
+folders on their own: the nearest folder at or above the router file that holds a
+`tsconfig.json`, a `tsconfig.app.json`, or a `jsconfig.json`, and the nearest one that holds a
+Vite config. Each is the repository root when no folder below it holds one. The tsconfig configs
+and the Vite config in those folders give the app's set. When the first folder holds only a
+`jsconfig.json`, the nearest folder above it that holds a `tsconfig.json` or a
+`tsconfig.app.json` gives one more set, with the app's Vite config. When either folder is below
+the root, the root's tsconfig configs and Vite config give one more set, read as they were before
+usabl looked in app folders, so aliases are never read from fewer places. The tsconfig configs of
+a folder are found as
 TypeScript finds them: `tsconfig.json`, or `jsconfig.json` when the folder has no
 `tsconfig.json`, then `tsconfig.app.json`, which usabl reads on its own because Vite and Angular
 apps keep their `paths` there. Each entry of a config's `references`, a path to a config file or
 to a folder whose `tsconfig.json` is read, is read as one more config, right after the config
 that lists it, with its own extends chain and its own `references`. As in TypeScript, a path
 that does not end with `.json` names a folder, a name with no `./` is still a path, and a config
-does not take the `references` of a config it extends. Each config is read once, so a
-`references` list that comes back to a config already read ends there. usabl cannot run the
-build to learn which set the app uses. An import that the two sets map to different places
-resolves at each, every file found is linked, and coverage discloses it in `discoveryNotes`,
-printed as discovery notes that do not block. Within one set, a Vite alias comes first, in the
-order the config declares it, because the bundler applies it before anything else, so a Vite
-wildcard alias wins over a tsconfig entry for the same prefix. tsconfig `paths` fill in the
-prefixes Vite does not set, and where two tsconfig configs of one set map the same prefix, the
-first one read wins. A tsconfig
+does not take the `references` of a config it extends. Each config is looked up once, so a
+`references` list that comes back to a config already read ends there, and a name that leads to a
+config already looked up adds nothing. In a set from a folder above the app's folder, such as the
+root of a monorepo that lists every package in `references`, usabl reads that folder's own configs
+and only the listed configs whose folder holds the router file. TypeScript applies a listed config
+only to the files it includes, so a package beside the app sets no alias the app's files use.
+
+TypeScript compiles each file with the one config that includes it, and it never merges the
+configs a folder holds or lists. usabl cannot run the build to learn which config includes a
+file, so each tsconfig keeps its own aliases. Within one config, the Vite aliases of its set come
+first, in the order the Vite config declares them, because the bundler applies them before
+anything else, so a Vite wildcard alias wins over a tsconfig entry for the same prefix. The
+config's `paths` fill in the prefixes Vite does not set. An import resolves through each config of
+each set that maps it, and every file found is linked. When the configs lead it to more than one
+file, coverage discloses it in `discoveryNotes`, printed as discovery notes that do not block.
+When the other configs lead it to no file, the plan is the same as with one config, and there is
+no note. A tsconfig
 `extends` chain is followed the way TypeScript follows it, nearest config first: `paths` comes
 whole from the nearest config that sets it, and its targets are read from the nearest `baseUrl`,
 or from the config that sets `paths` when no config sets one. A relative extends, one that starts
@@ -2889,19 +2901,24 @@ config, in a run that holds a changed UI file, so the run ends `not_covered`. Th
 - an extends that comes back to a config already in its chain, is an empty string, is not a
   string, or names something usabl cannot open as a file: a link that loops, a link to a device,
   or a name with a NUL character;
-- a `references` that is not a list, an entry whose `path` is not a string, and a `path` that
-  names something usabl cannot open as a file, as above. A `references` of `null` is no
-  references, as in TypeScript;
+- a `references` that is not a list, an entry that is not an object, such as a number or a
+  string, an entry that is `null`, and a `path` that names something usabl cannot open as a file,
+  as above. A `references` of `null` is no references, and an entry that is an object with no
+  `path` string names no config and is skipped, as in TypeScript;
 - a `tsconfig.json`, `jsconfig.json`, or `tsconfig.app.json` that is there but that usabl cannot
   open as a file, such as a link that loops or a link to a device. usabl reads it with the same
-  guard as an extends target, and the gap says to fix that file.
+  guard as an extends target, and the gap says to fix that file. A config usabl failed to open is
+  not opened again for that folder, so one such file gives one gap. When a `references` entry
+  reaches it first, the gap is on the config that lists it and names it. Otherwise the gap is on
+  the file itself.
 
-TypeScript reports an error for each of these, with two exceptions. For an extends name that ends
-with `.json`, TypeScript does not check that the target is a file: it reads a link to `/dev/null`
-as an empty config, with no error. usabl refuses every device, so there it gives a gap TypeScript
-does not report. And TypeScript reads a top config only when it uses it, for example never a
-`tsconfig.app.json` that no config or command names, so it may not report one usabl cannot open.
-Both exceptions fail closed, and only a committed link can cause them. usabl may have missed an
+TypeScript reports an error for each of these, with three exceptions. For an extends name that
+ends with `.json`, TypeScript does not check that the target is a file: it reads a link to
+`/dev/null` as an empty config, with no error. usabl refuses every device, so there it gives a gap
+TypeScript does not report. TypeScript reads a top config only when it uses it, for example never
+a `tsconfig.app.json` that no config or command names, so it may not report one usabl cannot open.
+And a `references` entry that is `null` stops TypeScript with an internal error, not a reported
+one. All three exceptions fail closed, and only a committed link or a `null` entry can cause them. usabl may have missed an
 alias in such a config, so a screen that reaches a changed file only through it may not be in the
 plan, and when another screen reaches the same file, the plan would look complete. The gap is not
 narrowed to the imports that look affected, because an alias such as `@app/x` looks like a
@@ -2928,7 +2945,14 @@ the config and what usabl did not follow. That is:
 - an extends or a `references` path that leads outside the repository, or a full path such as
   `/etc/tsconfig.json`;
 - a config past the tenth in one extends chain, the extends names past the fiftieth in one chain,
-  and the `references` names past the fiftieth that one folder's configs list.
+  the configs past the fiftieth that the `references` of one folder's configs lead to, and the
+  `references` entries past the thousandth in one folder. A name that leads to a config already
+  looked up is not counted toward the fifty, so a monorepo whose packages list each other is read
+  in full.
+
+A note names a config that usabl did not follow only as the config writes it, in quotes, never as
+the path usabl builds from it. Building the path joins slashes, so a URL with a user name and
+password in it would no longer be in the form the scrub reads.
 
 The note says first why every screen is checked and that it costs scan time, then names at most
 three things usabl did not follow in a config, and counts the rest.
