@@ -200,6 +200,27 @@ describe('a clause also ends at a spaced dash, an ellipsis, and a closing quote 
   });
 });
 
+describe('an ellipsis or a spaced dash inside a negated sentence ends the clause', () => {
+  // The rule reads punctuation, not meaning, so these pass although each sentence negates the word.
+  // The ground truth names them as passes the rule leaves.
+  const cases: Case[] = [
+    ['saved', [`Could not${ELLIPSIS} be saved`], true],
+    ['saved', ['Could not... be saved'], true],
+    ['saved', ['No 1 - 5 saved'], true],
+    ['saved', [`No 1 ${EN_DASH} 5 saved`], true],
+    ['saved', ['Not Smith - Jones saved'], true],
+    ['results', [`No 2023 ${EN_DASH} 2024 results`], true],
+  ];
+
+  it.each(cases)('in the voice lane, %j in %j meets: %s', (required, texts, expected) => {
+    expect(obligationSatisfied([required], tokens(texts))).toBe(expected);
+  });
+
+  it.each(cases)('in calibration, %j in %j meets: %s', (required, texts, expected) => {
+    expect(calibrationMeets(required, texts)).toBe(expected);
+  });
+});
+
 describe('"unable" and "cannot" negate, and the modifier letter turned comma is an apostrophe', () => {
   // "unable" was not a negating word, so a page that said it could not save met "save". The
   // modifier letter turned comma stays a letter when normalizing, so "isnʻt" was one word that no

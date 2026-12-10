@@ -1365,8 +1365,11 @@ saved", "No connection – changes saved locally", `You chose "Not now." Saved`,
 The rule reads words and punctuation, not meaning, so some negated words still count. A clause
 end inside a negated sentence stops the reading there: "Your file could not, at this time, be
 saved" meets "saved", and so does the same sentence with spaced dashes in place of the commas.
-A negating word four or more words back is not read: "Changes were not able to be saved" meets
-"saved".
+An ellipsis does the same: "Could not… be saved" meets "saved", as "Could not... be saved" with
+three periods does. A spaced dash ends a clause even inside a range or a name, so a negating word
+before the dash does not reach a word after it: "No 1 - 5 saved" and "Not Smith - Jones saved"
+meet "saved", and "No 2023 – 2024 results" meets "results". A negating word four or more words
+back is not read: "Changes were not able to be saved" meets "saved".
 
 A negating prefix, "un" or "non", joined by a hyphen to the word after it makes one word with
 it: "un-checked" compares as "unchecked", so it does not meet "checked", and "Non-compliant" does
