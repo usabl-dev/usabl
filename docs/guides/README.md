@@ -16,6 +16,8 @@ choose one of the eight systems to work on.
   see which ones the checks catch, with `usabl verify sensitivity`.
 - [Check the built page against the design](design-input.md): turn the accessibility
   stamps in a Figma file into requirements, and check them on the built page.
+- [Map screens when init writes no route manifest](map-screens.md): add surfaces or write
+  `usabl.routes.json` yourself when your router gives init no route.
 - [Set up the CI gate](ci-gate.md): what `usabl install --ci` writes and fills in, and
   the steps it leaves to you.
 - [How usabl is developed](make-a-contribution.md): setup, commands, and review

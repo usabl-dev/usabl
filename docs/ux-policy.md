@@ -209,9 +209,14 @@ silent pass.
    test, so letting an unrelated broken screen hide "you broke this" would quiet usabl exactly
    when it has the most useful thing to say. Both verdicts block, and the summary line reports
    the gap count under either verdict, so a partial run is never presented as a whole one.
-6. **Stop hook and self-check always exit 0.** They never block through an exit code. The
-   stop hook blocks by emitting a `{ decision: 'block' }` object on stdout, so a wedged
-   hook can never trap the operator with a non-zero exit.
+6. **Stop hook and self-check exit 0 for any result they reach.** They never block through
+   an exit code. The stop hook exits 0 for every stop it answers, a failed check included,
+   and blocks by emitting a `{ decision: 'block' }` object on stdout, so a wedged hook can
+   never trap the operator with a non-zero exit. Self-check exits 0 for any result it
+   reaches, a failed run included, and 2 or 4 when it cannot run: 2 when there is no
+   `usabl.config.json`, and 4 when another error stops it before it reaches a result, such
+   as a config it cannot parse. Both exit 2 when the command line is refused, such as for an
+   unknown flag.
 
 **Rip-out tie-in:** Silent failures that look like "everything passed" are worse than
 noisy failures. Teams disable tools that lie about success.
