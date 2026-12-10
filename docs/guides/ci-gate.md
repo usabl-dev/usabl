@@ -857,12 +857,13 @@ This is `ci/usabl-gate.sh`, as it is in the engine's repository.
 #
 # Run it with sh, never bash, by the path of this file, at the top of a fresh, full clone, at the
 # head commit, with nothing changed. It first runs itself again under /usr/bin/env -i, so every
-# program it runs gets only the inputs, PATH, HOME, TMPDIR, and the locale, and no setting such as
-# LD_LIBRARY_PATH, NODE_OPTIONS, or a GIT_ variable that could make a program load code from the
-# checkout. PATH entries, HOME, and TMPDIR must be absolute and outside the checkout and the folder
-# for the result, and each program it runs must really be outside both, also through links, so no
-# program the change commits runs through PATH. It prints no page text of its own: the report it
-# prints is usabl's, scrubbed.
+# program it runs gets only the inputs, PATH, HOME, TMPDIR, PLAYWRIGHT_BROWSERS_PATH, and the
+# locale, and no setting such as LD_LIBRARY_PATH, NODE_OPTIONS, or a GIT_ variable that could make a
+# program load code from the checkout. PATH entries, HOME, TMPDIR, and PLAYWRIGHT_BROWSERS_PATH must
+# be absolute, not empty, and outside the checkout and the folder for the result, and each program
+# it runs must really be outside both, also through links, so no program the change commits runs
+# through PATH. Every tracked file on disk must hold the head commit's bytes. It prints no page
+# text of its own: the report it prints is usabl's, scrubbed.
 # See "Run the gate in another CI" in docs/guides/ci-gate.md.
 
 # 0. Run again in a clean environment. This is the first command, so before it only the shell
@@ -886,6 +887,7 @@ case ${USABL_GATE_PID-} in
           ${PATH+"PATH=$PATH"} \
           ${HOME+"HOME=$HOME"} \
           ${TMPDIR+"TMPDIR=$TMPDIR"} \
+          ${PLAYWRIGHT_BROWSERS_PATH+"PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"} \
           ${LANG+"LANG=$LANG"} \
           ${LC_ALL+"LC_ALL=$LC_ALL"} \
           ${LC_COLLATE+"LC_COLLATE=$LC_COLLATE"} \
@@ -921,9 +923,11 @@ stop_server() {
 trap stop_server EXIT
 trap 'exit 4' HUP INT TERM
 
-# Exit 4 with the reason. Nothing was judged, so the step must not pass.
+# Exit 4 with the reason, and the lines in $2 when it is given. Nothing was judged, so the step must
+# not pass.
 could_not_run() {
   printf 'usabl gate: could not run (exit 4). Nothing was judged, so this blocks.\n  - %s.\n' "$1" >&2
+  [ "$#" -lt 2 ] || printf '%s\n' "$2" >&2
   exit 4
 }
 
@@ -1041,9 +1045,10 @@ if [ -n "$expected_digest" ]; then
   [ "${#expected_digest}" -eq 64 ] || could_not_run "USABL_BUILD_SHA256 must be 64 lowercase hex characters"
 fi
 
-# 2. Where it runs, PATH, HOME and TMPDIR, the programs, and the checkout. Until PATH is checked,
-# only shell builtins run: a program found through PATH in the checkout or in the folder for the
-# result would be one the change chose, and git and usabl look programs up through the same PATH.
+# 2. Where it runs, PATH, the folder variables, the programs, and the checkout. Until PATH is
+# checked, only shell builtins run: a program found through PATH in the checkout or in the folder
+# for the result would be one the change chose, and git and usabl look programs up through the same
+# PATH.
 here=$(pwd -P) || could_not_run "it cannot read the folder it runs in"
 [ -e "$here/.git" ] || could_not_run "run it at the top of the checkout. The folder it runs in, $here, holds no .git"
 out_place=$(place_of "$out") ||
@@ -1065,19 +1070,23 @@ while [ -n "$path_rest" ]; do
     could_not_run "PATH has the entry $path_entry, which is inside the checkout or the folder for the result, or could lead there through a link that leads nowhere or a .. part, so a program found there could be one the change chose. Take it off PATH"
 done
 
-# HOME and TMPDIR reach every program it runs, so each must be outside both folders too: git and
-# Playwright read files from the home folder, and node and Chromium keep temporary files in TMPDIR.
+# HOME, TMPDIR, and PLAYWRIGHT_BROWSERS_PATH reach every program it runs, so each one that is set
+# must be absolute and outside both folders too: git and Playwright read files from the home
+# folder, Playwright runs the Chromium it finds in its browsers folder, and node and Chromium keep
+# temporary files in TMPDIR. An empty value is no absolute path: node reads an empty HOME as a home
+# folder of '', and Playwright then looks for Chromium in a .cache folder inside the checkout.
 check_folder_variable() {
-  [ -n "$2" ] || return 0
   case $2 in
     /*) ;;
+    '') could_not_run "$1 is set but empty, so a program can read it as a relative path into the checkout: node reads an empty HOME as no home folder, and Playwright then looks for Chromium in the checkout. Give an absolute path outside the checkout and the folder for the result" ;;
     *) could_not_run "$1 is the relative path $2, which names a folder inside the checkout when a program runs there. Give an absolute path outside the checkout" ;;
   esac
   outside "$2" ||
     could_not_run "$1 is $2, which is inside the checkout or the folder for the result, or could lead there through a link that leads nowhere or a .. part, so a program could read a file the change chose from it. Give a folder outside both"
 }
-check_folder_variable HOME "${HOME-}"
-check_folder_variable TMPDIR "${TMPDIR-}"
+[ -z "${HOME+set}" ] || check_folder_variable HOME "$HOME"
+[ -z "${TMPDIR+set}" ] || check_folder_variable TMPDIR "$TMPDIR"
+[ -z "${PLAYWRIGHT_BROWSERS_PATH+set}" ] || check_folder_variable PLAYWRIGHT_BROWSERS_PATH "$PLAYWRIGHT_BROWSERS_PATH"
 
 # The real path of the program file at the absolute path $1, with every link followed. Shell
 # builtins cannot read a link, so a link is read with the readlink on PATH, and only when that
@@ -1170,7 +1179,8 @@ run_git() {
 
 # The checkout: the top of a full clone, not shallow or sparse, at the head commit, with nothing
 # changed and nothing ignored in it. usabl check reads guarded files from the checkout, so it must
-# hold exactly the head commit's files.
+# hold exactly the head commit's files. git status trusts what it recorded at checkout, so step 4
+# also reads every file again.
 top=$(run_git rev-parse --show-toplevel) ||
   could_not_run "git cannot read the checkout in $here. If git says its owner is not you, run the script as the user that owns the clone, or add the folder to safe.directory in git's system config: the script reads no git settings from the home folder"
 [ "$top" = "$here" ] || could_not_run "run it at the top of the checkout, $top, not in $here"
@@ -1248,6 +1258,28 @@ cli=$engine_real/dist/cli.js
 # inside the checkout would read as part of the change.
 [ -f "$archive" ] || could_not_run "the build archive $archive is not a file"
 "$mkdir_bin" "$out" 2>/dev/null || could_not_run "could not make the folder for the result, $out. It must not exist yet, and the folder that holds it must"
+
+# Every tracked file on disk holds the head commit's bytes. git status trusts the time and size it
+# recorded for each file, so it misses a file whose bytes changed while those stayed the same, and a
+# file that a replace ref the clone fetched made the checkout write with other bytes. So git reads
+# every tracked file again, into a new index made from the head commit with no replace ref, kept in
+# the folder for the result and removed after. Any file still listed holds other bytes.
+(
+  GIT_INDEX_FILE=$out/head.index
+  export GIT_INDEX_FILE
+  run_git read-tree "$head" && run_git update-index -q --refresh && run_git diff-files --name-only -z > "$out/head-differs"
+) || could_not_run "git could not compare the files in the checkout with the head commit"
+differs=$(cd "$out" && "$node_bin" -e '
+const fs = require("node:fs");
+const names = fs.readFileSync(process.argv[1], "utf8").split("\0").filter((name) => name !== "");
+for (const file of process.argv.slice(1)) fs.rmSync(file, { force: true });
+const shown = (name) => "      " + JSON.stringify(name).replace(/[^\x20-\x7e]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+const lines = names.slice(0, 10).map(shown);
+if (names.length > 10) lines.push("      and " + (names.length - 10) + " more");
+process.stdout.write(lines.join("\n"));
+' "$out/head-differs" "$out/head.index") || could_not_run "could not read the list of files in the checkout that differ from the head commit"
+[ -z "$differs" ] ||
+  could_not_run "a file in the checkout is not the head commit's file, though git status can read clean: git reads each file below from disk with other bytes than the head commit holds. A replace ref the clone fetched, a file changed after checkout, or Git LFS, another filter, or core.autocrlf in the home folder's git config can cause this. Run it in a fresh clone made without these, as docs/guides/ci-gate.md says" "$differs"
 
 # 5. The build archive matches the digest the build job gave, when it gave one. The digest of the
 # archive this script reads is what the Result records, so the verdict names the bytes it judged.
