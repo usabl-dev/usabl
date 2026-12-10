@@ -1434,6 +1434,26 @@ describe('the panel tells a developer what to do next', { timeout: 40_000 }, () 
       await same.context().close();
     });
 
+    it('shows the findings for an exact route even when a masked route also matches', async () => {
+      const current = result({
+        coverage: {
+          changedFiles: ['src/reset.tsx'],
+          affected: [
+            { screenId: 'reset', url: '/reset/[REDACTED]', provenance: 'route-graph' },
+            { screenId: 'done', url: '/reset/done', provenance: 'route-graph' },
+          ],
+          unresolvedFiles: [],
+          gaps: [],
+          nothingToCheck: false,
+        },
+        findings: [finding({ screenId: 'done', whatUserExperiences: 'Focus leaves the confirmation dialog.' })],
+      });
+      const page = await mount(projectOverlay(current), { path: '/reset/done' });
+      const panel = await openPanel(page);
+      expect(await panel.getByText('Focus leaves the confirmation dialog.', { exact: true }).count()).toBe(1);
+      await page.context().close();
+    });
+
     it('never reads a bare ref as a route, even when it equals a path segment', async () => {
       const bare = result({
         summary: 'regression: 1 gating finding',
