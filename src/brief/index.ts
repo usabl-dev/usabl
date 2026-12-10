@@ -28,7 +28,7 @@ import type {
   RequirementBundle,
   UsablConfig,
 } from '../contracts/index.js';
-import { computeCoverage } from '../coverage/planner.js';
+import { computeCoverage, UNFOLLOWED_ALIAS_CONFIG_REASON } from '../coverage/planner.js';
 import { parseDocsManifest, type DocsManifest } from '../coverage/docs-manifest.js';
 import { computeDocsCoverage, type DocsCoverage } from '../coverage/docs-planner.js';
 import { DONE_CONDITIONS } from '../coverage/completeness.js';
@@ -199,6 +199,7 @@ function viaOf(screen: AffectedScreen): string {
     case 'docs-manifest':
       return 'docs page sources';
     case 'wide-blast':
+      if (screen.reason === UNFOLLOWED_ALIAS_CONFIG_REASON) return 'every screen, for a tsconfig extends or references entry usabl could not follow';
       if (screen.reason !== undefined) return 'dependency change';
       return screen.profile === 'docs' ? 'docs shared glob' : 'wide blast glob';
   }

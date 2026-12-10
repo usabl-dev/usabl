@@ -410,6 +410,10 @@
   children from the browser, not the whole document tree. On a test page of 7,206 elements the
   data a lookup receives fell from 1.7 MB to 0.14 MB. On that one test page, on a loaded machine,
   a lookup took about 205 ms before and 29 ms after. It finds the same element as before.
+- A command run with no `usabl.config.json` at the path it reads, such as `usabl check` before
+  `usabl init`, now exits 2 (refused) instead of 4 (run failed). The message is the same: run
+  `usabl init`, or pass `--config`. A config that is there but cannot be read or parsed still
+  exits 4. Both codes are failures, so nothing that read 4 as a failure reads 2 as a pass.
 - `usabl install --ci` and `usabl install --docs-ci` set up submodules in the CI checkouts usabl
   reads or builds from when the repository has a `.gitmodules` file at install time. The build
   checkout ("Checkout pull request head" in `build-app`) and the judge's head checkout ("Checkout
@@ -660,6 +664,99 @@
   like `a.a.a` with no `://`, no longer stalls a scan: scrubbing it took time that grew with the
   square of its length, and now grows in proportion to it. Redaction and URL stripping output are
   unchanged.
+
+- usabl reads a `tsconfig.json`, `tsconfig.app.json`, or `jsconfig.json`, and each config of a
+  relative `extends` chain, the way TypeScript reads it: with comments and trailing commas, a line
+  comment that ends at any line break (U+2028 and U+2029 included), every space TypeScript skips
+  (a no-break space or a form feed, for example), TypeScript's string escapes such as `\x41`, its
+  number forms such as `0x1F`, an empty or comment-only file as an empty object, and a file that
+  starts with a UTF-16 byte order mark as UTF-16. An extends is found as TypeScript finds it: as
+  written, then with `.json` added, with a backslash read as a slash. A `paths` target or a
+  `baseUrl` that starts with `${configDir}` is read from the folder of the config usabl started
+  from. Before, such a config gave no path aliases, or the wrong ones, or a line comment hid the
+  alias after it, so a screen that reached a changed file only through an alias was left out of
+  the plan, and when another screen reached the same file, the run said nothing about it. Gate
+  effect: such a run can now plan more screens. One case can plan others in their place: when an
+  extends names `./base` and both `base` and `base.json` exist, usabl now reads `base`, as
+  TypeScript does, where it read `base.json` before.
+- usabl finds the configs of a folder as TypeScript finds them. It reads the path aliases in
+  `jsconfig.json` in a folder with no `tsconfig.json`, and it reads each entry of a config's
+  `references`, a config file or a folder that holds `tsconfig.json`, as one more config with its
+  own extends chain. When the app folder holds only `jsconfig.json`, the nearest folder above it
+  with a `tsconfig.json` or `tsconfig.app.json` is still read. In a folder above the app folder,
+  such as a monorepo root that lists every package, only that folder's own configs and the listed
+  configs whose folder holds the router file are read, since TypeScript applies a package's config
+  only to that package. Before, usabl read aliases only from `tsconfig.json` and
+  `tsconfig.app.json`. So in a Nuxt 4 app, whose root `tsconfig.json` lists its configs in
+  `references`, or a Vue CLI app with `@/` in `jsconfig.json`, a screen that reached a changed file
+  only through an alias was left out of the plan while the run ended `verified`. Gate effect: such
+  a run now plans that screen, or checks every screen when a config it lists cannot be followed,
+  as below.
+- Each tsconfig keeps its own path aliases. TypeScript compiles a file with the one config that
+  includes it and never merges the configs of a folder, and usabl cannot tell which config
+  includes a file, so an import is followed through every config that maps it. Before, the configs
+  of a folder were merged into one list where the first config read won a shared prefix, so a
+  config the app never uses, such as a `tsconfig.node.json` with its own `@/`, could hide the
+  app's mapping and drop a screen from the plan while the run ended `verified`. The conflict note
+  now shows only when the configs lead an import to more than one file, and asks to make the
+  configs that map the alias map it to one folder. Gate effect: such a run can now plan more
+  screens.
+- An error in a committed tsconfig that the team can fix is now a `not-covered` gap that names the
+  config, in any run that changes a UI file, so the run ends `not_covered`. That is a config that
+  does not parse or whose root is not an object; an extends that comes back to a config already in
+  its chain, is an empty string, is not a string, or names something usabl cannot open as a file,
+  such as a link that loops; a `references` that is not a list, an entry that is not an object or
+  is `null`, or a `path` usabl cannot open as a file; and a `tsconfig.json`, `jsconfig.json`, or
+  `tsconfig.app.json` that usabl cannot open as a file, which stopped the run with exit 4 before.
+  A `references` entry that is an object with no `path` string names no config, and usabl skips
+  it, as TypeScript does. One config usabl cannot open gives one gap. TypeScript reports each of
+  these as an error, with three exceptions: an extends name that ends with `.json` and is a link
+  to `/dev/null`, which TypeScript reads as an empty config; a top config TypeScript never reads,
+  such as a `tsconfig.app.json` no config names; and a `null` entry in `references`, which stops
+  TypeScript with an internal error. The gap reason starts with what to fix. Before, a screen that reached a changed file only through an alias in such a config could
+  drop out of the plan, and the run could end `verified` while that screen was never checked. A
+  run that changes no UI file checks every screen for a dependency change, so there the config is
+  a discovery note. Gate effect: such a run that was `verified` is now `not_covered`.
+- When usabl cannot follow a tsconfig extends or references entry for a reason no committed file
+  can fix, a run that changes a UI file now checks every screen, and a discovery note names the
+  config and what usabl did not follow. That is a config that does not exist, a package such as
+  `@tsconfig/node20` (installed or not), a `references` path into `node_modules`, a path that leads
+  outside the repository, a config past the tenth in one extends chain, the extends names past the
+  fiftieth in one chain, the configs past the fiftieth that the `references` of one folder's
+  configs lead to, and the `references` entries past the thousandth in one folder. A name that
+  leads to a config already looked up does not count toward the fifty. When a `.gitignore` names a
+  folder above a missing config, the note says a setup step, such as the framework's, usually
+  writes it; usabl reads only plain lines with no wildcard, and checks at most the first 16
+  folders of the path. The note says why and what it costs before it lists what was not followed,
+  and it names each config only as the config writes it, so the scrub still finds a password in a
+  URL-shaped name. Before, usabl read no aliases from such a config and planned only the
+  screens it traced, so a screen that reached a changed file only through one of its aliases could
+  be left out while the run ended `verified`. Gate effect: the config itself never blocks, but a
+  run that checks every screen can end `regression` for an accessibility barrier on a screen it did
+  not check before, or `not_covered` for a route in the router file that usabl cannot read, as a
+  dependency change can. In CI, where the judge never installs packages or runs a framework's setup
+  step, every pull request that changes a UI file now checks every screen, and takes longer, in: a
+  SvelteKit app, whose `tsconfig.json` or `jsconfig.json` extends `./.svelte-kit/tsconfig.json`; a
+  Nuxt 3 app, whose `tsconfig.json` extends `./.nuxt/tsconfig.json`; a Nuxt 4 app, whose
+  `tsconfig.json` lists four configs in `.nuxt/` in `references`; an app whose config extends a
+  package, such as a create-vue app (`@vue/tsconfig`), an Astro or Expo app, or one on an
+  `@tsconfig/*` base; and a repository whose root `tsconfig.json` extends a package, or lists in
+  `references` a config that does and whose folder holds the router file. An app whose configs
+  extend and list only configs committed in the repository, or none, such as a create-vite React,
+  Next.js, or Angular app, or a monorepo whose packages list each other in `references`, still
+  plans only the screens the change reaches.
+- `usabl check --help` and the docs said `--self-check` and the stop hook always exit 0. They now
+  say self-check exits 0 for any result it reaches, 2 with no `usabl.config.json`, and 4 when
+  another error stops it first, and that both exit 2 when the command line is refused.
+- `usabl doctor` and `usabl drift routes` no longer tell you to run `usabl init` for a
+  `usabl.routes.json` that init would not write. When the router file gives no route, they say how
+  to map screens by hand and name the new guide, `docs/guides/map-screens.md`.
+- `usabl init` reads the dev server port of a webpack app from `devServer.port` in its webpack
+  config, parsed and never run, so `appBaseUrl` and every generated `surfaces[].url` name that
+  port. A config that sets no port, or sets it in a way usabl does not read, gets the webpack
+  default, 8080, with a `Review:` note.
+- The workspace source scan of an app at the repository root no longer lists the files under
+  `node_modules`. It lists the same source files as before.
 - When `usabl init` cannot read the dev server's port, it tells you to update both `appBaseUrl`
   and each generated `surfaces[].url` in `usabl.config.json`. The CI setup instructions also
   tell you to keep each route path when changing the server address.

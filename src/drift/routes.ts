@@ -7,6 +7,7 @@
 import type { FsGlob } from '../contracts/index.js';
 import { parseConfiguredManifest, parseDiscoveredManifest } from '../coverage/route-manifest.js';
 import type { RouteFileGap, RouteManifest } from '../coverage/route-manifest.js';
+import { initWritesRoutes, missingSidecarForDrift } from '../init/routes-advice.js';
 import { neutralize } from '../primitives/neutralize.js';
 
 export interface RoutesDrift {
@@ -91,9 +92,11 @@ export async function runRoutesDrift(fs: FsGlob, routerFile: string): Promise<Ro
   // of URL-only discovery. A route usabl found but could not read refuses below instead.
   const configured = await parseConfiguredManifest(fs);
   if (configured === null) {
+    // init writes the sidecar only when it reads a route from the router file, so the advice
+    // depends on whether it would.
     return {
       exitCode: 2,
-      stderr: 'usabl: usabl.routes.json not found. Run "usabl init" to create the sidecar.\n',
+      stderr: missingSidecarForDrift(await initWritesRoutes(fs, routerFile)),
     };
   }
 
