@@ -28,18 +28,59 @@
 #                                        usabl-result.json and usabl-comment.md.
 #   USABL_BUILD_SHA256   --build-sha256  Optional. The sha256 the build job gave for the archive.
 #
-# Run it with sh at the top of a fresh, full clone, at the head commit, with nothing changed. Every
-# PATH entry must be absolute and outside the checkout and the folder for the result, and node and
-# git are each run by their full path, so it runs no program the change chose. It prints no page
-# text of its own: the report it prints is usabl's, scrubbed.
+# Run it with sh, never bash, by the path of this file, at the top of a fresh, full clone, at the
+# head commit, with nothing changed. It first runs itself again under /usr/bin/env -i, so every
+# program it runs gets only the inputs, PATH, HOME, TMPDIR, and the locale, and no setting such as
+# LD_LIBRARY_PATH, NODE_OPTIONS, or a GIT_ variable that could make a program load code from the
+# checkout. PATH entries, HOME, and TMPDIR must be absolute and outside the checkout and the folder
+# for the result, and each program it runs must really be outside both, also through links, so no
+# program the change commits runs through PATH. It prints no page text of its own: the report it
+# prints is usabl's, scrubbed.
 # See "Run the gate in another CI" in docs/guides/ci-gate.md.
 
-# A shell such as bash takes functions from the environment, and one named like a command runs in
-# its place. None of these is a function here.
-unset -f '[' cat cd command git grep kill mkdir node printf pwd sleep test wait 2>/dev/null || :
+# 0. Run again in a clean environment. This is the first command, so before it only the shell
+# itself has read the environment, and this block runs only special builtins and the two programs
+# at the fixed paths /usr/bin/env and /bin/sh. exec keeps the process id, so USABL_GATE_PID equal
+# to $$ marks the clean run this block started. Read from standard input, or named without a
+# folder, the script has no path to run again, so it stops.
+case ${USABL_GATE_PID-} in
+  "$$") ;;
+  '')
+    case $0 in
+      */*)
+        exec /usr/bin/env -i USABL_GATE_PID="$$" \
+          ${USABL_BASE+"USABL_BASE=$USABL_BASE"} \
+          ${USABL_HEAD+"USABL_HEAD=$USABL_HEAD"} \
+          ${USABL_TRUSTED_REF+"USABL_TRUSTED_REF=$USABL_TRUSTED_REF"} \
+          ${USABL_ENGINE+"USABL_ENGINE=$USABL_ENGINE"} \
+          ${USABL_BUILD_ARCHIVE+"USABL_BUILD_ARCHIVE=$USABL_BUILD_ARCHIVE"} \
+          ${USABL_OUT+"USABL_OUT=$USABL_OUT"} \
+          ${USABL_BUILD_SHA256+"USABL_BUILD_SHA256=$USABL_BUILD_SHA256"} \
+          ${PATH+"PATH=$PATH"} \
+          ${HOME+"HOME=$HOME"} \
+          ${TMPDIR+"TMPDIR=$TMPDIR"} \
+          ${LANG+"LANG=$LANG"} \
+          ${LC_ALL+"LC_ALL=$LC_ALL"} \
+          ${LC_COLLATE+"LC_COLLATE=$LC_COLLATE"} \
+          ${LC_CTYPE+"LC_CTYPE=$LC_CTYPE"} \
+          ${LC_MESSAGES+"LC_MESSAGES=$LC_MESSAGES"} \
+          ${LC_MONETARY+"LC_MONETARY=$LC_MONETARY"} \
+          ${LC_NUMERIC+"LC_NUMERIC=$LC_NUMERIC"} \
+          ${LC_TIME+"LC_TIME=$LC_TIME"} \
+          /bin/sh "$0" ${1+"$@"}
+        ;;
+    esac
+    exec /usr/bin/env -i /bin/sh -c "printf 'usabl gate: could not run (exit 4). Nothing was judged, so this blocks.\n  - %s.\n' 'run it as sh followed by the path of this file, such as sh /path/to/ci/usabl-gate.sh. Read from standard input, or named without a folder, it has no path it can run again in a clean environment' >&2; exit 4"
+    ;;
+  *)
+    exec /usr/bin/env -i /bin/sh -c "printf 'usabl gate: could not run (exit 4). Nothing was judged, so this blocks.\n  - %s.\n' 'USABL_GATE_PID is set. The script sets it only for the clean run it starts itself, so unset it' >&2; exit 4"
+    ;;
+esac
 
 set -u
 
+newline='
+'
 server_pid=
 
 # Stop the build server, if it runs. This runs on every exit, so no server is left behind.
@@ -173,9 +214,9 @@ if [ -n "$expected_digest" ]; then
   [ "${#expected_digest}" -eq 64 ] || could_not_run "USABL_BUILD_SHA256 must be 64 lowercase hex characters"
 fi
 
-# 2. Where it runs, PATH, node and git, and the checkout. Until PATH is checked, only shell builtins
-# run: a program found through PATH in the checkout or in the folder for the result would be one
-# the change chose, and git and usabl look programs up through the same PATH.
+# 2. Where it runs, PATH, HOME and TMPDIR, the programs, and the checkout. Until PATH is checked,
+# only shell builtins run: a program found through PATH in the checkout or in the folder for the
+# result would be one the change chose, and git and usabl look programs up through the same PATH.
 here=$(pwd -P) || could_not_run "it cannot read the folder it runs in"
 [ -e "$here/.git" ] || could_not_run "run it at the top of the checkout. The folder it runs in, $here, holds no .git"
 out_place=$(place_of "$out") ||
@@ -197,31 +238,106 @@ while [ -n "$path_rest" ]; do
     could_not_run "PATH has the entry $path_entry, which is inside the checkout or the folder for the result, or could lead there through a link that leads nowhere or a .. part, so a program found there could be one the change chose. Take it off PATH"
 done
 
-# node and git are each found once, by their real paths, and run by that path from then on. node is
-# asked for its own path from the root folder, so a version manager shim picks its version from no
-# file in the checkout.
-command -v node > /dev/null 2>&1 || could_not_run "node must be on PATH"
-node_bin=$(cd / && node -p process.execPath) || could_not_run "node on PATH did not say where its program is"
+# HOME and TMPDIR reach every program it runs, so each must be outside both folders too: git and
+# Playwright read files from the home folder, and node and Chromium keep temporary files in TMPDIR.
+check_folder_variable() {
+  [ -n "$2" ] || return 0
+  case $2 in
+    /*) ;;
+    *) could_not_run "$1 is the relative path $2, which names a folder inside the checkout when a program runs there. Give an absolute path outside the checkout" ;;
+  esac
+  outside "$2" ||
+    could_not_run "$1 is $2, which is inside the checkout or the folder for the result, or could lead there through a link that leads nowhere or a .. part, so a program could read a file the change chose from it. Give a folder outside both"
+}
+check_folder_variable HOME "${HOME-}"
+check_folder_variable TMPDIR "${TMPDIR-}"
+
+# The real path of the program file at the absolute path $1, with every link followed. Shell
+# builtins cannot read a link, so a link is read with the readlink on PATH, and only when that
+# readlink is no link itself and is outside both folders. It fails for a link that leads nowhere, a
+# chain of more than 40 links, or a link it cannot read.
+readlink_bin=
+real_program() {
+  program_at=$1
+  program_links=0
+  while [ -h "$program_at" ]; do
+    program_links=$((program_links + 1))
+    [ "$program_links" -le 40 ] || return 1
+    if [ -z "$readlink_bin" ]; then
+      readlink_found=$(command -v readlink) || return 1
+      case $readlink_found in
+        /*) ;;
+        *) return 1 ;;
+      esac
+      if [ -h "$readlink_found" ] || ! [ -f "$readlink_found" ] || ! outside "$readlink_found"; then
+        return 1
+      fi
+      readlink_bin=$readlink_found
+    fi
+    program_to=$("$readlink_bin" "$program_at" && printf x) || return 1
+    program_to=${program_to%x}
+    program_to=${program_to%"$newline"}
+    case $program_to in
+      '') return 1 ;;
+      /*) program_at=$program_to ;;
+      *) program_at=${program_at%/*}/$program_to ;;
+    esac
+  done
+  [ -f "$program_at" ] || return 1
+  place_of "$program_at"
+}
+
+# node is found once, and its real path is checked before it runs. It is asked for its own program
+# from the root folder, so a version manager shim picks its version from no file in the checkout.
+# The shim runs by the path PATH gave, because some shims read the name they were run by.
+node_found=$(command -v node) || could_not_run "node must be on PATH"
+case $node_found in
+  /*) ;;
+  *) could_not_run "node on PATH is not a program file" ;;
+esac
+node_real=$(real_program "$node_found") ||
+  could_not_run "node on PATH, $node_found, is a link the script cannot follow. It leads nowhere or through more than 40 links, or readlink, which the script needs to read a link, is not on PATH, is a link itself, or is inside the checkout or the folder for the result"
+outside "$node_real" ||
+  could_not_run "node on PATH, $node_found, is the program $node_real, which is inside the checkout or the folder for the result"
+node_bin=$(cd / && "$node_found" -p process.execPath) ||
+  could_not_run "node on PATH, $node_found, did not say where its program is. A version manager shim needs a node version set for the root folder, where the script asks it"
 case $node_bin in
-  /*/*) node_folder=${node_bin%/*} ;;
-  /*) node_folder=/ ;;
+  /*) ;;
   *) could_not_run "node on PATH did not say where its program is" ;;
 esac
-outside "$node_folder" || could_not_run "node runs the program $node_bin, which is inside the checkout or the folder for the result"
-git_found=$(command -v git) || could_not_run "git must be on PATH"
-git_bin=$(cd / && "$node_bin" -e 'process.stdout.write(require("node:fs").realpathSync(process.argv[1]))' "$git_found") ||
-  could_not_run "git on PATH, $git_found, is not a program file"
-case $git_bin in
-  /*/*) git_folder=${git_bin%/*} ;;
-  /*) git_folder=/ ;;
-  *) could_not_run "git on PATH, $git_found, is not a program file" ;;
-esac
-outside "$git_folder" || could_not_run "git on PATH is the program $git_bin, which is inside the checkout or the folder for the result"
+outside "$node_bin" || could_not_run "node runs the program $node_bin, which is inside the checkout or the folder for the result"
+
+# Every other program is found once, and its real path, read by node, must be outside both folders.
+# So a link from an outside folder into the checkout, such as one a setup step like npm link makes,
+# is refused. It runs by the path PATH gave, which leads to that same file, so a program that reads
+# the name it was run by, such as BusyBox, still works. A shell builtin of the name runs no file.
+find_program() {
+  found=$(command -v "$1") || could_not_run "$1 must be on PATH"
+  case $found in
+    /*) ;;
+    *) return 0 ;;
+  esac
+  found_real=$(cd / && "$node_bin" -e 'process.stdout.write(require("node:fs").realpathSync(process.argv[1]))' "$found") ||
+    could_not_run "$1 on PATH, $found, is not a program file"
+  outside "$found_real" ||
+    could_not_run "$1 on PATH, $found, is the program $found_real, which is inside the checkout or the folder for the result"
+}
+find_program git
+git_bin=$found
+find_program mkdir
+mkdir_bin=$found
+find_program grep
+grep_bin=$found
+find_program cat
+cat_bin=$found
+find_program sleep
+sleep_bin=$found
 
 # Every git this script runs reads no settings from the home folder, where a job that shares the
-# host could leave a filter program, and starts no fsmonitor or hook program and no fetch.
+# host could leave a filter program, starts no fsmonitor or hook program and no fetch, and reads
+# each object as stored, so no replace ref in the clone makes it read one object as another.
 run_git() {
-  HOME=/dev/null XDG_CONFIG_HOME=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=none GIT_NO_LAZY_FETCH=1 \
+  HOME=/dev/null XDG_CONFIG_HOME=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=none GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 \
     "$git_bin" -c core.fsmonitor= -c core.hooksPath=/dev/null "$@"
 }
 
@@ -256,8 +372,6 @@ case $? in
   *) could_not_run "git could not read core.sparseCheckout" ;;
 esac
 tracked=$(run_git ls-files -v) || could_not_run "git could not list the files in the checkout"
-newline='
-'
 case $newline$tracked in
   *"$newline"[!H]*)
     could_not_run "a file in the checkout has a mark that keeps git from comparing it with the head commit, such as skip-worktree or assume-unchanged, so the file on disk may not be the head's. Run it in a fresh clone"
@@ -306,7 +420,7 @@ cli=$engine_real/dist/cli.js
 # The folder for the result is outside the checkout too, as step 2 checked. Every file written
 # inside the checkout would read as part of the change.
 [ -f "$archive" ] || could_not_run "the build archive $archive is not a file"
-mkdir "$out" 2>/dev/null || could_not_run "could not make the folder for the result, $out. It must not exist yet, and the folder that holds it must"
+"$mkdir_bin" "$out" 2>/dev/null || could_not_run "could not make the folder for the result, $out. It must not exist yet, and the folder that holds it must"
 
 # 5. The build archive matches the digest the build job gave, when it gave one. The digest of the
 # archive this script reads is what the Result records, so the verdict names the bytes it judged.
@@ -334,13 +448,13 @@ export USABL_BUILD_DIGEST
 "$node_bin" "$cli" serve-build --dir "$out/build" --trusted-ref "$base" > "$out/serve.log" 2>&1 &
 server_pid=$!
 tries=0
-until grep -q 'usabl: serving' "$out/serve.log" 2>/dev/null; do
+until "$grep_bin" -q 'usabl: serving' "$out/serve.log" 2>/dev/null; do
   if ! kill -0 "$server_pid" 2>/dev/null || [ "$tries" -ge 60 ]; then
-    cat "$out/serve.log" >&2
+    "$cat_bin" "$out/serve.log" >&2
     could_not_run "the build server did not start. Its log is above"
   fi
   tries=$((tries + 1))
-  sleep 1
+  "$sleep_bin" 1
 done
 
 # 8. The judge. The trusted ref is the base commit, so the change cannot rewrite the policy it is
@@ -352,8 +466,9 @@ code=0
 stop_server
 
 # 10. Check the Result before anything reads it: the schema, an exit code that matches the process,
-# the isolated browser, and the build digest. Node builtins only, run outside the checkout.
-policy=$(cd "$out" && USABL_EXIT=$code USABL_RESULT="$out/usabl-result.json" "$node_bin" <<'NODE'
+# the isolated browser, the build digest, and the list of guarded paths. Node builtins only, run
+# outside the checkout. The answer is hold or clear, and with hold, the paths usabl named.
+answer=$(cd "$out" && USABL_EXIT=$code USABL_RESULT="$out/usabl-result.json" "$node_bin" <<'NODE'
 const fs = require('node:fs');
 const refuse = (why) => {
   process.stderr.write('usabl gate: the Result is not valid: ' + why + '\n');
@@ -374,9 +489,24 @@ if (result.accessibilityExitCode === 2) refuse('its accessibilityExitCode is 2, 
 const judge = result.judge;
 if (judge === null || typeof judge !== 'object' || judge.isolatedBrowser !== true) refuse('the Result does not record the isolated browser');
 if (judge.buildDigest !== process.env.USABL_BUILD_DIGEST) refuse('the Result does not record the digest of the build this script read');
-process.stdout.write(result.verdict === 'approval_required' ? 'hold' : 'clear');
+const guarded = result.dirtyGuardedPaths;
+if (!Array.isArray(guarded) || !guarded.every((path) => typeof path === 'string')) refuse('it has no list of guarded paths');
+if (result.verdict !== 'approval_required') {
+  process.stdout.write('clear');
+  process.exit(0);
+}
+// Each path as a JSON string of printable ASCII, so a name with a control or bidirectional
+// character prints as an escape, never as itself.
+const shown = (path) => '      ' + JSON.stringify(path).replace(/[^\x20-\x7e]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+const lines = guarded.slice(0, 50).map(shown);
+if (guarded.length > 50) lines.push('      and ' + (guarded.length - 50) + ' more, in dirtyGuardedPaths in usabl-result.json');
+if (guarded.length === 0) lines.push('      none named; the usabl report says why');
+process.stdout.write(['hold', ...lines].join('\n'));
 NODE
 ) || could_not_run "the judge produced no valid Result, so there is no usabl report. The reason is above"
+policy=${answer%%"$newline"*}
+guarded_lines=${answer#"$policy"}
+guarded_lines=${guarded_lines#"$newline"}
 case $policy in
   hold | clear) ;;
   *) could_not_run "the check of the Result gave no policy answer, so the script cannot tell whether a guarded file changed" ;;
@@ -390,18 +520,19 @@ enforce_exit=0
 run_git cat-file blob "$base:usabl.config.json" > "$out/base-usabl.config.json" 2>/dev/null || :
 (cd "$out" && "$node_bin" "$cli" comment --config "$out/base-usabl.config.json" < "$out/usabl-result.json" > "$out/usabl-comment.md") || :
 report=no
-if [ -s "$out/usabl-comment.md" ] && grep -q -F '<!-- usabl-report -->' "$out/usabl-comment.md"; then
+if [ -s "$out/usabl-comment.md" ] && "$grep_bin" -q -F '<!-- usabl-report -->' "$out/usabl-comment.md"; then
   report=yes
   printf 'usabl report, also in %s:\n\n' "$out/usabl-comment.md"
-  cat "$out/usabl-comment.md"
+  "$cat_bin" "$out/usabl-comment.md"
   printf '\n'
 fi
 
 # 12. Decide. Accessibility first, then the report, then policy, so exit 2 always means
-# accessibility passed.
+# accessibility passed. With a guarded change, it names the paths usabl decided from, so a team can
+# check each one against its code owner rules.
 guarded_also() {
   if [ "$policy" = hold ]; then
-    printf '  - a guarded file changed too, or the requirements could not be loaded, so a code owner must also approve this change\n'
+    printf '  - a guarded file changed too, or the requirements could not be loaded, so a code owner must also approve this change. usabl names these paths:\n%s\n' "$guarded_lines"
   fi
 }
 case $enforce_exit in
@@ -409,8 +540,8 @@ case $enforce_exit in
     [ "$report" = yes ] || could_not_run "the usabl report did not render. Its reason is above"
     if [ "$policy" = hold ]; then
       printf 'usabl gate: block (exit 2). Accessibility passes, but a code owner must approve this change.\n'
-      printf '  - a guarded file changed, or the requirements could not be loaded; the usabl report says which\n'
-      printf '  - this script cannot see approvals. Let exit 2 through only as "When you may let exit 2 through" in docs/guides/ci-gate.md says\n'
+      printf '  - a guarded file changed, or the requirements could not be loaded. usabl names these paths:\n%s\n' "$guarded_lines"
+      printf '  - this script cannot see approvals. Let exit 2 through only as "When you may let exit 2 through" in docs/guides/ci-gate.md says, and only when a code owner rule covers each path above\n'
       exit 2
     fi
     printf 'usabl gate: pass. Accessibility and policy both pass for this head.\n'

@@ -498,33 +498,91 @@ Each input is a plain environment variable or an argument. An argument wins over
 
 What each input means for the judge:
 
-- **The checkout.** Run the script with `sh` at the top of a fresh, full clone: not a shallow
-  clone and not a sparse checkout, with no file marked skip-worktree or assume-unchanged. The head
-  commit is checked out and nothing in the checkout differs from it: no edited file, no untracked
-  file, and no file git ignores, such as a cache or a file another job left. `usabl check` reads
-  guarded files from the checkout, so the checkout must hold exactly the head commit's files. Keep
-  caches outside the checkout. If your CI puts files passed between jobs, such as the build
-  archive, into the workspace, move them outside the checkout before the step. The clone must hold
-  the base commit and the trusted ref. With submodules, clone each one with full history, as the
-  GitHub judge does.
-- **PATH, node, and git.** Node.js 22 and git 2.30 or later must be on `PATH`. Every `PATH` entry
-  must be an absolute folder outside the checkout and outside the folder for the result, also
-  when followed through links. Before it runs any program, the script checks each entry with shell
-  builtins and exits 4 on an empty entry, a relative entry, or an entry inside either folder,
-  because git and usabl find programs through the same `PATH`. It then asks `node` for its own
-  path once, from the root folder, and runs that program by its full path for every later step.
-  So a version manager shim, such as asdf, mise, or Volta, picks its version from your own
-  settings and the root folder, never from a file in the checkout. A node that is not a shim is
-  simpler still. The script runs git by its real path too. Its own git calls read no settings
-  from your home folder: if git says the checkout's owner is not you, run the script as the user
-  that owns the clone, or add the folder to `safe.directory` in git's system config.
+- **The checkout.** Run the script with `sh`, never `bash`, by the path of the file, at the top of
+  a fresh, full clone: not a shallow clone and not a sparse checkout, with no file marked
+  skip-worktree or assume-unchanged. The head commit is checked out and nothing in the checkout
+  differs from it: no edited file, no untracked file, and no file git ignores, such as a cache or a
+  file another job left. `usabl check` reads guarded files from the checkout, so the checkout must
+  hold exactly the head commit's files. Keep caches outside the checkout. If your CI puts files
+  passed between jobs, such as the build archive, into the workspace, move them outside the
+  checkout before the step. The clone must hold the base commit and the trusted ref. With
+  submodules, clone each one with full history, as the GitHub judge does. Fetch no replace refs
+  (`refs/replace/`): a mirror clone, or a fetch of every ref, brings in any that were pushed, and
+  git then writes a replaced file's other bytes into the checkout while `git status` reads clean.
+  A replace ref that swaps a guarded file's edit for its trusted bytes makes the script exit 0 for
+  that edit, and the script does not detect it yet. When your CI checks out
+  a merge commit it made of the change and the target branch, that merge commit is the head: pass
+  `git rev-parse HEAD`, not the change's own tip, or the script exits 4. A merge commit as the head
+  works, and a guarded edit it brings in still exits 2.
+- **The environment.** The script does not trust the environment it inherits for anything that
+  changes which code runs. A setting from the job can make a program load code the change commits:
+  an empty entry in `LD_LIBRARY_PATH`, such as the trailing colon that
+  `export LD_LIBRARY_PATH=/opt/x/lib:$LD_LIBRARY_PATH` leaves when the variable was unset, makes
+  the loader look for libraries in the folder a program runs in, which is the checkout, and
+  `NODE_OPTIONS=--require <name>` makes node look for that module in the checkout's
+  `node_modules` first. So the first thing the script does, with special shell builtins only, is
+  run itself again under `/usr/bin/env -i`, with `/bin/sh`, keeping only these variables:
+  - `USABL_BASE`, `USABL_HEAD`, `USABL_TRUSTED_REF`, `USABL_ENGINE`, `USABL_BUILD_ARCHIVE`,
+    `USABL_OUT`, and `USABL_BUILD_SHA256`: the inputs.
+  - `PATH`, which the script checks before it runs any program, as the next item says.
+  - `HOME`, kept as the job set it, not a fresh one: Playwright finds the Chromium you installed in
+    its folder under the home folder. The script exits 4 when `HOME` is relative or inside the
+    checkout or the folder for the result.
+  - `TMPDIR`, where node and Chromium keep temporary files, with the same check.
+  - `LANG`, `LC_ALL`, `LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`, and
+    `LC_TIME`: the locale.
+
+  It also sets `USABL_GATE_PID` to its own process id, to mark the clean run, and exits 4 if the
+  job set that variable. Everything else is dropped: every `LD_` variable, `NODE_OPTIONS`,
+  `NODE_PATH`, every `GIT_` variable, `PLAYWRIGHT_BROWSERS_PATH`, `USABL_STORAGE_STATE`,
+  `SHELLOPTS`, `BASHOPTS`, `BASH_ENV`, `ENV`, `CDPATH`, `IFS`, and exported shell functions. Its
+  own git calls then set `GIT_NO_REPLACE_OBJECTS=1`, so a replace ref in the clone does not make
+  them read one object as another. What this costs you: a node or git that needs
+  `LD_LIBRARY_PATH` to start cannot run, so the script exits 4; a preload in `NODE_OPTIONS` never
+  reaches usabl; Chromium must be in Playwright's default folder under `HOME`, since
+  `PLAYWRIGHT_BROWSERS_PATH` is dropped; and `USABL_STORAGE_STATE` does not reach usabl, so the
+  judge cannot sign in. Read from standard input, or named without a folder, the script has no path
+  to run again, so it exits 4. `/usr/bin/env` and `/bin/sh` must exist.
+
+  Some settings act before the script's first line, so no script can undo them. When `sh` is bash,
+  as on Fedora and RHEL, bash reads `SHELLOPTS` as it starts: with `onecmd` it reads only
+  the script's first line, a comment, and exits 0, and with `noexec` it runs nothing and exits 0.
+  Other settings in `SHELLOPTS`, such as `errexit` exported to carry `set -e` into scripts, change
+  nothing: the clean run drops them and gives the honest exit code. Under `bash`, rather than `sh`, bash also runs the file `BASH_ENV` names before the script, and a
+  function from the environment named `exec` replaces the builtin the script uses to run itself
+  again. So run the script with `sh`, and drop these variables in the step itself, as the example
+  below does with `env -u SHELLOPTS -u BASHOPTS -u BASH_ENV`. When `sh` is dash, as on Debian and
+  Ubuntu, dash reads none of them.
+- **PATH and the programs.** Node.js 22 and git 2.30 or later must be on `PATH`. Every `PATH`
+  entry must be an absolute folder outside the checkout and outside the folder for the result,
+  also when followed through links. Before it runs any program, the script checks each entry with
+  shell builtins and exits 4 on an empty entry, a relative entry, or an entry inside either folder,
+  because git and usabl find programs through the same `PATH`. A folder outside both can still
+  hold a link into the checkout, such as one `npm link` makes, so the script also checks where
+  each program really is before it runs it, and exits 4 when one is inside either folder. It finds
+  `node` first. When `node` is a link, as `/usr/bin/node` is on Fedora and a Homebrew node is, the
+  script reads where the link leads with the `readlink` on `PATH`, and only when that `readlink`
+  is no link itself and is outside both folders; otherwise it exits 4.
+  It then asks `node` for its own path once, from the root folder, and runs that program by its
+  full path for every later step. So a version manager shim, such as asdf, mise, or Volta, picks
+  its version from your own settings and the root folder, never from a file in the checkout. A
+  node that is not a shim is simpler still. Then node reads the real path of each other program
+  the script runs: `git`, `mkdir`, `grep`, `cat`, and `sleep`. The script runs each by the path
+  `PATH` gave, which leads to that same file. Apart from these, `readlink`, and the fixed
+  `/usr/bin/env` and `/bin/sh`, everything the script runs is a shell builtin. Its own
+  git calls read no settings from your home folder: if git says the checkout's owner is not you,
+  run the script as the user that owns the clone, or add the folder to `safe.directory` in git's
+  system config.
 - **The base commit.** It must be the commit the trusted ref names: the tip of the target branch
   as your CI fetched it. The script exits 4 for any other commit. usabl reads
   `usabl.config.json`, the requirements, the evidence floor, the waivers, and `appBaseUrl` at this
   commit, never from the head. On GitHub the base is the target branch's tip, and the change's
   author cannot choose it. The merge base is different: the author chooses it by choosing where
   to fork, and an older commit could miss a policy change made on the target branch since. Many
-  CIs give a "diff base" variable that is the merge base, so do not pass that. The change is every
+  CIs give a "diff base" variable that is the merge base, so do not pass that. Take the base from
+  the ref the job fetched, as the example below does, not from a CI variable that names the target
+  commit: when the target branch moves between the start of the pipeline and the fetch, that
+  variable names an older commit, and the script exits 4. The change is every
   file that differs between the head and the commit the head shares with the base, which is what
   a pull request shows; usabl finds that commit itself. Write the base as a full commit id of the
   repository's hash length: 40 lowercase hex characters for SHA-1, or 64 for SHA-256. A value of
@@ -562,7 +620,7 @@ sandbox cannot start, the run is not a pass.
 | 1    | Regression. The change adds accessibility barriers.                                                                                                             | Block: the step fails           |
 | 2    | Accessibility passes, but a guarded file changed or the requirements could not be loaded, so a code owner must approve. The script cannot see that approval. | Block: the step fails           |
 | 3    | Not covered. usabl could not check or decide all of this change.                                                                                                | Block: the step fails           |
-| 4    | Could not run. An input is missing or wrong, `PATH` has an entry in the checkout, the clone is shallow or sparse, the checkout is not the head as it is, a commit or the trusted ref is missing, the base is not the trusted ref's commit, the build or its server failed, or no valid Result. | Could not run: the step fails   |
+| 4    | Could not run. An input is missing or wrong, the script could not run itself again in a clean environment, `PATH`, `HOME`, or `TMPDIR` names a folder in the checkout, a program it runs is really in the checkout, the clone is shallow or sparse, the checkout is not the head as it is, a commit or the trusted ref is missing, the base is not the trusted ref's commit, the build or its server failed, or no valid Result. | Could not run: the step fails   |
 
 Any exit other than 0 must fail the step. A wrong guess is never a pass: when the script cannot
 find the base commit or the trusted ref, or cannot confirm the base is the commit the trusted ref
@@ -574,12 +632,15 @@ difference: `usabl check` exits 2 for a guarded change whatever the accessibilit
 
 Steps 5 to 10 are the steps of the GitHub judge, `usabl-scan`, in its order. Steps 1 to 4 check
 what a GitHub runner and the pull request event give the judge. Steps 11 and 12 stand in for the
-`gate-comment` and `usabl-required` jobs.
+`gate-comment` and `usabl-required` jobs. Before step 1, it runs itself again in a clean
+environment, as [What your CI must give usabl](#what-your-ci-must-give-usabl) says under "The
+environment".
 
 1. It checks every input. A missing or malformed one exits 4 before anything else runs.
 2. With shell builtins only, it checks it runs at the top of the checkout and that every `PATH`
-   entry is absolute and outside the checkout and the folder for the result. Then it finds `node`
-   and `git` once, by their real paths, and checks the checkout: a full clone, not shallow or
+   entry, `HOME`, and `TMPDIR` is absolute and outside the checkout and the folder for the result.
+   Then it finds `node`, `git`, `mkdir`, `grep`, `cat`, and `sleep` once, checks that each one's
+   real path is outside both folders, and checks the checkout: a full clone, not shallow or
    sparse, no marked file, at the head commit, with nothing changed and nothing ignored.
 3. It checks the trusted ref is a ref of exactly that name, or a commit id, that it names a
    commit, that the base commit is in the clone, and that the base is the commit the trusted ref
@@ -596,7 +657,9 @@ what a GitHub runner and the pull request event give the judge. Steps 11 and 12 
 10. It checks the Result: its schema, an exit code that matches the process, the isolated
     browser, and the build digest it scanned. Then it runs `usabl enforce accessibility` on it.
 11. It renders the report with `usabl comment`, using `usabl.config.json` at the base commit.
-12. It reads the policy part of the verdict and prints one line for each thing that blocks.
+12. It reads the policy part of the verdict and prints one line for each thing that blocks. With
+    a guarded change, it prints each path usabl named, the `dirtyGuardedPaths` of the Result, as a
+    JSON string on a line of its own.
 
 ### What the generic recipe loses
 
@@ -650,9 +713,10 @@ to set up in your own CI to keep it.
   `npm ci --ignore-scripts` where your app allows it. Never run the change's code in the job that
   runs the script: no install scripts, no build, no tests. Pass the build's sha256 to the judge by
   a channel the build job cannot write, if your CI has one. Share no cache with a job that runs
-  the change's code. The script runs no npm, and neither does the engine. The script's own git
-  calls read no settings from the home folder, and its `PATH` check keeps any program in the
-  checkout from running. That covers the script's own steps only, not a shared host.
+  the change's code. The script runs no npm, and neither does the engine. The script runs itself
+  again in a clean environment, its own git calls read no settings from the home folder, and its
+  checks of `PATH` and of each program keep any program in the checkout from running. That covers
+  the script's own steps only, not a shared host.
 - **The engine pin.** On GitHub, `usabl install --ci` writes the pin and `usabl doctor` reports a
   missing one. Here you write a full commit id into your pipeline by hand.
 - **The Chromium sandbox setting.** The GitHub judge turns off an Ubuntu setting that stops the
@@ -669,10 +733,16 @@ guarded file changed, or the requirements could not be loaded. It cannot see app
 blocks unless you let it through. Let it through only when your forge enforces all of these for
 the protected branch:
 
-- A code owner rule covers every path usabl guards at the base: each entry in `guardedPaths` in
-  `usabl.config.json` at the base, every file each glob entry matches, and the files usabl always
-  guards: `usabl.config.json`, `usabl.routes.json`, `usabl.docs.json`, `.usabl-evidence.json`, and
-  `.usabl-waivers.json`.
+- A code owner rule covers every path usabl guards at the base. Take that list from
+  `usabl.config.json` at the base and from the engine you pin, not from a copy in this guide or in
+  your pipeline: each entry in `guardedPaths`, every file each glob entry matches, the folder or
+  file the `requirements` key names, and the files usabl always guards, which `ALWAYS_GUARDED` in
+  `src/trust/guard.ts` lists at your pinned commit. A path missing from your owner rules is one a
+  change can edit with no approval.
+- Each time the script exits 2, it prints the paths usabl decided from, one JSON string to a line,
+  and `dirtyGuardedPaths` in `usabl-result.json` holds the same list. Before you let that run
+  through, check that a code owner rule covers each path, and that the forge asked that owner to
+  approve. If one is not covered, do not let it through: add the rule first.
 - The forge requires a code owner's approval before a change merges, and the approval must come
   from someone other than the change's author.
 - The forge drops approvals when new commits are pushed, so an approval is always of the current
@@ -680,12 +750,14 @@ the protected branch:
 - The step still fails on exit 1, 3, and 4.
 
 On GitHub, `usabl enforce policy` checks the owners, the author, and the head itself. Here your
-forge is the only check, so check its rules when `guardedPaths` changes.
+forge is the only check, so check its rules when `guardedPaths` or `requirements` changes, and
+when you move the engine pin.
 
 Exit 2 also covers a run whose requirements could not be loaded. In that run no guarded file may
 have changed, so no forge rule asks for an approval. A team that lets exit 2 through then passes
-a run with no requirements loaded. The usabl report says which case it is. If that matters to
-you, read the report before you merge, or do not let exit 2 through.
+a run with no requirements loaded. The paths the script prints include the requirements file usabl
+could not load, when it can name one, and the usabl report says which case it is. If that matters to you, read the
+report before you merge, or do not let exit 2 through.
 
 ### An example in plain shell steps
 
@@ -726,7 +798,9 @@ that already has Chromium's libraries, and drop `--with-deps`.
 
 Then, in a fresh, full clone of your repository at the head commit, move the build archive
 outside the checkout if your CI put it inside, fetch the target branch, take the base from the
-ref you fetched, and run the script:
+ref you fetched, and run the script with `sh`, by its path, with the shell settings bash reads at
+start dropped. If your CI checks out a merge commit it made, the head commit id is that merge
+commit's, from `git rev-parse HEAD`.
 
 ```sh
 mv "<where your CI put the archive>/usabl-app-build.tar" "$work/usabl-app-build.tar"
@@ -738,10 +812,10 @@ USABL_TRUSTED_REF="refs/remotes/origin/<target branch>" \
 USABL_ENGINE="$work/engine" \
 USABL_BUILD_ARCHIVE="$work/usabl-app-build.tar" \
 USABL_OUT="$work/out" \
-sh "$work/engine/ci/usabl-gate.sh"
+env -u SHELLOPTS -u BASHOPTS -u BASH_ENV sh "$work/engine/ci/usabl-gate.sh"
 ```
 
-The step fails unless the script exits 0. Keep `$work/out/usabl-comment.md` and
+`env -u` is in GNU, BSD, macOS, and BusyBox `env`. The step fails unless the script exits 0. Keep `$work/out/usabl-comment.md` and
 `$work/out/usabl-result.json` as the job's files, the way your CI keeps them.
 
 ### The script
@@ -781,18 +855,59 @@ This is `ci/usabl-gate.sh`, as it is in the engine's repository.
 #                                        usabl-result.json and usabl-comment.md.
 #   USABL_BUILD_SHA256   --build-sha256  Optional. The sha256 the build job gave for the archive.
 #
-# Run it with sh at the top of a fresh, full clone, at the head commit, with nothing changed. Every
-# PATH entry must be absolute and outside the checkout and the folder for the result, and node and
-# git are each run by their full path, so it runs no program the change chose. It prints no page
-# text of its own: the report it prints is usabl's, scrubbed.
+# Run it with sh, never bash, by the path of this file, at the top of a fresh, full clone, at the
+# head commit, with nothing changed. It first runs itself again under /usr/bin/env -i, so every
+# program it runs gets only the inputs, PATH, HOME, TMPDIR, and the locale, and no setting such as
+# LD_LIBRARY_PATH, NODE_OPTIONS, or a GIT_ variable that could make a program load code from the
+# checkout. PATH entries, HOME, and TMPDIR must be absolute and outside the checkout and the folder
+# for the result, and each program it runs must really be outside both, also through links, so no
+# program the change commits runs through PATH. It prints no page text of its own: the report it
+# prints is usabl's, scrubbed.
 # See "Run the gate in another CI" in docs/guides/ci-gate.md.
 
-# A shell such as bash takes functions from the environment, and one named like a command runs in
-# its place. None of these is a function here.
-unset -f '[' cat cd command git grep kill mkdir node printf pwd sleep test wait 2>/dev/null || :
+# 0. Run again in a clean environment. This is the first command, so before it only the shell
+# itself has read the environment, and this block runs only special builtins and the two programs
+# at the fixed paths /usr/bin/env and /bin/sh. exec keeps the process id, so USABL_GATE_PID equal
+# to $$ marks the clean run this block started. Read from standard input, or named without a
+# folder, the script has no path to run again, so it stops.
+case ${USABL_GATE_PID-} in
+  "$$") ;;
+  '')
+    case $0 in
+      */*)
+        exec /usr/bin/env -i USABL_GATE_PID="$$" \
+          ${USABL_BASE+"USABL_BASE=$USABL_BASE"} \
+          ${USABL_HEAD+"USABL_HEAD=$USABL_HEAD"} \
+          ${USABL_TRUSTED_REF+"USABL_TRUSTED_REF=$USABL_TRUSTED_REF"} \
+          ${USABL_ENGINE+"USABL_ENGINE=$USABL_ENGINE"} \
+          ${USABL_BUILD_ARCHIVE+"USABL_BUILD_ARCHIVE=$USABL_BUILD_ARCHIVE"} \
+          ${USABL_OUT+"USABL_OUT=$USABL_OUT"} \
+          ${USABL_BUILD_SHA256+"USABL_BUILD_SHA256=$USABL_BUILD_SHA256"} \
+          ${PATH+"PATH=$PATH"} \
+          ${HOME+"HOME=$HOME"} \
+          ${TMPDIR+"TMPDIR=$TMPDIR"} \
+          ${LANG+"LANG=$LANG"} \
+          ${LC_ALL+"LC_ALL=$LC_ALL"} \
+          ${LC_COLLATE+"LC_COLLATE=$LC_COLLATE"} \
+          ${LC_CTYPE+"LC_CTYPE=$LC_CTYPE"} \
+          ${LC_MESSAGES+"LC_MESSAGES=$LC_MESSAGES"} \
+          ${LC_MONETARY+"LC_MONETARY=$LC_MONETARY"} \
+          ${LC_NUMERIC+"LC_NUMERIC=$LC_NUMERIC"} \
+          ${LC_TIME+"LC_TIME=$LC_TIME"} \
+          /bin/sh "$0" ${1+"$@"}
+        ;;
+    esac
+    exec /usr/bin/env -i /bin/sh -c "printf 'usabl gate: could not run (exit 4). Nothing was judged, so this blocks.\n  - %s.\n' 'run it as sh followed by the path of this file, such as sh /path/to/ci/usabl-gate.sh. Read from standard input, or named without a folder, it has no path it can run again in a clean environment' >&2; exit 4"
+    ;;
+  *)
+    exec /usr/bin/env -i /bin/sh -c "printf 'usabl gate: could not run (exit 4). Nothing was judged, so this blocks.\n  - %s.\n' 'USABL_GATE_PID is set. The script sets it only for the clean run it starts itself, so unset it' >&2; exit 4"
+    ;;
+esac
 
 set -u
 
+newline='
+'
 server_pid=
 
 # Stop the build server, if it runs. This runs on every exit, so no server is left behind.
@@ -926,9 +1041,9 @@ if [ -n "$expected_digest" ]; then
   [ "${#expected_digest}" -eq 64 ] || could_not_run "USABL_BUILD_SHA256 must be 64 lowercase hex characters"
 fi
 
-# 2. Where it runs, PATH, node and git, and the checkout. Until PATH is checked, only shell builtins
-# run: a program found through PATH in the checkout or in the folder for the result would be one
-# the change chose, and git and usabl look programs up through the same PATH.
+# 2. Where it runs, PATH, HOME and TMPDIR, the programs, and the checkout. Until PATH is checked,
+# only shell builtins run: a program found through PATH in the checkout or in the folder for the
+# result would be one the change chose, and git and usabl look programs up through the same PATH.
 here=$(pwd -P) || could_not_run "it cannot read the folder it runs in"
 [ -e "$here/.git" ] || could_not_run "run it at the top of the checkout. The folder it runs in, $here, holds no .git"
 out_place=$(place_of "$out") ||
@@ -950,31 +1065,106 @@ while [ -n "$path_rest" ]; do
     could_not_run "PATH has the entry $path_entry, which is inside the checkout or the folder for the result, or could lead there through a link that leads nowhere or a .. part, so a program found there could be one the change chose. Take it off PATH"
 done
 
-# node and git are each found once, by their real paths, and run by that path from then on. node is
-# asked for its own path from the root folder, so a version manager shim picks its version from no
-# file in the checkout.
-command -v node > /dev/null 2>&1 || could_not_run "node must be on PATH"
-node_bin=$(cd / && node -p process.execPath) || could_not_run "node on PATH did not say where its program is"
+# HOME and TMPDIR reach every program it runs, so each must be outside both folders too: git and
+# Playwright read files from the home folder, and node and Chromium keep temporary files in TMPDIR.
+check_folder_variable() {
+  [ -n "$2" ] || return 0
+  case $2 in
+    /*) ;;
+    *) could_not_run "$1 is the relative path $2, which names a folder inside the checkout when a program runs there. Give an absolute path outside the checkout" ;;
+  esac
+  outside "$2" ||
+    could_not_run "$1 is $2, which is inside the checkout or the folder for the result, or could lead there through a link that leads nowhere or a .. part, so a program could read a file the change chose from it. Give a folder outside both"
+}
+check_folder_variable HOME "${HOME-}"
+check_folder_variable TMPDIR "${TMPDIR-}"
+
+# The real path of the program file at the absolute path $1, with every link followed. Shell
+# builtins cannot read a link, so a link is read with the readlink on PATH, and only when that
+# readlink is no link itself and is outside both folders. It fails for a link that leads nowhere, a
+# chain of more than 40 links, or a link it cannot read.
+readlink_bin=
+real_program() {
+  program_at=$1
+  program_links=0
+  while [ -h "$program_at" ]; do
+    program_links=$((program_links + 1))
+    [ "$program_links" -le 40 ] || return 1
+    if [ -z "$readlink_bin" ]; then
+      readlink_found=$(command -v readlink) || return 1
+      case $readlink_found in
+        /*) ;;
+        *) return 1 ;;
+      esac
+      if [ -h "$readlink_found" ] || ! [ -f "$readlink_found" ] || ! outside "$readlink_found"; then
+        return 1
+      fi
+      readlink_bin=$readlink_found
+    fi
+    program_to=$("$readlink_bin" "$program_at" && printf x) || return 1
+    program_to=${program_to%x}
+    program_to=${program_to%"$newline"}
+    case $program_to in
+      '') return 1 ;;
+      /*) program_at=$program_to ;;
+      *) program_at=${program_at%/*}/$program_to ;;
+    esac
+  done
+  [ -f "$program_at" ] || return 1
+  place_of "$program_at"
+}
+
+# node is found once, and its real path is checked before it runs. It is asked for its own program
+# from the root folder, so a version manager shim picks its version from no file in the checkout.
+# The shim runs by the path PATH gave, because some shims read the name they were run by.
+node_found=$(command -v node) || could_not_run "node must be on PATH"
+case $node_found in
+  /*) ;;
+  *) could_not_run "node on PATH is not a program file" ;;
+esac
+node_real=$(real_program "$node_found") ||
+  could_not_run "node on PATH, $node_found, is a link the script cannot follow. It leads nowhere or through more than 40 links, or readlink, which the script needs to read a link, is not on PATH, is a link itself, or is inside the checkout or the folder for the result"
+outside "$node_real" ||
+  could_not_run "node on PATH, $node_found, is the program $node_real, which is inside the checkout or the folder for the result"
+node_bin=$(cd / && "$node_found" -p process.execPath) ||
+  could_not_run "node on PATH, $node_found, did not say where its program is. A version manager shim needs a node version set for the root folder, where the script asks it"
 case $node_bin in
-  /*/*) node_folder=${node_bin%/*} ;;
-  /*) node_folder=/ ;;
+  /*) ;;
   *) could_not_run "node on PATH did not say where its program is" ;;
 esac
-outside "$node_folder" || could_not_run "node runs the program $node_bin, which is inside the checkout or the folder for the result"
-git_found=$(command -v git) || could_not_run "git must be on PATH"
-git_bin=$(cd / && "$node_bin" -e 'process.stdout.write(require("node:fs").realpathSync(process.argv[1]))' "$git_found") ||
-  could_not_run "git on PATH, $git_found, is not a program file"
-case $git_bin in
-  /*/*) git_folder=${git_bin%/*} ;;
-  /*) git_folder=/ ;;
-  *) could_not_run "git on PATH, $git_found, is not a program file" ;;
-esac
-outside "$git_folder" || could_not_run "git on PATH is the program $git_bin, which is inside the checkout or the folder for the result"
+outside "$node_bin" || could_not_run "node runs the program $node_bin, which is inside the checkout or the folder for the result"
+
+# Every other program is found once, and its real path, read by node, must be outside both folders.
+# So a link from an outside folder into the checkout, such as one a setup step like npm link makes,
+# is refused. It runs by the path PATH gave, which leads to that same file, so a program that reads
+# the name it was run by, such as BusyBox, still works. A shell builtin of the name runs no file.
+find_program() {
+  found=$(command -v "$1") || could_not_run "$1 must be on PATH"
+  case $found in
+    /*) ;;
+    *) return 0 ;;
+  esac
+  found_real=$(cd / && "$node_bin" -e 'process.stdout.write(require("node:fs").realpathSync(process.argv[1]))' "$found") ||
+    could_not_run "$1 on PATH, $found, is not a program file"
+  outside "$found_real" ||
+    could_not_run "$1 on PATH, $found, is the program $found_real, which is inside the checkout or the folder for the result"
+}
+find_program git
+git_bin=$found
+find_program mkdir
+mkdir_bin=$found
+find_program grep
+grep_bin=$found
+find_program cat
+cat_bin=$found
+find_program sleep
+sleep_bin=$found
 
 # Every git this script runs reads no settings from the home folder, where a job that shares the
-# host could leave a filter program, and starts no fsmonitor or hook program and no fetch.
+# host could leave a filter program, starts no fsmonitor or hook program and no fetch, and reads
+# each object as stored, so no replace ref in the clone makes it read one object as another.
 run_git() {
-  HOME=/dev/null XDG_CONFIG_HOME=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=none GIT_NO_LAZY_FETCH=1 \
+  HOME=/dev/null XDG_CONFIG_HOME=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=none GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 \
     "$git_bin" -c core.fsmonitor= -c core.hooksPath=/dev/null "$@"
 }
 
@@ -1009,8 +1199,6 @@ case $? in
   *) could_not_run "git could not read core.sparseCheckout" ;;
 esac
 tracked=$(run_git ls-files -v) || could_not_run "git could not list the files in the checkout"
-newline='
-'
 case $newline$tracked in
   *"$newline"[!H]*)
     could_not_run "a file in the checkout has a mark that keeps git from comparing it with the head commit, such as skip-worktree or assume-unchanged, so the file on disk may not be the head's. Run it in a fresh clone"
@@ -1059,7 +1247,7 @@ cli=$engine_real/dist/cli.js
 # The folder for the result is outside the checkout too, as step 2 checked. Every file written
 # inside the checkout would read as part of the change.
 [ -f "$archive" ] || could_not_run "the build archive $archive is not a file"
-mkdir "$out" 2>/dev/null || could_not_run "could not make the folder for the result, $out. It must not exist yet, and the folder that holds it must"
+"$mkdir_bin" "$out" 2>/dev/null || could_not_run "could not make the folder for the result, $out. It must not exist yet, and the folder that holds it must"
 
 # 5. The build archive matches the digest the build job gave, when it gave one. The digest of the
 # archive this script reads is what the Result records, so the verdict names the bytes it judged.
@@ -1087,13 +1275,13 @@ export USABL_BUILD_DIGEST
 "$node_bin" "$cli" serve-build --dir "$out/build" --trusted-ref "$base" > "$out/serve.log" 2>&1 &
 server_pid=$!
 tries=0
-until grep -q 'usabl: serving' "$out/serve.log" 2>/dev/null; do
+until "$grep_bin" -q 'usabl: serving' "$out/serve.log" 2>/dev/null; do
   if ! kill -0 "$server_pid" 2>/dev/null || [ "$tries" -ge 60 ]; then
-    cat "$out/serve.log" >&2
+    "$cat_bin" "$out/serve.log" >&2
     could_not_run "the build server did not start. Its log is above"
   fi
   tries=$((tries + 1))
-  sleep 1
+  "$sleep_bin" 1
 done
 
 # 8. The judge. The trusted ref is the base commit, so the change cannot rewrite the policy it is
@@ -1105,8 +1293,9 @@ code=0
 stop_server
 
 # 10. Check the Result before anything reads it: the schema, an exit code that matches the process,
-# the isolated browser, and the build digest. Node builtins only, run outside the checkout.
-policy=$(cd "$out" && USABL_EXIT=$code USABL_RESULT="$out/usabl-result.json" "$node_bin" <<'NODE'
+# the isolated browser, the build digest, and the list of guarded paths. Node builtins only, run
+# outside the checkout. The answer is hold or clear, and with hold, the paths usabl named.
+answer=$(cd "$out" && USABL_EXIT=$code USABL_RESULT="$out/usabl-result.json" "$node_bin" <<'NODE'
 const fs = require('node:fs');
 const refuse = (why) => {
   process.stderr.write('usabl gate: the Result is not valid: ' + why + '\n');
@@ -1127,9 +1316,24 @@ if (result.accessibilityExitCode === 2) refuse('its accessibilityExitCode is 2, 
 const judge = result.judge;
 if (judge === null || typeof judge !== 'object' || judge.isolatedBrowser !== true) refuse('the Result does not record the isolated browser');
 if (judge.buildDigest !== process.env.USABL_BUILD_DIGEST) refuse('the Result does not record the digest of the build this script read');
-process.stdout.write(result.verdict === 'approval_required' ? 'hold' : 'clear');
+const guarded = result.dirtyGuardedPaths;
+if (!Array.isArray(guarded) || !guarded.every((path) => typeof path === 'string')) refuse('it has no list of guarded paths');
+if (result.verdict !== 'approval_required') {
+  process.stdout.write('clear');
+  process.exit(0);
+}
+// Each path as a JSON string of printable ASCII, so a name with a control or bidirectional
+// character prints as an escape, never as itself.
+const shown = (path) => '      ' + JSON.stringify(path).replace(/[^\x20-\x7e]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+const lines = guarded.slice(0, 50).map(shown);
+if (guarded.length > 50) lines.push('      and ' + (guarded.length - 50) + ' more, in dirtyGuardedPaths in usabl-result.json');
+if (guarded.length === 0) lines.push('      none named; the usabl report says why');
+process.stdout.write(['hold', ...lines].join('\n'));
 NODE
 ) || could_not_run "the judge produced no valid Result, so there is no usabl report. The reason is above"
+policy=${answer%%"$newline"*}
+guarded_lines=${answer#"$policy"}
+guarded_lines=${guarded_lines#"$newline"}
 case $policy in
   hold | clear) ;;
   *) could_not_run "the check of the Result gave no policy answer, so the script cannot tell whether a guarded file changed" ;;
@@ -1143,18 +1347,19 @@ enforce_exit=0
 run_git cat-file blob "$base:usabl.config.json" > "$out/base-usabl.config.json" 2>/dev/null || :
 (cd "$out" && "$node_bin" "$cli" comment --config "$out/base-usabl.config.json" < "$out/usabl-result.json" > "$out/usabl-comment.md") || :
 report=no
-if [ -s "$out/usabl-comment.md" ] && grep -q -F '<!-- usabl-report -->' "$out/usabl-comment.md"; then
+if [ -s "$out/usabl-comment.md" ] && "$grep_bin" -q -F '<!-- usabl-report -->' "$out/usabl-comment.md"; then
   report=yes
   printf 'usabl report, also in %s:\n\n' "$out/usabl-comment.md"
-  cat "$out/usabl-comment.md"
+  "$cat_bin" "$out/usabl-comment.md"
   printf '\n'
 fi
 
 # 12. Decide. Accessibility first, then the report, then policy, so exit 2 always means
-# accessibility passed.
+# accessibility passed. With a guarded change, it names the paths usabl decided from, so a team can
+# check each one against its code owner rules.
 guarded_also() {
   if [ "$policy" = hold ]; then
-    printf '  - a guarded file changed too, or the requirements could not be loaded, so a code owner must also approve this change\n'
+    printf '  - a guarded file changed too, or the requirements could not be loaded, so a code owner must also approve this change. usabl names these paths:\n%s\n' "$guarded_lines"
   fi
 }
 case $enforce_exit in
@@ -1162,8 +1367,8 @@ case $enforce_exit in
     [ "$report" = yes ] || could_not_run "the usabl report did not render. Its reason is above"
     if [ "$policy" = hold ]; then
       printf 'usabl gate: block (exit 2). Accessibility passes, but a code owner must approve this change.\n'
-      printf '  - a guarded file changed, or the requirements could not be loaded; the usabl report says which\n'
-      printf '  - this script cannot see approvals. Let exit 2 through only as "When you may let exit 2 through" in docs/guides/ci-gate.md says\n'
+      printf '  - a guarded file changed, or the requirements could not be loaded. usabl names these paths:\n%s\n' "$guarded_lines"
+      printf '  - this script cannot see approvals. Let exit 2 through only as "When you may let exit 2 through" in docs/guides/ci-gate.md says, and only when a code owner rule covers each path above\n'
       exit 2
     fi
     printf 'usabl gate: pass. Accessibility and policy both pass for this head.\n'
@@ -1225,8 +1430,21 @@ run outside the top of the checkout, a commit id of the other hash's length, a f
 skip-worktree or assume-unchanged, and a file git ignores. Other tests show that a version manager
 shim cannot pick a node from the checkout, that a git filter program in the home folder does not
 run, and that a shell function from the environment does not run in place of a command under
-bash. A real-browser test runs it on the self-gate screen for exit 0 (verified) and on the same
-screen with a field's label taken away for exit 1 (a regression). The script passes shellcheck as
-POSIX sh, and a test checks that the copy in this guide is the file. It has not run on any hosted
-CI, GitHub's included. In the example above, the tests run the script call
-the way the last block does; the build job and the engine build have not been run as written.
+bash. Cases that the clean environment and the check of each program closed, each one an exit 0 or
+a wrong exit code before: a library the change commits, loaded through an empty `LD_LIBRARY_PATH`
+entry by a CI tool built for the test, never loads, and the run gives exit 3, its honest code; a
+module the change commits, preloaded by name through `NODE_OPTIONS` with `NODE_PATH` set, never
+loads, and the run gives exit 3; a function named `exit` from the environment under `bash`, and
+`SHELLOPTS` with `errexit`, each give exit 3; a `GIT_INDEX_FILE` the job set no longer reaches the
+script's git, so the run gives exit 0; and `mkdir` or `node` on `PATH` as a link from an outside
+folder into the checkout exits 4 and never runs. Tests also give exit 4 for a run from standard
+input (a file named `sh` in the checkout never runs), a `USABL_GATE_PID` the job set, a `HOME`
+inside the checkout, and a relative `TMPDIR`. Exit 2 names each guarded path usabl decided from,
+including a requirements file that only the `requirements` key guards. The `SHELLOPTS` cases
+`onecmd` and `noexec` under bash, and a replace ref the clone fetched, are not closed, as the
+sections above say. A real-browser test runs it on the self-gate screen for exit 0 (verified) and
+on the same screen with a field's label taken away for exit 1 (a regression). The script passes
+shellcheck as POSIX sh, and a test checks that the copy in this guide is the file. It has not run
+on any hosted CI, GitHub's included, and not under dash, BusyBox ash, or macOS. In the example
+above, the tests run the script with `sh` and the inputs the way the last block does, without the
+`env -u` part; the build job and the engine build have not been run as written.
