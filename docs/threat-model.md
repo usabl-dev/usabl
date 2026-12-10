@@ -3385,13 +3385,21 @@ names, given as a full commit id of the repository's hash length or as a full re
 exist with exactly that name, so a tag cannot stand in for it; a full clone at the head, not
 shallow or sparse, with no file marked skip-worktree or assume-unchanged and nothing changed or
 ignored, so the guarded files `usabl check` reads from the checkout are the head commit's; an
-engine and a result folder outside the checkout; every `PATH` entry absolute and outside the
-checkout and the result folder, checked with shell builtins before any program runs, so no
-program the change commits runs through `PATH` in the script, git, or usabl; node and git run by
-their real paths, node found from the root folder so a version manager shim picks nothing from
-the checkout; the script's own git calls with no settings from the home folder and no fsmonitor,
-hook, or fetch program; the build unpacked by `usabl extract-build` and served only on the trusted
-loopback origin; the isolated, sandboxed browser; the Result checked before it is read, with a
+engine and a result folder outside the checkout; the environment rule: the script does not trust
+the environment it inherits for anything that changes which code runs, so its first command, with
+special builtins only, runs it again under `/usr/bin/env -i` with only its inputs, `PATH`, `HOME`,
+`TMPDIR`, and the locale, which drops `LD_LIBRARY_PATH` and every other `LD_` variable,
+`NODE_OPTIONS`, `NODE_PATH`, every `GIT_` variable, `SHELLOPTS`, `BASH_ENV`, and exported
+functions, since an empty `LD_LIBRARY_PATH` entry loaded a library the change committed into git
+and mkdir, and a bare `NODE_OPTIONS` preload loaded a module from the checkout's `node_modules`,
+each giving exit 0 for a change that is not covered; every `PATH` entry, `HOME`, and `TMPDIR`
+absolute and outside the checkout and the result folder, checked with shell builtins before any
+program runs; each program it runs (node, git, mkdir, grep, cat, sleep) checked by its real path,
+so a link from an outside folder into the checkout is refused, node's own link read with a
+`readlink` that is no link itself; node found from the root folder so a version manager shim picks
+nothing from the checkout; the script's own git calls with no settings from the home folder, no
+fsmonitor, hook, or fetch program, and `GIT_NO_REPLACE_OBJECTS=1`; the build unpacked by
+`usabl extract-build` and served only on the trusted loopback origin; the isolated, sandboxed browser; the Result checked before it is read, with a
 policy answer of exactly hold or clear; and exit 4, never 0, for anything it cannot confirm. It
 does not hold: a code owner's approval of a guarded change (it exits 2 and cannot see approvals;
 the guide says when a team may let exit 2 through), any check of the branch rule or of who owns
@@ -3404,9 +3412,18 @@ as `~/.npmrc` or Playwright's browser folder, or a process left running, reaches
 digests for the engine and the build that only their own jobs could set (the build digest is
 checked only when the team passes one), and a required aggregate that cannot be skipped. A change
 can edit the pipeline file that runs the script, exactly as on GitHub, so the verdict on such a
-change is not evidence; the protection is the team's own code owner review. A shell that takes
-functions from the environment, such as bash, could run one in place of a command; the script
-clears the names it uses, and the guide says to run it with `sh`.
+change is not evidence; the protection is the team's own code owner review. Some shell settings
+act before the script's first line, so the clean run cannot undo them: when `sh` is bash, a
+`SHELLOPTS` with `onecmd` makes bash read only the first line, a comment, and exit 0, and one with
+`noexec` makes it run nothing and exit 0; under `bash` rather than `sh`, `BASH_ENV` runs a file
+first, and an exported function named `exec` replaces the builtin the script runs itself again
+with. These are the CI's own settings, not the change's. The guide says to run the script with
+`sh` and to drop `SHELLOPTS`, `BASHOPTS`, and `BASH_ENV` in the step with `env -u`, and dash
+reads none of them. Open: a clone that fetched a replace ref, as a mirror or a fetch of every ref
+does, makes the CI's own checkout write a replaced guarded file's trusted bytes while the head
+commit holds an edit, and git status reads clean. `usabl check` reads guarded files from the
+checkout, so the script exits 0 for that edit. `GIT_NO_REPLACE_OBJECTS=1` in the script's git
+calls does not change the files the CI already wrote. The guide says to fetch no replace refs.
 
 **Status:** [x] The generated gates run the judge split, with no engine token, and forks run
 them. [ ] A live run on GitHub of the hostile cases and a fork pull request. [ ] An
