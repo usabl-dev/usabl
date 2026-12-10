@@ -364,51 +364,61 @@ jobs:
       #
       # npm also reads config this workflow does not write: a global, user, or project config
       # file, or an environment variable, that the runner image may supply. So the step stages
-      # nothing unless the tag npm's config gives is latest, and nothing if any config layer
-      # sets one of these keys:
+      # nothing if the environment or any config layer sets one of these:
       #
       # - tag, even latest, and force. npm skips its check against a version lower than one
       #   already published when any config sets the tag, and force skips every version check
       #   (lib/commands/publish.js in npm 11.21.3). npm config get tag gives latest either way.
       # - registry and scope. Each can pick another host for the upload.
-      # - offline, prefer-offline, cache-min, and cache. Each can make npm's read of the
-      #   published versions fail or come from a cache. npm then skips its check against a
-      #   lower version, and the upload, which npm never takes from a cache, still goes.
-      # - proxy and https-proxy. A proxy carries every request and could drop that read alone.
-      #   npm also uses a proxy named in an https_proxy, http_proxy, or proxy environment
-      #   variable, in any letter case, so the step refuses those too.
-      # - strict-ssl, ca, and cafile. Each can let a host that is not the registry answer for it.
+      # - offline, prefer-offline, cache-min, cache, fetch-timeout, and fetch-retries. Each can
+      #   make npm's read of the published versions fail, time out, or come from a cache. npm
+      #   then skips its check against a lower version, and the upload, which npm never takes
+      #   from a cache, still goes.
+      # - proxy and https-proxy, and an https_proxy environment variable in any letter case. A
+      #   proxy carries the requests to the registry and could drop that read alone. npm uses an
+      #   http_proxy or proxy variable only for http: addresses, which no request here uses,
+      #   but the step refuses those too.
+      # - strict-ssl, ca, and cafile, and the NODE_EXTRA_CA_CERTS environment variable, which
+      #   adds trusted certificates for every request. Each can let a host that is not the
+      #   registry answer for it.
       #
-      # npm config list shows every layer but npm's defaults. --no-json keeps that list in text
-      # form: config can set json, and the JSON form shows the default tag too, but on no line
-      # this check reads. A setting such as usage, which prints help in place of the config,
-      # fails the first check. No other npm setting changes the tag, the host, or the version
-      # check here: the command line below sets access, provenance, and ignore-scripts, and it
-      # wins over config.
+      # The step names the keys and variables it finds, and never their values, which can hold
+      # a password or a path. It also stops unless the tag npm's config gives is latest. npm
+      # config list shows every layer but npm's defaults: --no-long keeps the defaults out even
+      # when config sets long, and --no-json keeps the list in text form. A setting such as
+      # usage, which prints help in place of the config, fails the tag check. The command line
+      # below sets access, provenance, and ignore-scripts, and it wins over config.
       - name: Stage
         id: stage
         working-directory: ${{ runner.temp }}/usabl-package
         env:
           TARBALL: ${{ needs.build.outputs.tarball }}
         run: |
+          node -e '
+            const names = Object.keys(process.env).filter((name) => /^(https?_proxy|proxy|node_extra_ca_certs)$/i.test(name)).sort();
+            if (names.length > 0) {
+              console.error("On this runner, the environment sets variables this step refuses, so nothing is staged: " + names.join(", ") + ". A proxy could drop the read of the published versions alone, and NODE_EXTRA_CA_CERTS could let a host that is not the registry answer for it. This workflow sets neither, so the runner image or its environment supplies the variable. Remove it, then run the release again.");
+              process.exit(1);
+            }
+          '
           config_tag="$(npm config get tag)"
           if [ "${config_tag}" != "latest" ]; then
             echo "On this runner, npm's config sets the dist-tag to \"${config_tag}\", not latest, so nothing is staged. This workflow sets no such config itself, so the runner image or its environment supplies the setting. Find and remove it, then run the release again."
             exit 1
           fi
-          refused="tag|force|registry|scope|offline|prefer-offline|cache-min|cache|proxy|https-proxy|strict-ssl|ca|cafile"
-          config_list="$(npm config list --no-json)"
-          if grep -Eq "^;? ?(${refused}) =" <<< "${config_list}"; then
-            echo "On this runner, npm's config sets one of these keys, so nothing is staged: ${refused//|/, }. Each can turn off npm's check against a version lower than one already published, or send the package to another host. This workflow sets no such config itself, so the runner image or its environment supplies the setting. Find and remove it, then run the release again."
-            exit 1
-          fi
+          config_list="$(npm config list --no-json --no-long)"
           node -e '
-            const names = Object.keys(process.env).filter((name) => /^(https?_proxy|proxy)$/i.test(name));
-            if (names.length > 0) {
-              console.error("On this runner, the environment sets " + names.join(", ") + ", which npm uses as a proxy, so nothing is staged. A proxy carries every request and could drop the read of the published versions alone, which turns off the npm check against a lower version. Remove it, then run the release again.");
+            const refused = ["tag", "force", "registry", "scope", "offline", "prefer-offline", "cache-min", "cache", "fetch-timeout", "fetch-retries", "proxy", "https-proxy", "strict-ssl", "ca", "cafile"];
+            const found = new Set();
+            for (const line of process.argv[1].split("\n")) {
+              const match = /^;? ?([^ =]+) =/.exec(line);
+              if (match && refused.includes(match[1])) found.add(match[1]);
+            }
+            if (found.size > 0) {
+              console.error("On this runner, npm reads config that sets keys this step refuses, so nothing is staged: " + [...found].sort().join(", ") + ". Each can change the dist-tag, turn off the npm check against a version lower than one already published, or send the package to another host. This workflow sets no such config itself, so the runner image or its environment supplies the setting. Find and remove it, then run the release again.");
               process.exit(1);
             }
-          '
+          ' "${config_list}"
           if [[ "${GITHUB_REF_NAME#v}" == *-* ]]; then
             dist_tag=next
             echo "dist_tag=${dist_tag}" >> "$GITHUB_OUTPUT"

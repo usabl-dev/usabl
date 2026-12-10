@@ -857,7 +857,7 @@ describe("publish workflow", () => {
       expect(
         (step.run ?? "")
           .replaceAll("$(npm config get tag)", "")
-          .replaceAll("$(npm config list --no-json)", ""),
+          .replaceAll("$(npm config list --no-json --no-long)", ""),
         where,
       ).not.toMatch(/\.npmrc|npm\s+config|GITHUB_ENV|GITHUB_PATH/);
     }
@@ -905,7 +905,6 @@ describe("publish workflow", () => {
     "fi",
     "find",
     "for",
-    "grep",
     "mkdir",
     "node",
     "npm",
@@ -915,10 +914,10 @@ describe("publish workflow", () => {
   ]);
   const stageNpmForms = [
     /^npm --version$/,
-    // A read of the dist-tag npm's config gives, and a text list of every config layer, to
-    // find a tag setting. They set nothing.
+    // A read of the dist-tag npm's config gives, and a text list of every config layer without
+    // npm's defaults, to find a refused key. They set nothing.
     /^npm config get tag$/,
-    /^npm config list --no-json$/,
+    /^npm config list --no-json --no-long$/,
     /^npm pack --ignore-scripts --pack-destination STR npm@\d+\.\d+\.\d+$/,
     /^npm install --global --ignore-scripts STR$/,
     // Two exact forms: --tag next for a prerelease, and no --tag for a plain version.
@@ -951,7 +950,7 @@ describe("publish workflow", () => {
     "openssl dgst -sha512 -binary STR | base64 -w0",
     "npm --version",
     "npm config get tag",
-    "npm config list --no-json",
+    "npm config list --no-json --no-long",
     "node -e STR STR STR STR",
     "node -e STR STR",
   ]);
@@ -1703,6 +1702,8 @@ describe("publish workflow: the npm dist-tag", { timeout: 30_000 }, () => {
   // upload, which npm never caches, still goes. A proxy carries every request and could drop
   // the read alone. strict-ssl, ca, and cafile let a host that is not the registry answer for
   // it. npm writes its logs into a cache folder, so the cache case gets a folder of its own.
+  // fetch-timeout and fetch-retries can make that read time out or give up while the upload
+  // still goes.
   const plantedCache = mkdtempSync(join(tmpdir(), "usabl-publish-cache-"));
   const refusedSettings: Array<[string, string]> = [
     ["registry", "https://registry.example.com/"],
@@ -1716,6 +1717,17 @@ describe("publish workflow: the npm dist-tag", { timeout: 30_000 }, () => {
     ["strict-ssl", "false"],
     ["ca", "PLACEHOLDER"],
     ["cafile", join(plantedCache, "no-such-ca.pem")],
+    ["fetch-timeout", "1500"],
+    ["fetch-retries", "0"],
+  ];
+  // Environment variables the step refuses: the proxy variables npm reads, in any letter case,
+  // and NODE_EXTRA_CA_CERTS, which adds trusted certificates for every request, as ca does.
+  const refusedVariables: Array<[string, string]> = [
+    ...["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "proxy"].map((name): [string, string] => [
+      name,
+      "http://proxy.example.com:8080/",
+    ]),
+    ["NODE_EXTRA_CA_CERTS", join(plantedCache, "extra-ca.pem")],
   ];
   const layers: Array<[string, (key: string, value: string) => RunnerConfig]> = [
     [
@@ -1759,10 +1771,9 @@ describe("publish workflow: the npm dist-tag", { timeout: 30_000 }, () => {
       `${key} in a user config file`,
       userFile(key, value),
     ]),
-    // npm also uses a proxy named in these environment variables, in any letter case.
-    ...["HTTPS_PROXY", "https_proxy", "HTTP_PROXY"].map((name): [string, RunnerConfig] => [
+    ...refusedVariables.map(([name, value]): [string, RunnerConfig] => [
       `the ${name} environment variable`,
-      { env: { [name]: "http://proxy.example.com:8080/" } },
+      { env: { [name]: value } },
     ]),
     // With json set, npm config list prints every setting, the default tag among them, as JSON,
     // where a check for a tag line finds none. So the step asks for the text form.
@@ -1788,6 +1799,50 @@ describe("publish workflow: the npm dist-tag", { timeout: 30_000 }, () => {
     expect(result.status, result.output).toBe(1);
     expect(result.args).toEqual([]);
     expect(result.output).toMatch(/nothing is staged/);
+  });
+
+  // The step names the refused keys and variables it found, and never their values, so the
+  // owner knows what to remove, and a proxy password or a file path does not reach the log.
+  const refusalLine = (output: string): string =>
+    output.split("\n").find((line) => line.includes("nothing is staged")) ?? "";
+  const namedKeys = (output: string): string[] | null => {
+    const match = /npm reads config that sets keys this step refuses, so nothing is staged: ([a-z, -]+)\./.exec(output);
+    return match ? (match[1] ?? "").split(", ") : null;
+  };
+  const namedVariables = (output: string): string[] | null => {
+    const match = /the environment sets variables this step refuses, so nothing is staged: ([A-Za-z_, ]+)\./.exec(output);
+    return match ? (match[1] ?? "").split(", ") : null;
+  };
+
+  it.each([["tag", "latest"], ["force", "true"], ...refusedSettings])(
+    "names only the key %s, without its value, when a user config file sets it",
+    (key, value) => {
+      const result = runStageCommand("v1.2.3", userFile(key, value));
+      expect(result.status, result.output).toBe(1);
+      expect(namedKeys(result.output), result.output).toEqual([key]);
+      expect(refusalLine(result.output)).not.toContain(value);
+    },
+  );
+
+  it.each(refusedVariables)(
+    "names only the variable %s, without its value, when the environment sets it",
+    (name, value) => {
+      const result = runStageCommand("v1.2.3", { env: { [name]: value } });
+      expect(result.status, result.output).toBe(1);
+      expect(namedVariables(result.output), result.output).toEqual([name]);
+      expect(refusalLine(result.output)).not.toContain(value);
+    },
+  );
+
+  // With long set, npm config list prints every default, the tag and the registry among them.
+  // The step lists with --no-long, so long alone, which is not a refused key, stops nothing.
+  it.each([
+    ["a user config file", { userConfig: "long=true\n" }],
+    ["the environment", { env: { NPM_CONFIG_LONG: "true" } }],
+  ])("stages when %s sets long and nothing else", (_where, config: RunnerConfig) => {
+    const result = runStageCommand("v1.2.3", config);
+    expect(result.status, result.output).toBe(0);
+    expect(result.args).toEqual(["stage", "publish", "./usabl-1.2.3.tgz", ...tail]);
   });
 
   it("passes no --force and no -f to any npm command", () => {
