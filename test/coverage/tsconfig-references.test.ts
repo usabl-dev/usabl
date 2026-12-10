@@ -483,6 +483,66 @@ describe('a references list TypeScript reports an error for is a gap', () => {
   });
 });
 
+// A monorepo whose configs list each other, as `tsc -b` monorepos do: each package lists `each` of
+// the others. Every config is committed, so usabl reads them all and plans only the screens the
+// change reaches. A name that leads to a config already read costs no read, so it does not count
+// toward the 50 configs usabl reads from one folder.
+describe('a references graph of committed configs', () => {
+  function packages(count: number, each: number): Record<string, string> {
+    const files: Record<string, string> = { 'tsconfig.base.json': JSON.stringify({ compilerOptions: { strict: true } }) };
+    for (let index = 0; index < count; index += 1) {
+      const references = Array.from({ length: each }, (_, step) => ({ path: `../p${(index + step + 1) % count}` }));
+      files[`packages/p${index}/tsconfig.json`] = JSON.stringify({ extends: '../../tsconfig.base.json', compilerOptions: { composite: true }, include: ['src'], references });
+      files[`packages/p${index}/src/index.ts`] = 'export {};\n';
+    }
+    return files;
+  }
+  const packageNames = (count: number): string[] => Array.from({ length: count }, (_, index) => `./packages/p${index}`);
+
+  const webConfig: UsablConfig = { ...config, uiFileGlobs: ['apps/web/src/**/*.tsx'], discovery: { routerFile: 'apps/web/src/router.tsx', wideBlastGlobs: [] } };
+  const web: Record<string, string> = {
+    'usabl.routes.json': ROUTES('apps/web/src/Home.tsx', 'apps/web/src/Settings.tsx', 'apps/web/src/About.tsx'),
+    'apps/web/tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@/*': ['./src/*'] } }, include: ['src'] }),
+    ...Object.fromEntries(Object.entries(app).filter(([file]) => file.startsWith('src/')).map(([file, text]) => [`apps/web/${file}`, text])),
+  };
+
+  for (const [count, each] of [
+    [10, 5],
+    [20, 2],
+  ] as const) {
+    it(`${count} packages that each list ${each} others, with the app in apps/web`, async () => {
+      const files = { ...web, ...packages(count, each), 'tsconfig.json': referencing('./apps/web', ...packageNames(count)) };
+      const cov = await computeCoverage(fsOf(files), webConfig, ['apps/web/src/components/Card.tsx']);
+      expect(screens(cov)).toEqual(['home', 'settings']);
+      expect(cov.gaps).toEqual([]);
+      expect(cov.discoveryNotes).toBeUndefined();
+    });
+
+    it(`${count} packages that each list ${each} others, with the app at the root`, async () => {
+      const root = JSON.stringify({ ...JSON.parse(PATHS), references: packageNames(count).map((name) => ({ path: name })) });
+      const cov = await coverageOf({ ...packages(count, each), 'tsconfig.json': root });
+      expect(screens(cov)).toEqual(['home', 'settings']);
+      expect(cov.gaps).toEqual([]);
+      expect(cov.discoveryNotes).toBeUndefined();
+    });
+  }
+
+  // The entries of one folder's lists are read up to a fixed number, so a list of many names that
+  // lead to configs already read still ends.
+  it('reads at most 1000 entries from one folder', async () => {
+    const listing = (count: number): string =>
+      JSON.stringify({ ...JSON.parse(PATHS), references: Array.from({ length: count }, () => ({ path: './tsconfig.app.json' })) });
+    const within = await coverageOf({ 'tsconfig.json': listing(1000), 'tsconfig.app.json': '{}' });
+    expect(screens(within)).toEqual(['home', 'settings']);
+    expect(within.discoveryNotes).toBeUndefined();
+    const past = await coverageOf({ 'tsconfig.json': listing(1001), 'tsconfig.app.json': '{}' });
+    expect(screens(past)).toEqual(EVERY_SCREEN);
+    expect(past.gaps).toEqual([]);
+    expect(noteRefs(past)).toEqual(['tsconfig.json']);
+    expect(past.discoveryNotes?.[0]?.reason.slice(0, SHOWN)).toMatch(/1000/u);
+  });
+});
+
 // These cases use a real folder and the real file reader.
 describe('a references entry usabl cannot open as a file', { timeout: 30_000 }, () => {
   let root = '';
