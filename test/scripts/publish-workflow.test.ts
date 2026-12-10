@@ -1534,8 +1534,23 @@ function summarySteps(): string[] {
   const summary = workflow.jobs.stage.steps.find(
     (step) => /GITHUB_STEP_SUMMARY/.test(step.run ?? "") && step.if === undefined,
   );
+  const summaryPath = join(mkdtempSync(join(tmpdir(), "usabl-release-summary-")), "summary.md");
+  const result = spawnSync("bash", ["--noprofile", "--norc", "-eu", "-c", summary?.run ?? ""], {
+    env: {
+      PATH: "/usr/bin:/bin",
+      GITHUB_STEP_SUMMARY: summaryPath,
+      GITHUB_REF_NAME: "v0.3.0-rc.1",
+      GITHUB_SHA: "1".repeat(40),
+      DIST_TAG: "next",
+      EXPECTED_SHA256: "2".repeat(64),
+      INTEGRITY: "example-integrity",
+      STAGE_ID: "example-stage",
+    },
+    encoding: "utf8",
+  });
+  expect(result.status, result.stderr).toBe(0);
   const steps: string[] = [];
-  for (const match of (summary?.run ?? "").matchAll(/^\s*echo "(\d+)\. (.*)" >> "\$\{summary\}"$/gm)) {
+  for (const match of readFileSync(summaryPath, "utf8").matchAll(/^(\d+)\. (.*)$/gm)) {
     expect(Number(match[1])).toBe(steps.length + 1);
     steps.push(title(match[2] ?? ""));
   }
