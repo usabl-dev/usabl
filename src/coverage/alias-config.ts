@@ -29,8 +29,8 @@ export interface AliasConfig {
   // committed file, sorted: one that does not parse, even with comments and trailing commas
   // allowed, or whose root is not an object; one whose extends comes back to a config already in
   // its chain, is empty, is not a string, or names something usabl cannot open as a file; and one
-  // whose references is not a list, holds an entry with no path string, or names something usabl
-  // cannot open as a file. A top config usabl cannot open as a file, such as a link that loops, is
+  // whose references is not a list, holds an entry that is not an object or is null, or names
+  // something usabl cannot open as a file. A top config usabl cannot open as a file, such as a link that loops, is
   // here too, and in `unopened`. Absent when there are none.
   unreadable?: string[];
   // The top configs in `unreadable` that usabl found but could not open as a file at all, sorted.
@@ -513,9 +513,10 @@ function resolveReference(dir: string, entry: string): ReferenceTarget {
  * references. TypeScript does not pass references down an extends chain, so only a config's own
  * entries are read. Each config is looked up once, so a list that comes back to a config already
  * read ends there, and a name that leads to a config already looked up adds nothing.
- * A references list TypeScript reports an error for is written down as unreadable, a gap the team
- * can fix: one that is not a list, an entry with no path string, and an entry that names something
- * usabl cannot open as a file. An entry usabl does not follow for a reason no committed file can fix
+ * A references list TypeScript reports an error for, or stops on, is written down as unreadable, a
+ * gap the team can fix: one that is not a list, an entry that is not an object, a null entry, and an
+ * entry that names something usabl cannot open as a file. An entry that is an object with no path
+ * string names no config, and is skipped, as TypeScript skips it. An entry usabl does not follow for a reason no committed file can fix
  * is written down as not followed, and the run checks every screen: a config that does not exist,
  * such as one a framework writes when it sets up, a path outside the repository, a config in
  * node_modules, the configs past the fiftieth the folder's lists lead to, and the entries past the
@@ -557,11 +558,14 @@ async function folderChains(fs: FsGlob, dir: string, found?: ChainFindings): Pro
         break;
       }
       entriesRead += 1;
-      const name = isConfigObject(entry) ? entry['path'] : undefined;
-      if (typeof name !== 'string') {
-        noteUnreadable(chain, file, 'its references list holds an entry whose path is not a string', 'references');
+      // TypeScript reports an error for an entry that is not an object, and a null entry stops it.
+      // It skips an object with no path string, with no error, and so does usabl: it names no config.
+      if (!isRecord(entry)) {
+        noteUnreadable(chain, file, 'its references list holds an entry that is not an object', 'references');
         continue;
       }
+      const name = entry['path'];
+      if (typeof name !== 'string') continue;
       const target = resolveReference(path.dirname(file), name);
       if (target.kind === 'outside') {
         noteNotFollowed(chain, file, `it references ${shownName(name)}, which leads outside the repository, and usabl reads only configs inside it`, 'references');
