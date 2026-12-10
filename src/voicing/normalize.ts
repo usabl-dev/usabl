@@ -158,9 +158,13 @@ function charClass(chars: readonly string[]): string {
 const CLOSERS = `\\p{Pe}\\p{Pf}"'`;
 
 // The end of a clause in raw text: clause punctuation, then any closing quotes or brackets, then
-// white space; or a dash with white space on both sides.
+// white space; or a dash with white space on both sides. Page text is untrusted, so the pattern must
+// read each place in the text a fixed number of times. The punctuation and the closers are part of
+// the match, since normalizing removes them anyway, so nothing looks back over a run of closers. A
+// dash is read only from the first white space of a run. Before, a long run of closing brackets or
+// of spaces was read again at each place in it, and 80,000 of them took 16 to 33 seconds.
 const CLAUSE_END = new RegExp(
-  `(?<=[${charClass(NEGATION.clauseEnds)}][${CLOSERS}]*)\\s+|\\s+[${charClass(NEGATION.clauseDashes)}]\\s+`,
+  `[${charClass(NEGATION.clauseEnds)}][${CLOSERS}]*\\s+|(?<!\\s)\\s+[${charClass(NEGATION.clauseDashes)}]\\s+`,
   'u',
 );
 
