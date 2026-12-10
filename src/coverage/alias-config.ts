@@ -30,8 +30,8 @@ export interface AliasConfig {
   // allowed, or whose root is not an object; one whose extends comes back to a config already in
   // its chain, is empty, is not a string, or names something usabl cannot open as a file; and one
   // whose references is not a list, holds an entry that is not an object or is null, or names
-  // something usabl cannot open as a file. A top config usabl cannot open as a file, such as a link that loops, is
-  // here too, and in `unopened`. Absent when there are none.
+  // something usabl cannot open as a file. A top config usabl cannot open as a file, such as a link
+  // that loops, is here too, and in `unopened`. Absent when there are none.
   unreadable?: string[];
   // The top configs in `unreadable` that usabl found but could not open as a file at all, sorted.
   // Absent when there are none.
@@ -512,11 +512,11 @@ function resolveReference(dir: string, entry: string): ReferenceTarget {
  * A references list TypeScript reports an error for, or stops on, is written down as unreadable, a
  * gap the team can fix: one that is not a list, an entry that is not an object, a null entry, and an
  * entry that names something usabl cannot open as a file. An entry that is an object with no path
- * string names no config, and is skipped, as TypeScript skips it. An entry usabl does not follow for a reason no committed file can fix
- * is written down as not followed, and the run checks every screen: a config that does not exist,
- * such as one a framework writes when it sets up, a path outside the repository, a config in
- * node_modules, the configs past the fiftieth the folder's lists lead to, and the entries past the
- * thousandth.
+ * string names no config, and is skipped, as TypeScript skips it. An entry usabl does not follow for
+ * a reason no committed file can fix is written down as not followed, and the run checks every
+ * screen: a config that does not exist, such as one a framework writes when it sets up, a path
+ * outside the repository, a config in node_modules, the configs past the fiftieth the folder's
+ * lists lead to, and the entries past the thousandth.
  */
 async function folderChains(
   fs: FsGlob,
@@ -1142,9 +1142,9 @@ function findingFields(found: ChainFindings): Pick<AliasConfig, 'unreadable' | '
  * The folders a bare import resolves under through a tsconfig or jsconfig baseUrl, sorted, for the
  * app a file belongs to: from the folder of the nearest tsconfig at or above the file, from the
  * folder above it when it holds only jsconfig.json, and from the repository root, as
- * loadAppAliasConfig reads them. A baseUrl is read from the nearest config in an
- * extends chain that sets it, relative to that config. A folder outside the repository is left out.
- * Empty when no config sets one.
+ * loadAppAliasConfig reads them. A baseUrl is read from the nearest config in an extends chain
+ * that sets it, relative to that config. A folder outside the repository is left out. Empty when
+ * no config sets one.
  */
 export async function loadBaseUrlDirs(fs: FsGlob, fromFile: string): Promise<string[]> {
   const { tsconfigDir } = await aliasConfigDirs(fs, fromFile);
@@ -1191,10 +1191,9 @@ function holdsFile(fromFile: string): (target: ReferenceTarget) => boolean {
  * holds only jsconfig.json, the nearest folder above it that holds a tsconfig is read as one more
  * set (see tsconfigDirAboveJsconfig). In a set from a folder above the app folder, a references
  * entry is read only when the folder of the config it leads to holds the file, so the packages a
- * monorepo root lists beside the app are left out (see holdsFile). Each tsconfig in
- * each set keeps its own list. usabl cannot run the build to learn which config applies, so an
- * import that two lists map to different places resolves each way (see
- * resolveAliasSpecifierEachWay).
+ * monorepo root lists beside the app are left out (see holdsFile). Each tsconfig in each set keeps
+ * its own list. usabl cannot run the build to learn which config applies, so an import that two
+ * lists map to different places resolves each way (see resolveAliasSpecifierEachWay).
  */
 export async function loadAppAliasConfig(fs: FsGlob, fromFile: string): Promise<AliasConfig> {
   const { tsconfigDir, viteDir } = await aliasConfigDirs(fs, fromFile);
