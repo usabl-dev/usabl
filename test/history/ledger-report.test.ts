@@ -88,6 +88,41 @@ describe('usabl debt ledger', () => {
     expect(lines).toContain('"first baseline": seen at the first baseline; may be older.');
   });
 
+  it('cuts a long screen id and element key in the table, and keeps them whole in the JSON', async () => {
+    const longKey = `clusters|pf-focus-into-dialog|name:${'k'.repeat(10_000)}`;
+    const long: FloorEntry = { ...entryFor(dialogAt(1), 1), elementKey: longKey, identityBasis: 'name' };
+    const floor = floorOf([long]);
+    const outcome = await runLedger(fakeGit({ 0: floor, 20: floor }), historyWith(floor), 'main');
+
+    expect(outcome.exitCode).toBe(0);
+    expect(outcome.text).toContain('[shortened,');
+    expect(outcome.text).not.toContain('k'.repeat(500));
+    expect(JSON.parse(outcome.json).rows[0].elementKey).toBe(longKey);
+  });
+
+  it('prints a rule id through the shared check and a screen id without its credential parameters', async () => {
+    // A made-up value the scrub has no pattern for. Built in two parts so no secret scan reads it.
+    const value = 'Q7v' + 'K2mZp9';
+    const longRule = 'x'.repeat(5_000);
+    const probe: FloorEntry = { screenId: `orders?code=${value}`, layer: 'axe', rule: `api_key/${value}`, elementKey: null, identityBasis: 'count', count: 1 };
+    const long: FloorEntry = { screenId: 'orders', layer: 'axe', rule: longRule, elementKey: null, identityBasis: 'count', count: 1 };
+    const base = floorOf([OPEN, FIXED, probe, long]);
+    const later = floorOf([OPEN, FIXED]);
+    // No history, and an unreadable floor between the two, so the rows that left the floor are
+    // named again under "Incomplete history".
+    const outcome = await runLedger(fakeGit({ 0: base, 10: '{', 20: later }), makeFakeHistory({}).writer, 'main');
+
+    expect(outcome.exitCode).toBe(0);
+    const text = outcome.text;
+    expect(text).toMatch(/ +orders +a rule id that is not shown +/u);
+    expect(text).toContain('Rows: orders, a rule id that is not shown; orders, a rule id that is not shown.');
+    expect(text).toContain('a rule id that is not shown: it has characters a rule id does not use');
+    expect(text).not.toContain(value);
+    expect(text).not.toContain('x'.repeat(200));
+    const json = JSON.parse(outcome.json) as { rows: Array<{ rule: string }> };
+    expect(json.rows.map((row) => row.rule)).toContain(longRule);
+  });
+
   it('prints each label: exact days, at least, at most, and not known', async () => {
     const late = entryFor(dialogAt(1, { rule: 'aria-hidden-focus' }), 1);
     const unseen = entryFor(dialogAt(1, { rule: 'aria-required-attr' }), 1);

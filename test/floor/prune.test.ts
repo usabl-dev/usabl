@@ -587,11 +587,37 @@ describe('runFloorPrune round two', () => {
     });
     const config = testConfig({ surfaces: [{ id, url: 'http://127.0.0.1:5173/orders', files: ['fixtures/app/src/ClustersPage.tsx'] }] });
 
+    // The screen id prints without its credential parameter, and the rule id is not shown at all,
+    // so the message has no redaction mark left to look for. Neither value is printed.
     for (const unconfirmed of [false, true]) {
       const outcome = await runFloorPrune(deps, config, new MemoryFloorFs(), { unconfirmed });
-      expect(outcome.message).toContain('[REDACTED]');
+      expect(outcome.message).toContain('on screen orders ');
       expect(outcome.message).not.toContain('SECRETPOISON');
     }
+    const kept = await runFloorPrune(deps, config, new MemoryFloorFs());
+    expect(kept.message).toContain('on screen orders (a rule id that is not shown)');
+  });
+
+  it('prints a screen id without its credential parameters and hides a credential-like rule id', async () => {
+    // A made-up value the scrub has no pattern for. Built in two parts so no secret scan reads it.
+    const value = 'Q7v' + 'K2mZp9';
+    const id = `orders?code=${value}`;
+    const entry = { screenId: id, layer: 'axe', rule: `api_key/${value}`, elementKey: null, identityBasis: 'count' as const, count: 1 };
+    const deps = makeFakeDeps({
+      ...withPolicyFiles({ '.usabl-evidence.json': JSON.stringify({ version: 2, entries: [entry] }) }),
+      scans: { [id]: { ...scanWith([]), screenId: id } },
+    });
+    const config = testConfig({ surfaces: [{ id, url: 'http://127.0.0.1:5173/orders', files: ['fixtures/app/src/ClustersPage.tsx'] }] });
+
+    const kept = await runFloorPrune(deps, config, new MemoryFloorFs());
+    expect(kept.keptUnconfirmedCount).toBe(1);
+    expect(kept.message).toContain('on screen orders (a rule id that is not shown)');
+    expect(kept.message).not.toContain(value);
+
+    const removed = await runFloorPrune(deps, config, new MemoryFloorFs(), { unconfirmed: true });
+    expect(removed.removedUnconfirmedCount).toBe(1);
+    expect(removed.message).toContain('1 of them (1 barrier) on screen orders was removed');
+    expect(removed.message).not.toContain(value);
   });
 
   it('scans docs pages too, so a docs entry can be confirmed or removed on purpose', async () => {
@@ -733,6 +759,44 @@ describe('floor command parsing', () => {
     } finally {
       writeSpy.mockRestore();
     }
+  });
+});
+
+describe('floor prune scrubs a run summary and a crash message', () => {
+  const entry = { screenId: 'clusters', layer: 'axe', rule: 'color-contrast', elementKey: null, identityBasis: 'count' as const, count: 1 };
+  const floorText = JSON.stringify({ version: 2, entries: [entry] });
+  const tail = 'x'.repeat(5_000);
+
+  it('scrubs and cuts the summary of a run that ended with exit 4', async () => {
+    const deps = makeFakeDeps({ ...withPolicyFiles({ '.usabl-evidence.json': floorText }), scans: { clusters: scanWith([]) } });
+    deps.checkRunner.scan = async () => {
+      throw new Error(`browser disconnected at http://127.0.0.1:5173/clusters password=SECRETPOISON ${tail}`);
+    };
+
+    const outcome = await runFloorPrune(deps, testConfig(), new MemoryFloorFs());
+
+    expect(outcome.exitCode).toBe(4);
+    expect(outcome.message).toContain('browser disconnected');
+    expect(outcome.message).toContain('No floor entries were pruned.');
+    expect(outcome.message).not.toContain('SECRETPOISON');
+    expect(outcome.message).not.toContain(tail);
+  });
+
+  it('scrubs and cuts the message of a crash inside prune', async () => {
+    const deps = makeFakeDeps({ ...withPolicyFiles({ '.usabl-evidence.json': floorText }), scans: { clusters: scanWith([]) } });
+    const floorFs = {
+      readFile: async (): Promise<string | null> => {
+        throw new Error(`could not read the floor: password=SECRETPOISON ${tail}`);
+      },
+      writeFile: async (): Promise<void> => {},
+    };
+
+    const outcome = await runFloorPrune(deps, testConfig(), floorFs);
+
+    expect(outcome.exitCode).toBe(4);
+    expect(outcome.message).toContain('refused: floor prune crashed (could not read the floor: password=[REDACTED]');
+    expect(outcome.message).not.toContain('SECRETPOISON');
+    expect(outcome.message).not.toContain(tail);
   });
 });
 

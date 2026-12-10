@@ -670,7 +670,8 @@
 - `usabl baseline` refuses, with exit 3, to carry an entry of a version 1 or 2 floor into a
   version 3 floor when the run could not confirm the entry's screen rendered. Such an entry may
   count accessibility barriers in table rows, and version 3 read it as accepting the same number
-  outside table rows. The message names the screens and rules and the two ways forward. It and
+  outside table rows. The message names the screens, the rules (a rule id with URL characters or a
+  credential-like word is replaced by a fixed phrase and counted), and the two ways forward. It and
   the version 1 placeholder refusal print each screen without its URL parameters, so a token in
   a screen id is not printed. Gate effect: an accessibility barrier outside table rows that an old
   carried entry used to accept is now never written as accepted.
@@ -688,6 +689,48 @@
   like `a.a.a` with no `://`, no longer stalls a scan: scrubbing it took time that grew with the
   square of its length, and now grows in proportion to it. Redaction and URL stripping output are
   unchanged.
+
+- Egress redaction now reads a quoted password or secret past a quote with a backslash before it,
+  so `password="a\" b\" <value>"` loses all of `a\" b\" <value>`, where before the scrub printed
+  `password="[REDACTED]" <value>"`. A quoted value with no closing quote on its line is now removed
+  to the end of the line; before, only its first word was. The next line is kept. The cost: a
+  Windows path that ends in a backslash inside quotes, or a hint with an open quote, loses the rest
+  of its line. Gate effect: none; only printed text changes.
+
+- Egress redaction now removes the value of a URL parameter whose name holds `token`, `session`,
+  `secret`, `password`, `passwd`, `apikey`, `signature`, or `credential`, with the name read the way
+  `usabl baseline` reads it: after `?`, `&`, `#`, or `;`, after percent decoding, and before `=`,
+  `\=`, or `/`. So `orders?token%3D<value>`, `app;jsessionid=<value>`, and `orders?api_key/<value>`
+  no longer print the value. An ordinary parameter with such a word anywhere in its name, such as
+  `?session=keynote` or `?secretary=bob`, loses its value too. Only the first 1,024 characters after
+  a parameter mark are read for the name, so a megabyte run of escapes is not decoded whole; the
+  slowest shape measured, credential-like parameters back to back, takes 1.5 to 1.9 s for 1 MB.
+  Gate effect: none; the gate matches floor keys before the scrub.
+
+- The overlay shows the coverage gap of a screen whose URL held a credential-like value, such as
+  `?session=demo` or `;jsessionid=...`. The URL reaches the overlay with the value redacted while
+  the live page still holds it, so the overlay hid the gap and said there were no findings on a
+  screen usabl did not see. It now reads each redaction mark as the one value it replaced and
+  matches the rest of the address exactly. An exact path takes priority over a path with a hidden
+  value, so the current screen keeps its findings and coverage gaps. The overlay is advisory.
+
+- The scrub no longer throws `Maximum call stack size exceeded` on a run of millions of
+  characters, such as 5.6 million characters of `eyJa-`, an open `secret="` before 8.4 million
+  characters, or 16 million characters after `http://`. The throw stopped the command that called
+  the scrub. A text the patterns still cannot finish is replaced by one fixed note and never printed
+  in part. Gate effect: none.
+
+- `usabl baseline` now scrubs the screens its partial report lists, which it printed as written.
+  Baseline, `usabl floor prune`, `usabl debt`, and the debt ledger table print a screen id without
+  its URL parameters when one of them has a credential-like name under the screen id rule, such as
+  `?code=`, and hide a rule id when a credential-like part names a value after it, as in
+  `api_key/<value>`. They also hide an id longer than 120 characters. A requirement name such as
+  `intake:auth-login` stays visible. They cut a printed
+  screen id to 80 characters, and the ledger table cuts an element key to 400, each marked
+  `[shortened, N characters omitted]`. The floor and the JSON keep them whole. Gate effect: none.
+
+- `usabl floor prune` scrubs and cuts the run summary it prints when the run ends with exit 4, and
+  the message of its own crash. Both were printed as written. Gate effect: none.
 
 - usabl reads a `tsconfig.json`, `tsconfig.app.json`, or `jsconfig.json`, and each config of a
   relative `extends` chain, the way TypeScript reads it: with comments and trailing commas, a line
