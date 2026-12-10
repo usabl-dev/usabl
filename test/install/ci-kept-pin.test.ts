@@ -291,3 +291,44 @@ describe('install with a kept engine pin, file by file', () => {
     );
   });
 });
+
+describe('install names the build commit only for the files that hold it', () => {
+  const builtFrom = `pinned to usabl-dev/usabl commit ${SHA}, the commit this usabl 0.3.0 was built from.`;
+  const unfetched = 'If that commit cannot be fetched from usabl-dev/usabl, the usabl-engine job fails';
+  // A gate edited by hand, which install refuses, holding another pin.
+  const EDITED_GATE = pinEngineRef(gateWorkflowFor('main'), OTHER_SHA).replace('name: usabl-gate', 'name: usabl-gate-edited');
+
+  it('names only the history workflow when install refuses the gate', async () => {
+    const fs = memoryFs({ ...WITHOUT_POLICY, [USABL_GATE_WORKFLOW_PATH]: EDITED_GATE });
+
+    const result = await installCi(fs, FILLED, NO_GIT);
+
+    expect(result.exitCode).toBe(2);
+    expect(fs.store[USABL_GATE_WORKFLOW_PATH]).toBe(EDITED_GATE);
+    expect(fs.store[USABL_HISTORY_WORKFLOW_PATH]).toBe(pinEngineRef(historyWorkflow('main'), SHA));
+    expect(result.message).toContain(`Refusing to overwrite ${USABL_GATE_WORKFLOW_PATH}`);
+    expect(result.message).toContain(`The engine in ${USABL_HISTORY_WORKFLOW_PATH} is ${builtFrom} ${unfetched} and the history scan does not run.`);
+    expect(result.message).not.toContain(BUILD_PIN_NOTE);
+    expect(result.message).not.toContain(`${unfetched} and the gate blocks.`);
+  });
+
+  it('says the gate blocks only when a file it names is a gate', async () => {
+    // The gate kept another pin, so only the history workflow holds the build commit.
+    const historyOnly = await installCi(memoryFs({ ...WITHOUT_POLICY, [USABL_GATE_WORKFLOW_PATH]: pinEngineRef(PREVIOUS_GATE, OTHER_SHA) }), FILLED, NO_GIT);
+    // The history workflow is refused, so only the gate holds the build commit.
+    const edited = pinEngineRef(historyWorkflow('main'), OTHER_SHA).replace('name: usabl-history', 'name: usabl-history-edited');
+    const gateOnly = await installCi(memoryFs({ ...WITHOUT_POLICY, [USABL_HISTORY_WORKFLOW_PATH]: edited }), FILLED, NO_GIT);
+
+    expect(historyOnly.message).toContain(`The engine in ${USABL_HISTORY_WORKFLOW_PATH} is ${builtFrom} ${unfetched} and the history scan does not run.`);
+    expect(historyOnly.message).not.toContain(`${unfetched} and the gate blocks.`);
+    expect(gateOnly.exitCode).toBe(2);
+    expect(gateOnly.message).toContain(`The engine in ${USABL_GATE_WORKFLOW_PATH} is ${builtFrom} ${unfetched} and the gate blocks.`);
+    expect(gateOnly.message).not.toContain(BUILD_PIN_NOTE);
+  });
+
+  it('keeps the short form when every file holds the build commit', async () => {
+    const result = await installCi(memoryFs(WITHOUT_POLICY), FILLED, NO_GIT);
+
+    expect(result.message).toContain(`${BUILD_PIN_NOTE} ${unfetched} and the gate blocks.`);
+  });
+});

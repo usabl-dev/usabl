@@ -1437,12 +1437,15 @@ export function engineRefFor(pin: EnginePin): string | null {
 }
 
 /**
- * The fact the report states when the engine is pinned to this build's commit. paths names the
- * files that hold it, when another file kept a different pin.
+ * The fact the report states when the engine is pinned to this build's commit. holding is the files
+ * that hold it. nameFiles is true when some other file was refused or kept a different pin, so the
+ * note names the files that hold the commit. A gate whose engine job fails blocks. The history scan
+ * needs the engine job, so it does not run, and it holds no merge.
  */
-function pinNote(pin: EnginePin & { kind: 'filled' }, paths?: readonly string[]): string {
-  const engine = paths === undefined ? 'The engine is' : `The engine in ${paths.join(' and ')} is`;
-  return `${engine} pinned to usabl-dev/usabl commit ${pin.sha}, the commit this usabl ${pin.version} was built from. If that commit cannot be fetched from usabl-dev/usabl, the usabl-engine job fails and the gate blocks.`;
+function pinNote(pin: EnginePin & { kind: 'filled' }, holding: ReadonlyArray<{ path: string; kind: WorkflowKind }>, nameFiles: boolean): string {
+  const engine = nameFiles ? `The engine in ${holding.map((file) => file.path).join(' and ')} is` : 'The engine is';
+  const effect = holding.some((file) => file.kind === 'gate') ? 'and the gate blocks' : 'and the history scan does not run';
+  return `${engine} pinned to usabl-dev/usabl commit ${pin.sha}, the commit this usabl ${pin.version} was built from. If that commit cannot be fetched from usabl-dev/usabl, the usabl-engine job fails ${effect}.`;
 }
 
 // What the report says of a rewritten file that kept a pin other than this build's commit.
@@ -1682,18 +1685,21 @@ export function composeCiReport(input: {
     steps.push(`Review and commit ${written.map((result) => result.path).join(' and ')}.`, BRANCH_RULE_STEP, OPEN_PR_STEP);
   }
 
-  // A file that kept another pin does not hold the build's commit, so the pin note names the build's
-  // commit only for the files that do. A rewritten file says which pin it kept here; a file left
-  // alone already says so in its own line.
+  // A file that was refused or kept another pin does not hold the build's commit, so the pin note
+  // names the build's commit only for the files that do. The short form, with no file named, is for
+  // a run where every file holds it. A rewritten file says which pin it kept here; a file left alone
+  // already says so in its own line.
   const kept = input.applied.filter((entry) => entry.keptPin !== null);
   const pinNotes: string[] = [];
   if (written.length > 0 && input.pin.kind === 'filled') {
     const filled = input.pin;
-    const holding = input.applied.filter((entry) => entry.result.action !== 'refused' && entry.keptPin === null);
-    if (kept.length === 0) {
-      pinNotes.push(pinNote(filled));
+    const holding = input.applied
+      .filter((entry) => entry.result.action !== 'refused' && entry.keptPin === null)
+      .map((entry) => ({ path: entry.result.path, kind: entry.kind }));
+    if (holding.length === input.applied.length) {
+      pinNotes.push(pinNote(filled, holding, false));
     } else {
-      if (holding.length > 0) pinNotes.push(pinNote(filled, holding.map((entry) => entry.result.path)));
+      if (holding.length > 0) pinNotes.push(pinNote(filled, holding, true));
       for (const entry of kept) {
         if (entry.result.action === 'written' && entry.keptPin !== null) {
           pinNotes.push(keptPinNote(entry.result.path, entry.keptPin, filled, entry.draft));
