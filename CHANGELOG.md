@@ -538,6 +538,23 @@
 
 ### Fixed
 
+- A pull request that changes the design requirements so they do not load can no longer merge.
+  The judge reads requirements only at the base, so it judged such a head against the base copy,
+  and a code owner's approval passed it. Once merged, every later pull request that changed a UI
+  file was blocked as not covered. `usabl enforce policy` now loads the requirements at the head,
+  from git objects, with the judge's loader and size limit, when the pull request changes the
+  `requirements` entry in `usabl.config.json` or a requirement file. When they do not load it exits
+  3 before it reads any review, and names each file and its error. A pull request that repairs
+  requirements that do not load at the base passes with a code owner's approval, because its head
+  loads. One that leaves the requirements alone is decided as before. Gate effect: a pull request
+  that breaks a requirements file is now blocked, and an approval does not clear it.
+- The pull request comment on a run whose requirements did not load at the base now says what is
+  true. It said "Policy changed", that the merge needed a CODEOWNERS user approval, and "blocked:
+  yes", while the gate passed a pull request that changed no UI file and no guarded file. The
+  headline now adds that the requirements at the base do not load. The line under it says what this
+  run checked and that every pull request that changes a UI file is blocked until the base is
+  repaired. The approval line stays when a guarded path changed too. Gate effect: none.
+
 - A finding's table row is now read on the page the check judged, before the PatternFly probes or
   a flow change the page. Before this, every row was read after the probes. A probe that opened a
   row disclosure, which inserted a detail row, moved the rows below it, and axe's selector then
