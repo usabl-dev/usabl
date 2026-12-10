@@ -70,12 +70,15 @@ case ${USABL_GATE_PID-} in
           ${LC_NUMERIC+"LC_NUMERIC=$LC_NUMERIC"} \
           ${LC_TIME+"LC_TIME=$LC_TIME"} \
           /bin/sh "$0" ${1+"$@"}
+        exit 4
         ;;
     esac
     exec /usr/bin/env -i /bin/sh -c "printf 'usabl gate: could not run (exit 4). Nothing was judged, so this blocks.\n  - %s.\n' 'run it as sh followed by the path of this file, such as sh /path/to/ci/usabl-gate.sh. Read from standard input, or named without a folder, it has no path it can run again in a clean environment' >&2; exit 4"
+    exit 4
     ;;
   *)
     exec /usr/bin/env -i /bin/sh -c "printf 'usabl gate: could not run (exit 4). Nothing was judged, so this blocks.\n  - %s.\n' 'USABL_GATE_PID is set. The script sets it only for the clean run it starts itself, so unset it' >&2; exit 4"
+    exit 4
     ;;
 esac
 
@@ -257,7 +260,11 @@ check_folder_variable() {
   outside "$2" ||
     could_not_run "$1 is $2, which is inside the checkout or the folder for the result, or could lead there through a link that leads nowhere or a .. part, so a program could read a file the change chose from it. Give a folder outside both"
 }
-[ -z "${HOME+set}" ] || check_folder_variable HOME "$HOME"
+[ -n "${HOME+set}" ] || could_not_run "HOME must name an absolute folder outside the checkout"
+check_folder_variable HOME "$HOME"
+for locale in "${LANG-}" "${LC_ALL-}" "${LC_COLLATE-}" "${LC_CTYPE-}" "${LC_MESSAGES-}" "${LC_MONETARY-}" "${LC_NUMERIC-}" "${LC_TIME-}"; do
+  case $locale in */*) could_not_run "a locale contains a slash. Use a locale name" ;; esac
+done
 [ -z "${TMPDIR+set}" ] || check_folder_variable TMPDIR "$TMPDIR"
 [ -z "${PLAYWRIGHT_BROWSERS_PATH+set}" ] || check_folder_variable PLAYWRIGHT_BROWSERS_PATH "$PLAYWRIGHT_BROWSERS_PATH"
 
@@ -345,9 +352,13 @@ sleep_bin=$found
 # Every git this script runs reads no settings from the home folder, where a job that shares the
 # host could leave a filter program, starts no fsmonitor or hook program and no fetch, and reads
 # each object as stored, so no replace ref in the clone makes it read one object as another.
+checkout_crlf=
+checkout_eol=
 run_git() {
+  [ -z "$checkout_crlf" ] || set -- -c "core.autocrlf=$checkout_crlf" "$@"
+  [ -z "$checkout_eol" ] || set -- -c "core.eol=$checkout_eol" "$@"
   HOME=/dev/null XDG_CONFIG_HOME=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=none GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 \
-    "$git_bin" -c core.fsmonitor= -c core.hooksPath=/dev/null "$@"
+    "$git_bin" -c core.fsmonitor= -c core.hooksPath=/dev/null -c filter.lfs.process= -c filter.lfs.clean= -c filter.lfs.required=false "$@"
 }
 
 # The checkout: the top of a full clone, not shallow or sparse, at the head commit, with nothing
@@ -391,14 +402,39 @@ esac
 at=$(run_git rev-parse --verify --quiet --end-of-options 'HEAD^{commit}') || could_not_run "the checkout has no commit checked out"
 [ "$at" = "$head" ] || could_not_run "the checkout is at $at, not at the head commit $head"
 
-changes=$(run_git status --porcelain --untracked-files=all 2>/dev/null) ||
-  could_not_run "git could not list the changes in the checkout"
-[ -z "$changes" ] ||
-  could_not_run "the checkout has changes git does not ignore: an edited, staged, or untracked file. The judge reads the head commit as it is, so run it in a fresh clone and build the app elsewhere"
-ignored=$(run_git status --porcelain --untracked-files=all --ignored 2>/dev/null) ||
-  could_not_run "git could not list the files git ignores in the checkout"
-[ -z "$ignored" ] ||
-  could_not_run "the checkout holds a file git ignores, such as a cache or a file left by another job. The judge reads the checkout as the head commit, so run it in a fresh clone, and keep caches and archives outside the checkout"
+# Read only the two line-ending settings. No include or filter program runs here.
+line_setting() {
+  # Keep the final newline so an explicitly empty value differs from a missing key.
+  if value=$("$git_bin" config --no-includes --get "$1" && printf '.'); then
+    value=${value%"${newline}."}
+    case "$1:$value" in
+      core.autocrlf:true|core.autocrlf:false|core.autocrlf:input|core.eol:lf|core.eol:crlf|core.eol:native)
+        printf '%s' "$value" ;;
+      *) return 2 ;;
+    esac
+  else
+    [ "$?" = 1 ]
+  fi
+}
+checkout_crlf=$(line_setting core.autocrlf) || could_not_run "git could not read core.autocrlf"
+checkout_eol=$(line_setting core.eol) || could_not_run "git could not read core.eol"
+
+# Only the administrator may install filters. Ignore the user's filters. Refuse a local
+# definition, including one from an included file, before comparing any working files.
+filter_status=0
+filters=$(run_git config --includes --show-scope --name-only --get-regexp '^filter\.') || filter_status=$?
+case $filter_status in 0|1) ;; *) could_not_run "git could not read filter settings" ;; esac
+if printf '%s\n' "$filters" | "$grep_bin" -E '^(local|worktree)[[:space:]]' >/dev/null; then
+  could_not_run "the clone defines a Git filter. Install custom filters in the administrator's system configuration"
+fi
+
+# Check the index and untracked files separately. A tracked file on disk may hold the
+# content of a committed LFS pointer. Step 4 verifies it against the pointer.
+run_git diff-index --cached --quiet "$head" -- || could_not_run "the checkout has staged changes"
+changes=$(run_git ls-files --others --exclude-standard) || could_not_run "git could not list untracked files"
+[ -z "$changes" ] || could_not_run "the checkout has changes git does not ignore: an untracked file"
+ignored=$(run_git ls-files --others --ignored --exclude-standard) || could_not_run "git could not list ignored files"
+[ -z "$ignored" ] || could_not_run "the checkout holds a file git ignores. Use a fresh clone and keep build output elsewhere"
 
 # 3. The trusted ref names a commit, and the base is that commit. git reads a full ref name that
 # does not exist as a tag of the same name, so a ref name must be a ref of exactly that name. usabl
@@ -440,19 +476,62 @@ cli=$engine_real/dist/cli.js
 (
   GIT_INDEX_FILE=$out/head.index
   export GIT_INDEX_FILE
-  run_git read-tree "$head" && run_git update-index -q --refresh && run_git diff-files --name-only -z > "$out/head-differs"
+  run_git read-tree "$head" && run_git update-index -q --refresh && run_git diff-files --raw --no-abbrev -z --ignore-submodules=none > "$out/head-differs"
 ) || could_not_run "git could not compare the files in the checkout with the head commit"
-differs=$(cd "$out" && "$node_bin" -e '
+differs=$(cd "$out" && "$node_bin" - "$out/head-differs" "$out/head.index" "$here" "$git_bin" <<'NODE'
 const fs = require("node:fs");
-const names = fs.readFileSync(process.argv[1], "utf8").split("\0").filter((name) => name !== "");
-for (const file of process.argv.slice(1)) fs.rmSync(file, { force: true });
-const shown = (name) => "      " + JSON.stringify(name).replace(/[^\x20-\x7e]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
-const lines = names.slice(0, 10).map(shown);
-if (names.length > 10) lines.push("      and " + (names.length - 10) + " more");
-process.stdout.write(lines.join("\n"));
-' "$out/head-differs" "$out/head.index") || could_not_run "could not read the list of files in the checkout that differ from the head commit"
+const { createHash } = require("node:crypto");
+const { execFileSync } = require("node:child_process");
+const path = require("node:path");
+const [, , records, index, root, git] = process.argv;
+const environment = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "none" };
+const readGit = (...args) => execFileSync(git, args, { cwd: root, env: environment, encoding: "utf8" });
+async function matchesPointer(oid, name) {
+  const blobSize = Number(readGit("cat-file", "-s", oid));
+  if (blobSize >= 1024) return false;
+  const pointer = readGit("cat-file", "blob", oid);
+  if (pointer.startsWith("version https://git-lfs.github.com/spec/v1\n") && /^ext-/m.test(pointer)) return "unsupported LFS extension";
+  const match = /^version https:\/\/git-lfs.github.com\/spec\/v1\noid sha256:([0-9a-f]{64})\nsize (0|[1-9][0-9]*)\n?$/.exec(pointer);
+  if (!match || match[0] !== pointer) return false;
+  const file = path.join(root, name);
+  const st = fs.lstatSync(file, { bigint: true });
+  if (!st.isFile() || st.size !== BigInt(match[2])) return false;
+  const hash = createHash("sha256");
+  for await (const chunk of fs.createReadStream(file, { flags: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW })) hash.update(chunk);
+  return hash.digest("hex") === match[1];
+}
+async function main() {
+  const data = new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(records));
+  const fields = data.split("\0");
+  if (fields.pop() !== "" || fields.length % 2) throw new Error("invalid git output");
+  let count = 0;
+  for (let i = 0; i < fields.length; i += 2) {
+    const [, before, after, oid] = /^:(\d{6}) (\d{6}) ([0-9a-f]+) [0-9a-f]+ [A-Z]$/.exec(fields[i]) || [];
+    const name = fields[i + 1];
+    let reason = "";
+    if (before === after && ["100644", "100755"].includes(before)) {
+      const match = await matchesPointer(oid, name);
+      if (match === true) continue;
+      if (typeof match === "string") reason = " (" + match + ")";
+      if (!reason) {
+        const fields = readGit("check-attr", "--cached", "-z", "filter", "--", name).split("\0");
+        const filter = fields[2];
+        if (filter && !["unset", "unspecified", "lfs"].includes(filter)) {
+          reason = " (filter " + JSON.stringify(filter) + " must be installed in the system configuration)";
+        }
+      }
+    }
+    count++;
+    if (count <= 10) console.log("      " + (JSON.stringify(name) + reason).replace(/[^\x20-\x7e]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")));
+  }
+  if (count > 10) console.log("      and " + (count - 10) + " more");
+  for (const file of [records, index]) fs.unlinkSync(file);
+}
+main().catch(() => { process.exitCode = 1; });
+NODE
+) || could_not_run "could not verify the files that differ from the head commit"
 [ -z "$differs" ] ||
-  could_not_run "a file in the checkout is not the head commit's file, though git status can read clean: git reads each file below from disk with other bytes than the head commit holds. A replace ref the clone fetched, a file changed after checkout, or Git LFS, another filter, or core.autocrlf in the home folder's git config can cause this. Run it in a fresh clone made without these, as docs/guides/ci-gate.md says" "$differs"
+  could_not_run "a file in the checkout is not the head commit's file, though git status can read clean. Check its content, mode, LFS pointer size and SHA-256, or the administrator's filter settings" "$differs"
 
 # 5. The build archive matches the digest the build job gave, when it gave one. The digest of the
 # archive this script reads is what the Result records, so the verdict names the bytes it judged.
