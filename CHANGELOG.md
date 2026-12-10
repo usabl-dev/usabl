@@ -19,13 +19,13 @@
   `TMPDIR`, and `PLAYWRIGHT_BROWSERS_PATH` when set, is absolute, not empty, and outside the
   checkout and the result folder; an empty `HOME` would make Playwright look for Chromium in the
   checkout. It then checks the real path of every program it runs, so a link into the checkout is
-  refused, and its own git calls read no settings from the home folder and no replace refs. Before
+  refused, and its own git calls exclude home filters and replace refs. Before
   the judge runs, git reads every tracked file again into a new index made from the head commit,
   and a file whose bytes are not the head commit's exits 4 and is named, so a replace ref the
   clone fetched or a file changed after checkout cannot hide a guarded edit. This took 0.8 to 2
-  seconds on this repository. A repository whose files git changes at checkout through a setting
-  in the home folder, such as Git LFS, another filter, or `core.autocrlf`, is refused; the guide
-  says how to clone for the step. On exit 2 it prints each guarded path usabl decided from. A
+  seconds on this repository. The gate verifies Git LFS files against the committed size and SHA-256 and
+  accepts the checkout's line-ending settings. A custom filter must come from the runner's system
+  configuration. Guarded files still require the committed bytes. On exit 2 it prints each guarded path usabl decided from. A
   missing base commit or trusted ref, a shallow or sparse clone, a file marked skip-worktree or
   assume-unchanged, a short trusted ref name, a checkout not at the head or with changes or
   ignored files, an engine or result folder inside the checkout, and a run from standard input all
