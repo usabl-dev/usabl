@@ -1677,10 +1677,10 @@ element's upgrade does, is no change the observer sees, so a scan that finds a n
 as a change: an action right after it is a `stale baseline` gap, and `watch.settled()` waits for a
 read at rest with the root in it. The scan walks into every open root, observed or not, so a root
 attached late to an element inside another open root, as nested components defined lazily do, is
-found and observed too. Only the new roots are observed and counted. One binding, exposed in that world only, carries an integer and
-nothing else. The script runs only in the top frame, the client checks the calling context and
-frame, and it drops any payload that is not an integer. The client reads each action's facts from
-the world by that number.
+found and observed too. Only the new roots are observed and counted. One binding, exposed in that
+world only, carries an integer and nothing else. The script runs only in the top frame, the client
+checks the calling context and frame, and it drops any payload that is not an integer. The client
+reads each action's facts from the world by that number.
 
 What an observed action is. A trusted `click`, or a trusted `keydown` of Enter or Space on a
 focused control that activates. Space in a text field is typing, Space on a link scrolls, Enter in
@@ -1715,8 +1715,8 @@ a pushed update, or the test's own `evaluate`, does not end the hover's snapshot
 (`pointerdown`), or at a click with no press seen, the world drains the capture again and moves
 every region that wrote since the snapshot into the background set. Speech between a hover and its
 press is then never the click's: the click is a finding, or a gap, never quiet on that speech. Tree
-changes between the hover and the press still count as the click's, which can only add to a
-finding.
+changes between the hover and the press still count as the click's. That can make a click a
+finding, and can never hide one.
 
 How the before read stays honest. The rule needs the tree before the action, and the action cannot
 be paused for a read. So the watch keeps the last tree it read at rest: after the first settle of
@@ -1753,13 +1753,12 @@ or another key, which have no hover:
   an ancestor, or by a CSS state, which no mutation inside the node shows. Such a node is judged
   like any other node. So an error that Save writes into its own described node in its click
   handler, or shows by adding a class to its form, with no live region, is a finding for a click,
-  for Enter, and for Space. A hint
-  shown on `mouseenter`, or on the focus a click gives, as a password field's rules are, stays
-  exempt: a keyboard user hears that description when focus arrives. A hint that opens after a delay
-  longer than the gap between the hover and the click (Playwright clicks right after it moves)
-  changes after the `click` event, so it can be a finding. The cost: a page that changes a
-  described node on `pointerdown` or `mousedown`, rather than in its click handler, gets that change
-  exempted for a click.
+  for Enter, and for Space. A hint shown on `mouseenter`, or on the focus a click gives, as a
+  password field's rules are, stays exempt: a keyboard user hears that description when focus
+  arrives. A hint that opens after a delay longer than the gap between the hover and the click
+  (Playwright clicks right after it moves) changes after the `click` event, so it can be a finding.
+  The cost: a page that changes a described node on `pointerdown` or `mousedown`, rather than in
+  its click handler, gets that change exempted for a click.
 - A node that the control the pointer just left names through `aria-describedby` is left out of
   both reads when it closes or hides in the click's window, but only if it opened while the pointer
   was on that control: the world saw it change, or go from not rendered to rendered, after the
@@ -1827,8 +1826,9 @@ Known limits. Actions inside a child frame are not observed. Changes inside a cl
 not observed. `watch.settled()` cannot see timers: it answers once a read at rest matches the
 counts, whatever the page has scheduled. So a change a page makes more than 1000 ms after the last
 key, such as a debounce longer than that, can land after the read at rest; when the next action
-begins before it, its announcement can be credited to that action. A change the observer cannot see, such as a menu shown by `:hover` or `:focus-within`
-with no DOM change, does not move the counts; the read after the action still sees it. Playwright
+begins before it, its announcement can be credited to that action. A change the observer cannot
+see, such as a menu shown by `:hover` or `:focus-within` with no DOM change, does not move the
+counts; the read after the action still sees it. Playwright
 calls that act through script events rather than trusted input, `fill`, `selectOption`, and
 `setInputFiles`, are not observed, which matters for a native select filter. A test that acts
 faster than the window, or changes the page between actions by other means, gets a gap rather than
