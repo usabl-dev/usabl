@@ -2,8 +2,9 @@
  * `usabl install --ci` keeps an engine pin a file already held. The report then names the build
  * commit only for the files that hold it, and says which pin each rewritten file kept. An engine
  * from before the overdue debt policy drops debtPolicy without an error and has no
- * `usabl debt overdue`, so when usabl.config.json sets debtPolicy, the report says the kept pin
- * needs to be this version or later.
+ * `usabl debt overdue`. Each effect belongs to one file. A gate that kept an older pin does not
+ * apply the policy, so its line is there only when the policy is on. The history workflow's
+ * overdue-debt job fails with an older pin whether the policy is on or off.
  */
 import { describe, expect, it } from 'vitest';
 import { matchGlob } from '../../src/primitives/match-glob.js';
@@ -45,10 +46,18 @@ const PREVIOUS_HISTORY = earlierForm(historyWorkflow('main'), LATEST_HISTORY_TEX
 const BUILD_PIN_NOTE = `The engine is pinned to usabl-dev/usabl commit ${SHA}, the commit this usabl 0.3.0 was built from.`;
 const keptNote = (path: string, draft: string): string =>
   `${path} keeps the engine pin ${OTHER_SHA}, which is not ${SHA}, the commit this usabl 0.3.0 was built from. To move it, edit line ${engineRefLineNumber(draft)}.`;
-const OLDER_ENGINE =
-  'An older engine drops debtPolicy without an error, so CI does not apply the policy while the local CLI and the Stop hook do, and it has no usabl debt overdue command, so the overdue-debt job fails.';
-const policyNote = (paths: string): string =>
-  `usabl.config.json sets debtPolicy. The overdue debt policy and the overdue-debt job need an engine at ${SHA}, the commit this usabl 0.3.0 was built from, or a later commit. ${OLDER_ENGINE} If the pin in ${paths} is older, move it to ${SHA} or a later commit.`;
+// The sentence the report used to print for every file that kept a pin. Each half is true of one
+// file only: the gate applies the policy, and only the history workflow runs the overdue-debt job.
+const JOINED_CAUSE = 'and it has no usabl debt overdue command, so the overdue-debt job fails';
+const OLDER_ENGINE = 'An older engine drops debtPolicy without an error, so that gate does not apply the policy while the local CLI and the Stop hook do.';
+// What a gate that kept a pin says when the policy is on.
+const gatePolicyNote = (path: string): string =>
+  `The overdue debt policy in usabl.config.json is on, and the judge in ${path} applies it only with an engine at ${SHA}, the commit this usabl 0.3.0 was built from, or a later commit. ${OLDER_ENGINE} If the pin in ${path} is older, move it to ${SHA} or a later commit.`;
+// What the history workflow says when it kept a pin, with the policy on or off.
+const OVERDUE_JOB_FAILS =
+  'runs usabl debt overdue, which an engine from before this version of usabl does not have. With an older pin, that job fails after each scan of the default branch, whether the overdue debt policy is on or off.';
+const overdueJobNote = (path: string): string =>
+  `The overdue-debt job in ${path} ${OVERDUE_JOB_FAILS} If the pin in ${path} is older, move it to ${SHA}, the commit this usabl 0.3.0 was built from, or a later commit.`;
 
 function memoryFs(files: Record<string, string>): InstallFs & { store: Record<string, string> } {
   const store = { ...files };
@@ -81,7 +90,7 @@ describe('install with a kept engine pin', () => {
     expect(result.message).not.toContain('debtPolicy');
   });
 
-  it('says the policy and the overdue-debt job need the pin moved when the config sets debtPolicy', async () => {
+  it('says the gate does not apply the policy and the overdue-debt job fails, each of its own file, when the policy is on', async () => {
     const fs = memoryFs({
       ...WITH_POLICY,
       [USABL_GATE_WORKFLOW_PATH]: pinEngineRef(PREVIOUS_GATE, OTHER_SHA),
@@ -91,7 +100,11 @@ describe('install with a kept engine pin', () => {
     const result = await installCi(fs, FILLED, NO_GIT);
 
     expect(result.message).toContain(keptNote(USABL_GATE_WORKFLOW_PATH, gateWorkflowFor('main')));
-    expect(result.message).toContain(policyNote(`${USABL_GATE_WORKFLOW_PATH} and ${USABL_HISTORY_WORKFLOW_PATH}`));
+    expect(result.message).toContain(gatePolicyNote(USABL_GATE_WORKFLOW_PATH));
+    expect(result.message).toContain(overdueJobNote(USABL_HISTORY_WORKFLOW_PATH));
+    expect(result.message).not.toContain(`judge in ${USABL_HISTORY_WORKFLOW_PATH}`);
+    expect(result.message).not.toContain(`overdue-debt job in ${USABL_GATE_WORKFLOW_PATH}`);
+    expect(result.message).not.toContain(JOINED_CAUSE);
     expect(result.message).not.toContain(`pinned to usabl-dev/usabl commit ${SHA}`);
   });
 
@@ -113,6 +126,8 @@ describe('install with a kept engine pin', () => {
       expect(result.message).toContain(BUILD_PIN_NOTE);
       expect(result.message).not.toContain('keeps the engine pin');
       expect(result.message).not.toContain('sets debtPolicy');
+      expect(result.message).not.toContain('applies it only with an engine');
+      expect(result.message).not.toContain('runs usabl debt overdue');
     }
   });
 
@@ -129,7 +144,10 @@ describe('install with a kept engine pin', () => {
     expect(result.message).toContain(
       `The engine in ${USABL_HISTORY_WORKFLOW_PATH} is pinned to usabl-dev/usabl commit ${SHA}, the commit this usabl 0.3.0 was built from.`,
     );
-    expect(result.message).toContain(policyNote(USABL_GATE_WORKFLOW_PATH));
+    expect(result.message).toContain(gatePolicyNote(USABL_GATE_WORKFLOW_PATH));
+    // The history workflow holds the build commit, so its overdue-debt job has the command.
+    expect(result.message).not.toContain('runs usabl debt overdue');
+    expect(result.message).not.toContain(JOINED_CAUSE);
   });
 
   it('says the same of a file left alone when nothing is written', async () => {
@@ -142,17 +160,20 @@ describe('install with a kept engine pin', () => {
     const result = await installCi(fs, FILLED, NO_GIT);
 
     expect(result.action).toBe('already-wired');
-    expect(result.message).toContain(policyNote(`${USABL_GATE_WORKFLOW_PATH} and ${USABL_HISTORY_WORKFLOW_PATH}`));
+    expect(result.message).toContain(gatePolicyNote(USABL_GATE_WORKFLOW_PATH));
+    expect(result.message).toContain(overdueJobNote(USABL_HISTORY_WORKFLOW_PATH));
+    expect(result.message).not.toContain(JOINED_CAUSE);
   });
 
-  it('says it for the docs gate too', async () => {
+  it('says the policy part for the docs gate, which has no overdue-debt job', async () => {
     const fs = memoryFs({ ...WITH_POLICY, [USABL_DOCS_GATE_WORKFLOW_PATH]: pinEngineRef(PREVIOUS_DOCS_GATE, OTHER_SHA) });
 
     const result = await installDocsCi(fs, FILLED, NO_GIT);
 
     expect(fs.store[USABL_DOCS_GATE_WORKFLOW_PATH]).toBe(pinEngineRef(docsGateWorkflowFor('main'), OTHER_SHA));
     expect(result.message).toContain(keptNote(USABL_DOCS_GATE_WORKFLOW_PATH, docsGateWorkflowFor('main')));
-    expect(result.message).toContain(policyNote(USABL_DOCS_GATE_WORKFLOW_PATH));
+    expect(result.message).toContain(gatePolicyNote(USABL_DOCS_GATE_WORKFLOW_PATH));
+    expect(result.message).not.toContain('overdue-debt');
     expect(result.message).not.toContain(BUILD_PIN_NOTE);
   });
 
@@ -166,9 +187,14 @@ describe('install with a kept engine pin', () => {
     const withoutPolicy = await installCi(memoryFs({ ...WITHOUT_POLICY, ...files }), DIRTY, NO_GIT);
 
     expect(withPolicy.message).toContain(
-      `usabl.config.json sets debtPolicy. The overdue debt policy and the overdue-debt job need an engine from this version of usabl or later. ${OLDER_ENGINE} ` +
-        `If the pin in ${USABL_GATE_WORKFLOW_PATH} and ${USABL_HISTORY_WORKFLOW_PATH} is older, move it to a usabl-dev/usabl commit from this version or later.`,
+      `The overdue debt policy in usabl.config.json is on, and the judge in ${USABL_GATE_WORKFLOW_PATH} applies it only with an engine from this version of usabl or later. ${OLDER_ENGINE} ` +
+        `If the pin in ${USABL_GATE_WORKFLOW_PATH} is older, move it to a usabl-dev/usabl commit from this version or later.`,
     );
+    expect(withPolicy.message).toContain(
+      `The overdue-debt job in ${USABL_HISTORY_WORKFLOW_PATH} ${OVERDUE_JOB_FAILS} ` +
+        `If the pin in ${USABL_HISTORY_WORKFLOW_PATH} is older, move it to a usabl-dev/usabl commit from this version or later.`,
+    );
+    expect(withPolicy.message).not.toContain(JOINED_CAUSE);
     expect(withoutPolicy.message).not.toContain('debtPolicy');
     expect(withoutPolicy.message).not.toContain('keeps the engine pin');
   });
