@@ -2307,6 +2307,18 @@ outside every table as the control in an accepted row. Either way a new barrier 
   `parentElement`, or `querySelectorAll` calls a row key and a table identity are read through.
   It reads same-origin frames from that world too, so a frame's own page script cannot change
   them there either.
+- A finding's table row is read on the page the check judged, before a probe or a flow changes it
+  (ground truth, Row keys, When the row is read). Before this, every row was read after the
+  PatternFly probes, and a probe that opened a row disclosure inserted a detail row. A selector
+  that names an element by its place then named the control one row up, and a new accessibility
+  barrier in one row read as the carried one of another. The same held for a page whose own script adds,
+  removes, or sorts rows during the scan: the window is now the time from the check to its row
+  read, not the whole scan. Every provider's drafts are read when it returns. The probes read a
+  control's row before they click it, and a voice contract reads the row at each stop. Still open:
+  a library provider that clicks between its checks and carries no row (this includes
+  `makeVirtualSrProvider` called with no `stopRows`), a page script that moves rows between a
+  check and its row read, and a voice contract stop whose place holds another control by the time
+  its row is read. In each, the row can be another row's and the run can read as carried.
 - The path function and the row read are sent with every query, so there is no installed helper
   to trust. The
   capture is started at document start on a page usabl opens and at adoption on a caller's page,

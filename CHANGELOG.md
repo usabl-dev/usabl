@@ -579,6 +579,20 @@
   says at least one word was not met and gives the whole word, negation, and state rules. Gate
   effect: none.
 
+- A finding's table row is now read on the page the check judged, before the PatternFly probes or
+  a flow change the page. Before this, every row was read after the probes. A probe that opened a
+  row disclosure, which inserted a detail row, moved the rows below it, and axe's selector then
+  named the control one row up. A new accessibility barrier in one row could take the key of one
+  the floor accepted in another row and read as carried, so the run read `verified`. The same
+  page could also not be baselined: the moved selector named no element, so `usabl baseline`
+  refused. Every provider's drafts now have their rows read when it returns, so a later flow that
+  sorts the rows cannot move an earlier flow's finding. The dialog and menu probes read a
+  control's row before they click it, so a dialog that moves its row when it closes keeps its own
+  row. A promoted voice contract finding carries the row read at its stop, so a later step that
+  inserts a row cannot move it. Gate effect: a finding that read as carried on a page that changed
+  during the scan can now block. Floor keys are unchanged for a page that holds still. Still read
+  late: drafts from a library provider that clicks between its checks and carries no row.
+
 - `usabl baseline` refuses, with exit 2 and no file written, to record a screen id or element key
   with a URL parameter whose name looks like a credential, such as `token`, `session`, or
   `api_key`, in the query, the fragment, or a path parameter. A screen id is also refused for a

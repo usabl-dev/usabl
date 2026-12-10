@@ -91,6 +91,12 @@ function draftFrom(rule: string): Draft {
   };
 }
 
+// The draft as the pack returns it: the table row of its element, read as soon as its check
+// returned, rides on it. The fake page puts every element outside any table row.
+function readDraftFrom(rule: string): Draft {
+  return { ...draftFrom(rule), evidence: { extra: { rowRead: { kind: 'none' } } } };
+}
+
 describe('makeRulepackProvider', () => {
   it('flags alerts outside live regions and stays silent when all alerts are contained', async () => {
     // Containment is read from each alert's ancestor chain, nearest first. The outside alert has
@@ -414,7 +420,7 @@ describe('makeRulepackProvider', () => {
     const extra = vi.fn(async (): Promise<Draft[]> => [draftFrom('extra-ran')]);
     const output = await makeRulepackProvider([extra]).run(await makeContext({}, {}, 'app', {}, 1, 4));
 
-    expect(draftsOf(output)).toEqual([draftFrom('extra-ran')]);
+    expect(draftsOf(output)).toEqual([readDraftFrom('extra-ran')]);
     expect(gapsOf(output)).toEqual([]);
     expect(notesOf(output)).toEqual([]);
   });
@@ -423,7 +429,7 @@ describe('makeRulepackProvider', () => {
     const extra = vi.fn(async (): Promise<Draft[]> => [draftFrom('extra-ran')]);
     const output = await makeRulepackProvider([extra]).run(await makeContext({}, {}, 'app', {}, 3));
 
-    expect(draftsOf(output)).toEqual([draftFrom('extra-ran')]);
+    expect(draftsOf(output)).toEqual([readDraftFrom('extra-ran')]);
     expect(applicabilityOf(output)).toEqual([]);
   });
 
@@ -486,7 +492,7 @@ describe('makeRulepackProvider', () => {
     const appDrafts = draftsOf(await appProvider.run(appContext));
 
     expect(appExtra).toHaveBeenCalledTimes(1);
-    expect(appDrafts).toEqual([draftFrom('extra-ran-app')]);
+    expect(appDrafts).toEqual([readDraftFrom('extra-ran-app')]);
 
     const defaultExtra = vi.fn(async (): Promise<Draft[]> => [draftFrom('extra-ran-default')]);
     const defaultProvider = makeRulepackProvider([defaultExtra]);
@@ -495,7 +501,7 @@ describe('makeRulepackProvider', () => {
     const defaultDrafts = draftsOf(await defaultProvider.run(defaultContext));
 
     expect(defaultExtra).toHaveBeenCalledTimes(1);
-    expect(defaultDrafts).toEqual([draftFrom('extra-ran-default')]);
+    expect(defaultDrafts).toEqual([readDraftFrom('extra-ran-default')]);
   });
 
   it('isolates a throwing check: good drafts survive and a disclosed gap names the failing check', async () => {

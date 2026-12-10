@@ -20,6 +20,7 @@ import { CALIBRATION_CORPUS } from '../../../src/measure/calibration/corpus.js';
 import { buildCalibrationReport } from '../../../src/measure/calibration/report.js';
 import type { Capture, CapturedStep, RuleOutcome } from '../../../src/measure/calibration/source.js';
 import { makeUsablSource } from '../../../src/measure/calibration/usabl-source.js';
+import { BROWSER_HOOK_LIMIT_MS } from '../../support/timing.js';
 import { checkUsablRuns } from './usabl-runs.js';
 
 // Each page loads and settles after every step, up to the settle cap, twice. The budget is set well
@@ -44,7 +45,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the calibration corpus t
 
   afterAll(async () => {
     await driver.close();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   function step(run: number, fixtureId: string, index: number): CapturedStep | undefined {
     return runs[run]?.fixtures.find((fixture) => fixture.fixtureId === fixtureId)?.steps.find((entry) => entry.step === index);

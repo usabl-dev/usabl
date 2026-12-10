@@ -5,6 +5,7 @@ import { makeRealBrowserDriver } from '../../src/deps/real.js';
 import { makeKeyboardWalkProvider } from '../../src/providers/keyboard-walk/index.js';
 import { makeStepRunner } from '../../src/providers/keyboard-walk/steps.js';
 import { draftsOf, gapsOf, testConfig } from '../helpers.js';
+import { BROWSER_HOOK_LIMIT_MS } from '../support/timing.js';
 
 // A custom element whose open shadow root holds the given markup.
 function openElement(tag: string, shadowHtml: string): string {
@@ -310,7 +311,8 @@ function cutReason(walked: Walked): string {
 }
 
 // Each test opens a real page and walks it in Chromium, a few seconds when the machine is idle. The
-// budget is set well above that, so machine load cannot decide the outcome.
+// budget is set well above that, so machine load cannot decide the outcome. The hooks follow the
+// rule in test/support/timing.ts.
 const WALK_BUDGET_MS = 30_000;
 
 describe.skipIf(process.env.USABL_INTEGRATION !== '1')('keyboard walk through shadow roots and frames, in Chromium', { timeout: WALK_BUDGET_MS }, () => {
@@ -319,12 +321,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('keyboard walk through sh
 
   beforeAll(async () => {
     fixture = await serve();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await driver.close();
     await fixture.close();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   async function open(path: string): Promise<Page> {
     const opened = await driver.open(fixture.url(path));
