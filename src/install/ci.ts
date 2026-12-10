@@ -17,7 +17,7 @@
  */
 import type { InstallFs, InstallResult } from './index.js';
 import { NO_BUILD_RECORD, type EnginePin } from './build-info.js';
-import { appOriginReport, readAppOrigin, type AppOrigin } from './app-origin.js';
+import { appOriginReport, CONFIG_PATH, readAppOrigin, type AppOrigin } from './app-origin.js';
 import {
   ARTIFACT_MAX_BYTES,
   ENGINE_CHECK,
@@ -1436,9 +1436,52 @@ export function engineRefFor(pin: EnginePin): string | null {
   return pin.kind === 'filled' ? pin.sha : null;
 }
 
-/** The fact the report states when the engine is pinned to this build's commit. */
-function pinNote(pin: EnginePin & { kind: 'filled' }): string {
-  return `The engine is pinned to usabl-dev/usabl commit ${pin.sha}, the commit this usabl ${pin.version} was built from. If that commit cannot be fetched from usabl-dev/usabl, the usabl-engine job fails and the gate blocks.`;
+/**
+ * The fact the report states when the engine is pinned to this build's commit. paths names the
+ * files that hold it, when another file kept a different pin.
+ */
+function pinNote(pin: EnginePin & { kind: 'filled' }, paths?: readonly string[]): string {
+  const engine = paths === undefined ? 'The engine is' : `The engine in ${paths.join(' and ')} is`;
+  return `${engine} pinned to usabl-dev/usabl commit ${pin.sha}, the commit this usabl ${pin.version} was built from. If that commit cannot be fetched from usabl-dev/usabl, the usabl-engine job fails and the gate blocks.`;
+}
+
+// What the report says of a rewritten file that kept a pin other than this build's commit.
+function keptPinNote(path: string, keptPin: string, pin: EnginePin & { kind: 'filled' }, draft: string): string {
+  return `${path} keeps the engine pin ${keptPin}, which is not ${pin.sha}, the commit this usabl ${pin.version} was built from. To move it, edit line ${engineRefLineNumber(draft)}.`;
+}
+
+// An engine from before the overdue debt policy reads a config that sets debtPolicy without an error
+// and drops it, so CI would pass a change the local CLI and the Stop hook block. It also has no
+// "usabl debt overdue", so the history workflow's overdue-debt job fails. A kept pin may be newer
+// than this build, so the line says to move it only if it is older.
+function keptPinPolicyNote(paths: readonly string[], pin: EnginePin): string {
+  const where = paths.join(' and ');
+  const needs =
+    pin.kind === 'filled'
+      ? `need an engine at ${pin.sha}, the commit this usabl ${pin.version} was built from, or a later commit.`
+      : 'need an engine from this version of usabl or later.';
+  const move =
+    pin.kind === 'filled'
+      ? `If the pin in ${where} is older, move it to ${pin.sha} or a later commit.`
+      : `If the pin in ${where} is older, move it to a usabl-dev/usabl commit from this version or later.`;
+  return (
+    `${CONFIG_PATH} sets debtPolicy. The overdue debt policy and the overdue-debt job ${needs} ` +
+    'An older engine drops debtPolicy without an error, so CI does not apply the policy while the local CLI and the Stop hook do, and it has no usabl debt overdue command, so the overdue-debt job fails. ' +
+    move
+  );
+}
+
+/** Whether usabl.config.json sets debtPolicy. A file that is absent or not JSON sets nothing. */
+export async function configSetsDebtPolicy(fs: InstallFs): Promise<boolean> {
+  const raw = await fs.readFile(CONFIG_PATH);
+  if (raw === null) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) && Object.prototype.hasOwnProperty.call(parsed, 'debtPolicy');
 }
 
 /** The step the report lists when files still hold the placeholder: why, and the line in each. */
@@ -1476,6 +1519,10 @@ export interface AppliedWorkflow {
   result: InstallResult;
   draft: string;
   holdsPlaceholder: boolean;
+  // The engine commit the file kept from before this run, when it is not the commit this usabl was
+  // built from, or null. Every file this run wrote without a kept pin, or that already held this
+  // build's commit, holds the build's commit or the placeholder.
+  keptPin: string | null;
 }
 
 /**
@@ -1493,6 +1540,9 @@ export async function applyWorkflowPlan(
   // It is said for every earlier draft, because each one predates that change too.
   latestChange = '',
 ): Promise<AppliedWorkflow> {
+  // A kept pin that is this build's commit holds the same engine as a fresh write.
+  const buildCommit = engineRefFor(pin);
+  const otherThanBuild = (kept: string | null | undefined): string | null => (kept == null || kept === buildCommit ? null : kept);
   if (plan.action === 'write') {
     await fs.writeFile(plan.path, plan.contents);
     const earlier = plan.replacesEarlier;
@@ -1544,6 +1594,7 @@ export async function applyWorkflowPlan(
       result: { exitCode: 0, action: 'written', path: plan.path, message },
       draft,
       holdsPlaceholder: plan.contents.split('\n').includes(ENGINE_REF_LINE),
+      keptPin: otherThanBuild(earlier?.keptPin ?? previous?.keptPin ?? other?.keptPin),
     };
   }
   if (plan.action === 'already-wired') {
@@ -1560,6 +1611,7 @@ export async function applyWorkflowPlan(
       draft,
       // Identical to the draft this run planned, which holds the placeholder only without a commit.
       holdsPlaceholder: plan.pinnedTo === undefined && pin.kind === 'placeholder',
+      keptPin: otherThanBuild(plan.pinnedTo),
     };
   }
   return {
@@ -1571,6 +1623,7 @@ export async function applyWorkflowPlan(
     },
     draft,
     holdsPlaceholder: false,
+    keptPin: null,
   };
 }
 
@@ -1585,6 +1638,8 @@ export function composeCiReport(input: {
   pin: EnginePin;
   notes: readonly string[];
   setupSteps: readonly string[];
+  // Whether usabl.config.json sets debtPolicy, which needs an engine from this version or later.
+  debtPolicy: boolean;
 }): InstallResult {
   const results = input.applied.map((entry) => entry.result);
   const written = results.filter((result) => result.action === 'written');
@@ -1601,7 +1656,27 @@ export function composeCiReport(input: {
     steps.push(`Review and commit ${written.map((result) => result.path).join(' and ')}.`, BRANCH_RULE_STEP, OPEN_PR_STEP);
   }
 
-  const notes = written.length > 0 ? [...(input.pin.kind === 'filled' ? [pinNote(input.pin)] : []), ...input.notes] : [];
+  // A file that kept another pin does not hold the build's commit, so the pin note names the build's
+  // commit only for the files that do. A rewritten file says which pin it kept here; a file left
+  // alone already says so in its own line.
+  const kept = input.applied.filter((entry) => entry.keptPin !== null);
+  const pinNotes: string[] = [];
+  if (written.length > 0 && input.pin.kind === 'filled') {
+    const filled = input.pin;
+    const holding = input.applied.filter((entry) => entry.result.action !== 'refused' && entry.keptPin === null);
+    if (kept.length === 0) {
+      pinNotes.push(pinNote(filled));
+    } else {
+      if (holding.length > 0) pinNotes.push(pinNote(filled, holding.map((entry) => entry.result.path)));
+      for (const entry of kept) {
+        if (entry.result.action === 'written' && entry.keptPin !== null) {
+          pinNotes.push(keptPinNote(entry.result.path, entry.keptPin, filled, entry.draft));
+        }
+      }
+    }
+  }
+  const policyNotes = input.debtPolicy && kept.length > 0 ? [keptPinPolicyNote(kept.map((entry) => entry.result.path), input.pin)] : [];
+  const notes = [...pinNotes, ...policyNotes, ...(written.length > 0 ? input.notes : [])];
   const sections = [results.map((result) => result.message).join('\n')];
   if (notes.length > 0) sections.push(notes.join('\n'));
   if (steps.length > 0) sections.push(['Next steps:', ...steps.map((step, index) => `${index + 1}. ${step}`)].join('\n'));
@@ -1661,6 +1736,7 @@ export async function writeCi(fs: InstallFs, plan: CiPlan, pin: EnginePin = NO_B
     pin,
     notes: appGateNotes(app),
     setupSteps: appGateSetupSteps(app),
+    debtPolicy: await configSetsDebtPolicy(fs),
   });
 }
 
@@ -1686,6 +1762,7 @@ export async function writeDocsCi(fs: InstallFs, plan: CiPlan, pin: EnginePin = 
     pin,
     notes: DOCS_GATE_NOTES,
     setupSteps: DOCS_GATE_SETUP_STEPS,
+    debtPolicy: await configSetsDebtPolicy(fs),
   });
 }
 
