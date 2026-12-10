@@ -472,11 +472,17 @@ async function layersFrom(
   return layers;
 }
 
-// How many references names usabl follows from the configs of one folder, across every config it
-// reads through them. A real list names a few. Each name counts before it is read, as an extends
-// name does, so a config that lists thousands costs at most this many lookups. The names past it
-// are not followed.
+// How many configs usabl looks up through the references of one folder's configs, across every
+// config it reads through them. A real list names a few. Only a name that leads to a config not
+// looked up yet counts, before it is read, so a config that lists thousands of configs costs at
+// most this many lookups, and a name that leads to a config already looked up, as in a monorepo
+// whose packages list each other, costs none. The configs past it are not followed.
 const MAX_REFERENCES_NAMES = 50;
+
+// How many references entries usabl reads from the configs of one folder, whatever they lead to. It
+// bounds the loop over a list of many names that lead to configs already looked up. The entries past
+// it are not read.
+const MAX_REFERENCES_ENTRIES = 1000;
 
 // Where a references entry leads, found as TypeScript finds it. TypeScript turns each backslash
 // into a slash and reads the path from the folder of the config. A path that ends with .json names
@@ -505,22 +511,28 @@ function resolveReference(dir: string, entry: string): ReferenceTarget {
  * tsconfig.json, then tsconfig.app.json. The configs a config's references entries name come right
  * after it, each read as one more config of its own, with its own extends chain and its own
  * references. TypeScript does not pass references down an extends chain, so only a config's own
- * entries are read. Each config is read once, so a list that comes back to a config already read
- * ends there.
+ * entries are read. Each config is looked up once, so a list that comes back to a config already
+ * read ends there, and a name that leads to a config already looked up adds nothing.
  * A references list TypeScript reports an error for is written down as unreadable, a gap the team
  * can fix: one that is not a list, an entry with no path string, and an entry that names something
  * usabl cannot open as a file. An entry usabl does not follow for a reason no committed file can fix
  * is written down as not followed, and the run checks every screen: a config that does not exist,
  * such as one a framework writes when it sets up, a path outside the repository, a config in
- * node_modules, and the names past the fiftieth from the folder.
+ * node_modules, the configs past the fiftieth the folder's lists lead to, and the entries past the
+ * thousandth.
  */
 async function folderChains(fs: FsGlob, dir: string, found?: ChainFindings): Promise<TsconfigLayer[][]> {
   const chains: TsconfigLayer[][] = [];
   const read = new Set<string>();
+  // Each config a references entry led to, read or not, so a name that leads to it again adds no
+  // read and nothing new to say.
+  const lookedUp = new Set<string>();
   let names = 0;
+  let entriesRead = 0;
 
   const readConfig = async (file: string, opened: OpenedConfig & { kind: 'file' }): Promise<void> => {
     read.add(file);
+    lookedUp.add(file);
     const chain = chainRead(found);
     const root = configRoot(file, opened.text, chain);
     if (root === null) return;
@@ -532,17 +544,24 @@ async function folderChains(fs: FsGlob, dir: string, found?: ChainFindings): Pro
       noteUnreadable(chain, file, 'its references is not a list', 'references');
       return;
     }
+    const cannotOpen = (name: string): void =>
+      noteUnreadable(
+        chain,
+        file,
+        `it references ${shownName(name)}, which usabl cannot open as a file: it may be a link that loops or leads to something that is not a file, or a name no file can have`,
+        'references',
+      );
     for (const entry of entries as unknown[]) {
+      if (entriesRead >= MAX_REFERENCES_ENTRIES) {
+        noteNotFollowed(chain, file, `its references list more entries than usabl reads from one folder, ${MAX_REFERENCES_ENTRIES}, so usabl did not read the rest`, 'references');
+        break;
+      }
+      entriesRead += 1;
       const name = isConfigObject(entry) ? entry['path'] : undefined;
       if (typeof name !== 'string') {
         noteUnreadable(chain, file, 'its references list holds an entry whose path is not a string', 'references');
         continue;
       }
-      if (names >= MAX_REFERENCES_NAMES) {
-        noteNotFollowed(chain, file, `its references name more configs than usabl follows from one folder, ${MAX_REFERENCES_NAMES}, so usabl did not follow the rest`, 'references');
-        break;
-      }
-      names += 1;
       const target = resolveReference(path.dirname(file), name);
       if (target.kind === 'outside') {
         noteNotFollowed(chain, file, `it references ${shownName(name)}, which leads outside the repository, and usabl reads only configs inside it`, 'references');
@@ -552,19 +571,25 @@ async function folderChains(fs: FsGlob, dir: string, found?: ChainFindings): Pro
         noteNotFollowed(chain, file, `it references ${shownName(name)}, a config in node_modules, and usabl does not read packages from node_modules`, 'references');
         continue;
       }
-      const next = target.kind === 'path' ? (read.has(target.file) ? null : await openConfig(fs, target.file)) : target;
-      if (next === null) continue;
+      if (target.kind === 'cannot-open') {
+        cannotOpen(name);
+        continue;
+      }
+      // A name that leads to a config already looked up costs no read, so it does not count.
+      if (lookedUp.has(target.file)) continue;
+      if (names >= MAX_REFERENCES_NAMES) {
+        noteNotFollowed(chain, file, `its references name more configs than usabl follows from one folder, ${MAX_REFERENCES_NAMES}, so usabl did not follow the rest`, 'references');
+        break;
+      }
+      names += 1;
+      lookedUp.add(target.file);
+      const next = await openConfig(fs, target.file);
       if (next.kind === 'cannot-open') {
-        noteUnreadable(
-          chain,
-          file,
-          `it references ${shownName(name)}, which usabl cannot open as a file: it may be a link that loops or leads to something that is not a file, or a name no file can have`,
-          'references',
-        );
+        cannotOpen(name);
         continue;
       }
       if (next.kind === 'missing') {
-        if (found === undefined || target.kind !== 'path') continue;
+        if (found === undefined) continue;
         const what = target.folder
           ? `it references ${shownName(name)}, and ${shownPath(target.file)} does not exist`
           : `it references ${shownName(name)}, which does not exist`;
