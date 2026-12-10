@@ -6701,9 +6701,19 @@ moved, from which branch to which, and the line to change to put it back (`origi
 stale after a rename), and says to commit the file. Doctor reads such a file as drifted and says
 to run the installer; it says the pin is kept only when the file has one. On every install run, the
 report names the build commit only for the files that hold it, and says which pin each rewritten
-file kept when that pin is not the build commit. When `usabl.config.json` sets `debtPolicy` and a
-file holds such a pin, rewritten or left alone, the report adds that the policy and the
-`overdue-debt` job need an engine at the build commit or later, and to move an older pin. A gate
+file kept when that pin is not the build commit. When every file holds the build commit, the note
+names no file. When install refused a file, or a file kept another pin, the note names each file
+that holds the build commit, and it says the gate blocks if that commit cannot be fetched only
+when one of those files is a gate; for the history workflow alone it says the history scan does
+not run. A file that holds another pin, rewritten or left alone, can get one more line, for what
+its own file does with an older engine. For the gate or the docs gate, and only when
+`debtPolicy.enforce` in `usabl.config.json` is true, the line says that gate applies the policy
+only with an engine at the build commit or later, because an older engine drops `debtPolicy`
+without an error. After `usabl debt policy off` the key stays with `enforce` false, and there is
+no such line. For the history workflow, with the policy on or off, the line says the
+`overdue-debt` job runs `usabl debt overdue`, which an older engine does not have, so with an older
+pin it fails after each scan of the default branch. Each line says to move the pin if it is older.
+A gate
 or docs gate that is byte for byte the draft a build from before the Enforce accessibility step named what holds the
 merge wrote, for any branch and either submodule form, decides the same verdict. Doctor reads it
 as this draft: wired when pinned, and drifted only for the placeholder or a missing submodule
@@ -7341,17 +7351,30 @@ and usabl-fix skills, cursor, ci, branch-rule, workflow owners, and policy scope
 missing, drifted, or unknown. With the overdue debt policy on, it also reports that policy: wired
 when it sets a deadline, missing when it sets none, with the sentence that says nothing is overdue
 and how to set one. With the policy off the report is the one it was before. When more than one
-`.yml` or `.yaml` file in `.github/workflows/` defines a job named `usabl-required`, by its key or
-its `name`, it also reports the required check as drifted, names each file, and says to remove an
-old gate: GitHub runs every workflow file there, and branch protection matches the required check
-by name, so the job in one file can stand in for the one in another. The app gate at
-`.github/workflows/usabl-gate.yml` and the docs gate at `.github/workflows/usabl-docs-gate.yml` both
-name their required job `usabl-required`, and a repository may run both, so that pair alone is not
-reported; any other file that defines the job beside either of them is. Branch protection still
-matches either of that pair's jobs by the one name, and doctor does not report that. A file the
-failsafe YAML reader refuses counts when its text holds the name, and a file usabl cannot read makes
-the report unknown when it could be the second one. With one such file, the report is the one it
-was before. The chromium sandbox surface starts Chromium with its sandbox the way
+`.yml` or `.yaml` file in `.github/workflows/` defines a job named `usabl-required`, or one named
+`usabl-policy`, by its key or its `name`, it also reports the required check as drifted, names each
+file, and says to remove an old gate: GitHub runs every workflow file there, and branch protection
+matches the required check by name, so the job in one file can stand in for the one in another.
+`usabl-policy` counts because it was the required job of a usabl 0.2.0 gate, which has no
+`usabl-required` job; the current gate has a `usabl-policy` job too, so the old one can stand in
+for its check. When a file has the 0.2.0 shape, a `usabl-policy` job and no `usabl-required` job,
+the next step names it and says so. The app gate at `.github/workflows/usabl-gate.yml` and the docs
+gate at `.github/workflows/usabl-docs-gate.yml` both define both jobs, and a repository may run
+both, so that pair alone is not reported; any other file that defines either job beside either of
+them is. The file at the docs gate path is that docs gate only when it is a docs gate draft this
+version recognises, wired or still holding the placeholder, for any branch and either submodule
+form. Any other file there, such as an old app gate, an old docs gate, an earlier 0.3.0 docs gate
+draft, a docs gate edited by hand, or a copy of the app gate, counts as a second gate. Branch
+protection still matches either of that pair's jobs by the one name, and doctor does not report
+that. A file the failsafe YAML reader refuses counts when its text holds either name, and a file
+usabl cannot read makes the report unknown when it could be the second one. With one such file, the
+report is the one it was before. Doctor reads a job's key and a `name` that is plain text, so some
+job shapes are read differently from GitHub. A job whose key is `usabl-required` counts even when
+its `name` is something else, though GitHub reports it under that name. A matrix job with that key
+counts, though GitHub reports each of its jobs as `usabl-required (<value>)`, and so does a job that
+calls a reusable workflow, which GitHub reports as `usabl-required / <job>`. A job whose `name` is
+an expression, such as `${{ 'usabl-required' }}` or a matrix value, does not count. No usabl draft
+has any of these shapes. The chromium sandbox surface starts Chromium with its sandbox the way
 a scan does, opens one blank page, and closes it. It is wired when that works, missing with the fix
 when Chromium reports that it cannot start its sandbox, and unknown when the launch failed for
 another reason, such as a missing Chromium. It writes nothing to the repository. The git surface
