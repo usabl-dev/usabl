@@ -109,6 +109,8 @@ describe('runVoicingTier', () => {
     expect(text).not.toContain('not all present');
     expect(draft?.why).toContain('whole words');
     expect(draft?.why).toContain('negating word');
+    // The rule reads inside one announcement as well as one clause, and the text says both.
+    expect(draft?.why).toContain('in the same announcement and clause');
     expect(draft?.why).toContain('docs/ground-truth.md section 7.5');
   });
 

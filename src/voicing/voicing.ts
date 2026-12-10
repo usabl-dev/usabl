@@ -64,7 +64,7 @@ function makeMissingAnnouncementDraft(
     whatUserExperiences: `After step ${obligation.afterStep}, the required announcement words were not met. Observed announcement text: ${observed}.`,
     // The quote can hold a required word that does not count, such as "saved" in "Changes could not
     // be saved", so the text says how words are matched and never that a word was absent.
-    why: `Obligation "${obligation.class}" requires tokens "${obligation.requiredTokens.join(', ')}" in this window, but at least one of them was not met. A token counts only as whole words, and not when a negating word such as "not" comes up to three words before it in the same clause. A bare "on" or "off" counts only as the control's state. The rule is in docs/ground-truth.md section 7.5. Observed announcement text: ${observed}.${cause}`,
+    why: `Obligation "${obligation.class}" requires tokens "${obligation.requiredTokens.join(', ')}" in this window, but at least one of them was not met. A token counts only as whole words, and not when a negating word such as "not" comes up to three words before it in the same announcement and clause. A bare "on" or "off" counts only as the control's state. The rule is in docs/ground-truth.md section 7.5. Observed announcement text: ${observed}.${cause}`,
     fix: 'Ensure this interaction announces the required words in the same window, using visible naming and live-region updates where needed.',
     evidence: {
       ...(nameToken
