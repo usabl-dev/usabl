@@ -262,13 +262,15 @@ function importClosure(graph: { get(file: string): string[] }, entryFile: string
   return seen;
 }
 
-// One note per alias import that resolved more than one way and reaches a changed UI file, so the
-// screens it added or kept are explained. Sorted by file, then import, so the list is stable.
+// One note per alias import that resolved more than one way to more than one file and reaches a
+// changed UI file, so the screens it added or kept are explained. An import whose other paths lead
+// to no file is linked to one file, as if one config mapped it, so it added no screen and gets no
+// note. Sorted by file, then import, so the list is stable.
 function aliasConflictNotes(graph: Awaited<ReturnType<typeof buildImportGraph>>, uiFiles: readonly string[]): DiscoveryNote[] {
   const changed = new Set(uiFiles);
   const notes: Array<DiscoveryNote & { specifier: string }> = [];
   for (const entry of graph.unresolvable) {
-    if (entry.kind !== 'alias-conflict') continue;
+    if (entry.kind !== 'alias-conflict' || entry.candidates.length < 2) continue;
     const reaches = entry.candidates.some((candidate) => [...importClosure(graph, candidate)].some((file) => changed.has(file)));
     if (reaches) notes.push({ ref: entry.importer, specifier: entry.specifier, reason: aliasConfigConflictReason(entry) });
   }

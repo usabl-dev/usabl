@@ -21,7 +21,7 @@ import type { CoverageGap, FsGlob, UsablConfig } from '../contracts/index.js';
 import { FS_GLOB_BOUND, fsGlobBoundProblem, globUnderFolder } from '../deps/fs-glob-reading.js';
 import { trimTrailingSlashes } from '../primitives/trailing-text.js';
 import { countBraceExpansions } from '../primitives/match-glob.js';
-import { loadAliasConfig } from './alias-config.js';
+import { type AliasConfig, type AliasMapping, loadAliasConfig } from './alias-config.js';
 import { mentionsPackage } from './import-graph.js';
 
 const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'] as const;
@@ -403,8 +403,10 @@ async function undeclaredLinks(fs: FsGlob, pkg: PackageManifest, workspace: read
     ...(fs.globBoundProblem === undefined ? {} : { globBoundProblem: fs.globBoundProblem.bind(fs) }),
     ...(fs.globUnder === undefined ? {} : { globUnder: fs.globUnder.bind(fs) }),
   };
-  const aliasTargets = (await loadAliasConfig(scoped)).mappings.map(({ target }) => path.normalize(path.join(pkg.dir === '' ? '.' : pkg.dir, target)));
-  if (pkg.dir !== '') aliasTargets.push(...(await loadAliasConfig(fs)).mappings.map(({ target }) => path.normalize(target)));
+  // Every list counts: each tsconfig keeps its own aliases, and any of them may link the package.
+  const everyMapping = (config: AliasConfig): AliasMapping[] => [config.mappings, ...(config.otherSources ?? [])].flat();
+  const aliasTargets = everyMapping(await loadAliasConfig(scoped)).map(({ target }) => path.normalize(path.join(pkg.dir === '' ? '.' : pkg.dir, target)));
+  if (pkg.dir !== '') aliasTargets.push(...everyMapping(await loadAliasConfig(fs)).map(({ target }) => path.normalize(target)));
   return { sources, aliasTargets };
 }
 

@@ -20,9 +20,10 @@ export interface AliasMapping {
 export interface AliasConfig {
   mappings: AliasMapping[];
   hasAliasConfig: boolean;
-  // Mappings from other configs that also apply, each list in its own resolution order. An import
-  // is resolved against `mappings` and against each of these, and when they disagree every file
-  // found is followed. Absent when only one set of configs was read.
+  // Mappings from other configs that also apply, each list in its own resolution order: one list
+  // for each tsconfig that sets paths, with the Vite aliases first, and each set of configs read.
+  // An import is resolved against `mappings` and against each of these, and when they disagree
+  // every file found is followed. Absent when every config read gives the same list.
   otherSources?: AliasMapping[][];
   // The tsconfig files TypeScript would report an error for, an error the team can fix in the
   // committed file, sorted: one that does not parse, even with comments and trailing commas
@@ -994,9 +995,11 @@ export async function aliasConfigDirs(fs: FsGlob, fromFile: string): Promise<{ t
   };
 }
 
-// The paths of each config of one folder, in the order folderChains reads them.
-async function tsconfigMappingsIn(fs: FsGlob, dir: string, found: ChainFindings): Promise<AliasMapping[]> {
-  return (await folderChains(fs, dir, found)).flatMap(tsconfigPathMappings);
+// The paths of each config of one folder, one list for each config that sets any, in the order
+// folderChains reads them. TypeScript compiles a file with the one config whose include holds it,
+// and never merges the configs a folder holds or lists, so each config keeps its own list.
+async function tsconfigListsIn(fs: FsGlob, dir: string, found: ChainFindings): Promise<AliasMapping[][]> {
+  return (await folderChains(fs, dir, found)).map(tsconfigPathMappings).filter((list) => list.length > 0);
 }
 
 async function viteMappingsIn(fs: FsGlob, dir: string): Promise<AliasMapping[]> {
@@ -1015,23 +1018,36 @@ async function viteMappingsIn(fs: FsGlob, dir: string): Promise<AliasMapping[]> 
  */
 export async function loadAliasConfig(fs: FsGlob, dir = ''): Promise<AliasConfig> {
   const found = newFindings();
-  return { ...(await aliasSetFrom(fs, dir, dir, found)), ...findingFields(found) };
+  return { ...aliasConfigOf(await aliasListsFrom(fs, dir, dir, found)), ...findingFields(found) };
 }
 
-async function aliasSetFrom(
-  fs: FsGlob,
-  tsconfigDir: string,
-  viteDir: string,
-  found: ChainFindings,
-): Promise<Pick<AliasConfig, 'mappings' | 'hasAliasConfig'>> {
-  const tsconfigMappings = await tsconfigMappingsIn(fs, tsconfigDir, found);
+/**
+ * The alias lists of one set of configs: one list for each tsconfig that sets paths, with the Vite
+ * aliases first in each, or the Vite aliases alone when no tsconfig sets paths. Lists with no
+ * mapping are left out.
+ */
+async function aliasListsFrom(fs: FsGlob, tsconfigDir: string, viteDir: string, found: ChainFindings): Promise<AliasMapping[][]> {
+  const tsconfigLists = await tsconfigListsIn(fs, tsconfigDir, found);
   const viteMappings = await viteMappingsIn(fs, viteDir);
   // No invented "~/ -> ./" default. A tilde import only resolves when the project actually
   // configures it; otherwise it stays disclosed as alias-unconfigured, not silently attributed.
-  return {
-    mappings: mergeMappings(tsconfigMappings, viteMappings),
-    hasAliasConfig: tsconfigMappings.length > 0 || viteMappings.length > 0,
-  };
+  const lists = tsconfigLists.length === 0 ? [viteMappings] : tsconfigLists.map((list) => mergeMappings(list, viteMappings));
+  return lists.filter((list) => list.length > 0);
+}
+
+// The alias lists of every set read, as one AliasConfig: the first list is `mappings`, and each
+// later list that differs from every list before it is in `otherSources`. An import is resolved
+// against each list, and every file found is followed (see resolveAliasSpecifierEachWay).
+function aliasConfigOf(lists: readonly AliasMapping[][]): Pick<AliasConfig, 'mappings' | 'hasAliasConfig' | 'otherSources'> {
+  const seen = new Set<string>();
+  const distinct = lists.filter((list) => {
+    const key = JSON.stringify(list);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const [first = [], ...rest] = distinct;
+  return { mappings: first, hasAliasConfig: distinct.length > 0, ...(rest.length === 0 ? {} : { otherSources: rest }) };
 }
 
 // The unreadable, unopened, unfollowedExtends, and notFollowed fields, sorted, each left out when
@@ -1088,18 +1104,16 @@ export async function loadBaseUrlDirs(fs: FsGlob, fromFile: string): Promise<str
  * The aliases of the app a file belongs to. The app's set comes from the nearest tsconfig and the
  * nearest Vite config at or above the file, found on their own. When either sits below the
  * repository root, the root tsconfig and Vite config are read as a second set, as usabl read them
- * before it looked in app folders, so aliases are never read from fewer places. usabl cannot run
- * the build to learn which set wins, so an import the two sets map to different places resolves
- * both ways (see resolveAliasSpecifierEachWay).
+ * before it looked in app folders, so aliases are never read from fewer places. Each tsconfig in
+ * each set keeps its own list. usabl cannot run the build to learn which config applies, so an
+ * import that two lists map to different places resolves each way (see
+ * resolveAliasSpecifierEachWay).
  */
 export async function loadAppAliasConfig(fs: FsGlob, fromFile: string): Promise<AliasConfig> {
   const { tsconfigDir, viteDir } = await aliasConfigDirs(fs, fromFile);
-  // One set of findings for both sets of configs, so a config read from both is named once.
+  // One set of findings for every set of configs, so a config read from two sets is named once.
   const found = newFindings();
-  const app = await aliasSetFrom(fs, tsconfigDir, viteDir, found);
-  if (tsconfigDir === '' && viteDir === '') return { ...app, ...findingFields(found) };
-  const root = await aliasSetFrom(fs, '', '', found);
-  const fields = findingFields(found);
-  if (!root.hasAliasConfig || JSON.stringify(root.mappings) === JSON.stringify(app.mappings)) return { ...app, ...fields };
-  return { ...app, hasAliasConfig: true, otherSources: [root.mappings], ...fields };
+  const lists = await aliasListsFrom(fs, tsconfigDir, viteDir, found);
+  if (tsconfigDir !== '' || viteDir !== '') lists.push(...(await aliasListsFrom(fs, '', '', found)));
+  return { ...aliasConfigOf(lists), ...findingFields(found) };
 }
