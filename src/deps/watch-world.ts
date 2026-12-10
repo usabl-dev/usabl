@@ -166,6 +166,8 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
   let pointerHints = null;
   // The control the last press landed on, until its click.
   let pressedOn = null;
+  let pressHints = null;
+  let pressFocus = null;
   let keyGroup = null;
   let forwardedClick = false;
   const lastPointer = { x: null, y: null };
@@ -266,6 +268,7 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
     if (pointerHints !== null) {
       trackers.add(pointerHints);
     }
+    if (pressHints !== null) trackers.add(pressHints);
     for (const seq of openWindows) {
       const row = rows.get(seq);
       if (row && row.described) {
@@ -390,7 +393,10 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
         return true;
       }
       const then = tracker.states[index];
-      return then !== undefined && then.rendered === false && renderState(element).rendered === true;
+      const now = renderState(element).rendered;
+      // CSS can show a hint before pointerover and hide it before the next pointerover.
+      // A message still visible on departure remains eligible for the next action.
+      return then !== undefined && then.rendered !== null && now !== null && then.rendered !== now;
     });
   };
   // The pointer reached a control. The snapshot taken then also records the hints of the control
@@ -435,6 +441,8 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
     pointerPressed = true;
     const control = pointerOn(event);
     pressedOn = control;
+    pressFocus = paths.deepFocus().element;
+    pressHints = control ? hintTracker(control) : null;
     // Speech between a hover and its press is never the click's: a timer or the test's own
     // evaluate can announce while the pointer rests on the control. So the capture is drained here
     // again, as the hover's snapshot drained it.
@@ -470,15 +478,19 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
     if (hovered && pressedOn !== control) {
       drainToBackground();
     }
+    // Focus moving to the control exposes its description to the user. Otherwise keep changes
+    // since the press, including a toolbar error written while the editor retains focus.
+    const gainedFocus = control !== null && pressFocus !== control && paths.deepFocus().element === control;
+    const described = hovered && pressedOn === control && pressHints && !gainedFocus
+      ? pressHints
+      : hintTracker(control);
     pointerSnap = null;
     pointerPressed = false;
     pressedOn = null;
+    pressFocus = null;
+    pressHints = null;
     countInput();
-    // The click is the boundary for the elements the control names through aria-describedby. What
-    // changed in them before it, on pointerdown, on mousedown, or on the focus those give, belongs
-    // to the hover. What changes in them from here on is the action's own.
-    const elements = describedOf(control);
-    begin('click', snap, false, { described: { elements, states: elements.map(renderState), changed: new Set() } });
+    begin('click', snap, false, { described });
     forwardedClick = true;
     setTimeout(() => {
       forwardedClick = false;
@@ -768,6 +780,8 @@ export function watchWorldSource(quietMs: number, typingQuietMs: number): string
       pointerControl = null;
       pointerHints = null;
       pressedOn = null;
+      pressHints = null;
+      pressFocus = null;
       lastPointer.x = null;
       lastPointer.y = null;
       installed = install();

@@ -494,6 +494,13 @@ const PAGES: Record<string, string> = {
   '/hint-pair-writes': hintPair(true),
   '/filter-announce-500': filter(true, 500),
   '/eval-announce': EVAL_ANNOUNCE,
+  '/css-hints': page('Hints',
+    '<style>.hint { display:none; position:absolute } #copy:hover + .hint, #pin:hover + .hint { display:block }</style>' +
+    '<button id="copy" aria-describedby="copy-hint">Copy</button><span id="copy-hint" class="hint">Copies the link</span>' +
+    '<button id="pin" aria-describedby="pin-hint">Pin</button><span id="pin-hint" class="hint">Pins the item</span>', ''),
+  '/toolbar-focus': page('Editor',
+    '<textarea id="editor" autofocus></textarea><button id="link" aria-describedby="message">Link</button><p id="message"></p>',
+    "document.getElementById('link').onmousedown = event => { event.preventDefault(); document.getElementById('message').textContent = 'Select some text first'; };"),
   '/focus-hint': focusHint(false),
   '/focus-hover-hint': focusHint(true),
   '/password-rules': PASSWORD_RULES,
@@ -1152,6 +1159,26 @@ requirements:
       });
     });
   }
+
+  it('ignores a CSS hover hint that closes when the pointer moves to Pin', async () => {
+    await use('/css-hints', async (pwPage, watch) => {
+      await pwPage.click('#copy');
+      expect(await watch.settled()).toBe(true);
+      await pwPage.click('#pin');
+      const { drafts, records } = await judged(watch);
+      expect(observedActions(records)).toEqual({ actions: 2, judged: 2, gaps: 0 });
+      expect(outcomes(drafts)).toEqual([]);
+    });
+  });
+
+  it('finds a toolbar error written on press when focus stays in the editor', async () => {
+    await use('/toolbar-focus', async (pwPage, watch) => {
+      await pwPage.click('#link');
+      expect(await pwPage.locator('#editor').evaluate(el => el === document.activeElement)).toBe(true);
+      const { drafts } = await judged(watch);
+      expect(outcomes(drafts)).toEqual(['finding']);
+    });
+  });
 
   for (const [path, control, hint] of [
     ['/focus-hint', '#info', '#info-hint'],
