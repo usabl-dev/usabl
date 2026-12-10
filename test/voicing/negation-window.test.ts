@@ -23,6 +23,8 @@ const RIGHT_QUOTE = String.fromCodePoint(0x2019);
 const EN_DASH = String.fromCodePoint(0x2013);
 const UNICODE_HYPHEN = String.fromCodePoint(0x2010);
 const NON_BREAKING_HYPHEN = String.fromCodePoint(0x2011);
+const EM_DASH = String.fromCodePoint(0x2014);
+const ELLIPSIS = String.fromCodePoint(0x2026);
 
 function tokens(texts: string[]): AnnouncementToken[] {
   if (texts.length === 1) {
@@ -162,6 +164,38 @@ describe('the negation rule reads up to three words back, inside one announcemen
   it.each(all)('in calibration, %j in %j meets: %s', (required, texts, expected) => {
     const nameHoldsState = wordsOnly.has(texts[0] ?? '');
     expect(calibrationMeets(required, texts)).toBe(nameHoldsState ? true : expected);
+  });
+});
+
+describe('a clause also ends at a spaced dash, an ellipsis, and a closing quote or bracket after a mark', () => {
+  // None of these was read as the end of a clause, so the negation before it reached the word
+  // after it and a page that said the words missed.
+  const ends: Case[] = [
+    ['saved', [`No connection ${EN_DASH} changes saved locally`], true],
+    ['saved', [`No connection ${EM_DASH} changes saved locally`], true],
+    ['saved', ['No connection - changes saved locally'], true],
+    ['saved', ['You chose "Not now." Saved'], true],
+    ['saved', ['(Not now.) Saved'], true],
+    ['saved', [`Not now${ELLIPSIS} Saved`], true],
+  ];
+
+  // A dash needs white space on both sides, and a closing quote ends nothing without a mark before
+  // it. "No" with no period, as a number sign, is a known limit: it is read as a negating word.
+  const notEnds: Case[] = [
+    ['saved', [`No connection${EM_DASH}changes saved`], false],
+    ['saved', ['No connection -changes saved'], false],
+    ['saved', ['You chose "Not now" saved'], false],
+    ['saved', ['Invoice No 5 saved'], false],
+    ['saved', ['Invoice No. 5 saved'], true],
+    ['checked', ['Box un-checked'], false],
+  ];
+
+  it.each([...ends, ...notEnds])('in the voice lane, %j in %j meets: %s', (required, texts, expected) => {
+    expect(obligationSatisfied([required], tokens(texts))).toBe(expected);
+  });
+
+  it.each([...ends, ...notEnds])('in calibration, %j in %j meets: %s', (required, texts, expected) => {
+    expect(calibrationMeets(required, texts)).toBe(expected);
   });
 });
 

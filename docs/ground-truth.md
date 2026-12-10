@@ -1349,11 +1349,15 @@ not meet "sent"; "Cannot save" does not meet "save"; and "Partially saved" does 
 
 Reading stops at the start of the announcement that holds the match (the name, the role, one
 state, or one live text), at the end of a clause, and at the word "but". A clause ends at a
-period, comma, semicolon, colon, question mark, or exclamation mark followed by white space in
-the raw text, read before normalizing removes it. A dash does not end a clause. So a checkbox
-named "Do not notify" or "No email" still meets "checked", a toggle named "NOT", as in a query
-builder, meets "button", "Not a member? Your draft is saved" and "Don't forget: changes saved"
-meet "saved", and "not only saved but synced" meets "synced".
+period, comma, semicolon, colon, question mark, exclamation mark, or ellipsis character (…)
+followed by white space in the raw text, read before normalizing removes it. A closing quote or
+bracket can come between the mark and the white space. A hyphen, an en dash, or an em dash with
+white space on both sides also ends a clause; a dash with no white space beside it does not. So
+a checkbox named "Do not notify" or "No email" still meets "checked", a toggle named "NOT", as in
+a query builder, meets "button", "Not a member? Your draft is saved", "Don't forget: changes
+saved", "No connection – changes saved locally", `You chose "Not now." Saved`,
+`(Not now.) Saved`, and "Not now… Saved" meet "saved", and "not only saved but synced" meets
+"synced".
 
 A negating prefix, "un" or "non", joined by a hyphen to the word after it makes one word with
 it: "un-checked" compares as "unchecked", so it does not meet "checked", and "Non-compliant" does
@@ -1380,7 +1384,9 @@ finding, never a pass, but a promoted class blocks on it:
   available" and "cannot save" still meet.
 - The negation rule reads words, not meaning, so a word it reaches does not count even where
   the sentence does not negate it: "not only saved but synced" does not meet "saved", and
-  "Don't refresh until saved" does not meet "saved".
+  "Don't refresh until saved" does not meet "saved". "No" used as a number sign without a period
+  reads as the negating word, so "Invoice No 5 saved" does not meet "saved", while "Invoice No. 5
+  saved" does.
 - A hyphenated word with a negating prefix is one word: require "non-compliant" or
   "noncompliant", since "non compliant" with a space does not meet it. Write the hyphen the way
   the page does: a page that writes "Non–compliant" with an en dash does not meet a required

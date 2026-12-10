@@ -38,8 +38,11 @@ export const STATE_ONLY_WORDS: readonly string[] = ['on', 'off'];
  *   that does not negate, such as "pre" in "pre-checked", is not here and splits at the hyphen.
  * - window: how many words before the match are read.
  * - stopWords: reading stops at one of these.
- * - clauseEnds: one of these followed by white space in the raw text ends a clause. Normalizing
+ * - clauseEnds: one of these followed by white space in the raw text ends a clause. A closing quote
+ *   or bracket can come between the mark and the white space, as in (Not now.) Saved. Normalizing
  *   removes them, so normalizeClauses splits the raw text there first.
+ * - clauseDashes: one of these with white space on both sides ends a clause, as in "No connection",
+ *   then a spaced dash, then "changes saved". A dash with no white space beside it does not.
  */
 export const NEGATION: Readonly<{
   words: readonly string[];
@@ -48,6 +51,7 @@ export const NEGATION: Readonly<{
   window: number;
   stopWords: readonly string[];
   clauseEnds: readonly string[];
+  clauseDashes: readonly string[];
 }> = {
   words: ['not', 'partially', 'cannot', 'no', 'never', 'nothing'],
   contractionStems: [
@@ -77,7 +81,10 @@ export const NEGATION: Readonly<{
   hyphenPrefixes: ['un', 'non'],
   window: 3,
   stopWords: ['but'],
-  clauseEnds: ['.', ',', ';', ':', '?', '!'],
+  // The last is the ellipsis character. Three periods end a clause through the period.
+  clauseEnds: ['.', ',', ';', ':', '?', '!', String.fromCodePoint(0x2026)],
+  // The hyphen, the en dash, and the em dash.
+  clauseDashes: ['-', String.fromCodePoint(0x2013), String.fromCodePoint(0x2014)],
 };
 
 // Whether the word at index in words negates what follows it: a negating word, the "t" of a
@@ -136,8 +143,20 @@ export function normalizeToken(raw: string | null): string {
     .trim();
 }
 
-// The end of a clause in raw text: clause punctuation followed by white space.
-const CLAUSE_END = new RegExp(`(?<=[${NEGATION.clauseEnds.map((mark) => mark.replace(/[\\\]^-]/gu, '\\$&')).join('')}])\\s+`, 'u');
+// Characters listed inside a regular expression character class.
+function charClass(chars: readonly string[]): string {
+  return chars.map((char) => char.replace(/[\\\]^-]/gu, '\\$&')).join('');
+}
+
+// A closing bracket, a closing quote, or a straight quote, which can follow a clause mark.
+const CLOSERS = `\\p{Pe}\\p{Pf}"'`;
+
+// The end of a clause in raw text: clause punctuation, then any closing quotes or brackets, then
+// white space; or a dash with white space on both sides.
+const CLAUSE_END = new RegExp(
+  `(?<=[${charClass(NEGATION.clauseEnds)}][${CLOSERS}]*)\\s+|\\s+[${charClass(NEGATION.clauseDashes)}]\\s+`,
+  'u',
+);
 
 /**
  * Normalized text, and where each clause starts in it. The text holds only letters, digits, marks,
