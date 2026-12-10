@@ -10,6 +10,7 @@
  * runDoctor always exits 0 when it renders a report, because a missing surface is information,
  * not a doctor failure, and doctor must never become a second verdict authority.
  */
+import { FAILSAFE_SCHEMA, load } from 'js-yaml';
 import type { InstallFs } from '../install/index.js';
 import { planOverlay } from '../install/overlay.js';
 import { planClaude, type TimeoutProblem } from '../install/claude.js';
@@ -127,6 +128,7 @@ const WORKFLOW_EXTENSIONS = ['yml', 'yaml'] as const;
 // every length here, matches any new workflow name.
 const NEW_WORKFLOW_STEMS = ['', '[', '[[', '[[[[[[[[', '['.repeat(40)];
 const READINESS_SIGNALS_LABEL = 'readiness signals (reachedWhen on screens with floored debt)';
+const REQUIRED_JOB_LABEL = `required check (one ${REQUIRED_CHECK} job in ${WORKFLOWS_DIR}/)`;
 
 // Four states, and unknown is first class. wired is a positive confirmation. missing is a
 // confident absence. drifted is present-but-not-what-usabl-expects. unknown is "cannot
@@ -199,11 +201,11 @@ function isFsReadError(error: unknown): boolean {
   return error instanceof Error && typeof (error as { code?: unknown }).code === 'string';
 }
 
-async function guardRead(
+async function guardRead<T extends SurfaceReport | null>(
   id: string,
   label: string,
-  collect: () => Promise<SurfaceReport>,
-): Promise<SurfaceReport> {
+  collect: () => Promise<T>,
+): Promise<T | SurfaceReport> {
   // Wrap each collector so an unexpected file-system read error becomes an honest unknown
   // rather than crashing the whole report to exit 4. Only fs errors are absorbed; a
   // programmer error re-throws so it is never masked as a surface state.
@@ -1320,6 +1322,81 @@ async function collectWorkflowOwners(deps: DoctorDeps, branch: string): Promise<
   return { id: 'workflow-owners', label: WORKFLOW_OWNERS_LABEL, state: 'wired', nextStep: '' };
 }
 
+// The value at an own key of a plain mapping, or undefined for anything else.
+function ownField(value: unknown, key: string): unknown {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  return Object.prototype.hasOwnProperty.call(value, key) ? (value as Record<string, unknown>)[key] : undefined;
+}
+
+// Whether a workflow file defines a job GitHub reports under the required check's name: a job whose
+// key is that name, or whose name is. The file is read with the failsafe schema, which reads every
+// value as text and builds no custom type. A file that reader refuses counts when its text holds the
+// name anywhere, so a file usabl reads differently from GitHub never hides a second gate.
+function definesRequiredJob(raw: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = load(raw, { schema: FAILSAFE_SCHEMA });
+  } catch {
+    return raw.includes(REQUIRED_CHECK);
+  }
+  const jobs = ownField(parsed, 'jobs');
+  if (typeof jobs !== 'object' || jobs === null || Array.isArray(jobs)) return false;
+  return Object.entries(jobs).some(([key, job]) => key === REQUIRED_CHECK || ownField(job, 'name') === REQUIRED_CHECK);
+}
+
+// The app gate and the docs gate usabl writes both name their required job usabl-required, and a
+// repository may run both, so that pair alone is not a second gate. Any other file that defines the
+// job, beside either of them, is.
+const OWN_GATE_PATHS: ReadonlySet<string> = new Set([USABL_GATE_WORKFLOW_PATH, USABL_DOCS_GATE_WORKFLOW_PATH]);
+
+function couldBeSecondGate(files: readonly string[]): boolean {
+  return files.length > 1 && files.some((file) => !OWN_GATE_PATHS.has(file));
+}
+
+// GitHub runs every workflow file in .github/workflows/, and branch protection matches the required
+// check by name. So an old gate left there under another name after an upgrade runs on each pull
+// request, and its job can stand in for the current gate's. This report is present only when more
+// than one file defines the job, or when a file usabl cannot read could be the second one, so a
+// repository with one gate sees the report it saw before.
+async function collectRequiredJobs(deps: DoctorDeps): Promise<SurfaceReport | null> {
+  const files = [...(await deps.fs.glob(WORKFLOW_EXTENSIONS.map((ext) => `${WORKFLOWS_DIR}/*.${ext}`)))].sort();
+  const defining: string[] = [];
+  const unreadable: string[] = [];
+  for (const file of files) {
+    let raw: string | null;
+    try {
+      raw = await deps.fs.readFile(file);
+    } catch (error) {
+      if (!isFsReadError(error)) throw error;
+      unreadable.push(file);
+      continue;
+    }
+    if (raw !== null && definesRequiredJob(raw)) defining.push(file);
+  }
+  if (couldBeSecondGate(defining)) {
+    return {
+      id: 'required-job',
+      label: REQUIRED_JOB_LABEL,
+      state: 'drifted',
+      nextStep:
+        `More than one workflow file defines a job named ${REQUIRED_CHECK}: ${defining.join(', ')}. ` +
+        `GitHub runs every workflow file in ${WORKFLOWS_DIR}/, and branch protection matches the required check by name, so the ${REQUIRED_CHECK} job in one file can stand in for the one in another. ` +
+        `If one of them is an old gate, remove it: delete it, or move it out of ${WORKFLOWS_DIR}/ (git keeps the old version).`,
+    };
+  }
+  if (unreadable.length > 0 && couldBeSecondGate([...defining, ...unreadable])) {
+    return {
+      id: 'required-job',
+      label: REQUIRED_JOB_LABEL,
+      state: 'unknown',
+      nextStep:
+        `usabl could not read ${unreadable.join(', ')}, so it cannot confirm that only one workflow file defines a job named ${REQUIRED_CHECK}. ` +
+        `Check by hand that no old gate is left in ${WORKFLOWS_DIR}/.`,
+    };
+  }
+  return null;
+}
+
 // A guarded prefix, leading and trailing slashes stripped, so a directory entry and a file entry
 // compare the same way.
 function normalizePolicyPath(path: string): string {
@@ -1532,6 +1609,8 @@ export async function collectDoctorReport(deps: DoctorDeps): Promise<SurfaceRepo
   // Present only when the overdue debt policy is on. A read that fails leaves it out; the config
   // and evidence floor reports name those failures.
   const debtPolicy = await collectDebtPolicy(deps).catch(() => null);
+  // Present only when more than one workflow file could define the required job.
+  const requiredJobs = await guardRead('required-job', REQUIRED_JOB_LABEL, () => collectRequiredJobs(deps));
   return [
     await guardRead('config', CONFIG_LABEL, () => collectConfig(deps)),
     await guardRead('session', SESSION_LABEL, () => collectSession(deps)),
@@ -1550,6 +1629,7 @@ export async function collectDoctorReport(deps: DoctorDeps): Promise<SurfaceRepo
     await guardRead('ci', labels.ci, () => collectCi(deps, labels.ci)),
     await guardRead('docs-ci', labels.docsCi, () => collectDocsCi(deps, labels.docsCi)),
     await guardRead('history-ci', labels.historyCi, () => collectHistoryCi(deps, labels.historyCi)),
+    ...(requiredJobs === null ? [] : [requiredJobs]),
     await guardRead('branch-rule', branchRuleLabel(labels.target), () => collectBranchRule(deps, labels.target)),
     await guardRead('workflow-owners', WORKFLOW_OWNERS_LABEL, () => collectWorkflowOwners(deps, labels.target.name)),
     await guardRead('policy-scope', POLICY_SCOPE_LABEL, () => collectPolicyScope(deps)),

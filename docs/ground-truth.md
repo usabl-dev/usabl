@@ -7327,7 +7327,18 @@ route manifest, evidence floor, readiness signals, waivers, overlay, stop-hook, 
 and usabl-fix skills, cursor, ci, branch-rule, workflow owners, and policy scope, each with a state such as wired,
 missing, drifted, or unknown. With the overdue debt policy on, it also reports that policy: wired
 when it sets a deadline, missing when it sets none, with the sentence that says nothing is overdue
-and how to set one. With the policy off the report is the one it was before. The chromium sandbox surface starts Chromium with its sandbox the way
+and how to set one. With the policy off the report is the one it was before. When more than one
+`.yml` or `.yaml` file in `.github/workflows/` defines a job named `usabl-required`, by its key or
+its `name`, it also reports the required check as drifted, names each file, and says to remove an
+old gate: GitHub runs every workflow file there, and branch protection matches the required check
+by name, so the job in one file can stand in for the one in another. The app gate at
+`.github/workflows/usabl-gate.yml` and the docs gate at `.github/workflows/usabl-docs-gate.yml` both
+name their required job `usabl-required`, and a repository may run both, so that pair alone is not
+reported; any other file that defines the job beside either of them is. Branch protection still
+matches either of that pair's jobs by the one name, and doctor does not report that. A file the
+failsafe YAML reader refuses counts when its text holds the name, and a file usabl cannot read makes
+the report unknown when it could be the second one. With one such file, the report is the one it
+was before. The chromium sandbox surface starts Chromium with its sandbox the way
 a scan does, opens one blank page, and closes it. It is wired when that works, missing with the fix
 when Chromium reports that it cannot start its sandbox, and unknown when the launch failed for
 another reason, such as a missing Chromium. It writes nothing to the repository. The git surface
