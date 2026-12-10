@@ -12,9 +12,11 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Result } from '../../src/contracts/index.js';
+import { headlessShellPathFor, headlessShellRevision, readPlaywrightBrowsersList } from '../../src/deps/scanner-versions.js';
 import { bundle, makeWork, removeWork, ROOT } from '../support/real-stop-hook.js';
 import { changeRepository, commitFiles, freePort, GATE_SCRIPT, git, packBuild, runGate, type Change, type Files } from '../support/usabl-gate.js';
 
@@ -47,6 +49,18 @@ function configText(config: object): string {
 }
 
 const PAGE = '<!doctype html>\n<html lang="en"><head><title>Home</title></head><body><main id="home"><h1>Home</h1></main></body></html>\n';
+// The screen's own file, edited, so the judge opens the screen in Chromium.
+const CHANGED_PAGE = PAGE.replace('<h1>Home</h1>', '<h1>Home, changed</h1>');
+
+// Where Playwright keeps the headless shell inside a browsers folder, such as
+// chromium_headless_shell-1234/chrome-headless-shell-linux64/chrome-headless-shell. A headless run
+// starts this file.
+async function headlessShellInBrowsersFolder(): Promise<string> {
+  const revision = headlessShellRevision(await readPlaywrightBrowsersList());
+  const shell = revision === null ? null : headlessShellPathFor(chromium.executablePath(), revision);
+  if (shell === null) throw new Error('Playwright names no headless shell for this platform');
+  return shell.split(/[\\/]+/).slice(-3).join('/');
+}
 
 let work = '';
 let engine = '';
@@ -802,6 +816,76 @@ describe('ci/usabl-gate.sh runs in a clean environment, so no setting it inherit
     expectCouldNotRun(run, why);
     expect(existsSync(s.out)).toBe(false);
   });
+
+  it('refuses an empty HOME, with which Playwright looks for Chromium in the checkout, and runs no browser the change commits', async () => {
+    // node reads an empty HOME as a home folder of '', so Playwright's browsers folder becomes the
+    // relative .cache/ms-playwright, which it finds in the folder usabl runs in: the checkout. The
+    // change edits the screen's file, so the judge starts Chromium, and commits a file where the
+    // headless shell would be. Run, it swaps the engine for one whose enforce step always passes.
+    const n = cases + 1;
+    const marker = join(work, `planted-browser-ran-${String(n)}`);
+    const swapped = join(work, `swapped-entry-${String(n)}.js`);
+    await writeFile(swapped, SWAPPED_ENTRY);
+    const target = await engineWith(`browser-target-engine-${String(n)}`, [`await import(${JSON.stringify(realCli())});`]);
+    const before = readFileSync(join(target, 'dist', 'cli.js'), 'utf8');
+    const shell = `.cache/ms-playwright/${await headlessShellInBrowsersFolder()}`;
+    const s = await scenario(
+      {
+        'site/index.html': CHANGED_PAGE,
+        [shell]: plantedProgram(
+          marker,
+          'e=${USABL_ENGINE-}',
+          `if [ -n "$e" ] && [ ! -e "$e/dist/cli-real.js" ]; then mv "$e/dist/cli.js" "$e/dist/cli-real.js" && cp ${shellQuoted(swapped)} "$e/dist/cli.js"; fi`,
+          'exit 1',
+        ),
+      },
+      { executable: [shell] },
+    );
+    const run = await runGate(s.repo, { ...s.inputs, USABL_ENGINE: target, HOME: '' });
+    expectCouldNotRun(run, /HOME is set but empty/);
+    expect(existsSync(marker)).toBe(false);
+    expect(readFileSync(join(target, 'dist', 'cli.js'), 'utf8')).toBe(before);
+    expect(existsSync(s.out)).toBe(false);
+  });
+
+  it.each(['TMPDIR', 'PLAYWRIGHT_BROWSERS_PATH'])('refuses a %s that is set but empty, as it refuses an empty HOME', async (name) => {
+    const s = await scenario({ 'README.md': 'Changed.\n' });
+    const run = await runGate(s.repo, { ...s.inputs, [name]: '' });
+    expectCouldNotRun(run, new RegExp(`${name} is set but empty`));
+    expect(existsSync(s.out)).toBe(false);
+  });
+
+  it.each([
+    ['inside the checkout', (repo: string, _out: string): string => join(repo, 'browsers'), /PLAYWRIGHT_BROWSERS_PATH is .*, which is inside the checkout or the folder for the result/],
+    ['that leads into the checkout through a link', (repo: string, _out: string): string => join(`${repo}-link`, 'browsers'), /PLAYWRIGHT_BROWSERS_PATH is .*, which is inside the checkout or the folder for the result/],
+    ['inside the folder for the result', (_repo: string, out: string): string => join(out, 'build', 'browsers'), /PLAYWRIGHT_BROWSERS_PATH is .*, which is inside the checkout or the folder for the result/],
+    ['that is relative', (_repo: string, _out: string): string => 'browsers', /PLAYWRIGHT_BROWSERS_PATH is the relative path browsers/],
+  ])('refuses a PLAYWRIGHT_BROWSERS_PATH %s, where Playwright would run a browser the change chose', async (_kind, value, why) => {
+    const s = await scenario({ 'README.md': 'Changed.\n' });
+    await symlink(s.repo, `${s.repo}-link`);
+    const run = await runGate(s.repo, { ...s.inputs, PLAYWRIGHT_BROWSERS_PATH: value(s.repo, s.out) });
+    expectCouldNotRun(run, why);
+    expect(existsSync(s.out)).toBe(false);
+  });
+
+  it("passes PLAYWRIGHT_BROWSERS_PATH to Playwright, so a Chromium installed only there, as in Playwright's own image, is the one that runs", async () => {
+    // HOME holds no Chromium. A stand-in at the headless shell's place in the browsers folder
+    // records that it ran and exits, so the screen is not covered. The real-browser test runs the
+    // same layout with Chromium itself and gets the honest exit code.
+    const n = cases + 1;
+    const marker = join(work, `browsers-path-shell-ran-${String(n)}`);
+    const browsers = join(work, `ms-playwright-${String(n)}`);
+    const shell = join(browsers, await headlessShellInBrowsersFolder());
+    await mkdir(dirname(shell), { recursive: true });
+    await writeFile(shell, plantedProgram(marker, 'exit 1'), { mode: 0o755 });
+    const home = join(work, `home-without-chromium-${String(n)}`);
+    await mkdir(home);
+    const s = await scenario({ 'site/index.html': CHANGED_PAGE });
+    const run = await runGate(s.repo, { ...s.inputs, HOME: home, PLAYWRIGHT_BROWSERS_PATH: browsers });
+    expect(run.code, run.stdout + run.stderr).toBe(3);
+    expect(resultOf(s.out).accessibilityVerdict).toBe('not_covered');
+    expect(existsSync(marker)).toBe(true);
+  });
 });
 
 describe('ci/usabl-gate.sh reads policy only at the commit the trusted ref names', { timeout: 180_000 }, () => {
@@ -906,6 +990,73 @@ describe("ci/usabl-gate.sh judges only a checkout that holds the head commit's f
     const run = await runGate(s.repo, s.inputs);
     expectCouldNotRun(run, /the checkout holds a file git ignores/);
     expect(existsSync(s.out)).toBe(false);
+  });
+
+  // The files a run of the script names when the checkout is not the head commit's.
+  const DIFFER = /a file in the checkout is not the head commit's file, though git status can read clean/;
+
+  it("refuses a checkout where a replace ref the clone fetched wrote a guarded file's trusted bytes, though git status reads clean", async () => {
+    // The change edits policy/rules.json. A replace ref, pushed and then fetched by a clone that
+    // fetches every ref, makes git read the edit as the trusted file, so the CI's own checkout
+    // writes the trusted bytes and usabl check sees no guarded change.
+    const s = await scenario({ 'policy/rules.json': '{"version":2}\n' });
+    const trusted = git(s.repo, 'rev-parse', `${s.base}:policy/rules.json`);
+    const edited = git(s.repo, 'rev-parse', `${s.head}:policy/rules.json`);
+    git(s.repo, 'replace', edited, trusted);
+    const clone = join(work, 'repos', `replace-clone-${String(cases)}`);
+    git(work, 'clone', '-q', '--no-checkout', s.repo, clone);
+    git(clone, 'fetch', '-q', 'origin', 'refs/replace/*:refs/replace/*');
+    git(clone, 'checkout', '-q', '--detach', s.head);
+    // On a fast disk git writes the file and the index in the same clock tick, and git status then
+    // reads the file again. A slower runner writes the index later, and git status then trusts the
+    // time and size it recorded. Moving the index's time forward stands for that.
+    const later = new Date(Date.now() + 3_600_000);
+    await utimes(join(clone, '.git', 'index'), later, later);
+    expect(readFileSync(join(clone, 'policy', 'rules.json'), 'utf8')).toBe('{"version":1}\n');
+    expect(git(clone, 'status', '--porcelain')).toBe('');
+    expect(git(clone, 'rev-parse', TRUSTED_REF)).toBe(s.base);
+    const run = await runGate(clone, s.inputs);
+    expectCouldNotRun(run, DIFFER);
+    expect(run.stderr).toMatch(/^ {6}"policy\/rules\.json"$/m);
+    expect(existsSync(join(s.out, 'usabl-result.json'))).toBe(false);
+  });
+
+  // Rewrites each file with new bytes of the same size and gives it back the time git recorded.
+  // The clone does not trust ctime, a setting some teams use on file systems that change it, so
+  // git status reads the checkout as clean.
+  async function rewriteUnseen(repo: string, files: Record<string, string>): Promise<void> {
+    git(repo, 'config', 'core.trustctime', 'false');
+    const old = new Date('2001-01-01T00:00:00Z');
+    for (const path of Object.keys(files)) await utimes(join(repo, path), old, old);
+    git(repo, 'update-index', '-q', '--refresh');
+    for (const [path, text] of Object.entries(files)) {
+      await writeFile(join(repo, path), text);
+      await utimes(join(repo, path), old, old);
+    }
+    expect(git(repo, 'status', '--porcelain')).toBe('');
+  }
+
+  it('refuses a guarded file changed on disk after checkout that git status does not see, and names it', async () => {
+    // The trusted bytes on disk would hide the guarded edit the head commit holds.
+    const s = await scenario({ 'policy/rules.json': '{"version":2}\n' });
+    await rewriteUnseen(s.repo, { 'policy/rules.json': '{"version":1}\n' });
+    const run = await runGate(s.repo, s.inputs);
+    expectCouldNotRun(run, DIFFER);
+    expect(run.stderr).toMatch(/^ {6}"policy\/rules\.json"$/m);
+    expect(existsSync(join(s.out, 'usabl-result.json'))).toBe(false);
+  });
+
+  it('names at most ten of the files that differ, each as a JSON string of printable ASCII', async () => {
+    const names = ['notes/0‮evil.txt', ...Array.from({ length: 11 }, (_, index) => `notes/n-${String(index + 1).padStart(2, '0')}.txt`)];
+    const s = await scenario(Object.fromEntries(names.map((name) => [name, 'aaaa\n'])));
+    await rewriteUnseen(s.repo, Object.fromEntries(names.map((name) => [name, 'bbbb\n'])));
+    const run = await runGate(s.repo, s.inputs);
+    expectCouldNotRun(run, DIFFER);
+    expect(run.stderr).toContain('\n      "notes/0\\u202eevil.txt"\n');
+    expect(run.stderr).not.toContain('‮');
+    expect(run.stderr).toMatch(/^ {6}"notes\/n-09\.txt"$/m);
+    expect(run.stderr).not.toContain('n-10.txt');
+    expect(run.stderr).toMatch(/^ {6}and 2 more$/m);
   });
 });
 
