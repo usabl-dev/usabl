@@ -8583,6 +8583,7 @@ scrubbed, so `?session=demo` reaches it as `?session=[REDACTED]` while the live 
 the value. It reads each `[REDACTED]` in a URL-shaped ref or screen URL as one run of characters
 other than `&` and `#`, and matches the rest exactly, so the gap is still shown on that screen. A
 literal match takes priority. If several marked paths match, the one with the most literal characters wins.
+A gap on another affected path stays on that path, so it cannot hide findings on the selected screen.
 
 It does not read a credential under an ordinary or short parameter name (`?state=`, `?code=`), in
 a path (`/reset/<token>`), in an accessible name or other text with no key word before it, under a

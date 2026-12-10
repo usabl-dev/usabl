@@ -350,6 +350,8 @@ export const overlayClientSource = `(() => {
     // apart from a gap that names no screen at all.
     let currentScreenId = null;
     let bestPath = -1;
+    let currentScreenPath = null;
+    const otherScreenPaths = new Set();
     const screenPath = new Map();
     const screenIds = new Set();
     const screenLocations = new Set();
@@ -363,6 +365,7 @@ export const overlayClientSource = `(() => {
       if (path === null) {
         continue;
       }
+      otherScreenPaths.add(path);
       if (!screenPath.has(screen.screenId)) {
         screenPath.set(screen.screenId, path);
       }
@@ -372,6 +375,7 @@ export const overlayClientSource = `(() => {
       if (score > bestPath) {
         bestPath = score;
         currentScreenId = screen.screenId;
+        currentScreenPath = path;
       }
     }
 
@@ -447,7 +451,8 @@ export const overlayClientSource = `(() => {
       (a, b) => a.worstRank - b.worstRank || b.count - a.count || a.screenId.localeCompare(b.screenId),
     );
 
-    const gaps = gapsForScreen(payload, currentScreenId, currentLocation, screenIds, screenLocations);
+    otherScreenPaths.delete(currentScreenPath);
+    const gaps = gapsForScreen(payload, currentScreenId, currentLocation, screenIds, screenLocations, otherScreenPaths);
 
     return {
       matched: currentScreenId !== null,
@@ -548,7 +553,7 @@ export const overlayClientSource = `(() => {
   // stands for the one value the scrub removed (see matchesAcrossMarks). A gap that matches neither
   // this screen nor any other affected screen is counted, so the panel can say that it does not
   // know where the gap belongs.
-  function gapsForScreen(payload, currentScreenId, currentLocation, screenIds, screenLocations) {
+  function gapsForScreen(payload, currentScreenId, currentLocation, screenIds, screenLocations, otherScreenPaths) {
     const gaps = (payload && payload.coverage && Array.isArray(payload.coverage.gaps))
       ? payload.coverage.gaps
       : [];
@@ -564,6 +569,10 @@ export const overlayClientSource = `(() => {
       if (urlShaped) {
         const score = location === null ? -1 : locationMatchScore(location, currentLocation);
         if (score >= 0) {
+          // A masked path can match the live page even when it names another affected screen.
+          if (currentScreenId !== null && otherScreenPaths.has(pathnameOf(gap.ref))) {
+            continue;
+          }
           if (score > bestGap) {
             bestGap = score;
             here = gap;

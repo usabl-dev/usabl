@@ -125,6 +125,22 @@ describe('the overlay places a gap on a screen whose url held a redacted value',
     }
   });
 
+  it.each(['/reset/done', '/reset/done/[REDACTED]'])('keeps a gap on its own affected screen when %s wins', (specific) => {
+    const masked = '/reset/[REDACTED]';
+    const affected = [
+      { screenId: 'reset', url: masked },
+      { screenId: 'specific', url: specific },
+    ];
+    for (const screens of [affected, [...affected].reverse()]) {
+      const payload = resultWith(screens, [masked]);
+      const current = onLivePage(payload, ORIGIN + specific.replace('[REDACTED]', 'details'));
+      expect(current.currentScreenId).toBe('specific');
+      expect(current.gap).toBeNull();
+      expect(current.unattributedGaps).toBe(0);
+      expect(onLivePage(payload, ORIGIN + '/reset/start').gap?.ref).toBe(masked);
+    }
+  });
+
   it('still tells ?view=b apart from ?view=a, which hold no mark', () => {
     const views = (gapRef: string) =>
       projectOverlay(

@@ -1443,7 +1443,7 @@ describe('the panel tells a developer what to do next', { timeout: 40_000 }, () 
             { screenId: 'done', url: '/reset/done', provenance: 'route-graph' },
           ],
           unresolvedFiles: [],
-          gaps: [],
+          gaps: [{ ref: '/reset/[REDACTED]', state: 'not-covered', reason: 'Reset page did not load.' }],
           nothingToCheck: false,
         },
         findings: [finding({ screenId: 'done', whatUserExperiences: 'Focus leaves the confirmation dialog.' })],
