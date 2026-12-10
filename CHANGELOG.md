@@ -24,7 +24,16 @@
   check; do not make that check required. The job has a time limit like every other generated
   job: 10 minutes, set with the repository variable `USABL_OVERDUE_DEBT_TIMEOUT_MINUTES`. `usabl install --ci` still recognises every earlier history
   draft and adds the job, keeping the engine pin, and its message says it added the job, for the
-  oldest drafts too. Tracking issues for overdue debt are not built.
+  oldest drafts too. Tracking issues for overdue debt are not built. The policy and the
+  `overdue-debt` job need an engine pin from this version or later; an older pin drops
+  `debtPolicy` without an error, so CI does not apply the policy while the local CLI and the Stop
+  hook do.
+- `usabl doctor` warns when another workflow file in `.github/workflows/` defines a job named
+  `usabl-required` beside the gate, such as an old gate left there under another name after an
+  upgrade. GitHub runs every workflow file there, and branch protection matches the required check by
+  name, so the old job can stand in for the new one. Doctor names each file and says to remove the
+  old gate. The app gate and the docs gate usabl writes count as one gate each, since a repository
+  may run both.
 - `usabl verify calibration [--transcripts <file> ...] [--json]`: compares usabl's voice
   transcript of a fixed corpus of 22 pages with screen reader captures and writes
   `.usabl/calibration.json`, with agreement per obligation class and reader in both directions,
@@ -559,8 +568,13 @@
   force-pushed, with its full history. It fetched that commit with depth 1, which made the full
   clone shallow. `usabl doctor` does not flag the old fetch, so run `usabl install --ci` (or
   `--docs-ci`) again to get the change; it keeps your engine pin and says the fetch changed, for
-  the oldest gate drafts too. A 0.2.x gate is refused as before: move it aside and run the
-  installer, as the CI gate guide says.
+  the oldest gate drafts too. A 0.2.x gate is refused as before: move it out of
+  `.github/workflows/` or delete it, and run the installer, as the CI gate guide says.
+- `usabl install --ci` (and `--docs-ci`) said a file that kept its engine pin was pinned to the
+  commit this usabl was built from. The report now names the build commit only for the files that
+  hold it, and says which pin each rewritten file kept. When `usabl.config.json` sets
+  `debtPolicy` and a file holds another pin, the report adds that the policy and the
+  `overdue-debt` job need an engine at the build commit or later, and to move an older pin.
 - A finding's table row is now read on the page the check judged, before the PatternFly probes or
   a flow change the page. Before this, every row was read after the probes. A probe that opened a
   row disclosure, which inserted a detail row, moved the rows below it, and axe's selector then
