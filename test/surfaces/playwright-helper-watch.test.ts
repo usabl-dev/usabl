@@ -203,6 +203,52 @@ describe('checkPage with a watch of the test\'s own actions', () => {
     expect(adopted.adoptions).toBe(adoptions);
   });
 
+  it('reports the records once on a retry when the earlier call with the watch returned no result, and refuses a report after that', async () => {
+    // No scripted page: the first call stops the watch, then fails when it adopts the page.
+    adopted.page = null;
+    const page = pwPage();
+    const root = await project();
+    const session = fakeSession(page, TWO_ACTIONS);
+    const watch = actionWatchFor(session);
+
+    await expect(checkPage(page, { screenId: 'clusters', projectRoot: root, tabCap: 10, watch })).rejects.toThrow(/did not script a page/);
+    expect(session.stops).toBe(1);
+
+    // The failed call reported nothing, so the retry reports the records.
+    adopted.page = scriptedPage([{ path: '#save', name: 'Save', role: 'button' }]);
+    const retried = await checkPage(page, { screenId: 'clusters', projectRoot: root, tabCap: 10, watch });
+    expect(retried.observed).toEqual({ actions: 2, judged: 1, gaps: 1 });
+    expect(retried.advisory?.map((draft) => draft.elementPath)).toEqual(['#save', '#next']);
+    const adoptions = adopted.adoptions;
+
+    // That call returned a result, so a third report would count each action twice.
+    await expect(checkPage(page, { screenId: 'clusters', projectRoot: root, tabCap: 10, watch })).rejects.toThrow(
+      /already passed to an earlier checkPage call that returned a result/,
+    );
+    expect(adopted.adoptions).toBe(adoptions);
+  });
+
+  it('refuses a watch that another checkPage call is still using', async () => {
+    adopted.page = scriptedPage([{ path: '#save', name: 'Save', role: 'button' }]);
+    const page = pwPage();
+    const root = await project();
+    let release: (records: WatchRecords) => void = () => undefined;
+    const session = {
+      page,
+      settled: async () => true,
+      stop: () =>
+        new Promise<WatchRecords>((resolve) => {
+          release = resolve;
+        }),
+    };
+    const watch = actionWatchFor(session);
+
+    const first = checkPage(page, { screenId: 'clusters', projectRoot: root, tabCap: 10, watch });
+    await expect(checkPage(page, { screenId: 'clusters', projectRoot: root, tabCap: 10, watch })).rejects.toThrow(/in use by another checkPage call/);
+    release(TWO_ACTIONS);
+    expect((await first).observed).toEqual({ actions: 2, judged: 1, gaps: 1 });
+  });
+
   it('stops the watch before it adopts the page and before any provider presses a key', async () => {
     const order: string[] = [];
     adopted.page = scriptedPage([{ path: '#save', name: 'Save', role: 'button' }], {

@@ -7381,8 +7381,11 @@ it before `page.goto`. Between actions, wait for a visible result and then for `
 Pass the watch to `checkPage` as `options.watch`, or call `watch.stop()` to end it without a report.
 `checkPage` stops the watch before any provider runs, so its own Tab presses, probes, and flow
 steps are never read as the test's actions. A watch from another page, or a value `watchActions`
-did not return, throws. So does a watch already passed to an earlier `checkPage` call, because a
-second report would count each of its actions twice; start a new watch for the next actions.
+did not return, throws. So does a watch already passed to an earlier `checkPage` call that
+returned a result, because a second report would count each of its actions twice; start a new
+watch for the next actions. A call that threw returned nothing, so a retry with the same watch
+reports the records the watch kept when it stopped, once. A watch that another `checkPage` call is
+still using throws too.
 Each action the rule finds silent, and each it could not judge, is one
 preview draft in `advisory`; none is ever in `failures` or `needsReview`, and none changes the page
 verdict. With a watch, the result also has `observed: { actions, judged, gaps }` and one more

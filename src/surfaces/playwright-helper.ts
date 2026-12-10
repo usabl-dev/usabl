@@ -62,7 +62,7 @@ import {
 import { attachRowScopeToDrafts } from '../providers/row-scope.js';
 import { firstLine } from '../primitives/first-line.js';
 import { neutralize } from '../primitives/neutralize.js';
-import { actionWatchFor, startActionWatch, watchSessionOf, type ActionWatch } from '../voicing/action-watch.js';
+import { actionWatchFor, startActionWatch, watchSessionOf, type ActionWatch, type ActionWatchSession } from '../voicing/action-watch.js';
 import {
   observedActions,
   watchedActionsProvider,
@@ -215,7 +215,8 @@ export interface CheckPageOptions {
   // first, after its open window finishes and before any provider runs, so the checks' own Tabs,
   // clicks, and key presses are never read as the test's actions. Each action the silent change rule
   // finds silent, and each it could not judge, is one preview draft in advisory, and the counts are
-  // in observed and in the summary. Its output never reaches the gate, a receipt, or CI.
+  // in observed and in the summary. Its output never reaches the gate, a receipt, or CI. A watch
+  // goes to one call that returns a result; a retry after a call that threw reports it then.
   watch?: ActionWatch;
 }
 
@@ -236,16 +237,25 @@ export async function watchActions(page: PwPage): Promise<ActionWatch> {
   return actionWatchFor(await startActionWatch(page));
 }
 
-// The watches already passed to a checkPage call. A second report of the same records would count
-// each action twice, so a watch goes to one call only, even when that call later failed.
+// The watches whose records a checkPage call returned. A second report of the same records would
+// count each action twice, so after a returned result a watch goes to no other call. A call that
+// threw returned nothing, so a retry with the same watch reports its records: stop() keeps them.
 const reportedWatches = new WeakSet<object>();
+// The watches a checkPage call is using and has not finished with, so two calls at once cannot
+// both report one.
+const watchesInUse = new WeakSet<object>();
 
 /**
- * The records of the watch checkPage was handed, after stopping it, or null without one. A watch
- * that watchActions did not return, one started on another page, or one already passed to an
- * earlier checkPage call throws before anything reads the project or touches the page.
+ * The watch checkPage was handed and its records, after stopping it, or null without one. A watch
+ * that watchActions did not return, one started on another page, one whose records an earlier
+ * checkPage call returned, or one another call is still using throws before anything reads the
+ * project or touches the page. The caller marks the watch reported once it returns a result, and
+ * lets it go either way.
  */
-async function stopWatchForCheck(pwPage: PwPage, watch: ActionWatch | undefined): Promise<WatchRecords | null> {
+async function claimWatchForCheck(
+  pwPage: PwPage,
+  watch: ActionWatch | undefined,
+): Promise<{ session: ActionWatchSession; records: WatchRecords } | null> {
   if (watch === undefined) {
     return null;
   }
@@ -258,11 +268,21 @@ async function stopWatchForCheck(pwPage: PwPage, watch: ActionWatch | undefined)
   }
   if (reportedWatches.has(session)) {
     throw new Error(
-      'checkPage() options: this watch was already passed to an earlier checkPage call, and reporting it again would count its actions twice. Start a new watch with watchActions for the next actions, or leave out watch.',
+      'checkPage() options: this watch was already passed to an earlier checkPage call that returned a result, and reporting it again would count its actions twice. Start a new watch with watchActions for the next actions, or leave out watch.',
     );
   }
-  reportedWatches.add(session);
-  return session.stop();
+  if (watchesInUse.has(session)) {
+    throw new Error(
+      'checkPage() options: this watch is in use by another checkPage call that has not finished, and two reports would count its actions twice. Wait for that call, or start a new watch with watchActions.',
+    );
+  }
+  watchesInUse.add(session);
+  try {
+    return { session, records: await session.stop() };
+  } catch (error) {
+    watchesInUse.delete(session);
+    throw error;
+  }
 }
 
 // A page a caller hands us has no config file behind it, so the providers run against a neutral
@@ -464,7 +484,27 @@ export async function checkPage(pwPage: PwPage, options: CheckPageOptions = {}):
   const walkOptions = parseWalkBudget({ tabCap: options.tabCap, wallClockMs: options.wallClockMs }, 'checkPage() options');
   // The watch stops before anything else touches the page, after its open window finishes, so no
   // provider's Tab, click, or key press is read as the test's own action.
-  const watched = await stopWatchForCheck(pwPage, options.watch);
+  const claimed = await claimWatchForCheck(pwPage, options.watch);
+  if (claimed === null) {
+    return checkPageWith(pwPage, options, walkOptions, null);
+  }
+  try {
+    const result = await checkPageWith(pwPage, options, walkOptions, claimed.records);
+    reportedWatches.add(claimed.session);
+    return result;
+  } finally {
+    watchesInUse.delete(claimed.session);
+  }
+}
+
+// checkPage once its options are checked and the watch, if any, is stopped: watched holds its
+// records.
+async function checkPageWith(
+  pwPage: PwPage,
+  options: CheckPageOptions,
+  walkOptions: KeyboardWalkScreenConfig,
+  watched: WatchRecords | null,
+): Promise<PageCheckResult> {
   const profile: ProfileName = options.profile ?? 'app';
   // An unlabeled page is no surface, so no requirement is in scope and each one becomes a gap. Its
   // providers are not built either: the only one that could run is one for a surface literally
