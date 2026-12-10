@@ -762,6 +762,44 @@ describe('floor command parsing', () => {
   });
 });
 
+describe('floor prune scrubs a run summary and a crash message', () => {
+  const entry = { screenId: 'clusters', layer: 'axe', rule: 'color-contrast', elementKey: null, identityBasis: 'count' as const, count: 1 };
+  const floorText = JSON.stringify({ version: 2, entries: [entry] });
+  const tail = 'x'.repeat(5_000);
+
+  it('scrubs and cuts the summary of a run that ended with exit 4', async () => {
+    const deps = makeFakeDeps({ ...withPolicyFiles({ '.usabl-evidence.json': floorText }), scans: { clusters: scanWith([]) } });
+    deps.checkRunner.scan = async () => {
+      throw new Error(`browser disconnected at http://127.0.0.1:5173/clusters password=SECRETPOISON ${tail}`);
+    };
+
+    const outcome = await runFloorPrune(deps, testConfig(), new MemoryFloorFs());
+
+    expect(outcome.exitCode).toBe(4);
+    expect(outcome.message).toContain('browser disconnected');
+    expect(outcome.message).toContain('No floor entries were pruned.');
+    expect(outcome.message).not.toContain('SECRETPOISON');
+    expect(outcome.message).not.toContain(tail);
+  });
+
+  it('scrubs and cuts the message of a crash inside prune', async () => {
+    const deps = makeFakeDeps({ ...withPolicyFiles({ '.usabl-evidence.json': floorText }), scans: { clusters: scanWith([]) } });
+    const floorFs = {
+      readFile: async (): Promise<string | null> => {
+        throw new Error(`could not read the floor: password=SECRETPOISON ${tail}`);
+      },
+      writeFile: async (): Promise<void> => {},
+    };
+
+    const outcome = await runFloorPrune(deps, testConfig(), floorFs);
+
+    expect(outcome.exitCode).toBe(4);
+    expect(outcome.message).toContain('refused: floor prune crashed (could not read the floor: password=[REDACTED]');
+    expect(outcome.message).not.toContain('SECRETPOISON');
+    expect(outcome.message).not.toContain(tail);
+  });
+});
+
 describe('floor prune with a floor entry the id grammar refuses', () => {
   it('refuses with exit 4, writes nothing, and never repeats the id', async () => {
     const config: UsablConfig = testConfig();
