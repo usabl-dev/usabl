@@ -3432,13 +3432,10 @@ first, and an exported function named `exec` replaces the builtin the script run
 with. These are the CI's own settings, not the change's. The guide says to run the script with
 `sh`, not to trace the step, and to drop `SHELLOPTS`, `BASHOPTS`, `BASH_ENV`, and `PS4` in the
 step with `env -u`. dash reads none of the first three, and traces only with `sh -x`. `PS1` and
-`PROMPT_COMMAND` matter only to an interactive shell, and the script's shell is not one. The check
-of every file has a cost: a repository whose files git changes as it writes them, through a
-setting the script's own git does not read, such as Git LFS, another clean and smudge filter, or
-`core.autocrlf` in the home folder's git config, is refused with exit 4; the guide says how to
-clone for the step instead. The locale values pass unchecked. glibc reads a value with a slash as
-the path of a locale folder, so a value inside the checkout would make each program read locale
-files the change commits; the guide says to give a locale name, never a path. The script compares
+`PROMPT_COMMAND` matter only to an interactive shell, and the script's shell is not one. The script reads the size and SHA-256 from each committed LFS pointer and
+compares them with the checked-out file. It reads only the line-ending settings from the user's
+Git configuration. A filter that changes the file must come from the administrator's system
+configuration. Locale values containing a slash stop the check. The script compares
 paths by their letters as written, so on a file system that ignores letter case, a path that
 differs from the checkout's only in letter case may not be seen as inside it; the script has not
 run on macOS or Windows.

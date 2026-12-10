@@ -6882,9 +6882,10 @@ policy check reads them from the commits, so the script judges only a checkout t
 the head commit's files. git status trusts the time and size it recorded for each file, so after it
 makes the result folder, the script has git read every tracked file again from disk into a new
 index made from the head commit, with `GIT_NO_REPLACE_OBJECTS=1`, and names up to ten files whose
-bytes differ, each as a JSON string of printable ASCII. A repository whose files git changes as it
-writes them, through a setting in the home folder's git config such as Git LFS, another filter, or
-`core.autocrlf`, is refused by this check. A wrong guess is exit 4, never 0: an input that is missing or malformed,
+bytes differ, each as a JSON string of printable ASCII. The script accepts a hydrated Git LFS file only when the size and SHA-256 match
+its committed pointer. It checks line endings with the checkout settings. Custom filter programs
+must come from the runner's system configuration. The policy check still compares guarded files
+byte for byte. A change from LF to CRLF at checkout can return exit 2 and name the file. A wrong guess is exit 4, never 0: an input that is missing or malformed,
 a commit id whose length is not the repository's hash length, a run outside the top of the
 checkout, a run it cannot start again in a clean environment, a `PATH` entry that is empty,
 relative, or inside the checkout or the result folder, a `HOME`, `TMPDIR`, or
