@@ -16,6 +16,7 @@ import {
   isBlockingBarrier,
 } from './disclosure.js';
 import { boundField } from './bounded-text.js';
+import { ADVISORY_HEADING, ADVISORY_NOTE_SENTENCES, isAdvisoryFinding } from './disclosure.js';
 import { SANDBOX_OFF_NOTICE } from './sandbox-notice.js';
 import {
   GRADIENT_CONTRAST_CHECK,
@@ -177,8 +178,8 @@ function renderOtherUnplacedFiles(gaps: readonly CoverageGap[]): string[] {
  * differently from the gate or from the other surfaces.
  *
  * The recorded list holds carried and waived findings. Fixed findings are left out, as they always
- * were: a finding the run proved gone is not something a developer can act on. Advisory evidence is
- * left out too, again as before, because this surface has never listed it.
+ * were: a finding the run proved gone is not something a developer can act on. Advisory findings
+ * are printed in a third group of their own; see renderAdvisory.
  */
 const BLOCKING_HEADING = 'blocking this run';
 const RECORDED_HEADING = 'recorded, not blocking';
@@ -441,6 +442,34 @@ function renderFindingList(findings: Finding[], fixLabel: string): string[] {
   return lines;
 }
 
+/** The label on the fix line of an advisory finding. Nothing confirmed it, so the fix is offered. */
+const ADVISORY_FIX_LABEL = 'possible fix';
+
+/**
+ * The advisory findings, in a group of their own after the blocking and recorded groups and the
+ * floor lines that belong to them.
+ *
+ * An advisory finding comes from a check not approved to block a run, such as a voice lane
+ * obligation that no team has promoted. usabl never blocks on one, so it is neither work nor
+ * recorded debt, and the note under the heading says so in the words every surface uses. Each
+ * finding is printed and bounded like any other, and at most MAX_LISTED_FILES are named, because
+ * an optional engine can report hundreds. The rest are counted. Nothing here touches the verdict
+ * line or the exit code.
+ */
+function renderAdvisory(result: Result): string[] {
+  const advisory = result.findings.filter(isAdvisoryFinding);
+  if (advisory.length === 0) {
+    return [];
+  }
+  const hidden = advisory.length - MAX_LISTED_FILES;
+  return [
+    `  ${ADVISORY_HEADING.toLowerCase()}: ${advisory.length} finding(s)`,
+    ...ADVISORY_NOTE_SENTENCES.map((sentence) => `    ${sentence}`),
+    ...renderFindingList(advisory.slice(0, MAX_LISTED_FILES), ADVISORY_FIX_LABEL),
+    ...(hidden > 0 ? [`    ${hidden} more not shown. usabl check --json lists every finding.`] : []),
+  ];
+}
+
 /**
  * Human CLI projection of a Result. Never re-derives findings or a verdict.
  *
@@ -495,6 +524,7 @@ export function formatSummary(result: Result, verdictNote?: string): string {
   lines.push(...renderOverdueDebt(result));
   lines.push(...renderFloorHeadroom(result));
   lines.push(...renderFloorUnconfirmed(result));
+  lines.push(...renderAdvisory(result));
   lines.push(...renderNotEvaluated(result));
   lines.push(...renderNotes(result));
   lines.push(...renderExcludedFiles(result));

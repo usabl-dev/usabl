@@ -1333,7 +1333,9 @@ accessibility tree and the live-region capture (section 26).
 
 Preview by default. Both tiers emit `preview` drafts, with confidence `unverified`, unless the
 obligation's `class` is listed in `promotedObligations` in the trusted config. Preview never
-moves a verdict: the gate ignores it, and `checkPage` lists it as `advisory` (section 11.6). A draft about
+moves a verdict: the gate ignores it, `checkPage` lists it as `advisory` (section 11.6), and the
+terminal, the stop hook, the overlay, and the pull request comment list it in their advisory
+group (section 16). A promoted finding is deterministic, and each surface lists it as blocking. A draft about
 the whole contract, such as no stops at all or an over-long tab path, is deterministic only
 when every obligation class in the contract is promoted. No class has met the promotion bar,
 so nothing from this lane blocks a run until a person promotes a class. Under a trusted ref,
@@ -2710,8 +2712,11 @@ excluded files, the idle line says "Every changed file usabl would check was lef
 in place of "No UI files changed", and the pull request comment and the Stop hook add a sentence
 that says how many files usabl left out and that a screen that renders one was not checked, so the
 run does not read as plain nothing to check. Near the comment's size bound, the excluded files are
-cut before any gap or finding, one group at a time, and a line counts the groups cut. A separate
-line counts the files past the list of 20, and says that is what it counts.
+cut before any gap and before any finding that is not advisory, one group at a time, and a line
+counts the groups cut. Advisory findings can go first in two cases: when the rest of the comment
+does not fit without them, and when the room left after the cut main would make is too small for
+them and their note (section 16). A separate line counts the files past the list of 20,
+and says that is what it counts.
 
 This rule has limits. usabl does not try to detect these loaders, and a test file loaded only
 through one of them is excluded:
@@ -6370,9 +6375,9 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
   notice. So it covers every "NOT verified" allow, the "not configured" and "outside a work tree"
   allows, a run that failed, bypass, every continuation, the pin notices, the "NOT saved" receipt
   notice, and the invalid input message, and a verified or idle stop that carries a notice gets
-  the whole text. An idle stop means no UI file changed; it is not a failure to check, and a
-  message on every such stop would be noise. Carried values in it are scrubbed and framed as on
-  stderr. A verified or idle stop with no notice writes nothing to stdout. A block is sent
+  the whole text. The line that counts advisory findings is such a notice. An idle stop means no
+  UI file changed; it is not a failure to check, and a message on every such stop would be
+  noise. Carried values in it are scrubbed and framed as on stderr. A verified or idle stop with no notice writes nothing to stdout. A block is sent
   as before, as one decision object, and its notices follow on stderr. Cursor's stop hook
   answer has no field for the person: usabl answers `{}` and writes the notice to stderr, which
   Cursor does not show in the chat. It is in Cursor's hook output log (the Hooks output
@@ -6452,9 +6457,13 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
   surface was scanned. Never mint on a sample. The meaning line on every surface is
   "No new accessibility barrier blocks this change. It can proceed." and the stop hook allows with
   "VERIFIED (exit 0): the gate verified this change. You may stop.", followed by the
-  receipt's `sourceTree` inside the untrusted frame when there is a receipt, with advisory
-  findings shown adjacent when present. Not "no barriers": a verified run routinely
-  carries barriers the floor recorded.
+  receipt's `sourceTree` inside the untrusted frame when there is a receipt. When the run found
+  advisory findings, one line after the decision counts them and names the check that lists
+  them (section 16); in Claude Code that line makes the allow a `systemMessage` the person sees.
+  Not "no barriers": a verified run routinely carries barriers the floor recorded.
+- Advisory findings never block a stop. A block message lists them after the blocking list, in
+  their own labeled group. The blocking message is fitted first, and the advisory findings get
+  only the room that is left (section 16).
 - `regression`: block.
 - `approval_required`: block.
 - The next step names the work that is there. A new check usabl could not decide is a
@@ -6541,6 +6550,13 @@ client runs inside the tested page's own JavaScript realm, so the page can inter
 what the overlay shows; the gate computes the verdict and the CLI and CI enforce it. Oracle-preserving:
 mounts only when `navigator.webdriver` is false and `?usabl=off` is not present.
 
+The panel lists the findings on the current screen in up to three groups: "Findings that block
+this run", "Recorded, not blocking", and "Advisory (non-gating)", in that order, with the floor
+notices after the recorded group. The client carries `isBlockingBarrier` and `isAdvisoryFinding`
+into the page as their own source, so it sorts findings by the same rules as every other surface.
+Advisory findings are never counted as recorded, here or in the list of other screens (section
+16).
+
 The Vite plugin adds the overlay loader to the page only in `vite serve`. In `vite build`, and
 before Vite has resolved its config, `transformIndexHtml` returns the HTML unchanged, so a
 production bundle never carries a loader for `/__usabl/client.js`, a module only the dev server
@@ -6625,7 +6641,9 @@ then the finding sections `### New accessibility barriers` (new failing findings
 when the noise budget collapses it, then `### Coverage gaps`, then
 `### Disclosed, does not block` when any screen carries a provider note, and
 `### Announcements (current run)`. The notes section is disclosure only and never changes
-the verdict. The terminal summary, the self-check, and the Stop hook print the same notes
+the verdict. The advisory section lists preview and model-judgment findings, a preview voice
+finding among them, and when it holds one, the shared advisory note follows its heading in
+italics (section 16). The terminal summary, the self-check, and the Stop hook print the same notes
 after the gaps under `disclosed, does not block`. The known section lists carried and waived deterministic
 findings, each with its status, the same recorded debt the terminal and the overlay list. A
 collapsed group holds findings of one status and one confidence, failing groups first, and names its screen id and rule once, in its
@@ -6646,9 +6664,14 @@ than code units, or fewer code units than characters, so the body is under 65,53
 Every carried value is cut to a fixed length, marked `[shortened, N characters omitted]`.
 Coverage gaps are named up to 20 per state, and one line counts the rest of each state, as the
 transcript names up to 20 stops per screen. When the body is still over the bound, whole items
-are cut, lowest priority first: announcements, disclosed notes, advisory findings, recorded
-debt, notices for floored accessibility barriers not seen, gaps after the first of each state, the framed
-detail under a gating finding, and last a gating finding's first line. The marker, the verdict
+are cut, lowest priority first: announcements, disclosed notes, excluded files (one group of
+files that share a reason at a time), advisory findings, recorded debt and other findings that
+do not gate, notices for floored accessibility barriers not seen, gaps after the first of each
+state, the framed detail under a gating finding, and last a gating finding's first line. A
+comment with advisory findings follows that order only while the rest of it fits without its
+advisory section: the cut then stops before recorded debt, and the advisory findings take the
+room that is left. When the rest does not fit even without them, the advisory findings are cut
+first (section 16). The marker, the verdict
 line, the approval line, the judge line, the receipt, the conformance counts, the debt lines,
 and the first coverage gap of each state are never cut, so every gap state the run had stays
 named. Each section that lost items says how
@@ -8288,13 +8311,93 @@ What makes them cheap to add:
 
 ## 16. Advisory lane
 
-Findings with `evidenceClass: 'model-judgment'` are surfaced but never block.
+Findings with `evidenceClass: 'model-judgment'` or `'preview'` are advisory: they are surfaced
+but never block. These sources make `preview` findings:
+
+- the voice lane, unless a team promotes the obligation class (section 7.5);
+- the silent change rule, always;
+- the optional engines, Deque and Evinced, whose findings are all `preview` in this release
+  (section 7.7);
+- a requirement no person has approved yet: its checks, and the one finding that says it could
+  not be checked (`src/intake/requirement-approval.ts`).
+
+Nothing in usabl makes a `model-judgment` finding yet; one can only arrive in a Result document
+that usabl reads. None of these checks is approved to block a run. The shared predicate
+`isAdvisoryFinding` in `src/output/disclosure.ts` names them. It picks the group a
+finding is shown in and nothing else: whether a finding blocks still comes from
+`isBlockingBarrier`, which is false for every advisory finding. A promoted voice finding is
+`deterministic`, so every surface shows it as blocking, in the blocking group.
 
 ### How they appear
 
-- **Overlay:** shown in a separate "Advisory" section, visually distinct.
-- **PR comment:** grouped under `### Advisory (non-gating)` below the gating sections.
-- **CLI:** printed after the verdict with a label.
+Every surface shows advisory findings in a group of their own, never beside the findings that
+block and never beside recorded debt, which the gate accepted after a check that can block. The
+group is named "Advisory (non-gating)" and carries the same note everywhere: "usabl does not block
+on these. They come from checks that are not approved to block a run. usabl has not confirmed
+them as accessibility barriers." The last two sentences are worded to be true for every source
+above. Some advisory findings are definite failures, such as a Deque or Evinced violation or a
+failing check in a requirement a person wrote, so the note never says they are not accessibility
+barriers. It says usabl has not confirmed them.
+A voice finding carries page text, so each surface seals it exactly as it seals any other finding.
+With no advisory finding in a Result, every surface prints what it printed before this group
+existed.
+
+- **Overlay:** a third group, "Advisory (non-gating)", after the blocking group, the recorded
+  group, and the floor notices, with the note under its heading. The header names the advisory
+  findings on the current screen in their own sentence, and the badge counts them as "advisory
+  findings", never as recorded. A row's fix is headed "A possible fix". On the list of other
+  screens, each screen with advisory findings has a chip that counts them, and the lead sentence
+  on a verified run no longer calls them recorded.
+- **PR comment:** grouped under `### Advisory (non-gating)` below the gating sections, with the
+  note in italics under the heading when the section holds a finding. Near the size bound there
+  are two cases. When the rest of the comment fits as it is, the items outside the section are
+  cut as they were for the same Result before advisory findings carried the note:
+  announcements, disclosed notes, and excluded files, in that order, as many as went then. The
+  cut never goes on to recorded debt or anything above it, and if those cuts cannot bring the
+  comment under the bound, nothing outside the section is cut. The section then takes the room
+  that is left: all of the advisory findings when they fit, else as many from the front as fit
+  and a line that counts the rest. The note shows while at least one of them shows and is not
+  counted as an item. When none fits, the section is its heading and that line; when those two
+  lines do not fit either, the section is left out whole. When nothing outside the section was
+  cut, the note under the verdict is not printed; when something was, it counts the advisory
+  findings left out with every other item. When the rest does not fit as it is, every advisory
+  finding is left out first, as the lowest tier, and the cut goes on through the other tiers in
+  order. The section is then its heading and the line that counts them, and the note under the
+  verdict counts them with every other item left out. The cut then reaches each later tier at the
+  same point as when advisory findings were cut after announcements, notes, and excluded files,
+  so a gating finding keeps its line and its frame wherever it kept them then. The heading never
+  shows alone. At a limit far below the real one, where the comment is over even with everything
+  cut, the section is left out whole and the note under the verdict still counts its findings.
+  The conformance line counts advisory findings by class, as it always did.
+- **CLI:** `advisory (non-gating): N finding(s)` after the blocking and recorded groups and the
+  floor lines, then the note, one sentence per line, then each finding printed and bounded like
+  any other, with its fix labelled `possible fix`. At most 20 are named; the rest are counted, and
+  `usabl check --json` lists every one. The verdict line and the exit code do not change.
+- **Stop hook:** a block message lists the advisory findings after the blocking list, under a
+  scaffold line with the heading, the note, and "They are not part of the next step.", one group
+  per rule within the noise budget. Each headline names the number, the class, the status, and
+  the severity; the rule, the screen, and what a user experiences go inside the untrusted frame,
+  under labels that start with "advisory", so none reads as a piece of a numbered accessibility
+  barrier.
+  The message is first fitted to its budget without the advisory groups, so the blocking part
+  is exactly what it would be with no advisory finding. Advisory groups take only the room left:
+  all of them when they fit, else as many as fit, and the closing note counts the rest. A
+  message already shortened shows none of them. When not even the note's mention of them fits,
+  the message is the blocking message alone. Advisory findings alone never make the hook block
+  and never ask the agent to keep working: the decision comes from the verdict, which they
+  cannot move. Two allows carry one line after the decision when the run had advisory findings:
+  the allow that follows the verdict, and the continuation let through after accepted debt
+  drift. The line reads "Advisory (non-gating): usabl also reported N findings from checks that
+  are not approved to block a run. usabl does not block on these. Run usabl check to see them."
+  (with the check the stop names). In Claude Code it reaches the person through
+  `systemMessage`; the agent does not see it. In Cursor it goes to the hook output log only, as
+  every allow notice does, because Cursor's stop answer has no field for the person and a
+  `followup_message` would make the agent keep working. Other allows carry no such line, even
+  after a run that reached a result. A stored receipt allow scans nothing. The continuation let
+  through after a guard failure stops before the run, so there is no result to count. The
+  fail-open allow after a hook error does not carry it, and that includes an error after the
+  run, such as a receipt that could not be written. When the stop refused to read a path because
+  it is not a regular file, that refusal replaces the allow and its notices.
 - **Gate:** explicitly excluded from verdict computation.
 
 ### Sketches

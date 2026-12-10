@@ -20,6 +20,7 @@ import { NOT_A_LIST, ownEntry, wholeNumberText } from '../output/carried.js';
 import { listFileNotes } from '../output/file-notes.js';
 import { computeConformance } from '../output/conformance.js';
 import { fixOrAbsence, isBlockingBarrier, UNRECOGNIZED_GAP_STATE } from '../output/disclosure.js';
+import { ADVISORY_HEADING, ADVISORY_NOTE, isAdvisoryFinding } from '../output/disclosure.js';
 import { unconfirmedNotice } from '../output/floor-notice.js';
 import { hasKnownLimits, screenNotes } from '../output/notes.js';
 import { debtSentence, overdueFacts, overdueNextStep, overdueWarningSentence, trackingOffSentence } from '../output/debt.js';
@@ -456,20 +457,23 @@ function carriedWord(value: unknown, cap: TextCap): string {
 // note under the verdict says how many in all and where the full Result is.
 //
 // The order, lowest priority first:
+//   0. advisory findings: preview and model judgment never gate, so when the rest of the comment
+//      does not fit as it is, they go before anything else. When it does, they go after
+//      announcements, notes, and excluded files, and take the room that is left (see
+//      renderWithAdvisory and NEAR_BOUND_ORDER);
 //   1. announcements: current state from the transcript, not part of any verdict;
 //   2. disclosed notes: what a check did not read, which never changes the verdict;
 //   3. excluded files: changed files the planner left out on purpose, which never change the
 //      verdict, one group of files that share a reason at a time;
-//   4. advisory findings: preview and model judgment never gate;
-//   5. findings that do not gate: carried and waived findings the gate already accepted, and new
+//   4. findings that do not gate: carried and waived findings the gate already accepted, and new
 //      deterministic findings whose confidence is neither fail nor unverified, so they do not
 //      block (in the collapsed view, a rule group whose representative does not gate);
-//   6. notices for floored accessibility barriers this run did not see;
-//   7. coverage gaps after the first one of each state;
-//   8. the framed detail under a gating finding, which keeps its first line;
-//   9. a gating finding's first line.
+//   5. notices for floored accessibility barriers this run did not see;
+//   6. coverage gaps after the first one of each state;
+//   7. the framed detail under a gating finding, which keeps its first line;
+//   8. a gating finding's first line.
 //
-// Tier 9 is reached only when the first lines of the gating findings alone pass the bound. Each
+// Tier 8 is reached only when the first lines of the gating findings alone pass the bound. Each
 // first line is cut to a few hundred characters, so at the default noise budget it never is: the
 // noise budget collapses a long list into a handful of rule groups. It can be reached when an
 // operator raises the noise budget far enough that hundreds of gating findings are listed one by
@@ -477,10 +481,10 @@ function carriedWord(value: unknown, cap: TextCap): string {
 // says how many it left out. That is the one place a gating finding's first line is cut, because
 // a body over GitHub's limit posts no comment at all.
 const CUT_ORDER = [
+  'advisory',
   'announcement',
   'note',
   'excluded',
-  'advisory',
   'recorded',
   'floor-notice',
   'gap',
@@ -488,6 +492,12 @@ const CUT_ORDER = [
   'gating',
 ] as const;
 type CutTier = (typeof CUT_ORDER)[number];
+
+// The tiers below recorded debt in the order they had before advisory findings carried a note:
+// announcements, notes, excluded files, then advisory findings. When the rest of the comment fits
+// as it is, the cut goes through these in this order and stops there, so near the bound excluded
+// files still go before any gap or finding, as they did before.
+const NEAR_BOUND_ORDER: readonly CutTier[] = ['announcement', 'note', 'excluded', 'advisory'];
 
 // The tier of an item that is never cut. It is not in CUT_ORDER, so the cutter never reaches it.
 const NEVER_CUT = 'never';
@@ -529,7 +539,8 @@ interface CommentSection {
 const FINDINGS: ItemNoun = { one: 'finding', many: 'findings' };
 const GAPS: ItemNoun = { one: 'gap', many: 'gaps' };
 
-type CommentPart = { kind: 'fixed'; lines: string[] } | { kind: 'cut-note' } | CommentSection;
+// `leftOut` on the cut note counts items left out of a section the comment no longer prints.
+type CommentPart = { kind: 'fixed'; lines: string[] } | { kind: 'cut-note'; leftOut?: number } | CommentSection;
 
 function item(head: string[], detail: string[], tier: ItemTier, detailTier?: CutTier): CommentItem {
   return { head, detail, tier, ...(detailTier === undefined ? {} : { detailTier }), cut: false, detailCut: false };
@@ -576,13 +587,24 @@ function cutNote(cutItems: number, cutDetails: number): string {
   return `_This comment was shortened to stay under the size usabl posts, so ${items}${details}. Each section says what it left out. ${FULL_RESULT_POINTER}_`;
 }
 
-function renderParts(parts: CommentPart[]): string {
+// How many items the cut removed from the sections, and how many items it left with their first
+// line alone.
+function cutCounts(parts: CommentPart[]): { items: number; details: number } {
   const sections = parts.filter((part): part is CommentSection => part.kind === 'section');
-  const cutItems = sections.reduce((total, part) => total + part.items.filter((entry) => entry.cut).length, 0);
-  const cutDetails = sections.reduce(
-    (total, part) => total + part.items.filter((entry) => !entry.cut && entry.detailCut).length,
-    0,
-  );
+  return {
+    items: sections.reduce((total, part) => total + part.items.filter((entry) => entry.cut).length, 0),
+    details: sections.reduce(
+      (total, part) => total + part.items.filter((entry) => !entry.cut && entry.detailCut).length,
+      0,
+    ),
+  };
+}
+
+function renderParts(parts: CommentPart[]): string {
+  const leftOut = parts.reduce((total, part) => total + (part.kind === 'cut-note' ? (part.leftOut ?? 0) : 0), 0);
+  const counts = cutCounts(parts);
+  const cutItems = counts.items + leftOut;
+  const cutDetails = counts.details;
   const lines: string[] = [];
   for (const part of parts) {
     if (part.kind === 'fixed') {
@@ -612,14 +634,14 @@ function renderParts(parts: CommentPart[]): string {
   return lines.join('\n');
 }
 
-// The cut steps in order: for each tier in CUT_ORDER, from the end of the comment back, an item
-// loses its detail or goes whole. Each call makes the next step and returns the UTF-8 bytes it
-// removed, or null when nothing is left to cut. The order is worked out once, so cutting a long
-// comment is linear in its items.
-function cutter(parts: CommentPart[]): () => number | null {
+// The cut steps in order: for each tier in `order` (CUT_ORDER unless a caller names a shorter one),
+// from the end of the comment back, an item loses its detail or goes whole. Each call makes the
+// next step and returns the UTF-8 bytes it removed, or null when nothing is left to cut. The order
+// is worked out once, so cutting a long comment is linear in its items.
+function cutter(parts: CommentPart[], order: readonly CutTier[]): () => number | null {
   const items = parts.flatMap((part) => (part.kind === 'section' ? part.items : []));
   const steps: Array<{ entry: CommentItem; detailOnly: boolean }> = [];
-  for (const tier of CUT_ORDER) {
+  for (const tier of order) {
     for (let index = items.length - 1; index >= 0; index -= 1) {
       const entry = items[index]!;
       if (entry.detailTier === tier && entry.detail.length > 0) {
@@ -661,15 +683,16 @@ const CUT_LINE_RESERVE = 140;
  *
  * A first pass works on line lengths, so a comment with thousands of items is not rendered once
  * per cut, and reserves room for the lines the cut adds. A second pass renders and checks the
- * real body, and cuts further while it is over.
+ * real body, and cuts further while it is over. With a shorter `order`, the cut stops after its
+ * last tier, and the body can then still be over the limit.
  */
-function renderWithinLimit(parts: CommentPart[], limit: number): string {
+function renderWithinLimit(parts: CommentPart[], limit: number, order: readonly CutTier[] = CUT_ORDER): string {
   const fits = (text: string): boolean => utf8Length(text) + 1 <= limit;
   const whole = renderParts(parts);
   if (fits(whole)) {
     return whole;
   }
-  const cutOne = cutter(parts);
+  const cutOne = cutter(parts, order);
   const sections = parts.filter((part) => part.kind === 'section').length;
   let estimate = utf8Length(whole) + 1 + CUT_LINES_RESERVE + sections * CUT_LINE_RESERVE;
   while (estimate > limit) {
@@ -725,6 +748,164 @@ function renderFindingGroup(
     findings.map((finding) => findingItem(finding, withStatus, tier)),
     [],
     FINDINGS,
+  );
+}
+
+// The advisory section. Each advisory finding is an item cut at the advisory tier. The note goes
+// with the first of them, so it is cut with the last one to go and never shows alone. When some
+// are cut, the section's count line says how many, and the note under the verdict counts them with
+// every other item left out. With no advisory finding, the section is the plain "none" section, as
+// for any other empty group.
+function renderAdvisorySection(findings: Finding[]): CommentSection {
+  if (findings.length === 0) {
+    return renderFindingGroup(ADVISORY_HEADING, [], 'advisory');
+  }
+  const note = ['', `_${ADVISORY_NOTE}_`, ''];
+  return section(
+    [`### ${ADVISORY_HEADING}`],
+    findings.map((finding, index) =>
+      item([...(index === 0 ? note : []), ...formatFinding(finding, false)], [], 'advisory'),
+    ),
+    [],
+    FINDINGS,
+  );
+}
+
+// The parts with the advisory section left out whole, with the blank line before it.
+function withoutSection(parts: CommentPart[], advisory: CommentSection): CommentPart[] {
+  const at = parts.indexOf(advisory);
+  const before = parts[at - 1];
+  const dropBlank =
+    before !== undefined && before.kind === 'fixed' && before.lines.length === 1 && before.lines[0] === '';
+  return parts.filter((part, index) => index !== at && !(dropBlank && index === at - 1));
+}
+
+function utf8LinesSize(lines: string[]): number {
+  return lines.reduce((total, line) => total + utf8Length(line) + 1, 0);
+}
+
+// Puts back every item the cut removed from these parts, and every detail.
+function clearCuts(parts: CommentPart[]): void {
+  for (const part of parts) {
+    if (part.kind === 'section') {
+      for (const entry of part.items) {
+        entry.cut = false;
+        entry.detailCut = false;
+      }
+    }
+  }
+}
+
+/**
+ * The advisory section in the room the rest of the comment leaves, with the rest as it stands: as
+ * many advisory findings from the front as fit, with the note before them and a line that counts
+ * the rest, or the heading and that line alone when none fits. Null when not even those two lines
+ * fit. When the cut already removed something outside the section, the note under the verdict
+ * counts the advisory findings left out with every other item. When it removed nothing, that note
+ * is not printed.
+ */
+function fillAdvisory(parts: CommentPart[], advisory: CommentSection, limit: number): string | null {
+  const rest = cutCounts(parts.filter((part) => part !== advisory));
+  const restCut = rest.items > 0 || rest.details > 0;
+  const total = advisory.items.length;
+  const withLines = (lines: string[], leftOut: number): CommentPart[] =>
+    parts.map((part) => {
+      if (part === advisory) {
+        return fixed([...advisory.before, ...lines]);
+      }
+      return part.kind === 'cut-note' && restCut ? { kind: 'cut-note', leftOut } : part;
+    });
+  const linesFor = (shown: number): string[] => [
+    ...advisory.items.slice(0, shown).flatMap((entry) => [...entry.head, ...entry.detail]),
+    ...(shown === total ? [] : [cutLine(total - shown, 0, FINDINGS)]),
+  ];
+  // Lines below the heading cost exactly their bytes and a newline each, so the size of every
+  // candidate follows from the size of the comment with the heading alone. When the rest was cut,
+  // the note under the verdict is there for every candidate, and only its count changes.
+  const base = utf8Length(renderParts(withLines([], 0))) + 1;
+  const noteSize = (leftOut: number): number =>
+    restCut ? utf8Length(cutNote(rest.items + leftOut, rest.details)) : 0;
+  const before: number[] = [0];
+  advisory.items.forEach((entry, index) => {
+    before.push(before[index]! + utf8LinesSize(entry.head) + utf8LinesSize(entry.detail));
+  });
+  const sizeOf = (shown: number): number =>
+    base +
+    before[shown]! +
+    (shown === total ? 0 : utf8LinesSize([cutLine(total - shown, 0, FINDINGS)])) +
+    noteSize(total - shown) -
+    noteSize(0);
+  for (let shown = total; shown >= 0; shown -= 1) {
+    if (sizeOf(shown) <= limit) {
+      // A guard: the size above is exact, but the limit must hold even if it were not.
+      const body = renderParts(withLines(linesFor(shown), total - shown));
+      if (utf8Length(body) + 1 <= limit) {
+        return body;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Renders a comment that holds advisory findings within `limit`.
+ *
+ * usabl never blocks on an advisory finding, so one must never cost a blocking finding or its
+ * frame any room. There are three cases.
+ *
+ *   - Near the bound: the rest of the comment fits as it is. The items outside the advisory
+ *     section are cut as they were before advisory findings carried a note: announcements, notes,
+ *     and excluded files, in NEAR_BOUND_ORDER, as many as went then. The cut never goes on to
+ *     recorded debt or anything above it, and when those cuts cannot bring the comment under the
+ *     limit, nothing outside the section is cut. The advisory section, note and all, then takes
+ *     the room that is left, exactly: as many advisory findings from the front as fit, with the
+ *     note before them and a line that counts the rest. When none fits, the section is its heading
+ *     and that line. When something outside the section was cut, the note under the verdict counts
+ *     the advisory findings left out with every other item. When nothing was, that note is not
+ *     printed, and when even the heading and the count line do not fit, the section is left out
+ *     whole.
+ *   - The rest does not fit as it is. Every advisory finding is left out, as the first tier of the
+ *     cut, and the cut goes on through the other tiers in order, as for any comment. The advisory
+ *     section is then its heading and the line that counts them, and the note under the verdict
+ *     counts them with every other item left out. The cut reaches each later tier at the same point
+ *     as it would with advisory findings cut after announcements, notes, and excluded files.
+ *   - The last resort, for a limit so small that the comment is over it even with everything cut:
+ *     the section is left out whole, and the note under the verdict still counts its findings.
+ *
+ * The advisory heading never shows alone.
+ */
+function renderWithAdvisory(
+  parts: CommentPart[],
+  advisory: CommentSection,
+  findings: Finding[],
+  limit: number,
+): string {
+  const fits = (text: string): boolean => utf8Length(text) + 1 <= limit;
+  const whole = renderParts(parts);
+  if (fits(whole)) {
+    return whole;
+  }
+  const rest = withoutSection(parts, advisory);
+  const restOnly = renderParts(rest);
+  if (fits(restOnly)) {
+    // The cut is decided on the comment with advisory findings listed as they were before they
+    // carried a note, so below recorded debt it removes what it removed then. The items outside
+    // the advisory section are shared, so the cut it decides holds for the comment printed below.
+    const plain = renderFindingGroup(ADVISORY_HEADING, findings, 'advisory');
+    const asBefore = parts.map((part) => (part === advisory ? plain : part));
+    if (!fits(renderWithinLimit(asBefore, limit, NEAR_BOUND_ORDER))) {
+      clearCuts(rest);
+    }
+    return fillAdvisory(parts, advisory, limit) ?? restOnly;
+  }
+  const fitted = renderWithinLimit(parts, limit);
+  if (fits(fitted)) {
+    return fitted;
+  }
+  clearCuts(rest);
+  return renderWithinLimit(
+    rest.map((part) => (part.kind === 'cut-note' ? { kind: 'cut-note', leftOut: advisory.items.length } : part)),
+    limit,
   );
 }
 
@@ -985,7 +1166,9 @@ function leftOutSentence(count: number): string {
 // share a reason are grouped, the reason is printed once, and at most twenty files are named, with
 // a count of the rest. A file name comes from the repository and a Result can be composed outside
 // the engine, so every name and reason is framed and spanned. A group is one item, cut at the
-// excluded tier, so near the size bound the list goes before any gap or finding.
+// excluded tier, so near the size bound the list goes before any gap and before any finding
+// that is not advisory. Advisory findings can go first: when the rest does not fit without them,
+// and when the room left after main's cut is too small for them and their note.
 function renderExcludedFiles(result: Result): CommentSection | null {
   const { count, groups, hidden } = listFileNotes(result.coverage.excludedFiles);
   if (count === 0) {
@@ -1125,18 +1308,17 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
       finding.evidenceClass === 'deterministic' &&
       (finding.status === 'carried' || finding.status === 'waived'),
   );
-  const advisory = safe.findings.filter(
-    (finding) => finding.evidenceClass === 'preview' || finding.evidenceClass === 'model-judgment',
-  );
+  const advisory = safe.findings.filter(isAdvisoryFinding);
   // Collapse only the deterministic lane. Advisory findings never gate, so they keep their own
   // labeled section and are never mixed into the collapsed barrier list. Each collapsed group
   // names its status, so recorded debt in it still reads as recorded.
   const deterministic = [...deterministicNew, ...deterministicRecorded];
   const collapsedGating = renderCollapsedFindings(deterministic, config);
   const blank = fixed(['']);
+  const advisorySection = renderAdvisorySection(advisory);
   const findingSections: CommentPart[] =
     collapsedGating !== null
-      ? [collapsedGating, blank, renderFindingGroup('Advisory (non-gating)', advisory, 'advisory')]
+      ? [collapsedGating, blank, advisorySection]
       : [
           // A new finding usabl could not decide blocks the run, but it is not an accessibility
           // barrier found, so it has its own heading. Failures first, as the terminal lists them.
@@ -1154,13 +1336,13 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
           blank,
           renderFindingGroup('Known (recorded debt)', deterministicRecorded, 'recorded', true),
           blank,
-          renderFindingGroup('Advisory (non-gating)', advisory, 'advisory'),
+          advisorySection,
         ];
   const optional = (part: CommentSection | null): CommentPart[] => (part === null ? [] : [part]);
 
   // Every section is printed for a real verdict, "none" included: under a real verdict an empty
   // section is a fact about the run, where under no verdict it would read as a clean one.
-  return renderWithinLimit([
+  const parts: CommentPart[] = [
     fixed([COMMENT_MARKER, projectHeadline(safe.verdict, hasKnownLimits(safe)),...renderAccessibilitySplit(safe), ...renderJudge(safe)]),
     { kind: 'cut-note' },
     fixed(['', ...renderReceipt(safe), '', ...renderConformance(safe), '', ...renderDebt(safe), ...renderOverdueWarning(safe)]),
@@ -1173,5 +1355,8 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
     ...optional(renderExcludedFiles(safe)),
     blank,
     renderAnnouncements(safe),
-  ], limit);
+  ];
+  return advisory.length === 0
+    ? renderWithinLimit(parts, limit)
+    : renderWithAdvisory(parts, advisorySection, advisory, limit);
 }
