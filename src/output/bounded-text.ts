@@ -179,6 +179,12 @@ export interface BoundedMessageInput {
   groupFooter?: (shownGroups: number) => string | null;
   // Pieces printed in the frame after every group's pieces, such as the coverage gap lines.
   tailPieces?: string[];
+  // Advisory findings, each a headline printed after the blocking groups and their footer, under
+  // `advisoryHeading`, and pieces printed in the frame after the blocking groups' pieces. usabl
+  // never blocks on them, so they get only the room the rest of the message leaves.
+  advisoryGroups?: BoundedGroup[];
+  advisoryHeading?: string;
+  advisoryFooter?: (shownGroups: number) => string | null;
 }
 
 /**
@@ -192,12 +198,13 @@ export interface BoundedGroup {
   undecided?: boolean;
 }
 
-function noteFor(omitted: number, dropped: readonly BoundedGroup[] = []): string {
+function noteFor(omitted: number, dropped: readonly BoundedGroup[] = [], droppedAdvisory = 0): string {
   const checks = dropped.filter((group) => group.undecided === true).length;
   const barriers = dropped.length - checks;
   const parts = [
     ...(barriers > 0 ? [`${barriers} accessibility barrier(s)`] : []),
     ...(checks > 0 ? [`${checks} undecided check(s)`] : []),
+    ...(droppedAdvisory > 0 ? [`${droppedAdvisory} advisory finding group(s)`] : []),
   ];
   const left = parts.length > 0 ? ` (${parts.join(' and ')} left out)` : '';
   return `[shortened to fit the message budget, ${omitted} line(s) omitted${left}; run usabl check --json for the full list]`;
@@ -211,7 +218,8 @@ function noteFor(omitted: number, dropped: readonly BoundedGroup[] = []): string
  * `keep` scaffold lines and the first `keepPieces` pieces are never dropped. The frame is
  * rebuilt from the surviving pieces, so it always opens once and closes once and no piece is
  * ever cut. When anything is dropped, the last line says how many lines went and where to find
- * them.
+ * them. Advisory groups are added after that, only in the room left, so they never change which
+ * other lines are kept.
  *
  * One edge is not enforced: when the kept lines alone exceed the budget, they are returned
  * whole and the message is over budget. Every surface caps the free text in those lines and the
@@ -230,7 +238,21 @@ export function assembleBoundedMessage(input: BoundedMessageInput): string {
   // tail pieces are dropped one at a time; a group's pieces go with its headline.
   const lead = [...input.pieces];
   const tail = [...(input.tailPieces ?? [])];
+  const allAdvisory = [...(input.advisoryGroups ?? [])];
   let omitted = 0;
+
+  // Empty when no advisory group is shown, so a message with none renders as it always did.
+  const advisoryLines = (advisory: readonly BoundedGroup[]): string[] => {
+    if (advisory.length === 0) {
+      return [];
+    }
+    const footer = input.advisoryFooter?.(advisory.length) ?? null;
+    return [
+      ...(input.advisoryHeading === undefined ? [] : [input.advisoryHeading]),
+      ...advisory.map((group) => group.headline),
+      ...(footer === null ? [] : [footer]),
+    ];
+  };
 
   const groupLines = (): string[] => {
     if (groups.length === 0) {
@@ -245,63 +267,87 @@ export function assembleBoundedMessage(input: BoundedMessageInput): string {
   };
   const framed = (): string[] => [...lead, ...groups.flatMap((group) => group.pieces), ...tail];
 
-  const render = (): string => {
-    const lines = [...scaffold, ...groupLines()];
-    const pieces = framed();
+  // The advisory groups shown go after the blocking ones, outside the frame and inside it. Those
+  // left out are counted in the note with their lines.
+  const render = (advisory: readonly BoundedGroup[] = [], advisoryLeftOut: readonly BoundedGroup[] = []): string => {
+    const lines = [...scaffold, ...groupLines(), ...advisoryLines(advisory)];
+    const pieces = [...lead, ...groups.flatMap((group) => group.pieces), ...advisory.flatMap((group) => group.pieces), ...tail];
     if (pieces.length > 0) {
       lines.push(input.frame(pieces));
     }
-    if (omitted > 0) {
+    const advisoryOmitted = advisoryLeftOut.reduce((n, group) => n + 1 + group.pieces.length, 0);
+    if (omitted + advisoryOmitted > 0) {
       // Groups are dropped from the end, so the dropped ones are the tail of the original list.
-      lines.push(noteFor(omitted, allGroups.slice(groups.length)));
+      lines.push(noteFor(omitted + advisoryOmitted, allGroups.slice(groups.length), advisoryLeftOut.length));
     }
     return lines.join('\n');
   };
 
-  // A message that fits keeps every line. The note is reserved only once a drop is certain.
-  const whole = render();
-  if (whole.length <= budget) {
-    return whole;
+  // The blocking message is fitted first, exactly as if there were no advisory group. usabl never
+  // blocks on an advisory finding, so one must never cost a blocking line its room. Advisory
+  // groups then take only the room that is left: all of them when they fit, else as many from the
+  // front as fit with a note that names the rest. A shortened blocking message has no room left,
+  // so it shows none of them. When not even the note's mention of them fits, the message is the
+  // blocking message alone, and its note, when it has one, still points to the full list.
+  const blocking = fitBlocking();
+  if (allAdvisory.length === 0) {
+    return blocking;
   }
-
-  // Barriers go first, whole and from the end, because each is one of many and the note names how
-  // many went. Coverage lines go after them, because there are at most a handful and each one
-  // limits what the whole run can claim. Then leading pieces past the kept ones, then scaffold
-  // lines past the kept ones.
-  const canDrop = (): boolean =>
-    groups.length > 0 || tail.length > 0 || lead.length > keepPieces || scaffold.length > input.keep;
-  const drop = (): number => {
-    const group = groups.pop();
-    if (group !== undefined) {
-      omitted += 1 + group.pieces.length;
-      return group.headline.length + 1 + group.pieces.reduce((total, piece) => total + piece.length + 1, 0);
+  for (let shown = omitted > 0 ? 0 : allAdvisory.length; shown >= 0; shown -= 1) {
+    const message = render(allAdvisory.slice(0, shown), allAdvisory.slice(shown));
+    if (message.length <= budget) {
+      return message;
     }
-    omitted += 1;
-    if (tail.length > 0) return tail.pop()!.length + 1;
-    if (lead.length > keepPieces) return lead.pop()!.length + 1;
-    return scaffold.pop()!.length + 1;
-  };
-
-  // First pass on line lengths alone, so the frame is not rebuilt once per dropped line. Each
-  // line costs its length plus a newline, the frame costs its two markers, and the note costs
-  // its longest form. This over-counts by a few characters, so it never stops short.
-  const lengthOf = (lines: string[]): number => lines.reduce((total, line) => total + line.length + 1, 0);
-  const frameCost = input.frame([]).length + 1;
-  const lineCount = scaffold.length + lead.length + tail.length + groups.reduce((n, g) => n + 1 + g.pieces.length, 0);
-  const footerCost = (input.groupFooter?.(totalGroups)?.length ?? 0) + 1;
-  let estimate =
-    lengthOf(scaffold) + lengthOf(groupLines()) + footerCost + lengthOf(framed()) + frameCost +
-    noteFor(lineCount, allGroups).length + 1;
-  while (estimate > budget && canDrop()) {
-    estimate -= drop();
   }
+  return blocking;
 
-  // Second pass on the rendered message. The frame scrubs each piece, which can lengthen one
-  // (a redaction marker is longer than a short secret), so the estimate can still be low.
-  let message = render();
-  while (message.length > budget && canDrop()) {
-    drop();
-    message = render();
+  // The scaffold, the blocking groups, and the leading and tail pieces, fitted to the budget.
+  function fitBlocking(): string {
+    // A message that fits keeps every line. The note is reserved only once a drop is certain.
+    const whole = render();
+    if (whole.length <= budget) {
+      return whole;
+    }
+
+    // Barriers go first, whole and from the end, because each is one of many and the note names
+    // how many went. Coverage lines go after them, because there are at most a handful and each
+    // one limits what the whole run can claim. Then leading pieces past the kept ones, then
+    // scaffold lines past the kept ones.
+    const canDrop = (): boolean =>
+      groups.length > 0 || tail.length > 0 || lead.length > keepPieces || scaffold.length > input.keep;
+    const drop = (): number => {
+      const group = groups.pop();
+      if (group !== undefined) {
+        omitted += 1 + group.pieces.length;
+        return group.headline.length + 1 + group.pieces.reduce((total, piece) => total + piece.length + 1, 0);
+      }
+      omitted += 1;
+      if (tail.length > 0) return tail.pop()!.length + 1;
+      if (lead.length > keepPieces) return lead.pop()!.length + 1;
+      return scaffold.pop()!.length + 1;
+    };
+
+    // First pass on line lengths alone, so the frame is not rebuilt once per dropped line. Each
+    // line costs its length plus a newline, the frame costs its two markers, and the note costs
+    // its longest form. This over-counts by a few characters, so it never stops short.
+    const lengthOf = (lines: string[]): number => lines.reduce((total, line) => total + line.length + 1, 0);
+    const frameCost = input.frame([]).length + 1;
+    const lineCount = scaffold.length + lead.length + tail.length + groups.reduce((n, g) => n + 1 + g.pieces.length, 0);
+    const footerCost = (input.groupFooter?.(totalGroups)?.length ?? 0) + 1;
+    let estimate =
+      lengthOf(scaffold) + lengthOf(groupLines()) + footerCost + lengthOf(framed()) + frameCost +
+      noteFor(lineCount, allGroups).length + 1;
+    while (estimate > budget && canDrop()) {
+      estimate -= drop();
+    }
+
+    // Second pass on the rendered message. The frame scrubs each piece, which can lengthen one
+    // (a redaction marker is longer than a short secret), so the estimate can still be low.
+    let message = render();
+    while (message.length > budget && canDrop()) {
+      drop();
+      message = render();
+    }
+    return message;
   }
-  return message;
 }
