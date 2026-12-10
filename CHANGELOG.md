@@ -25,15 +25,18 @@
   job: 10 minutes, set with the repository variable `USABL_OVERDUE_DEBT_TIMEOUT_MINUTES`. `usabl install --ci` still recognises every earlier history
   draft and adds the job, keeping the engine pin, and its message says it added the job, for the
   oldest drafts too. Tracking issues for overdue debt are not built. The policy and the
-  `overdue-debt` job need an engine pin from this version or later; an older pin drops
-  `debtPolicy` without an error, so CI does not apply the policy while the local CLI and the Stop
-  hook do.
+  `overdue-debt` job need an engine pin from this version or later. An older pin in a gate drops
+  `debtPolicy` without an error, so that gate does not apply the policy while the local CLI and the
+  Stop hook do. An older pin in the history workflow fails the `overdue-debt` job after each scan
+  of the default branch, with the policy on or off.
 - `usabl doctor` warns when another workflow file in `.github/workflows/` defines a job named
   `usabl-required` beside the gate, such as an old gate left there under another name after an
-  upgrade. GitHub runs every workflow file there, and branch protection matches the required check by
-  name, so the old job can stand in for the new one. Doctor names each file and says to remove the
-  old gate. The app gate and the docs gate usabl writes count as one gate each, since a repository
-  may run both.
+  upgrade. A job named `usabl-policy` counts too: it was the required job of a 0.2.0 gate, and the
+  new gate has a job of that name. GitHub runs every workflow file there, and branch protection
+  matches the required check by name, so the old job can stand in for the new one. Doctor names each
+  file and says to remove the old gate. The app gate and the docs gate usabl writes count as one gate
+  each, since a repository may run both. A file at the docs gate path that is not a docs gate this
+  version recognises, such as an old gate saved there, counts as a second gate.
 - `usabl verify calibration [--transcripts <file> ...] [--json]`: compares usabl's voice
   transcript of a fixed corpus of 22 pages with screen reader captures and writes
   `.usabl/calibration.json`, with agreement per obligation class and reader in both directions,
@@ -570,11 +573,15 @@
   `--docs-ci`) again to get the change; it keeps your engine pin and says the fetch changed, for
   the oldest gate drafts too. A 0.2.x gate is refused as before: move it out of
   `.github/workflows/` or delete it, and run the installer, as the CI gate guide says.
-- `usabl install --ci` (and `--docs-ci`) said a file that kept its engine pin was pinned to the
-  commit this usabl was built from. The report now names the build commit only for the files that
-  hold it, and says which pin each rewritten file kept. When `usabl.config.json` sets
-  `debtPolicy` and a file holds another pin, the report adds that the policy and the
-  `overdue-debt` job need an engine at the build commit or later, and to move an older pin.
+- `usabl install --ci` (and `--docs-ci`) said a file that kept its engine pin, or a gate it
+  refused, was pinned to the commit this usabl was built from, and it said the gate blocks when the
+  only file it named was the history workflow. The report now names the build commit only for the
+  files that hold it, says the gate blocks only when one of them is a gate, and says which pin each
+  rewritten file kept. A file that holds another pin also gets a line for what its own file does
+  with an older engine. A gate gets it only when `debtPolicy.enforce` in `usabl.config.json` is
+  true: that gate does not apply the policy. The history workflow gets it with the policy on or off:
+  its `overdue-debt` job fails after each scan of the default branch. Each line says to move an
+  older pin.
 - A finding's table row is now read on the page the check judged, before the PatternFly probes or
   a flow change the page. Before this, every row was read after the probes. A probe that opened a
   row disclosure, which inserted a detail row, moved the rows below it, and axe's selector then
