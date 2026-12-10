@@ -161,27 +161,72 @@ const VALUE_END = /[\s"'<>`]/;
 const PLAIN_NAME_CHAR = /[A-Za-z0-9_.+[\]-]/;
 
 /**
- * Whether a piece that starts with a parameter mark names a credential under the rule. A piece with
- * no percent sign and no backslash has one form, so its one name is read directly; that is what
- * credentialKeyWords would find in it, without building its forms. Anything else goes through
+ * How much of a piece after its mark is read for the name, in characters. A parameter name is a word
+ * or a few words. The longest credential word, "credential", takes 100 characters when every letter
+ * is escaped four times and has a selector backslash before it, so this holds any real name in its
+ * most escaped form, ten times over. Reading no further keeps a megabyte run of escapes after one
+ * mark, such as `?token%3D%3D...`, from being decoded whole, up to ten times.
+ */
+const NAME_READ_LIMIT = 1024;
+
+// What each escaped parameter mark decodes to, by its last two hex digits.
+const ESCAPED_MARK_CHAR: Readonly<Record<string, string>> = { '3F': '?', '26': '&', '23': '#', '3B': ';' };
+
+/** The parameter mark a piece starts with, decoded when it is escaped, such as `%253F` to `?`. */
+function markCharOf(piece: string, mark: number): string {
+  if (mark === 1) return piece[0] ?? '';
+  return ESCAPED_MARK_CHAR[piece.slice(mark - 2, mark).toUpperCase()] ?? '';
+}
+
+/**
+ * Whether a piece that starts with a parameter mark names a credential under the rule. Only the
+ * first NAME_READ_LIMIT characters after the mark are read.
+ *
+ * credentialKeyWords reads every form of the piece: as written, with backslashes removed, and after
+ * each pass of percent decoding. Building those forms for each of many short pieces is most of the
+ * cost of a long run of parameters. So the name is read directly, with the mark decoded here, when
+ * no form can name anything else. That holds when the name part, the run of name characters and
+ * backslashes after the mark, has no percent sign and no backslash, and the rest has no backslash
+ * and no percent sign that a pass could turn into a new escape: `%25`, or a percent sign without two
+ * hex digits after it. A plain escape such as `%20` decodes once, to a character that is not a mark,
+ * because the escapes of the marks themselves end a piece. Anything else goes through
  * credentialKeyWords.
  */
 function pieceMatches(piece: string, mark: number, rule: CredentialKeyRule): boolean {
-  if (piece.includes('%') || piece.includes('\\')) return credentialKeyWords(piece, rule).length > 0;
+  const head = piece.length > mark + NAME_READ_LIMIT ? piece.slice(0, mark + NAME_READ_LIMIT) : piece;
   let end = mark;
-  while (end < piece.length && NAME_CHAR.test(piece[end] ?? '')) end += 1;
+  let plainName = true;
+  while (end < head.length) {
+    const char = head[end] ?? '';
+    if (char === '%' || char === '\\') plainName = false;
+    else if (!NAME_CHAR.test(char)) break;
+    end += 1;
+  }
+  if (!plainName || !readsAsWritten(head, end)) return credentialKeyWords(head, rule).length > 0;
   if (end === mark) return false;
-  if (!ANY_NAME_MARK.has(piece[0] ?? '') && piece[end] !== '=') return false;
-  return wordsMatching(piece.slice(mark, end), rule).length > 0;
+  if (!ANY_NAME_MARK.has(markCharOf(head, mark)) && head[end] !== '=') return false;
+  return wordsMatching(head.slice(mark, end), rule).length > 0;
+}
+
+/**
+ * Whether no pass that credentialKeyWords makes can change the text from `from` on into something
+ * that holds a new escape, and so a new mark: it has no backslash, and each percent sign starts an
+ * escape of two hex digits other than `%25`.
+ */
+function readsAsWritten(text: string, from: number): boolean {
+  for (let at = from; at < text.length; at += 1) {
+    const code = text.charCodeAt(at);
+    if (code === 92) return false;
+    if (code === 37 && (!isEscapeAt(text, at) || (text.charCodeAt(at + 1) === 50 && text.charCodeAt(at + 2) === 53))) return false;
+  }
+  return true;
 }
 
 /** Whether the parameter mark at `at` starts a query parameter: `?` or `&`, as written or escaped. */
 function inQuery(text: string, at: number): boolean {
-  const mark = text[at];
-  if (mark === '?' || mark === '&') return true;
-  if (mark !== '%') return false;
-  const code = text.slice(at, at + markLength(text, at)).slice(-2).toUpperCase();
-  return code === '3F' || code === '26';
+  const length = markLength(text, at);
+  const char = markCharOf(text.slice(at, at + length), length);
+  return char === '?' || char === '&';
 }
 
 /** How long the parameter mark at `at` is, or 0 when there is none there. */
@@ -198,13 +243,16 @@ function markLength(text: string, at: number): number {
  * as spans of the text, end exclusive. The surface scrub redacts these.
  *
  * The text is cut at each parameter mark, as written or escaped, and at each character that ends a
- * value. Each piece from a mark is read with credentialKeyWords, so a name is matched exactly as the
- * baseline refusal matches it: with every form of percent decoding, with selector backslashes
- * removed, and with the `=` that `#` and `;` need. When it matches, everything after the name as
- * written is the value: after `=`, `\=`, or `/` when one of those follows the name, and otherwise
- * from the first character that is not a plain name character, such as the `%` of `token%3D`. So
- * `orders?token%3DX`, `app;jsessionid=X`, and `orders?api_key/X` each give the span of X, or of
- * %3DX for the first.
+ * value. The name of each piece from a mark is matched as the baseline refusal matches it: with
+ * every form of percent decoding, with selector backslashes removed, and with the `=` that `#` and
+ * `;` need. Only the first NAME_READ_LIMIT characters after the mark are read, and a name with no
+ * escape and no backslash is read directly (see pieceMatches). A mark hidden in a value behind two
+ * escapes, such as `%%33F`, does not start a piece of its own. The name after it is read with the
+ * piece it sits in, so when that name matches, the value of that piece is redacted. When a piece
+ * matches, everything after the name as written is the value: after `=`, `\=`, or `/` when one of
+ * those follows the name, and otherwise from the first character that is not a plain name
+ * character, such as the `%` of `token%3D`. So `orders?token%3DX`, `app;jsessionid=X`, and
+ * `orders?api_key/X` each give the span of X, or of %3DX for the first.
  *
  * Each piece ends at the next mark, and a query value that runs on past a mark takes the pieces it
  * runs over, so the pieces do not overlap and the text is read a fixed number of times.

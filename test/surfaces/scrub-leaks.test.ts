@@ -182,3 +182,32 @@ describe('a credential-like URL parameter the scrub did not read', () => {
     expect(scrubString('reports?signature_date=2024-01-01')).toBe('reports?signature_date=[REDACTED]');
   });
 });
+
+describe('how the URL parameter search reads a name', () => {
+  // A name is read directly only when no pass of decoding or backslash removal could change what
+  // the piece names. Each of these needs a pass, so each still goes through every form.
+  it('reads a name that only decoding shows, even inside the value of a plain name', () => {
+    for (const text of [
+      `orders?tok%65n=${POISON}`,
+      `orders%253Fsession=${POISON}`,
+      `orders#access_token\\=${POISON}`,
+      `orders?a=1%%33Fsession=${POISON}`,
+      `orders?a=1%25%33%46session=${POISON}`,
+      `orders?a=1%\\3Fsession=${POISON}`,
+    ]) {
+      expectNoPoison(text);
+    }
+  });
+
+  it('leaves an ordinary query with plain escapes alone', () => {
+    expect(scrubString('search?q=hello%20world&page=2')).toBe('search?q=hello%20world&page=2');
+  });
+
+  it('reads the first 1,024 characters after a mark, and a name that runs past them is not read', () => {
+    const near = `orders?${'a'.repeat(1_000)}session=${POISON}`;
+    expect(scrubString(near)).toBe(`orders?${'a'.repeat(1_000)}session=[REDACTED]`);
+    // A stated limit: no real parameter name is this long.
+    const far = `orders?${'a'.repeat(1_100)}session=abc`;
+    expect(scrubString(far)).toBe(far);
+  });
+});
