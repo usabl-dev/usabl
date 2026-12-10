@@ -59,11 +59,48 @@ async function executeStep(page: Page, step: Step): Promise<void> {
   }
 }
 
-function stateTokens(states: Record<string, unknown>): AnnouncementToken[] {
+// The words for one state of a control with the given role, or null when usabl says nothing for
+// it. The browser gives checked, pressed, and invalid as the text "true" or "false", and checked
+// and pressed also as "mixed", so a rule that kept only the value true never spoke them, not even
+// for a checked box. A screen reader also says the false and mixed states of these controls, and
+// the collapsed state of a control that can expand. The words are the ones the calibration corpus
+// uses. A switch has the checked state of a checkbox, and a reader says "on" or "off" for it. Invalid
+// is "true" for aria-invalid true, spelling, grammar, or any other word, and for a native field that
+// fails its own check, except an empty required text field, which the browser gives as "false".
+// Selected false is left out: no reader in the corpus says it.
+function stateWords(role: string | null, state: string, value: unknown): string | null {
+  const isTrue = value === true || value === 'true';
+  const isFalse = value === false || value === 'false';
+  if (state === 'checked' && role === 'switch') {
+    // A switch has no mixed state. The browser gives "mixed" only for a checkbox input with role
+    // switch that a script made indeterminate, and no reader capture shows what a reader says
+    // there, so usabl says nothing for it. A required "on" or "off" is met only by this state, not
+    // by the name (STATE_ONLY_WORDS in the voicing normalizer).
+    if (isTrue) return 'on';
+    return isFalse ? 'off' : null;
+  }
+  switch (state) {
+    case 'checked':
+    case 'pressed':
+      if (isTrue) return state;
+      if (isFalse) return `not ${state}`;
+      return value === 'mixed' ? 'mixed' : null;
+    case 'expanded':
+      if (isTrue) return 'expanded';
+      return isFalse ? 'collapsed' : null;
+    case 'invalid':
+      return isTrue ? 'invalid' : null;
+    default:
+      return value === true ? state : null;
+  }
+}
+
+function stateTokens(role: string | null, states: Record<string, unknown>): AnnouncementToken[] {
   const tokens: AnnouncementToken[] = [];
   for (const [state, value] of Object.entries(states)) {
-    if (value === true) {
-      tokens.push(tokenFromState(state));
+    const words = stateWords(role, state, value);
+    if (words !== null) {
+      tokens.push(tokenFromState(words));
     }
   }
   return tokens;
@@ -142,7 +179,7 @@ export function makeConcreteStepRunner(options: StepRunnerOptions = {}): StepRun
       if (node.role !== null) {
         announcement.push(tokenFromRole(node.role));
       }
-      announcement.push(...stateTokens(node.states));
+      announcement.push(...stateTokens(node.role, node.states));
     }
 
     for (const text of liveText) {
