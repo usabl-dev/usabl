@@ -547,6 +547,29 @@ describe('runBaseline', () => {
     expect(result.message).toContain('1 more coverage gap not shown.');
   });
 
+  for (const id of ['orders?token%3DSECRETPOISON', 'app;jsessionid=SECRETPOISON', 'orders?api_key/SECRETPOISON']) {
+    it(`prints no value of a screen id ${id} in a coverage refusal`, async () => {
+      for (const partial of [false, true]) {
+        const deps = makeFakeDeps({
+          ...withPolicyFiles({}),
+          scans: {
+            [id]: scanFor(id, 'http://127.0.0.1:5173/orders', [draft({ screenId: id })], [
+              { ref: id, state: 'not-covered', reason: 'page rendered nothing under the session' },
+            ]),
+          },
+        });
+        const writer = new MemoryBaselineFs();
+
+        const outcome = await runBaseline(deps, screenConfig(id), writer, { partial });
+
+        expect(outcome.exitCode).toBe(3);
+        expect(writer.writes).toHaveLength(0);
+        expect(outcome.message).toContain('page rendered nothing under the session');
+        expect(outcome.message).not.toContain('SECRETPOISON');
+      }
+    });
+  }
+
   it('with --partial writes only cleanly scanned screens and marks the floor partial', async () => {
     const config = testConfig({
       surfaces: [
