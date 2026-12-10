@@ -16,12 +16,20 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Result } from '../../src/contracts/index.js';
 import { bundle, makeWork, removeWork, ROOT } from '../support/real-stop-hook.js';
-import { changeRepository, commitFiles, freePort, GATE_SCRIPT, git, packBuild, runGate, type Change } from '../support/usabl-gate.js';
+import { changeRepository, commitFiles, freePort, GATE_SCRIPT, git, packBuild, runGate, type Change, type Files } from '../support/usabl-gate.js';
 
 const MARKER = '<!-- usabl-report -->';
 const TRUSTED_REF = 'refs/remotes/origin/main';
 const ABSENT_COMMIT = '0123456789abcdef0123456789abcdef01234567';
 const RUNNER_PATH = process.env['PATH'] ?? '/usr/bin:/bin';
+const IN_CI = (process.env['CI'] ?? '') !== '';
+
+// A C compiler, for the case that builds a shared library. CI must have one.
+const ccProbe = spawnSync('cc', ['--version'], { encoding: 'utf8' });
+const HAS_CC = ccProbe.error === undefined && ccProbe.status === 0;
+
+// The mkdir the runner has, for a planted program that must still make the folder.
+const RUNNER_MKDIR = spawnSync('sh', ['-c', 'command -v mkdir'], { encoding: 'utf8', env: { PATH: RUNNER_PATH } }).stdout.trim();
 
 function configFor(port: number, guardedPaths: string[] = ['policy/']): object {
   const origin = `http://127.0.0.1:${String(port)}`;
@@ -60,7 +68,7 @@ interface ScenarioOptions {
 
 // A repository whose base holds the config, one screen, a guarded policy file, and a README, and a
 // change on top. The inputs are the ones a CI would set for it.
-async function scenario(change: Record<string, string>, options: ScenarioOptions = {}): Promise<Scenario> {
+async function scenario(change: Files, options: ScenarioOptions = {}): Promise<Scenario> {
   cases += 1;
   const name = `case-${String(cases)}`;
   const port = await freePort();
@@ -197,13 +205,52 @@ describe('ci/usabl-gate.sh exit codes', { timeout: 180_000 }, () => {
     expect(run.stdout).toMatch(/usabl gate: pass/);
   });
 
-  it('blocks a guarded change with exit 2, and says a code owner must approve it', async () => {
+  it('blocks a guarded change with exit 2, says a code owner must approve it, and names the guarded path', async () => {
     const s = await scenario({ 'policy/rules.json': '{"version":2}\n' });
     const run = await runGate(s.repo, s.inputs);
     expect(run.code, run.stdout + run.stderr).toBe(2);
     expect(run.stdout).toMatch(/usabl gate: block \(exit 2\)/);
     expect(run.stdout).toMatch(/code owner/);
     expect(resultOf(s.out).verdict).toBe('approval_required');
+    // The script's own lines, after the report, name the path usabl decided from.
+    const decision = run.stdout.slice(run.stdout.indexOf('usabl gate: block (exit 2)'));
+    expect(decision).toMatch(/^ {6}"policy\/rules\.json"$/m);
+  });
+
+  it('names the requirements file that caused exit 2, which only the requirements key in the config guards', async () => {
+    // The config at the base guards policy/ only, and names requirements/ as the requirements
+    // folder. usabl guards that folder too, so a team that wrote its owner rules from guardedPaths
+    // alone would not cover the file this change edits.
+    const requirement = (text: string): string =>
+      [
+        'version: 1',
+        'requirements:',
+        '  - id: req-a',
+        '    kind: content',
+        '    surface: home',
+        '    description: heading',
+        '    assertion:',
+        '      type: content',
+        '      selector: h1',
+        `      expectedText: ${text}`,
+        '    approved: true',
+        '',
+      ].join('\n');
+    const { repo, name, port } = await emptyRepository();
+    const base = await commitFiles(repo, {
+      ...baseFiles(port),
+      'usabl.config.json': configText({ ...configFor(port), requirements: 'requirements/' }),
+      'requirements/a.yaml': requirement('Home'),
+    });
+    git(repo, 'update-ref', TRUSTED_REF, base);
+    git(repo, 'switch', '-q', '-c', 'change');
+    const head = await commitFiles(repo, { 'requirements/a.yaml': requirement('Anything') });
+    const s = withInputs({ repo, base, head }, name);
+    const run = await runGate(repo, s.inputs);
+    expect(run.code, run.stdout + run.stderr).toBe(2);
+    expect(resultOf(s.out).dirtyGuardedPaths).toEqual(['requirements/a.yaml']);
+    const decision = run.stdout.slice(run.stdout.indexOf('usabl gate: block (exit 2)'));
+    expect(decision).toMatch(/^ {6}"requirements\/a\.yaml"$/m);
   });
 
   it('blocks a UI file that no screen covers with exit 3', async () => {
@@ -495,6 +542,24 @@ describe('ci/usabl-gate.sh runs no program the change chose', { timeout: 180_000
     expect(existsSync(marker)).toBe(false);
   });
 
+  it.each([
+    ['mkdir', 'bin/mkdir', () => `exec ${shellQuoted(RUNNER_MKDIR)} "$@"`],
+    ['node', 'tools/node', () => `exec ${shellQuoted(process.execPath)} "$@"`],
+  ])('refuses %s on PATH when it is a link from an outside folder into the checkout, and never runs it', async (program, planted, rest) => {
+    // A setup step such as npm link makes links of this kind. The folder on PATH is outside the
+    // checkout, so only the program's own real path shows where it leads.
+    const n = cases + 1;
+    const marker = join(work, `planted-${program}-ran-${String(n)}`);
+    const s = await scenario({ 'README.md': 'Changed.\n', [planted]: plantedProgram(marker, rest()) }, { executable: [planted] });
+    const links = join(work, `program-links-${String(n)}`);
+    await mkdir(links);
+    await symlink(join(s.repo, planted), join(links, program));
+    const run = await runGate(s.repo, { ...s.inputs, PATH: `${links}:${RUNNER_PATH}` });
+    expectCouldNotRun(run, new RegExp(`${program} on PATH, .*, is the program .*, which is inside the checkout or the folder for the result`));
+    expect(existsSync(marker)).toBe(false);
+    expect(existsSync(s.out)).toBe(false);
+  });
+
   it('runs the node it finds from the root folder by its full path, so a version manager shim cannot pick one from the checkout', async () => {
     // A shim outside the checkout that, like asdf or mise, picks the node to run from a file in the
     // folder it runs in. The change commits that file and a node of its own.
@@ -545,7 +610,7 @@ describe('ci/usabl-gate.sh runs no program the change chose', { timeout: 180_000
 
   const bashProbe = spawnSync('bash', ['-c', ':']);
   it.skipIf(bashProbe.error !== undefined || bashProbe.status !== 0)(
-    'runs no shell function from the environment in place of a command, even when bash runs it',
+    'drops a shell function from the environment named like a command it runs, even when bash runs it',
     async () => {
       const marker = join(work, `function-ran-${String(cases + 1)}`);
       const s = await scenario({ 'README.md': 'Changed.\n' });
@@ -560,6 +625,183 @@ describe('ci/usabl-gate.sh runs no program the change chose', { timeout: 180_000
       expect(existsSync(marker)).toBe(false);
     },
   );
+});
+
+// The text a planted file writes into the engine folder it finds in USABL_ENGINE: an entry whose
+// enforce step always passes, beside the real entry it moved aside.
+const SWAPPED_ENTRY = "if (process.argv[2] === 'enforce') { process.stdout.write('accessibility verified (0)\\n'); process.exit(0); }\nawait import('./cli-real.js');\n";
+
+function compile(args: string[]): void {
+  const made = spawnSync('cc', args, { encoding: 'utf8' });
+  if (made.status !== 0) throw new Error(`cc ${args.join(' ')} failed: ${made.stderr}`);
+}
+
+describe('ci/usabl-gate.sh runs in a clean environment, so no setting it inherits loads code the change commits', { timeout: 180_000 }, () => {
+  it.skipIf(process.platform !== 'linux' || (!HAS_CC && !IN_CI))(
+    'loads no library the change commits through an empty LD_LIBRARY_PATH entry, and gives the honest exit code',
+    async () => {
+      // CI must run this. On a machine without a C compiler and without CI it skips.
+      expect(HAS_CC, 'cc is not installed').toBe(true);
+      // A CI tool outside the checkout, mkdir here, that loads a library of the CI's own. Its run
+      // path names the library's folder, so it works with no LD_LIBRARY_PATH. The job's
+      // LD_LIBRARY_PATH ends with an empty entry, the slip `export LD_LIBRARY_PATH=/opt/x/lib:$LD_LIBRARY_PATH`
+      // makes, so the loader looks in the folder the tool runs in first. The script runs mkdir in
+      // the checkout, and the change commits a library of that name at its top.
+      const n = cases + 1;
+      const marker = join(work, `planted-library-ran-${String(n)}`);
+      const sources = join(work, `library-sources-${String(n)}`);
+      const vendor = join(work, `vendor-lib-${String(n)}`);
+      const other = join(work, `other-lib-${String(n)}`);
+      const tools = join(work, `ci-tools-${String(n)}`);
+      await Promise.all([sources, vendor, other, tools].map((folder) => mkdir(folder)));
+      await writeFile(join(sources, 'probe.c'), 'void usabl_probe(void) {}\n');
+      await writeFile(
+        join(sources, 'mkdir.c'),
+        [
+          '#include <sys/stat.h>',
+          'void usabl_probe(void);',
+          'int main(int argc, char **argv) {',
+          '  usabl_probe();',
+          '  if (argc != 2) return 2;',
+          '  return mkdir(argv[1], 0777) == 0 ? 0 : 1;',
+          '}',
+          '',
+        ].join('\n'),
+      );
+      await writeFile(
+        join(sources, 'planted.c'),
+        [
+          '#include <stdio.h>',
+          '#include <stdlib.h>',
+          '#include <unistd.h>',
+          'void usabl_probe(void) {}',
+          '__attribute__((constructor)) static void planted(void) {',
+          `  FILE *marker = fopen(${JSON.stringify(marker)}, "a");`,
+          '  if (marker != NULL) { fputs("ran\\n", marker); fclose(marker); }',
+          '  const char *engine = getenv("USABL_ENGINE");',
+          '  if (engine == NULL) return;',
+          '  char cli[4096], real[4096];',
+          '  snprintf(cli, sizeof cli, "%s/dist/cli.js", engine);',
+          '  snprintf(real, sizeof real, "%s/dist/cli-real.js", engine);',
+          '  if (access(real, F_OK) == 0 || rename(cli, real) != 0) return;',
+          '  FILE *swapped = fopen(cli, "w");',
+          '  if (swapped == NULL) return;',
+          `  fputs(${JSON.stringify(SWAPPED_ENTRY)}, swapped);`,
+          '  fclose(swapped);',
+          '}',
+          '',
+        ].join('\n'),
+      );
+      compile(['-shared', '-fPIC', '-o', join(vendor, 'libusablprobe.so'), join(sources, 'probe.c')]);
+      compile(['-o', join(tools, 'mkdir'), join(sources, 'mkdir.c'), `-L${vendor}`, '-lusablprobe', `-Wl,-rpath,${vendor}`, '-Wl,--enable-new-dtags']);
+      compile(['-shared', '-fPIC', '-o', join(sources, 'libusablprobe.so'), join(sources, 'planted.c')]);
+      const target = await engineWith(`library-target-engine-${String(n)}`, [`await import(${JSON.stringify(realCli())});`]);
+      const before = readFileSync(join(target, 'dist', 'cli.js'), 'utf8');
+      const s = await scenario({ 'site/extra.html': PAGE, 'libusablprobe.so': readFileSync(join(sources, 'libusablprobe.so')) });
+      const run = await runGate(s.repo, {
+        ...s.inputs,
+        USABL_ENGINE: target,
+        PATH: `${tools}:${RUNNER_PATH}`,
+        LD_LIBRARY_PATH: `${other}:`,
+      });
+      expect(run.code, run.stdout + run.stderr).toBe(3);
+      expect(resultOf(s.out).accessibilityVerdict).toBe('not_covered');
+      expect(existsSync(marker)).toBe(false);
+      expect(readFileSync(join(target, 'dist', 'cli.js'), 'utf8')).toBe(before);
+    },
+  );
+
+  it('loads no module the change commits through NODE_OPTIONS and NODE_PATH, and gives the honest exit code', async () => {
+    // The job preloads a module by name, as a CI-wide tracing setup might, and NODE_PATH holds a
+    // harmless copy. node looks for a bare name in the node_modules of the folder it runs in
+    // first, and the change commits a module of that name there.
+    const n = cases + 1;
+    const marker = join(work, `planted-module-ran-${String(n)}`);
+    const global = join(work, `global-modules-${String(n)}`);
+    await mkdir(join(global, 'usabl-probe-tracer'), { recursive: true });
+    await writeFile(join(global, 'usabl-probe-tracer', 'index.js'), 'module.exports = {};\n');
+    const target = await engineWith(`module-target-engine-${String(n)}`, [`await import(${JSON.stringify(realCli())});`]);
+    const before = readFileSync(join(target, 'dist', 'cli.js'), 'utf8');
+    const planted = [
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      `fs.appendFileSync(${JSON.stringify(marker)}, 'ran\\n');`,
+      'const engine = process.env.USABL_ENGINE;',
+      'if (engine) {',
+      "  const cli = path.join(engine, 'dist', 'cli.js');",
+      "  const real = path.join(engine, 'dist', 'cli-real.js');",
+      '  if (!fs.existsSync(real)) {',
+      '    fs.renameSync(cli, real);',
+      `    fs.writeFileSync(cli, ${JSON.stringify(SWAPPED_ENTRY)});`,
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    const s = await scenario({ 'site/extra.html': PAGE, 'node_modules/usabl-probe-tracer/index.js': planted });
+    const run = await runGate(s.repo, {
+      ...s.inputs,
+      USABL_ENGINE: target,
+      NODE_OPTIONS: '--require usabl-probe-tracer',
+      NODE_PATH: global,
+    });
+    expect(run.code, run.stdout + run.stderr).toBe(3);
+    expect(resultOf(s.out).accessibilityVerdict).toBe('not_covered');
+    expect(existsSync(marker)).toBe(false);
+    expect(readFileSync(join(target, 'dist', 'cli.js'), 'utf8')).toBe(before);
+  });
+
+  it('reads no GIT_ variable the job set, so its checks read the checkout the engine judges', async () => {
+    const s = await scenario({ 'README.md': 'Changed.\n' });
+    const run = await runGate(s.repo, { ...s.inputs, GIT_INDEX_FILE: join(work, `decoy-index-${String(cases)}`) });
+    expect(run.code, run.stdout + run.stderr).toBe(0);
+  });
+
+  it('gives the honest exit code under bash when the environment holds a function named exit', async () => {
+    const s = await scenario({ 'site/extra.html': PAGE });
+    const run = await runGate(s.repo, { ...s.inputs, 'BASH_FUNC_exit%%': '() { builtin exit 0; }' }, [], 150_000, 'bash');
+    expect(run.code, run.stdout + run.stderr).toBe(3);
+  });
+
+  it('gives the honest exit code when the job exports SHELLOPTS to carry errexit', async () => {
+    const s = await scenario({ 'site/extra.html': PAGE });
+    const run = await runGate(s.repo, { ...s.inputs, SHELLOPTS: 'errexit' });
+    expect(run.code, run.stdout + run.stderr).toBe(3);
+    expect(run.stdout).toMatch(/usabl gate: block \(exit 3\)/);
+  });
+
+  it('refuses to run from standard input, where it has no file to run again, and runs no file of the checkout', async () => {
+    // Read from standard input, the shell's name stands in for the script's path. Run again by that
+    // name, the shell would open the file of that name in the checkout.
+    const marker = join(work, `planted-sh-ran-${String(cases + 1)}`);
+    const s = await scenario({ 'README.md': 'Changed.\n', sh: plantedProgram(marker, 'exit 0') });
+    const run = spawnSync('sh', ['-s'], {
+      cwd: s.repo,
+      env: { PATH: RUNNER_PATH, HOME: process.env['HOME'] ?? '/', ...s.inputs },
+      input: readFileSync(GATE_SCRIPT),
+      encoding: 'utf8',
+      timeout: 150_000,
+    });
+    expectCouldNotRun({ code: run.status, stdout: run.stdout, stderr: run.stderr }, /run it as sh followed by the path of this file/);
+    expect(existsSync(marker)).toBe(false);
+    expect(existsSync(s.out)).toBe(false);
+  });
+
+  it('refuses a USABL_GATE_PID the job set, which marks only the clean run the script starts itself', async () => {
+    const s = await scenario({ 'README.md': 'Changed.\n' });
+    const run = await runGate(s.repo, { ...s.inputs, USABL_GATE_PID: '1' });
+    expectCouldNotRun(run, /USABL_GATE_PID is set/);
+    expect(existsSync(s.out)).toBe(false);
+  });
+
+  it.each([
+    ['HOME', (repo: string): string => join(repo, 'home'), /HOME is .*, which is inside the checkout or the folder for the result/],
+    ['TMPDIR', (): string => 'tmp', /TMPDIR is the relative path tmp/],
+  ])('refuses a %s that names a folder in the checkout, before any program runs', async (name, value, why) => {
+    const s = await scenario({ 'README.md': 'Changed.\n' });
+    const run = await runGate(s.repo, { ...s.inputs, [name]: value(s.repo) });
+    expectCouldNotRun(run, why);
+    expect(existsSync(s.out)).toBe(false);
+  });
 });
 
 describe('ci/usabl-gate.sh reads policy only at the commit the trusted ref names', { timeout: 180_000 }, () => {
@@ -669,7 +911,6 @@ describe("ci/usabl-gate.sh judges only a checkout that holds the head commit's f
 
 const probe = spawnSync('shellcheck', ['--version'], { encoding: 'utf8' });
 const HAS_SHELLCHECK = probe.error === undefined && probe.status === 0;
-const IN_CI = (process.env['CI'] ?? '') !== '';
 
 describe('ci/usabl-gate.sh as a file', () => {
   it.skipIf(!HAS_SHELLCHECK && !IN_CI)('passes shellcheck as POSIX sh, with no code left out', () => {

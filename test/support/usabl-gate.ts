@@ -22,7 +22,10 @@ export function git(cwd: string, ...args: string[]): string {
   }).trim();
 }
 
-async function writeAll(root: string, files: Record<string, string>): Promise<void> {
+/** File contents by path: text, or bytes for a file such as a compiled library. */
+export type Files = Record<string, string | Uint8Array>;
+
+async function writeAll(root: string, files: Files): Promise<void> {
   for (const [path, text] of Object.entries(files)) {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), text);
@@ -39,7 +42,7 @@ export interface Change {
  * Writes `files` into the checkout, makes each path in `executable` a program, and commits every
  * change on the branch that is checked out. Returns the new commit.
  */
-export async function commitFiles(repo: string, files: Record<string, string>, executable: readonly string[] = []): Promise<string> {
+export async function commitFiles(repo: string, files: Files, executable: readonly string[] = []): Promise<string> {
   await writeAll(repo, files);
   for (const path of executable) {
     await chmod(join(repo, path), 0o755);
@@ -56,8 +59,8 @@ export async function commitFiles(repo: string, files: Record<string, string>, e
  */
 export async function changeRepository(
   repo: string,
-  base: Record<string, string>,
-  change: Record<string, string>,
+  base: Files,
+  change: Files,
   executable: readonly string[] = [],
 ): Promise<Change> {
   await mkdir(repo, { recursive: true });
