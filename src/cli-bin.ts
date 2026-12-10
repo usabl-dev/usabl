@@ -10,7 +10,7 @@
 // at once. The rest is loaded after it for the same reason.
 import './surfaces/stop-hook-early.js';
 
-const { main } = await import('./cli.js');
+const { exitCodeForUncaught, main } = await import('./cli.js');
 
 main()
   .then((code) => {
@@ -20,5 +20,5 @@ main()
     // CLI failures disclose the error and stay distinct from a gate verdict.
     const message = err instanceof Error ? err.message : String(err);
     process.stderr.write(`usabl: ${message}\n`);
-    process.exitCode = 4;
+    process.exitCode = exitCodeForUncaught(err);
   });
