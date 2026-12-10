@@ -12,7 +12,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -774,6 +774,10 @@ describe('ci/usabl-gate.sh runs no program the change chose', { timeout: 180_000
     const s = await scenario({ 'README.md': 'Changed.\n', [planted]: plantedProgram(marker, rest()) }, { executable: [planted] });
     const links = join(work, `program-links-${String(n)}`);
     await mkdir(links);
+    // This case checks the resolved path. Give the runner a regular readlink executable on every platform.
+    const readlink = spawnSync('sh', ['-c', 'command -v readlink'], { encoding: 'utf8', env: { PATH: RUNNER_PATH } });
+    expect(readlink.status).toBe(0);
+    await copyFile(readlink.stdout.trim(), join(links, 'readlink'));
     await symlink(join(s.repo, planted), join(links, program));
     const run = await runGate(s.repo, { ...s.inputs, PATH: `${links}:${RUNNER_PATH}` });
     expectCouldNotRun(run, new RegExp(`${program} on PATH, .*, is the program .*, which is inside the checkout or the folder for the result`));
