@@ -15,7 +15,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { loadAppAliasConfig } from '../../src/coverage/alias-config.js';
+import { loadAppAliasConfig, loadBaseUrlDirs } from '../../src/coverage/alias-config.js';
 import { computeCoverage } from '../../src/coverage/planner.js';
 import { makeFakeDeps } from '../../src/deps/fakes.js';
 import { makeFsGlob } from '../../src/deps/fs.js';
@@ -275,6 +275,22 @@ describe('jsconfig.json, read in a folder with no tsconfig.json', () => {
     const fs = fsOf({ 'apps/web/jsconfig.json': '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}', 'apps/web/src/router.js': '' });
     const aliases = await loadAppAliasConfig(fs, 'apps/web/src/router.js');
     expect(aliases.mappings).toEqual([{ prefix: '@/', target: 'apps/web/src/' }]);
+  });
+
+  // A jsconfig.json in the app folder does not hide a tsconfig.json higher up. The nearest folder
+  // above it that holds a tsconfig.json or tsconfig.app.json is read as one more set.
+  it('an app folder that holds only jsconfig.json: the tsconfig.json above it is read too', async () => {
+    const files = {
+      ...Object.fromEntries(Object.entries(web).filter(([file]) => file !== 'apps/web/tsconfig.json')),
+      'apps/tsconfig.json': JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['./web/src/*'] } } }),
+      'apps/web/jsconfig.json': JSON.stringify({ compilerOptions: { checkJs: true } }),
+    };
+    const cov = await computeCoverage(fsOf(files), webConfig, ['apps/web/src/components/Card.tsx']);
+    expect(screens(cov)).toEqual(['home', 'settings']);
+    expect(cov.gaps).toEqual([]);
+    expect(cov.discoveryNotes).toBeUndefined();
+    // A bare import may resolve under that baseUrl too, so test files are placed from it.
+    expect(await loadBaseUrlDirs(fsOf(files), webConfig.discovery.routerFile)).toEqual(['apps']);
   });
 
   // TypeScript reads jsconfig.json only when the folder has no tsconfig.json.
