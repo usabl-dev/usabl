@@ -1457,6 +1457,45 @@ describe('the panel tells a developer what to do next', { timeout: 40_000 }, () 
 
       await page.context().close();
     });
+
+    // The host scrubs the screen url and the gap ref, so both reach the panel with the value
+    // replaced by the redaction mark, while the live page still holds the value. The panel reads
+    // the mark as that one value. Before, it hid the gap and said there were no findings here.
+    it.each(['?session=demo', ';jsessionid=demo'])(
+      'shows the gap of a screen whose url ended in %s, which the scrub redacts',
+      async (suffix) => {
+        const url = 'http://127.0.0.1:5173/agenda' + suffix;
+        const redacted = result({
+          summary: 'regression: 1 gating finding',
+          coverage: {
+            changedFiles: ['src/agenda.tsx'],
+            affected: [
+              { screenId: 'agenda', url, provenance: 'route-graph' },
+              { screenId: 'jobs', url: 'http://127.0.0.1:5173/jobs', provenance: 'route-graph' },
+            ],
+            unresolvedFiles: [],
+            gaps: [{ ref: url, state: 'not-covered', reason: 'route did not load' }],
+            nothingToCheck: false,
+          },
+          findings: [finding({ screenId: 'jobs', whatUserExperiences: 'Jobs barrier.' })],
+        });
+        const payload = projectOverlay(redacted);
+        expect(payload.coverage.gaps[0]?.ref).toContain('[REDACTED]');
+        expect(payload.coverage.gaps[0]?.ref).not.toContain('demo');
+
+        const page = await mount(payload, { path: '/agenda' + suffix });
+        expect(await badgeLabel(page)).toBe(
+          'usabl: regression. usabl could not check this screen. Open inspector.',
+        );
+        const panel = await openPanel(page);
+        expect(await panel.locator('.banner-note').allTextContents()).toEqual([
+          'usabl could not check this screen: route did not load. Nothing here is proven. See the coverage gaps below.',
+        ]);
+        expect(await panel.getByText('could not attribute', { exact: false }).count()).toBe(0);
+
+        await page.context().close();
+      },
+    );
   });
 
   it('shows the engine reason as the one section when there is no verdict', async () => {

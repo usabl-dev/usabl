@@ -178,8 +178,9 @@ function removeFrameMarkersInto(text: string, edits: Edit[] | null): string {
   return matchedAny ? out + text.slice(copied) : text;
 }
 
-// What a redacted value is replaced with.
-const REDACTED = '[REDACTED]';
+// What a redacted value is replaced with. The overlay client reads it too, to match a scrubbed
+// screen url with the live page.
+export const REDACTED = '[REDACTED]';
 
 /** One reading of the text, as a search that is not a single pattern sees it. */
 interface Reading {
@@ -1238,7 +1239,8 @@ function stripUrlsOutsideIdentity(value: unknown): unknown {
  *
  * A configured screen url can carry a preview token or a session value in its query, and CI
  * posts these surfaces where many people can read them. The overlay and the stop hook keep
- * scrubResult, because the overlay matches a gap to its screen by the exact url.
+ * scrubResult, because the overlay matches a gap to its screen and to the live page by the whole
+ * url, query and hash included, with each redaction mark read as the one value it replaced.
  */
 export function scrubPublishedResult(result: Result): Result {
   return stripUrlsOutsideIdentity(scrubResult(result)) as Result;

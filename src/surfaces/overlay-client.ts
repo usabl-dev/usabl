@@ -4,7 +4,7 @@
  * It must never influence gate outcomes or trust page text as HTML.
  */
 import { formatBlockingSplit, isBlockingBarrier } from '../output/disclosure.js';
-import { UNTRUSTED_FRAME_END, UNTRUSTED_FRAME_START } from './scrub.js';
+import { REDACTED, UNTRUSTED_FRAME_END, UNTRUSTED_FRAME_START } from './scrub.js';
 
 /** The badge label before any result has arrived. Tests wait for the badge to leave it. */
 export const PENDING_BADGE_LABEL = 'usabl: no result yet. Open inspector.';
@@ -345,7 +345,9 @@ export const overlayClientSource = `(() => {
       if (!screenPath.has(screen.screenId)) {
         screenPath.set(screen.screenId, path);
       }
-      if (currentScreenId === null && path === normalizedCurrent) {
+      // The scrub can leave a mark in the path, as in "/agenda;jsessionid=[REDACTED]", while the
+      // live path still holds the value. matchesAcrossMarks reads each mark as that value.
+      if (currentScreenId === null && matchesAcrossMarks(path, normalizedCurrent)) {
         currentScreenId = screen.screenId;
       }
     }
@@ -425,6 +427,67 @@ export const overlayClientSource = `(() => {
     };
   }
 
+  // True when a scanned location (or path) names the same page as another location (or path).
+  //
+  // The host scrubs a screen url and a gap ref before this client sees them, so a credential-like
+  // value in the url, as in "/agenda?session=demo", arrives as "/agenda?session=[REDACTED]". The live
+  // location still holds the value, so an exact compare never matched, and the panel hid the gap of
+  // a screen usabl did not see. So each mark here stands for any run of characters other than "&"
+  // and "#": the one value it replaced, never another parameter or the hash. Every other character
+  // must match exactly, from the first to the last. A scanned location with no mark is compared
+  // exactly, as before. This needs no secret on the client. At worst it shows a gap on a page that
+  // differs only in a removed value: a gap shown where it may not belong, never one hidden.
+  //
+  // The search takes each piece between marks at its first place after the last one. That is
+  // enough: if a later place could match, the first one leaves a run with no "&" or "#" before the
+  // next piece too. So the search only moves forward and never backtracks.
+  function matchesAcrossMarks(scanned, live) {
+    if (typeof scanned !== 'string' || typeof live !== 'string') {
+      return false;
+    }
+    const pieces = scanned.split(${JSON.stringify(REDACTED)});
+    if (pieces.length === 1) {
+      return scanned === live;
+    }
+    const valueOnly = (from, to) => {
+      for (let i = from; i < to; i += 1) {
+        const char = live.charAt(i);
+        if (char === '&' || char === '#') {
+          return false;
+        }
+      }
+      return true;
+    };
+    const first = pieces[0];
+    const last = pieces[pieces.length - 1];
+    const lastStart = live.length - last.length;
+    if (lastStart < first.length || !live.startsWith(first) || !live.endsWith(last)) {
+      return false;
+    }
+    let at = first.length;
+    for (let p = 1; p < pieces.length - 1; p += 1) {
+      const found = live.indexOf(pieces[p], at);
+      if (found < 0 || found + pieces[p].length > lastStart || !valueOnly(at, found)) {
+        return false;
+      }
+      at = found + pieces[p].length;
+    }
+    return valueOnly(at, lastStart);
+  }
+
+  // True when a url-shaped gap location names one of the affected screens.
+  function namesAScreen(location, screenLocations) {
+    if (screenLocations.has(location)) {
+      return true;
+    }
+    for (const screenLocation of screenLocations) {
+      if (matchesAcrossMarks(location, screenLocation)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // The coverage gap that concerns the screen the browser is on, and the number of gaps that this
   // panel could not attribute to any screen.
   //
@@ -435,8 +498,10 @@ export const overlayClientSource = `(() => {
   // url-shaped ref must equal the whole live location (path, query, and hash), and a bare ref must
   // equal the current screen id. A bare ref is never read as a route, a path segment is never read
   // as an id, and a query or hash is never dropped, because each of those would attribute a gap to
-  // a page it does not name. A gap that matches neither this screen nor any other affected screen
-  // is counted, so the panel can say that it does not know where the gap belongs.
+  // a page it does not name. The one allowance is the redaction mark: in a url-shaped ref, each mark
+  // stands for the one value the scrub removed (see matchesAcrossMarks). A gap that matches neither
+  // this screen nor any other affected screen is counted, so the panel can say that it does not
+  // know where the gap belongs.
   function gapsForScreen(payload, currentScreenId, currentLocation, screenIds, screenLocations) {
     const gaps = (payload && payload.coverage && Array.isArray(payload.coverage.gaps))
       ? payload.coverage.gaps
@@ -450,9 +515,9 @@ export const overlayClientSource = `(() => {
       const urlShaped = /^(https?:\\/\\/|\\/)/.test(gap.ref);
       const location = urlShaped ? locationKeyOf(gap.ref) : null;
       if (urlShaped) {
-        if (location !== null && location === currentLocation) {
+        if (location !== null && matchesAcrossMarks(location, currentLocation)) {
           if (here === null) here = gap;
-        } else if (location === null || !screenLocations.has(location)) {
+        } else if (location === null || !namesAScreen(location, screenLocations)) {
           unattributed += 1;
         }
         continue;
