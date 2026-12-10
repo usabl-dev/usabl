@@ -254,10 +254,12 @@ sha256=TARBALL_SHA256_FROM_THE_RUN_SUMMARY
    a plain version such as `0.3.0`, and the tag `next` for a release candidate such as
    `0.3.0-rc.1`. The workflow picks the tag from the version: it stages a version with a
    hyphen with `--tag next`, and any other version with no `--tag`, so npm applies `latest`
-   itself. Without `--tag`, npm refuses a plain version lower than the highest plain version
-   already published. But npm skips that check without a word when it cannot read the
-   package from the registry, and it ignores a deprecated version. So if your version is
-   lower than the current `latest`, reject it.
+   itself. Before it stages a plain version, the workflow reads the published versions and
+   stops unless yours is greater than every plain version already published, deprecated ones
+   too. It also stops if it cannot read them. Without `--tag`, npm then refuses a plain version
+   lower than the highest plain version already published, but npm skips that check without a
+   word when it cannot read the package from the registry. Check it yourself too: if your
+   version is lower than the current `latest`, reject it.
 
 4. Download the staged package into an empty folder and check its digest:
 
@@ -358,7 +360,8 @@ Then these are proven before a release that users install by default. npm 11 ref
 prerelease version without `--tag` (read in `lib/commands/publish.js` of the pinned npm 11.21.3,
 not run). So the workflow passes `--tag next` for a version with a hyphen, such as
 `0.3.0-rc.1`. It passes no `--tag` for any other version, so npm applies `latest` and keeps its
-own check against a lower version. It takes the tag from the version in the tag name, never
+own check against a lower version, after the workflow's own check against every published
+version. It takes the tag from the version in the tag name, never
 from an input, and it refuses a package.json with a `tag` field, which npm would use in place
 of either. Whether `npm install usabl` then still picks the last plain version, and not
 the release candidate, can only be checked on the registry.
