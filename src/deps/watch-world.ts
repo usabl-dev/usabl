@@ -8,7 +8,8 @@
  * two counters (DOM changes and trusted inputs), and a table from an action's sequence number to
  * what was read when the action began. One binding, exposed only in this world, carries an integer
  * to the client: a sequence number when an action begins, or 0 when the page has had no change and
- * no input for the quiet time. The client reads a row by number through this world, then clears it.
+ * no input for the quiet time, and no key or typed text for the longer typing quiet time. The client
+ * reads a row by number through this world, then clears it.
  *
  * What an action is. A trusted click, or a trusted Enter or Space keydown on a focused control that
  * activates: not Space in a text field, which is typing, not Space on a link, which scrolls, not
@@ -46,7 +47,7 @@ export const WATCH_BINDING = '__usablWatchAction';
  * The source of the world. It runs at the start of every new document of the main frame, and once
  * in the document the page holds when the watch starts. It runs nothing in a child frame.
  */
-export function watchWorldSource(quietMs: number): string {
+export function watchWorldSource(quietMs: number, typingQuietMs: number): string {
   return `(() => {
   if (window !== window.top) {
     return;
@@ -55,6 +56,9 @@ export function watchWorldSource(quietMs: number): string {
     return;
   }
   const QUIET_MS = ${String(quietMs)};
+  // After a key or typed text, a read at rest waits longer than common debounces, so a change the
+  // typing started lands before the read rather than in the next action's window.
+  const TYPING_QUIET_MS = ${String(typingQuietMs)};
   // A bound on the rows the world keeps for actions the client has not read yet.
   const ROW_LIMIT = 256;
   const notify = (value) => {
@@ -142,6 +146,8 @@ export function watchWorldSource(quietMs: number): string {
   let mutations = 0;
   let inputs = 0;
   let lastMutationAt = -Infinity;
+  // When the last key or typed text came.
+  let lastTypingAt = -Infinity;
   let epoch = 0;
   let nextSeq = 1;
   const rows = new Map();
@@ -162,20 +168,33 @@ export function watchWorldSource(quietMs: number): string {
   let quietTimer = null;
   let installed = null;
 
-  const armQuiet = () => {
+  const typingQuiet = () => performance.now() - lastTypingAt >= TYPING_QUIET_MS;
+  // The page is quiet after QUIET_MS with no change and no input, and only once TYPING_QUIET_MS has
+  // passed since the last key or typed text.
+  const armQuiet = (minimum = QUIET_MS) => {
     if (quietTimer !== null) {
       clearTimeout(quietTimer);
     }
+    const wait = Math.max(minimum, lastTypingAt + TYPING_QUIET_MS - performance.now());
     quietTimer = setTimeout(() => {
       quietTimer = null;
+      if (!typingQuiet()) {
+        armQuiet(1);
+        return;
+      }
       if (openWindows.size === 0) {
         notify(0);
       }
-    }, QUIET_MS);
+    }, wait);
   };
   const countInput = () => {
     inputs += 1;
     armQuiet();
+  };
+  // A key or typed text: input, and the start of the longer typing quiet time.
+  const countTyping = () => {
+    lastTypingAt = performance.now();
+    countInput();
   };
   // A change no mutation record shows: an open shadow root attached to an element already on the
   // page, as a custom element's upgrade does. A scan finds such roots, observes them from then on,
@@ -420,7 +439,7 @@ export function watchWorldSource(quietMs: number): string {
     }
     endPointerSnap();
     if (keyGroup !== null && event.repeat && event.key === keyGroup.key) {
-      countInput();
+      countTyping();
       return;
     }
     foreignInput();
@@ -429,12 +448,12 @@ export function watchWorldSource(quietMs: number): string {
       const control = paths.deepFocus().element;
       if (control && control !== document.body && control !== document.documentElement && keyActivates(control, key)) {
         const snap = snapshot(control, control);
-        countInput();
+        countTyping();
         keyGroup = { seq: begin(key === 'Enter' ? 'Enter' : 'Space', snap, true), key, ending: false };
         return;
       }
     }
-    countInput();
+    countTyping();
   };
   const onKeyUp = (event) => {
     if (!event.isTrusted) {
@@ -450,11 +469,11 @@ export function watchWorldSource(quietMs: number): string {
           endKeyGroup();
         }
       }, 0);
-      countInput();
+      countTyping();
       return;
     }
     foreignInput();
-    countInput();
+    countTyping();
   };
   const onBeforeInput = (event) => {
     if (!event.isTrusted) {
@@ -465,7 +484,7 @@ export function watchWorldSource(quietMs: number): string {
     if (keyGroup === null) {
       foreignInput();
     }
-    countInput();
+    countTyping();
   };
   const onWheel = (event) => {
     if (!event.isTrusted) {
@@ -596,18 +615,27 @@ export function watchWorldSource(quietMs: number): string {
     elements: () => document.getElementsByTagName('*').length,
     // A read at rest begins: new open shadow roots are observed and counted first, and the counters
     // are read. A read that starts while a window is open is refused, so a read at rest never lands
-    // inside one.
+    // inside one. So is one that starts within the typing quiet time: the quiet timer the typing
+    // armed is still pending and calls again once that time is over. The read after a window may
+    // start then, and says whether typing was quiet.
     beginRead: (allowOpen) => {
       if (!allowOpen && openWindows.size > 0) {
         return null;
       }
+      if (!allowOpen && !typingQuiet()) {
+        if (quietTimer === null) {
+          armQuiet(1);
+        }
+        return null;
+      }
       scanRoots();
-      return { mutations, inputs };
+      return { mutations, inputs, typingQuiet: typingQuiet() };
     },
-    // A read at rest ends. It is clean only when both counters held across it. A clean read starts
-    // a new epoch, and the pointer must reach the control again for an action to begin after it.
+    // A read at rest ends. It is clean only when both counters held across it and it began after
+    // the typing quiet time. A clean read starts a new epoch, and the pointer must reach the control
+    // again for an action to begin after it.
     endRead: (started) => {
-      const clean = started !== null && started.mutations === mutations && started.inputs === inputs;
+      const clean = started !== null && started.typingQuiet === true && started.mutations === mutations && started.inputs === inputs;
       if (clean) {
         epoch += 1;
         pointerSnap = null;

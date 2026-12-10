@@ -12,7 +12,8 @@
  *
  * How the read before an action stays honest. An action cannot be paused for a read, so the watch
  * keeps the last read of the page at rest: one after the first settle of each document, one after
- * each judged window closes, and one after any burst of changes or any trusted input goes quiet. The
+ * each judged window closes, and one after any burst of changes or any trusted input goes quiet,
+ * which after a key or typed text takes longer than common debounces (WATCH_TYPING_QUIET_MS). The
  * world counts DOM changes and trusted inputs. A read is clean only if both counts held across it,
  * and an action is judged against the read that was current when it began, only if neither count
  * moved since. Anything else is a gap, never a guess.
@@ -40,6 +41,7 @@ import {
   BASELINE_READ_LIMIT,
   judgeWatchedAction,
   WATCH_QUIET_MS,
+  WATCH_TYPING_QUIET_MS,
   WATCHED_ACTION_LIMIT,
   type WatchedAction,
   type WatchedInput,
@@ -75,8 +77,10 @@ export interface ActionWatchSession {
 export interface ActionWatch {
   /**
    * Resolves true once the watch has finished every window and has read the page at rest since the
-   * last change and the last input, so the next action can be judged. Resolves false when that did
-   * not happen within 30 seconds, or the watch stopped. Call it after page.goto and after the
+   * last change and the last input, so the next action can be judged. After a key or typed text,
+   * that read waits until there has been none for 1000 ms. It cannot see timers: a change a page
+   * schedules later than that can still land in the next action's window. Resolves false when that
+   * did not happen within 30 seconds, or the watch stopped. Call it after page.goto and after the
    * visible result of each action, before the next one.
    */
   settled(): Promise<boolean>;
@@ -178,6 +182,18 @@ function countsOf(value: unknown): Counts | null {
   return mutations === null || inputs === null ? null : { mutations, inputs };
 }
 
+// The counts when a read begins, and whether the page had no key or typed text for the typing quiet
+// time then. The world keeps a read as one at rest only when both hold. It is handed back to the
+// world as it came, when the read ends.
+interface ReadStart extends Counts {
+  typingQuiet: boolean;
+}
+
+function readStartOf(value: unknown): ReadStart | null {
+  const counts = countsOf(value);
+  return counts === null ? null : { ...counts, typingQuiet: getProp(value, 'typingQuiet') === true };
+}
+
 // One clean read of the page at rest, and the epoch the world gave it.
 interface Baseline extends Counts {
   epoch: number;
@@ -214,7 +230,7 @@ export async function startActionWatch(pw: PwPage): Promise<ActionWatchSession> 
   const send = async (method: string, params?: Record<string, unknown>): Promise<unknown> =>
     (cdp.send as (method: string, params?: Record<string, unknown>) => Promise<unknown>)(method, params);
   const network = makeNetworkActivityTracker(pw);
-  const source = watchWorldSource(WATCH_QUIET_MS);
+  const source = watchWorldSource(WATCH_QUIET_MS, WATCH_TYPING_QUIET_MS);
 
   let mainFrameId: string | null = null;
   let generation = 0;
@@ -323,7 +339,7 @@ export async function startActionWatch(pw: PwPage): Promise<ActionWatchSession> 
 
   // One read of the page at rest. It is kept only when both counts held across it.
   const readAtRest = async (contextId: number, gen: number): Promise<void> => {
-    const started = countsOf(await evaluate(contextId, '__usablWatch.beginRead(false)'));
+    const started = readStartOf(await evaluate(contextId, '__usablWatch.beginRead(false)'));
     if (started === null) {
       return;
     }
@@ -345,7 +361,7 @@ export async function startActionWatch(pw: PwPage): Promise<ActionWatchSession> 
     ) {
       unobservedChanges += 1;
     }
-    keep({ ...started, epoch, tree });
+    keep({ mutations: started.mutations, inputs: started.inputs, epoch, tree });
   };
 
   // The first read of a document waits for it to settle, by the readiness signals a scan reads.
@@ -490,7 +506,7 @@ export async function startActionWatch(pw: PwPage): Promise<ActionWatchSession> 
     const focusAfter = await read(null, () => readFocus(cdp));
     const urlAfter = await read('', async () => readString(await evaluate(contextId, '__usablWatch.href()')) ?? '');
     // The read after the window. When both counts held across it, it is also the next read at rest.
-    const started = await read(null, async () => countsOf(await evaluate(contextId, '__usablWatch.beginRead(true)')));
+    const started = await read(null, async () => readStartOf(await evaluate(contextId, '__usablWatch.beginRead(true)')));
     const acted = facts.input !== 'click' && (facts.focusUnreadable !== null || focusHeld?.closedRoot === true || focusHeld?.frameNotEntered === true) ? null : (control?.backendNodeId ?? null);
     const after = await read(EMPTY_TREE, () => readFullAxTree(send, Date.now, acted));
     // What the hover rules for a click need, read after the read they apply to, so a change to a
@@ -507,7 +523,12 @@ export async function startActionWatch(pw: PwPage): Promise<ActionWatchSession> 
     const endEpoch = readNumber(getProp(ended, 'epoch'));
     if (started !== null && getProp(ended, 'clean') === true && endEpoch !== null && doc.generation === gen && state.readError === null) {
       // A read at rest takes no value out of any name, so the next action's control decides that.
-      keep({ ...started, epoch: endEpoch, tree: after.kind === 'tree' ? { ...after, nodes: withActedValue(after.nodes, null) } : after });
+      keep({
+        mutations: started.mutations,
+        inputs: started.inputs,
+        epoch: endEpoch,
+        tree: after.kind === 'tree' ? { ...after, nodes: withActedValue(after.nodes, null) } : after,
+      });
     }
 
     const baseline = facts.epoch === 0 ? null : (doc.generation === gen ? doc.baselines.get(facts.epoch) : undefined) ?? null;

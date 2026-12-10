@@ -1715,8 +1715,13 @@ or is a `stale baseline` gap, as it is with no hover. The announcement is never 
 How the before read stays honest. The rule needs the tree before the action, and the action cannot
 be paused for a read. So the watch keeps the last tree it read at rest: after the first settle of
 each document, after each judged window, and once the page has had no change and no trusted input
-for 250 ms. The world counts DOM changes and trusted inputs. A read at rest is kept only when both
-counts held across it. An action is judged against the read at rest that was current at its
+for 250 ms. After a key or typed text (a `keydown`, `keyup`, or `beforeinput`), that wait is 1000
+ms with no more of either, longer than common debounces, so a filter that changes the page 300 or
+500 ms after the last key changes it before the read, not in the next action's window. After a
+pointer or a wheel it stays 250 ms. `watch.settled()` answers `true` only after such a read, so it
+too waits 1000 ms after typing. The world counts DOM changes and trusted inputs. A read at rest is
+kept only when both counts held across it, and the read after a window only when it began 1000 ms
+or more after the last key or typed text. An action is judged against the read at rest that was current at its
 snapshot. If either count moved since that read, as typing into a debounced filter, a hover, a
 timer, or the test's own `evaluate` does, the action is a gap (`stale baseline`). The read at rest
 is made before the control is known, so when the control holds a value, its ancestors get their
@@ -1797,7 +1802,10 @@ Outcomes measured in real Chromium (`test/surfaces/playwright-watch.real.integra
   closed shadow root is an `unreadable control` gap.
 
 Known limits. Actions inside a child frame are not observed. Changes inside a closed shadow root are
-not observed. A change the observer cannot see, such as a menu shown by `:hover` or `:focus-within`
+not observed. `watch.settled()` cannot see timers: it answers once a read at rest matches the
+counts, whatever the page has scheduled. So a change a page makes more than 1000 ms after the last
+key, such as a debounce longer than that, can land after the read at rest; when the next action
+begins before it, its announcement can be credited to that action. A change the observer cannot see, such as a menu shown by `:hover` or `:focus-within`
 with no DOM change, does not move the counts; the read after the action still sees it. Playwright
 calls that act through script events rather than trusted input, `fill`, `selectOption`, and
 `setInputFiles`, are not observed, which matters for a native select filter. A test that acts

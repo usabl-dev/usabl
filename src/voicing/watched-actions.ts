@@ -36,6 +36,13 @@ export const BASELINE_READ_LIMIT = 200;
 /** How long the page must have no DOM change and no trusted input before the watch reads it at rest. */
 export const WATCH_QUIET_MS = 250;
 
+/**
+ * After a key or typed text, how long the page must have had no more of either before the watch
+ * reads it at rest. It is longer than common debounces, so the change a filter makes after typing
+ * lands before the read. A debounce longer than this can still be credited to the next action.
+ */
+export const WATCH_TYPING_QUIET_MS = 1000;
+
 /** Why a watched action was not judged. */
 export type WatchGap = SilentChangeGap | 'stale baseline' | 'overlapping actions' | 'no baseline' | 'page never quiet';
 
