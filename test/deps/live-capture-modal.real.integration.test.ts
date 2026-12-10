@@ -4,6 +4,7 @@ import { adoptPage, makeRealBrowserDriver } from '../../src/deps/real.js';
 import type { Page } from '../../src/contracts/index.js';
 import { mapRequirementsToProviders } from '../../src/intake/map-to-providers.js';
 import { draftsOf, testConfig } from '../helpers.js';
+import { BROWSER_HOOK_LIMIT_MS } from '../support/timing.js';
 
 // While a dialog opened with showModal() is open, Chromium leaves everything outside it out of the
 // accessibility tree, with the ignored reason activeModalDialog, so a screen reader says nothing
@@ -88,7 +89,7 @@ function expectMatchesTree(state: Record<string, Heard>): void {
 
 // Each test opens a real page in Chromium, under a second when the machine is idle; the flow test
 // launches its own browser. The budget is set well above that, so machine load cannot decide the
-// outcome.
+// outcome. The hooks follow the rule in test/support/timing.ts.
 const BROWSER_BUDGET_MS = 30_000;
 
 describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the announcement capture and an open modal dialog, in Chromium', { timeout: BROWSER_BUDGET_MS }, () => {
@@ -96,11 +97,11 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the announcement capture
 
   beforeAll(async () => {
     browser = await chromium.launch({ headless: true });
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await browser.close();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   async function scenario(
     setup: string,

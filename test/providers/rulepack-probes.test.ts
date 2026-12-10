@@ -4,6 +4,7 @@ import { makeFakeDeps } from '../../src/deps/fakes.js';
 import { makeRulepackProvider } from '../../src/providers/rulepack/index.js';
 import { SEL } from '../../src/providers/rulepack/selectors.js';
 import { draftsOf, gapsOf, testConfig } from '../helpers.js';
+import { REAL_TIMER_WAIT_LIMIT_MS } from '../support/timing.js';
 
 const SCREEN = { id: 'clusters', url: 'http://127.0.0.1:5173/clusters' };
 
@@ -186,7 +187,9 @@ async function makeMenuContext(options: {
   };
 }
 
-describe('rulepack interaction probes', () => {
+// Some probes here wait out the real 2.5 second focus settle window before they decide, so the
+// tests have the real timer limit from test/support/timing.ts.
+describe('rulepack interaction probes', { timeout: REAL_TIMER_WAIT_LIMIT_MS }, () => {
   it('returns no drafts when dialog opens, focus enters, and focus returns to trigger', async () => {
     const provider = makeRulepackProvider();
     const ctx = await makeDialogContext({
