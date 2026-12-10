@@ -12,15 +12,22 @@
   on a regression, 2 when accessibility passes but a guarded file changed, 3 when not covered, and
   4 when it could not run. The base must be the commit the trusted ref names, never the merge
   base, and a trusted ref name must be a ref of exactly that name, so a tag cannot stand in for
-  it. Before it runs any program, it checks that every `PATH` entry is absolute and outside the
-  checkout and the result folder; it then runs node and git by their real paths, and its own git
-  calls read no settings from the home folder. A missing base commit or trusted ref, a shallow or
-  sparse clone, a file marked skip-worktree or assume-unchanged, a short trusted ref name, a
-  checkout not at the head or with changes or ignored files, and an engine or result folder
-  inside the checkout all exit 4, never 0. It cannot read approvals, post a comment, or check the
-  branch rule. The CI gate guide lists each protection the generic recipe loses, says when a team
-  may let exit 2 through, and says the judge job needs a fresh machine. `.github/CODEOWNERS` names
-  an owner for the script. Not yet run on a hosted CI. Gate effect: none for the GitHub workflows.
+  it. Its first command runs it again under `env -i` with only its inputs, `PATH`, `HOME`,
+  `TMPDIR`, and the locale, so no `LD_LIBRARY_PATH`, `NODE_OPTIONS`, `GIT_` variable, shell
+  setting, or exported function from the job makes a program load code the change commits. Before
+  it runs any program, it checks that every `PATH` entry, `HOME`, and `TMPDIR` is absolute and
+  outside the checkout and the result folder; it then checks the real path of every program it
+  runs, so a link into the checkout is refused, and its own git calls read no settings from the
+  home folder and no replace refs. On exit 2 it prints each guarded path usabl decided from. A
+  missing base commit or trusted ref, a shallow or sparse clone, a file marked skip-worktree or
+  assume-unchanged, a short trusted ref name, a checkout not at the head or with changes or
+  ignored files, an engine or result folder inside the checkout, and a run from standard input all
+  exit 4, never 0. It cannot read approvals, post a comment, or check the branch rule, and it
+  cannot undo `SHELLOPTS` settings bash reads before the first line, or a replace ref the CI's
+  clone fetched. The CI gate guide lists each protection the generic recipe loses, the variables
+  that pass, when a team may let exit 2 through, and says the judge job needs a fresh machine.
+  `.github/CODEOWNERS` names an owner for the script, and this repository's `usabl.config.json`
+  guards it. Not yet run on a hosted CI. Gate effect: none for the GitHub workflows.
 - `usabl verify calibration [--transcripts <file> ...] [--json]`: compares usabl's voice
   transcript of a fixed corpus of 22 pages with screen reader captures and writes
   `.usabl/calibration.json`, with agreement per obligation class and reader in both directions,
