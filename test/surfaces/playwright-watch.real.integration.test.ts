@@ -97,9 +97,9 @@ const DISCLOSURE = page(
    });`,
 );
 
-// A filter field with a 300 ms debounce, a list it filters, and a Save button that adds silent text.
-// With announce, the filter also writes the count of results into a polite region.
-function filter(announce: boolean): string {
+// A filter field with a debounce, 300 ms unless given, a list it filters, and a Save button that adds
+// silent text. With announce, the filter also writes the count of results into a polite region.
+function filter(announce: boolean, debounceMs = 300): string {
   return page(
     'Filter',
     `<label>Filter <input id="filter" type="text" /></label>
@@ -119,7 +119,7 @@ function filter(announce: boolean): string {
          }
          document.getElementById('list').dataset.filtered = query;
          ${announce ? "document.getElementById('results').textContent = shown + ' results';" : ''}
-       }, 300);
+       }, ${String(debounceMs)});
      });
      document.getElementById('save').addEventListener('click', () => { const p = document.createElement('p'); p.textContent = 'Saved'; document.getElementById('out').appendChild(p); });`,
   );
@@ -382,6 +382,85 @@ function hintPair(pinWrites: boolean): string {
   );
 }
 
+// A polite region that the test's own announce() writes "4 results" into, standing in for a timer or
+// a pushed update. With busy, a dot also blinks for one and a half seconds. Save adds silent text.
+const EVAL_ANNOUNCE = page(
+  'Feed',
+  `<div role="status" id="results"></div><span id="dot"></span>
+   <button type="button" id="save">Save</button><div id="out"></div>`,
+  `let blink = null;
+   let stopAt = 0;
+   window.announce = (busy) => {
+     document.getElementById('results').textContent = '4 results';
+     if (!busy) return;
+     stopAt = performance.now() + 1500;
+     if (blink === null) {
+       blink = setInterval(() => {
+         const dot = document.getElementById('dot');
+         dot.dataset.on = dot.dataset.on === '1' ? '0' : '1';
+         if (performance.now() > stopAt) { clearInterval(blink); blink = null; }
+       }, 100);
+     }
+   };
+   ${SAVE_SILENT}`,
+);
+
+// An Info button that changes nothing and names a hint through aria-describedby. The hint opens when
+// the button takes focus, and, with hover, also on mouseenter through a show() that sets its text.
+function focusHint(hover: boolean): string {
+  return page(
+    'Focus hint',
+    `<button type="button" id="info" aria-describedby="info-hint">Info</button><div id="info-hint" hidden style="position: absolute; top: 300px; left: 10px"></div>`,
+    `const button = document.getElementById('info');
+     const hint = document.getElementById('info-hint');
+     const show = () => { hint.textContent = 'Shows the details'; hint.hidden = false; };
+     const hide = () => { hint.hidden = true; };
+     button.addEventListener('focus', show);
+     button.addEventListener('blur', hide);
+     ${hover ? "button.addEventListener('mouseenter', show); button.addEventListener('mouseleave', () => { if (document.activeElement !== button) hide(); });" : ''}`,
+  );
+}
+
+// A password field whose rules, named through aria-describedby, show while it has focus.
+const PASSWORD_RULES = page(
+  'Sign up',
+  `<label>Password <input id="pw" type="password" aria-describedby="pw-rules" /></label><ul id="pw-rules" hidden><li>At least 12 characters</li><li>One number</li></ul>`,
+  `const field = document.getElementById('pw');
+   const rules = document.getElementById('pw-rules');
+   field.addEventListener('focus', () => { rules.hidden = false; });
+   field.addEventListener('blur', () => { rules.hidden = true; });`,
+);
+
+// Save names an error through aria-describedby. The error is in the page from the start, hidden by
+// CSS until the form has the class invalid, which Save adds. No live region.
+const CLASS_ERROR = page(
+  'Form',
+  `<style>#save-error { display: none } form.invalid #save-error { display: block }</style>
+   <form id="form"><label>Name <input id="name" /></label><button type="button" id="save" aria-describedby="save-error">Save</button><p id="save-error">Name is required</p></form>`,
+  `document.getElementById('save').addEventListener('click', () => { document.getElementById('form').classList.add('invalid'); });`,
+);
+
+// Details names a message that is shown all along. Dismiss hides that message and does nothing else.
+const LEFT_HIDES = page(
+  'Draft',
+  `<button type="button" id="details" aria-describedby="message">Details</button> <button type="button" id="dismiss">Dismiss</button><p id="message">Draft has 3 errors</p>`,
+  `document.getElementById('dismiss').addEventListener('click', () => { document.getElementById('message').hidden = true; });`,
+);
+
+// x-outer renders an open shadow root that holds an x-inner element. x-inner is defined only when the
+// test calls defineInner(); its upgrade attaches an open root with text and a button to an element
+// already inside x-outer's root. A Tap button changes nothing.
+const LATE_NESTED_ROOT = page(
+  'Nested',
+  '<x-outer id="outer"></x-outer><button type="button" id="tap">Tap</button>',
+  `customElements.define('x-outer', class extends HTMLElement {
+     constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<section><x-inner></x-inner></section>'; }
+   });
+   window.defineInner = () => customElements.define('x-inner', class extends HTMLElement {
+     constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<p>Three new messages</p><button type="button">Open inbox</button>'; }
+   });`,
+);
+
 const PAGES: Record<string, string> = {
   '/silent': SILENT,
   '/announcing': ANNOUNCING,
@@ -413,6 +492,14 @@ const PAGES: Record<string, string> = {
   '/described-error': DESCRIBED_ERROR,
   '/hint-pair': hintPair(false),
   '/hint-pair-writes': hintPair(true),
+  '/filter-announce-500': filter(true, 500),
+  '/eval-announce': EVAL_ANNOUNCE,
+  '/focus-hint': focusHint(false),
+  '/focus-hover-hint': focusHint(true),
+  '/password-rules': PASSWORD_RULES,
+  '/class-error': CLASS_ERROR,
+  '/left-hides': LEFT_HIDES,
+  '/late-nested-root': LATE_NESTED_ROOT,
 };
 
 function silentChange(drafts: readonly Draft[]): Draft[] {
@@ -1029,6 +1116,131 @@ requirements:
       expect(drafts[0]?.elementPath).toBe('#pin');
       expect(drafts[0]?.evidence.extra?.added).toEqual({ paragraph: 1, StaticText: 1 });
       expect(drafts[0]?.evidence.extra?.removed).toEqual({});
+    });
+  });
+
+  it('waits out a 500 ms debounce after typing, so settled() right after typing does not let a silent Save take the filter\'s announcement', async () => {
+    await use('/filter-announce-500', async (pwPage, watch) => {
+      await pwPage.focus('#filter');
+      await pwPage.keyboard.type('a');
+      // No wait for the visible result: settled() alone has to wait past the debounce.
+      expect(await watch.settled()).toBe(true);
+      await pwPage.click('#save');
+      await expect.poll(() => pwPage.textContent('#out')).toBe('Saved');
+      await expect.poll(() => pwPage.textContent('#results')).toBe('4 results');
+      const { drafts, records } = await judged(watch);
+      expect(outcomes(drafts)).toEqual(['finding']);
+      expect(observedActions(records)).toEqual({ actions: 1, judged: 1, gaps: 0 });
+    });
+  });
+
+  for (const busy of [true, false]) {
+    it(`does not credit an announcement a page change made between a hover and the press to the click${busy ? ', with a busy dot' : ', with a click at once'}`, async () => {
+      await use('/eval-announce', async (pwPage, watch) => {
+        await pwPage.hover('#save');
+        // The test's own evaluate stands for a timer or a pushed update that announces while the
+        // pointer rests on Save.
+        await pwPage.evaluate((withDot) => (window as unknown as { announce: (busy: boolean) => void }).announce(withDot), busy);
+        if (busy) {
+          await expect.poll(() => pwPage.textContent('#results')).toBe('4 results');
+        }
+        await pwPage.click('#save');
+        await expect.poll(() => pwPage.textContent('#out')).toBe('Saved');
+        const { drafts } = await judged(watch);
+        // A gap as with no hover, or a finding. Never quiet.
+        expect([['stale baseline'], ['finding']]).toContainEqual(outcomes(drafts));
+      });
+    });
+  }
+
+  for (const [path, control, hint] of [
+    ['/focus-hint', '#info', '#info-hint'],
+    ['/focus-hover-hint', '#info', '#info-hint'],
+    ['/password-rules', '#pw', '#pw-rules'],
+  ] as const) {
+    it(`does not count a hint that the focus of a click opens, which the control names through aria-describedby, on ${path}`, async () => {
+      await use(path, async (pwPage, watch) => {
+        await pwPage.click(control);
+        await expect.poll(() => pwPage.isVisible(hint)).toBe(true);
+        expect(await watch.settled()).toBe(true);
+        const { drafts, records } = await judged(watch);
+        expect(drafts).toEqual([]);
+        expect(observedActions(records)).toEqual({ actions: 1, judged: 1, gaps: 0 });
+      });
+    });
+  }
+
+  for (const act of ['click', 'Enter'] as const) {
+    it(`finds an error Save names through aria-describedby and shows by a class on an ancestor, for ${act}`, async () => {
+      await use('/class-error', async (pwPage, watch) => {
+        if (act === 'click') {
+          await pwPage.click('#save');
+        } else {
+          await pwPage.focus('#save');
+          await pwPage.keyboard.press('Enter');
+        }
+        await expect.poll(() => pwPage.isVisible('#save-error')).toBe(true);
+        expect(await watch.settled()).toBe(true);
+        const { drafts } = await judged(watch);
+        expect(outcomes(drafts)).toEqual(['finding']);
+        expect(drafts[0]?.evidence.extra).toMatchObject({ action: { number: 1, input: act, control: '#save' }, added: { paragraph: 1, StaticText: 1 } });
+      });
+    });
+  }
+
+  it('finds Dismiss hiding a message shown all along that the control the pointer left names, the same as Dismiss alone', async () => {
+    const removed: unknown[] = [];
+    for (const fromDetails of [true, false]) {
+      await use('/left-hides', async (pwPage, watch) => {
+        if (fromDetails) {
+          await pwPage.click('#details');
+          expect(await watch.settled()).toBe(true);
+        }
+        await pwPage.click('#dismiss');
+        await expect.poll(() => pwPage.isVisible('#message')).toBe(false);
+        expect(await watch.settled()).toBe(true);
+        const { drafts } = await judged(watch);
+        expect(outcomes(drafts)).toEqual(['finding']);
+        expect(drafts[0]?.elementPath).toBe('#dismiss');
+        removed.push(drafts[0]?.evidence.extra?.removed);
+      });
+    }
+    expect(removed[0]).toEqual({ paragraph: 1, StaticText: 1 });
+    expect(removed[1]).toEqual(removed[0]);
+  });
+
+  it('sees an open shadow root attached late inside another open root, so a Tap right after it is a gap', async () => {
+    await use('/late-nested-root', async (pwPage, watch) => {
+      await pwPage.evaluate(() => (window as unknown as { defineInner: () => void }).defineInner());
+      await pwPage.click('#tap');
+      expect(await watch.settled()).toBe(true);
+      const { drafts } = await judged(watch);
+      expect(outcomes(drafts)).toEqual(['stale baseline']);
+    });
+  });
+
+  it('reads the page again once a late root inside another root is attached, and observes a later change inside it', async () => {
+    await use('/late-nested-root', async (pwPage, watch) => {
+      await pwPage.evaluate(() => (window as unknown as { defineInner: () => void }).defineInner());
+      expect(await watch.settled()).toBe(true);
+      await pwPage.click('#tap');
+      expect(await watch.settled()).toBe(true);
+      const inner = (): string | null =>
+        document.getElementById('outer')?.shadowRoot?.querySelector('x-inner')?.shadowRoot?.querySelector('p')?.textContent ?? null;
+      await pwPage.evaluate(() => {
+        const text = document.getElementById('outer')?.shadowRoot?.querySelector('x-inner')?.shadowRoot?.querySelector('p');
+        if (text) text.textContent = 'Four new messages';
+      });
+      await expect.poll(() => pwPage.evaluate(inner)).toBe('Four new messages');
+      // The change is inside the inner root, so only an observer there moves the counts.
+      expect(await watch.settled()).toBe(true);
+      await pwPage.click('#tap');
+      expect(await watch.settled()).toBe(true);
+      const { drafts, records } = await judged(watch);
+      expect(records.actions.map((entry) => entry.outcome.kind)).toEqual(['quiet', 'quiet']);
+      // The root and the later change each changed the page with no input: one page-level gap, two.
+      expect(records.unobservedChanges).toBe(2);
+      expect(outcomes(drafts)).toEqual(['unobserved change']);
     });
   });
 
