@@ -329,6 +329,7 @@ export const overlayClientSource = `(() => {
     // exact scan-time locations are kept too, so a gap that names another screen's page can be told
     // apart from a gap that names no screen at all.
     let currentScreenId = null;
+    let bestPath = -1;
     const screenPath = new Map();
     const screenIds = new Set();
     const screenLocations = new Set();
@@ -347,7 +348,9 @@ export const overlayClientSource = `(() => {
       }
       // The scrub can leave a mark in the path, as in "/agenda;jsessionid=[REDACTED]", while the
       // live path still holds the value. matchesAcrossMarks reads each mark as that value.
-      if (currentScreenId === null && matchesAcrossMarks(path, normalizedCurrent)) {
+      const score = locationMatchScore(path, normalizedCurrent);
+      if (score > bestPath) {
+        bestPath = score;
         currentScreenId = screen.screenId;
       }
     }
@@ -475,6 +478,13 @@ export const overlayClientSource = `(() => {
     return valueOnly(at, lastStart);
   }
 
+  // Prefer an exact match. Among paths with hidden values, prefer the most literal characters.
+  function locationMatchScore(scanned, live) {
+    if (scanned === live) return Infinity;
+    if (!matchesAcrossMarks(scanned, live)) return -1;
+    return scanned.split(${JSON.stringify(REDACTED)}).join('').length;
+  }
+
   // True when a url-shaped gap location names one of the affected screens.
   function namesAScreen(location, screenLocations) {
     if (screenLocations.has(location)) {
@@ -507,6 +517,7 @@ export const overlayClientSource = `(() => {
       ? payload.coverage.gaps
       : [];
     let here = null;
+    let bestGap = -1;
     let unattributed = 0;
     for (const gap of gaps) {
       if (!gap || typeof gap.ref !== 'string') {
@@ -515,15 +526,22 @@ export const overlayClientSource = `(() => {
       const urlShaped = /^(https?:\\/\\/|\\/)/.test(gap.ref);
       const location = urlShaped ? locationKeyOf(gap.ref) : null;
       if (urlShaped) {
-        if (location !== null && matchesAcrossMarks(location, currentLocation)) {
-          if (here === null) here = gap;
+        const score = location === null ? -1 : locationMatchScore(location, currentLocation);
+        if (score >= 0) {
+          if (score > bestGap) {
+            bestGap = score;
+            here = gap;
+          }
         } else if (location === null || !namesAScreen(location, screenLocations)) {
           unattributed += 1;
         }
         continue;
       }
       if (currentScreenId !== null && gap.ref === currentScreenId) {
-        if (here === null) here = gap;
+        if (bestGap < Infinity) {
+          bestGap = Infinity;
+          here = gap;
+        }
       } else if (!screenIds.has(gap.ref)) {
         unattributed += 1;
       }

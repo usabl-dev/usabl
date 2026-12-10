@@ -12,7 +12,7 @@ import { projectOverlay } from '../../src/surfaces/overlay-host.js';
  * projection, so they hold the code the browser runs, not a copy of it.
  */
 
-const MATCHING = ['normalizePath', 'pathnameOf', 'locationKeyOf', 'matchesAcrossMarks', 'namesAScreen', 'gapsForScreen', 'partitionByScreen'];
+const MATCHING = ['normalizePath', 'pathnameOf', 'locationKeyOf', 'matchesAcrossMarks', 'locationMatchScore', 'namesAScreen', 'gapsForScreen', 'partitionByScreen'];
 
 function clientFunction(name: string): string {
   // Each top-level function in the client starts at two spaces and ends at the first line that is
@@ -109,6 +109,20 @@ describe('the overlay places a gap on a screen whose url held a redacted value',
     expect(partition.currentScreenId).toBe('agenda');
     expect(partition.gap?.ref).toBe(ref);
     expect(partition.unattributedGaps).toBe(0);
+  });
+
+  it.each(['/reset/done', '/reset/a/b/settings'])('prefers the exact screen and gap at %s', (path) => {
+    const marked = '/reset/[REDACTED]';
+    const affected = [
+      { screenId: 'reset', url: marked },
+      { screenId: 'specific', url: path },
+    ];
+    for (const screens of [affected, [...affected].reverse()]) {
+      const payload = resultWith(screens, [marked, path]);
+      const partition = onLivePage(payload, ORIGIN + path);
+      expect(partition.currentScreenId).toBe('specific');
+      expect(partition.gap?.ref).toBe(path);
+    }
   });
 
   it('still tells ?view=b apart from ?view=a, which hold no mark', () => {
