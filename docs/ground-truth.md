@@ -4949,6 +4949,10 @@ and says that a person accepts the debt again with `usabl baseline --due`, `maxA
 waiver, each a reviewed change to a guarded file. The overlay lists the same lines and next step
 after the current screen's findings.
 
+Overdue debt notices use the same screen and rule labels in the CLI, pull request comment,
+terminal summary, Stop hook, and overlay. They hide credential-like URL parameters and rule
+identifiers before they print the entry. The floor keeps the identifiers it uses for matching.
+
 **On main.** `usabl debt overdue` lists overdue debt on the trusted branch. It exits 0 when the
 policy is off or nothing is overdue, 1 when something is overdue, and 4 when the history cannot
 be read. The history workflow runs it in its `overdue-debt` job after each append, as its own

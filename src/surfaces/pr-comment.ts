@@ -23,7 +23,7 @@ import { fixOrAbsence, isBlockingBarrier, UNRECOGNIZED_GAP_STATE } from '../outp
 import { ADVISORY_HEADING, ADVISORY_NOTE, isAdvisoryFinding } from '../output/disclosure.js';
 import { unconfirmedNotice } from '../output/floor-notice.js';
 import { hasKnownLimits, screenNotes } from '../output/notes.js';
-import { debtSentence, overdueFacts, overdueNextStep, overdueWarningSentence, trackingOffSentence } from '../output/debt.js';
+import { debtSentence, overdueFacts, overdueLabels, overdueNextStep, overdueWarningSentence, trackingOffSentence } from '../output/debt.js';
 import {
   applyNoiseBudget,
   formatCollapsedGroupCount,
@@ -1018,10 +1018,11 @@ function renderOverdueBlocking(result: Result): CommentSection | null {
   }
   return section(
     ['### Overdue accessibility debt', escapeMarkdown('This change touches screens with overdue accessibility debt, so it is blocked.'), UNTRUSTED_FRAME_START],
-    overdue.blocking.map((entry) =>
-      // A cause of the block, so it is cut last, with the gating findings.
-      item([framedLine({ label: 'overdue', value: `${entry.screenId}, ${entry.rule}: ${overdueFacts(entry)}`, cap: 'notice' })], [], 'gating'),
-    ),
+    overdue.blocking.map((entry) => {
+      const { screen, rule } = overdueLabels(entry);
+      // Keep the cause of the block with the gating findings.
+      return item([framedLine({ label: 'overdue', value: `${screen}, ${rule}: ${overdueFacts(entry)}`, cap: 'notice' })], [], 'gating');
+    }),
     ['', escapeMarkdown(overdueNextStep(overdue.blocking)), ''],
     { one: 'overdue line', many: 'overdue lines' },
     [UNTRUSTED_FRAME_END],

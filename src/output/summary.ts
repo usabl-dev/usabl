@@ -28,7 +28,7 @@ import { FULL_LIST_NOTE, listFileNotes, MAX_LISTED_FILES } from './file-notes.js
 import { NOTES_HEADING, screenNotes } from './notes.js';
 import { formatAppSourceLocation, formatDocsSourceLocation } from './source-location.js';
 import { describeVerdict, formatVerdictLine } from './verdict-line.js';
-import { overdueFacts, overdueNextStep, overdueWarningSentence } from './debt.js';
+import { overdueFacts, overdueLabels, overdueNextStep, overdueWarningSentence } from './debt.js';
 
 /**
  * Page and scanner strings are untrusted at terminal egress.
@@ -296,7 +296,8 @@ function renderOverdueDebt(result: Result): string[] {
   if (overdue.blocking.length > 0) {
     lines.push('  overdue accessibility debt on screens this change touches (blocks this run):');
     for (const entry of overdue.blocking) {
-      const where = `screen ${boundField(neutralizePrintedText(entry.screenId), 'gapRef')}, rule ${boundField(neutralizePrintedText(entry.rule), 'gapRef')}`;
+      const { screen, rule } = overdueLabels(entry);
+      const where = `screen ${boundField(neutralizePrintedText(screen), 'gapRef')}, rule ${boundField(neutralizePrintedText(rule), 'gapRef')}`;
       lines.push(`    - ${where}: ${overdueFacts(entry)}`);
     }
     lines.push(`    next: ${overdueNextStep(overdue.blocking)}`);

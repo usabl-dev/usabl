@@ -6,7 +6,7 @@
 import type { OverdueDebtEntry, Result, UsablConfig } from '../contracts/index.js';
 import { assembleBoundedMessage, boundField } from '../output/bounded-text.js';
 import { wholeNumberText } from '../output/carried.js';
-import { overdueAcceptAgain, overdueFacts } from '../output/debt.js';
+import { overdueAcceptAgain, overdueFacts, overdueLabels } from '../output/debt.js';
 import { ADVISORY_HEADING, ADVISORY_SOURCE, isAdvisoryFinding, isBlockingBarrier } from '../output/disclosure.js';
 import { applyNoiseBudget, resolveNoiseBudgetDefault } from '../output/noise-budget.js';
 import { blockingCauses, describeVerdict, formatVerdictWord } from '../output/verdict-line.js';
@@ -218,11 +218,10 @@ function overdueBlockLines(result: Result): { scaffold: string[]; pieces: string
   const entries = blocking as OverdueDebtEntry[];
   const count = entries.reduce((sum, entry) => sum + (Number.isInteger(entry.barriers) ? entry.barriers : 0), 0);
   const shown = entries.slice(0, MAX_OVERDUE_LISTED);
-  const pieces = shown.map(
-    (entry) =>
-      `${OVERDUE_LABEL}: ${boundField(String(entry.screenId), 'screenId')}, ${boundField(String(entry.rule), 'rule')}: ` +
-      overdueFacts(entry),
-  );
+  const pieces = shown.map((entry) => {
+    const { screen, rule } = overdueLabels(entry);
+    return `${OVERDUE_LABEL}: ${boundField(screen, 'screenId')}, ${boundField(rule, 'rule')}: ${overdueFacts(entry)}`;
+  });
   if (entries.length > shown.length) {
     pieces.push(`${wholeNumberText(entries.length - shown.length)} more overdue lines not shown. Run usabl debt to see them all.`);
   }

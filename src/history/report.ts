@@ -22,7 +22,7 @@ import type {
 import { EMPTY_FLOOR, parseEvidenceFloor } from '../evidence/floor.js';
 import { TRUNCATED_WALK_RULE, waiverMatchesFinding } from '../gate/index.js';
 import { overdueDebtOf } from '../gate/overdue.js';
-import { overdueFacts } from '../output/debt.js';
+import { overdueFacts, overdueLabels } from '../output/debt.js';
 import { debtAgeUnknown, debtDeadlines, policyOn, policySentence } from './policy.js';
 import { identityKey } from '../primitives/identity.js';
 import { compareCodeUnits } from '../primitives/sortKey.js';
@@ -111,7 +111,10 @@ function ageUnknownNote(barriers: number): string {
 // The lines that list overdue debt by screen and rule. Screen ids and rules are scrubbed; the rest
 // are usabl's own words and numbers.
 function overdueLines(entries: readonly OverdueDebtEntry[]): string[] {
-  return entries.map((entry) => `- ${scrubString(entry.screenId)}, ${scrubString(entry.rule)}: ${overdueFacts(entry)}`);
+  return entries.map((entry) => {
+    const { screen, rule } = overdueLabels(entry);
+    return `- ${screen}, ${rule}: ${overdueFacts(entry)}`;
+  });
 }
 
 const MAX_AGE_WITHOUT_HISTORY =
@@ -297,6 +300,7 @@ export async function runOverdue(
       ? 'usabl debt overdue: no accessibility debt is overdue on main.'
       : `usabl debt overdue: ${count} accessibility barrier${count === 1 ? ' is' : 's are'} overdue on main.`,
     ...overdueLines(overdue),
+    ...(overdue.some((entry) => shownRuleId(entry.rule) === null) ? [HIDDEN_RULE_ID_REASON] : []),
     '',
     policy.sentence,
     ...(policy.maxAgeWithoutHistory ? [MAX_AGE_WITHOUT_HISTORY] : []),

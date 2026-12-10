@@ -16,6 +16,7 @@
  * This unit formats text only. It must never decide a verdict.
  */
 import type { DebtStatus, DebtTrackingOff, OverdueDebt, OverdueDebtEntry } from '../contracts/index.js';
+import { printedRuleId, printedScreen } from '../surfaces/scrub.js';
 import { ownEntry, wholeNumberText } from './carried.js';
 import { GIVE_A_READER, READER_CANNOT_ANSWER, SHALLOW_UNKNOWN_DETAIL } from '../history/shallow-text.js';
 
@@ -86,6 +87,10 @@ export function trackingOffSentence(debt: DebtStatus): string | null {
   return ownEntry(OFF_SENTENCES, debt.off?.cause) ?? 'Automatic debt tracking is off.';
 }
 
+export function overdueLabels(entry: OverdueDebtEntry): { screen: string; rule: string } {
+  return { screen: printedScreen(String(entry.screenId)), rule: printedRuleId(String(entry.rule)) };
+}
+
 /**
  * One overdue debt line, without the screen id and the rule, which the caller prints as values
  * because a screen id can come from a route literal in the application: how many
@@ -135,7 +140,8 @@ export function overdueAcceptAgain(entries: readonly OverdueDebtEntry[]): string
  * overlay. The caller passes an entry from a scrubbed Result.
  */
 export function overdueLine(entry: OverdueDebtEntry): string {
-  return `screen ${String(entry.screenId)}, rule ${String(entry.rule)}: ${overdueFacts(entry)}`;
+  const { screen, rule } = overdueLabels(entry);
+  return `screen ${screen}, rule ${rule}: ${overdueFacts(entry)}`;
 }
 
 /** The warning line for overdue debt on screens a change does not touch, or null when there is none. */
