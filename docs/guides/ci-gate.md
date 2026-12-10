@@ -148,9 +148,12 @@ The command prints a short note when it adds the setting. What it means for you:
     secret unless a token is added to its checkout for a private submodule.
   - **The file is now yours to keep up.** The token line is a hand edit. `usabl doctor` then
     reports the workflow as different from the usabl draft, and `usabl install --ci` (or
-    `--docs-ci`) refuses to update the file. On each usabl upgrade, move the file aside, run
-    the command so it writes the new draft, add the token lines back to the same steps, and
-    review the difference before you commit it.
+    `--docs-ci`) refuses to update the file. On each usabl upgrade, move the file out of
+    `.github/workflows/` or delete it (git keeps the old version), run the command so it writes
+    the new draft, add the token lines back to the same steps, and review the difference before
+    you commit it. Do not leave the old file in `.github/workflows/` under another name: GitHub
+    runs every workflow file there, so its `usabl-required` job can stand in for the new required
+    check.
 - **Cost.** Every run clones every submodule, changed or not, in `build-app` at the head
   commit and in the judge with full history.
 - **A removed submodule.** A pull request that removes a submodule whose folder a glob can
@@ -298,10 +301,14 @@ earlier draft described above gets the full fetch too. A file you edited is refu
 
 A gate from usabl 0.2.x also fetched the base branch with depth 1 when the clone lacked it. That
 gate is not a draft this version recognises: `usabl doctor` reports it as drifted, and `usabl
-install --ci` (or `--docs-ci`) refuses to change it and exits 2. Move the file aside and run the
-command again, so it writes this draft. The new draft takes the engine commit this usabl was
-built from, so check that the pin is the commit you chose, and review the change before you
-commit it.
+install --ci` (or `--docs-ci`) refuses to change it and exits 2. Move the file out of
+`.github/workflows/` or delete it (git keeps the old version), and run the command again, so it
+writes this draft. Do not only rename it: GitHub runs every workflow file in `.github/workflows/`,
+so the old gate would still run on each pull request, and its `usabl-required` job can stand in
+for the new required check. `usabl doctor` warns when another workflow file there also defines a
+job named `usabl-required`. The new draft takes the engine commit this usabl was built from. The
+pin must be a commit from this version or later, because the new draft calls commands a 0.2.x
+engine does not have. Review the change before you commit it.
 
 ## When the gate fails
 
@@ -430,9 +437,13 @@ If you edit a `timeout-minutes:` line in the file instead, the file is yours to 
   first line that differs, which is your edit: "Refusing to overwrite
   .github/workflows/usabl-gate.yml: it differs from the usabl draft, and the first difference
   is at line N". `install --ci` still writes its other workflow when that one is usabl's own.
-- On each usabl upgrade, move the file aside and run the command so it writes the new draft.
-  Put your edit back, check that the engine pin is the commit you chose (the new draft takes
-  the commit this usabl was built from), and review the difference before you commit it.
+- On each usabl upgrade, move the file out of `.github/workflows/` or delete it (git keeps the
+  old version), and run the command so it writes the new draft. Do not leave the old file there
+  under another name: GitHub runs every workflow file in `.github/workflows/`, so its
+  `usabl-required` job can stand in for the new required check. Put your edit back. The new draft
+  takes the commit this usabl was built from. The engine pin must be a commit from this version
+  or later, because the new draft calls commands an older engine may not have. Review the
+  difference before you commit it.
 
 ## Settings you may need
 
