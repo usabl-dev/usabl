@@ -519,8 +519,8 @@ What each input means for the judge:
   A checked-out Git LFS file passes when its size and SHA-256 match its committed pointer.
   A checkout that keeps the pointer also passes. The script reads the checkout's line-ending
   settings. It skips filter programs in the home configuration. A custom filter that changes
-  the stored bytes must be installed in the runner's system configuration. A clone that defines
-  its own filter program is refused. The policy check compares guarded files byte for byte. Checking out a committed LF
+  the stored bytes must be installed in the runner's system configuration. The gate checks the clone and each populated submodule for local filter settings
+  before comparing working files. A local filter setting blocks the check. The policy check compares guarded files byte for byte. Checking out a committed LF
   file as CRLF can therefore return exit 2 and name the guarded file. For this gate, use a fresh
   clone with `git clone -c core.autocrlf=false`. Keep attributes for guarded text consistent
   with the committed bytes. Build in a separate checkout if the app needs other line endings.
@@ -1230,7 +1230,8 @@ run_git() {
   [ -z "$checkout_crlf" ] || set -- -c "core.autocrlf=$checkout_crlf" "$@"
   [ -z "$checkout_eol" ] || set -- -c "core.eol=$checkout_eol" "$@"
   HOME=/dev/null XDG_CONFIG_HOME=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=none GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 \
-    "$git_bin" -c core.fsmonitor= -c core.hooksPath=/dev/null -c filter.lfs.process= -c filter.lfs.clean= -c filter.lfs.required=false "$@"
+    "$git_bin" -c core.fsmonitor= -c core.hooksPath=/dev/null -c hook.post-index-change.enabled=false \
+      -c filter.lfs.process= -c filter.lfs.clean= -c filter.lfs.required=false "$@"
 }
 
 # The checkout: the top of a full clone, not shallow or sparse, at the head commit, with nothing
@@ -1291,14 +1292,79 @@ line_setting() {
 checkout_crlf=$(line_setting core.autocrlf) || could_not_run "git could not read core.autocrlf"
 checkout_eol=$(line_setting core.eol) || could_not_run "git could not read core.eol"
 
-# Only the administrator may install filters. Ignore the user's filters. Refuse a local
-# definition, including one from an included file, before comparing any working files.
-filter_status=0
-filters=$(run_git config --includes --show-scope --name-only --get-regexp '^filter\.') || filter_status=$?
-case $filter_status in 0|1) ;; *) could_not_run "git could not read filter settings" ;; esac
-if printf '%s\n' "$filters" | "$grep_bin" -E '^(local|worktree)[[:space:]]' >/dev/null; then
-  could_not_run "the clone defines a Git filter. Install custom filters in the administrator's system configuration"
-fi
+# Check the configuration of every populated submodule before Git compares working files.
+# The index lists the submodule paths even when .gitmodules does not name them.
+(
+  cd / || exit 1
+  HOME=/dev/null XDG_CONFIG_HOME=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=none GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 \
+    "$node_bin" - "$git_bin" "$here" <<'NODE'
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const [, , git, root] = process.argv;
+const pending = [root];
+const seen = new Set();
+const gitlink = Buffer.from('160000 ');
+const decoder = new TextDecoder('utf-8', { fatal: true });
+function read(repo, args) {
+  return spawnSync(git, ['-c', 'core.fsmonitor=', '-c', 'core.hooksPath=/dev/null', ...args],
+    { cwd: repo, maxBuffer: Infinity });
+}
+function check(repo) {
+  const name = JSON.stringify(path.relative(root, repo)).replace(/[^\x20-\x7e]/g,
+    c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  const where = repo === root ? 'the clone' : 'submodule ' + name;
+  const top = read(repo, ['rev-parse', '--show-toplevel']);
+  if (top.status !== 0 || decoder.decode(top.stdout).replace(/\n$/, '') !== repo) {
+    throw new Error('could not confirm the working directory of ' + where);
+  }
+  const config = read(repo, ['config', '--includes', '--show-scope', '--name-only', '-z', '--get-regexp', '^filter\\.']);
+  if (config.status !== 0 && config.status !== 1) throw new Error('could not read filter settings for ' + where);
+  const fields = config.stdout.toString('utf8').split('\0');
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    if (fields[i] === 'local' || fields[i] === 'worktree') {
+      throw new Error(where + " defines a Git filter. Install custom filters in the administrator's system configuration");
+    }
+  }
+
+  const index = read(repo, ['ls-files', '--stage', '-z']);
+  if (index.status !== 0) throw new Error('could not list the index for ' + where);
+  const data = index.stdout;
+  for (let start = 0; start < data.length;) {
+    const end = data.indexOf(0, start);
+    if (end < 0) throw new Error('could not read the index for ' + where);
+    const entry = data.subarray(start, end);
+    start = end + 1;
+    if (!entry.subarray(0, gitlink.length).equals(gitlink)) continue;
+    const tab = entry.indexOf(9);
+    if (tab < 0) throw new Error('could not read a submodule path in ' + where);
+    const child = path.join(repo, decoder.decode(entry.subarray(tab + 1)));
+    const stat = fs.lstatSync(child, { throwIfNoEntry: false });
+    if (!stat) continue;
+    if (!stat.isDirectory() || fs.realpathSync(child) !== child) {
+      throw new Error('a submodule path does not name its own directory in ' + where);
+    }
+    if (fs.lstatSync(path.join(child, '.git'), { throwIfNoEntry: false })) {
+      pending.push(child);
+    } else if (fs.readdirSync(child).length) {
+      throw new Error('a nonempty submodule directory has no Git checkout in ' + where);
+    }
+  }
+}
+try {
+  while (pending.length) {
+    const repo = pending.pop();
+    if (!seen.has(repo)) {
+      seen.add(repo);
+      check(repo);
+    }
+  }
+} catch (error) {
+  console.error(error.code ? 'could not read a submodule directory' : error.message);
+  process.exitCode = 1;
+}
+NODE
+) || could_not_run "could not verify the checkout's Git configuration"
 
 # Check the index and untracked files separately. A tracked file on disk may hold the
 # content of a committed LFS pointer. Step 4 verifies it against the pointer.

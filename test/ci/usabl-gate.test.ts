@@ -340,6 +340,39 @@ describe('ci/usabl-gate.sh exit codes', { timeout: 180_000 }, () => {
     expectCouldNotRun(await runGate(s.repo, s.inputs), /asset\.bin/);
   });
 
+  it('checks filter settings in a populated nested submodule before comparing files', async () => {
+    const s = await scenario({ 'README.md': 'changed\n' });
+    const leaf = join(work, 'filter-leaf');
+    const middle = join(work, 'filter-middle');
+    for (const repo of [leaf, middle]) {
+      await mkdir(repo);
+      git(repo, 'init', '-q', '-b', 'main');
+      await commitFiles(repo, { 'note.txt': 'checked content\n' });
+    }
+    const addModule = (repo: string, source: string) =>
+      git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source, 'child');
+    addModule(middle, leaf);
+    await commitFiles(middle, {});
+    addModule(s.repo, middle);
+    const head = await commitFiles(s.repo, {});
+    git(s.repo, '-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '--recursive');
+    const nested = join(s.repo, 'child', 'child');
+    // This unused setting defines no program. The checkout verifier must still check its scope.
+    git(nested, 'config', 'filter.example.required', 'false');
+    const run = await runGate(s.repo, { ...s.inputs, USABL_HEAD: head });
+    expectCouldNotRun(run, /child.*child.*filter/i);
+    git(nested, 'config', '--unset', 'filter.example.required');
+    const clean = await runGate(s.repo, { ...s.inputs, USABL_HEAD: head, USABL_OUT: s.out + '-clean' });
+    expect(clean.code, clean.stderr + clean.stdout).toBe(0);
+  });
+
+  it('disables the configured index-change hook for temporary index writes', () => {
+    const script = readFileSync(GATE_SCRIPT, 'utf8');
+    const start = script.indexOf('run_git()');
+    const end = script.indexOf('\n}', start);
+    expect(script.slice(start, end)).toContain('-c hook.post-index-change.enabled=false');
+  });
+
   it('refuses an unset home folder', async () => {
     const s = await scenario({ 'README.md': 'changed\n' });
     const run = spawnSync('sh', [GATE_SCRIPT], {

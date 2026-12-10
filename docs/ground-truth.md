@@ -7171,7 +7171,9 @@ makes the result folder, the script has git read every tracked file again from d
 index made from the head commit, with `GIT_NO_REPLACE_OBJECTS=1`, and names up to ten files whose
 bytes differ, each as a JSON string of printable ASCII. The script accepts a hydrated Git LFS file only when the size and SHA-256 match
 its committed pointer. It checks line endings with the checkout settings. Custom filter programs
-must come from the runner's system configuration. The policy check still compares guarded files
+must come from the runner's system configuration. The gate checks local settings in the clone and
+each populated submodule before it compares files. Temporary index writes disable Git's index-change hook.
+The policy check still compares guarded files
 byte for byte. A change from LF to CRLF at checkout can return exit 2 and name the file. A wrong guess is exit 4, never 0: an input that is missing or malformed,
 a commit id whose length is not the repository's hash length, a run outside the top of the
 checkout, a run it cannot start again in a clean environment, a `PATH` entry that is empty,
