@@ -806,6 +806,15 @@ export async function computeCoverage(
       // A changed UI file with no route-graph, wide-blast, or manual mapping is a
       // real coverage gap. Silent empties would let the gate misread this as safe.
       unresolvedFiles.push(file);
+      if (isWideBlastFile(file)) {
+        gaps.push({
+          ref: file,
+          state: 'unresolved',
+          reason: 'This file matches wideBlastGlobs. No routes were discovered and no surface lists the file. ' +
+            'Add the app routes to usabl.routes.json or list this path in surfaces[].files for the screens that use it.',
+        });
+        continue;
+      }
       const directDiagnostics = await inspectDirectImports(fs, file, aliasConfig);
       const combinedUnresolvable = [...graph.unresolvable, ...directDiagnostics];
       const onPaths = combinedUnresolvable.filter((entry) => entry.importer !== file && graph.visited.has(entry.importer));

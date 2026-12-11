@@ -284,6 +284,9 @@ describe('run phase 3 wiring', () => {
 
     expect(result.screens.map(screen => screen.screenId)).toEqual(['clusters']);
     expect(result.coverage.unresolvedFiles).toContain('src/Shell.tsx');
+    const shellGap = result.coverage.gaps.find(gap => gap.ref === 'src/Shell.tsx');
+    expect(shellGap?.reason).toContain('matches wideBlastGlobs');
+    expect(shellGap?.reason).toContain('surfaces[].files');
     expect(result.verdict).toBe('not_covered');
     expect(result.verdict).not.toBe('verified');
     expect(result.coverage.gaps[0]?.reason).not.toBe('');
