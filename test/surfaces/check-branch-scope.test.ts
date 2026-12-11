@@ -67,14 +67,8 @@ vi.mock('../../src/deps/build.js', async (importOriginal) => {
 
 vi.mock('../../src/run.js', async (importOriginal) => {
   const engine = await importOriginal<typeof import('../../src/run.js')>();
-  return {
-    ...engine,
-    run: async (...args: Parameters<typeof engine.run>) => {
-      const result = await engine.run(...args);
-      state.affected.push(...result.coverage.affected.map(screen => screen.screenId));
-      return result;
-    },
-  };
+  const { recordAffected } = await import('../support/record-affected.js');
+  return { ...engine, run: recordAffected(engine.run, state.affected) };
 });
 
 const { main } = await import('../../src/cli.js');
@@ -124,7 +118,7 @@ async function check(...args: string[]): Promise<{ code: number; stdout: string;
   stdout = [];
   stderr = [];
   state.scanned = [];
-  state.affected = [];
+  state.affected.length = 0;
   const code = await main(['check', ...args]);
   return { code, stdout: stdout.join(''), stderr: stderr.join(''), scanned: [...state.scanned], affected: [...state.affected] };
 }
@@ -141,7 +135,7 @@ async function stop(
   const out: string[] = [];
   const said: string[] = [];
   state.scanned = [];
-  state.affected = [];
+  state.affected.length = 0;
   const real = makeStopHookRunnerPorts({ startDir: repo, env: {} });
   const wrap = overrides.readConfigBytes;
   const ports = {
@@ -1261,7 +1255,7 @@ describe('a project folder outside any repository', { timeout: REAL_PROCESS_BUDG
     const out: string[] = [];
     const said: string[] = [];
     state.scanned = [];
-  state.affected = [];
+  state.affected.length = 0;
     const ports = {
       ...makeStopHookRunnerPorts({ startDir: folder, env: projectDir === null ? {} : { CLAUDE_PROJECT_DIR: projectDir } }),
       pins: memoryPinStore(),

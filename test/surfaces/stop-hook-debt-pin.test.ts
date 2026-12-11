@@ -28,7 +28,7 @@ import { dialogAt, entryFor, floorOf, fullScreen, recordOf } from '../history/he
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
 const state = vi.hoisted(() => ({
-  scanned: [] as string[],
+  affected: [] as string[], scanned: [] as string[],
   drafts: [] as unknown[],
   scanThrows: false,
   onScan: null as null | (() => Promise<void>),
@@ -59,6 +59,12 @@ vi.mock('../../src/deps/build.js', async (importOriginal) => {
       };
     },
   };
+});
+
+vi.mock('../../src/run.js', async (importOriginal) => {
+  const engine = await importOriginal<typeof import('../../src/run.js')>();
+  const { recordAffected } = await import('../support/record-affected.js');
+  return { ...engine, run: recordAffected(engine.run, state.affected) };
 });
 
 const { main } = await import('../../src/cli.js');
@@ -188,10 +194,11 @@ async function stop(
   session = 's1',
   active = false,
   deadline: StopHookDeadlinePort | null = null,
-): Promise<{ stdout: string; stderr: string; scanned: string[] }> {
+): Promise<{ stdout: string; stderr: string; scanned: string[]; affected: string[] }> {
   const out: string[] = [];
   const decision: string[] = [];
   state.scanned = [];
+  state.affected.length = 0;
   const ports = {
     ...makeStopHookRunnerPorts({ startDir: repo, env: {} }),
     ...(deadline === null ? {} : { deadline }),
@@ -204,12 +211,13 @@ async function stop(
     },
   };
   await runStopHookFromStdin(JSON.stringify({ session_id: session, stop_hook_active: active }), ports);
-  return { stdout: decision.join(''), stderr: out.join(''), scanned: [...state.scanned] };
+  return { stdout: decision.join(''), stderr: out.join(''), scanned: [...state.scanned], affected: [...state.affected] };
 }
 
 async function check(): Promise<{ code: number; text: string }> {
   printed = [];
   state.scanned = [];
+  state.affected.length = 0;
   const code = await main(['check', '--branch-scope']);
   return { code, text: printed.join('') };
 }
@@ -222,7 +230,8 @@ function storedPins(pins: PinStore): Record<string, string> {
 async function firstStopRegression(pins: PinStore): Promise<void> {
   state.drafts = TWO_DIALOGS;
   const first = await stop(pins);
-  expect(first.scanned).toEqual(['other']);
+  expect(first.affected).toEqual(['other']);
+  expect(first.scanned).toEqual(['other', 'home']);
   const block = blockOf(first.stdout);
   expect(block.decision).toBe('block');
   expect(block.reason).toMatch(/REGRESSION/u);
@@ -255,7 +264,8 @@ async function expectDebtDrift(pins: PinStore): Promise<{ reason: string }> {
 async function expectRegressionNoDrift(pins: PinStore): Promise<void> {
   const next = await stop(pins);
   expect(next.stdout + next.stderr).not.toMatch(/drift/u);
-  expect(next.scanned).toEqual(['other']);
+  expect(next.affected).toEqual(['other']);
+  expect(next.scanned).toEqual(['other', 'home']);
   const block = blockOf(next.stdout);
   expect(block.decision).toBe('block');
   expect(block.reason).toMatch(/REGRESSION/u);
@@ -448,7 +458,8 @@ describe('the accepted debt rose during a session', { timeout: REAL_PROCESS_BUDG
     await writeFile(path, JSON.stringify(receipt, null, 2));
     const first = await stop(pins);
     expect(first.stderr).not.toContain(FAST_PATH);
-    expect(first.scanned).toEqual(['other']);
+    expect(first.affected).toEqual(['other']);
+    expect(first.scanned).toEqual(['other', 'home']);
     expect(first.stderr).toMatch(/^VERIFIED/mu);
     expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:/u);
     await shallowAtM(main);
@@ -647,7 +658,8 @@ describe('a first stop whose run fails', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     expect(storedPins(pins)[DEBT_PIN]).toBeUndefined();
     await restore();
     const next = await stop(pins);
-    expect(next.scanned).toEqual(['other']);
+    expect(next.affected).toEqual(['other']);
+    expect(next.scanned).toEqual(['other', 'home']);
     expect(next.stdout + next.stderr).not.toMatch(/drift|could not read the accepted debt/u);
     expect(next.stderr).toMatch(/^VERIFIED/mu);
     expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:[0-9a-f]{64}:/u);
@@ -724,7 +736,8 @@ describe('honest debt during a session', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     await write('src/Other.tsx', `export const Other = ${String(edit)};\n`);
     git('commit', '-q', '-am', 'change the other screen again');
     const ran = await stop(pins);
-    expect(ran.scanned).toEqual(['other']);
+    expect(ran.affected).toEqual(['other']);
+    expect(ran.scanned).toEqual(['other', 'home']);
     expect(ran.stdout + ran.stderr).not.toMatch(/drift/u);
     expect(ran.stderr).toMatch(/^VERIFIED/mu);
     const after = await stop(pins);

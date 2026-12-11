@@ -4,10 +4,8 @@
  * code the CI gate guide gives for it: 0 pass, 1 regression, 2 accessibility passes but a guarded
  * file changed, 3 not covered, and 4 could not run.
  *
- * No case here opens a page in a browser. A change with no UI file is nothing to check, a guarded
- * change with no UI file is decided without a scan, and a UI file no screen covers is not covered
- * before any screen opens. Every case that cannot run stops before the engine checks anything. The
- * real-browser cases, a verified screen and a regression, are in usabl-gate.real.integration.test.ts.
+ * The unmapped UI edit checks the registered Home page and keeps a gap for the changed file.
+ * The verified and regression browser cases are in usabl-gate.real.integration.test.ts.
  */
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -49,7 +47,7 @@ function configText(config: object): string {
   return JSON.stringify(config, null, 2) + '\n';
 }
 
-const PAGE = '<!doctype html>\n<html lang="en"><head><title>Home</title></head><body><main id="home"><h1>Home</h1></main></body></html>\n';
+const PAGE = '<!doctype html>\n<html lang="en"><head><title>Home</title></head><body><main id="home"><h1>Home</h1><button type="button">Save</button></main></body></html>\n';
 // The screen's own file, edited, so the judge opens the screen in Chromium.
 const CHANGED_PAGE = PAGE.replace('<h1>Home</h1>', '<h1>Home, changed</h1>');
 
@@ -479,7 +477,11 @@ describe('ci/usabl-gate.sh exit codes', { timeout: 180_000 }, () => {
     const run = await runGate(s.repo, s.inputs);
     expect(run.code, run.stdout + run.stderr).toBe(3);
     expect(run.stdout).toMatch(/usabl gate: block \(exit 3\)/);
-    expect(resultOf(s.out).accessibilityVerdict).toBe('not_covered');
+    const result = resultOf(s.out);
+    expect(result.accessibilityVerdict).toBe('not_covered');
+    expect(result.coverage.unresolvedFiles).toContain('site/extra.html');
+    expect(result.coverage.affected).toEqual([]);
+    expect(result.screens.map(screen => screen.screenId)).toEqual(['home']);
   });
 });
 
