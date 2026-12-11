@@ -85,6 +85,15 @@ export function checkGateInput(input: GateInput): GateInput {
   coverage.affected.forEach((screen, index) =>
     assertIdField(SOURCE, `coverage.affected[${index}].screenId`, screen.screenId),
   );
+  if (coverage.additionalScreens !== undefined) {
+    const ids = new Set(coverage.affected.map(screen => screen.screenId));
+    for (const [index, screen] of coverage.additionalScreens.entries()) {
+      const field = `coverage.additionalScreens[${index}].screenId`;
+      assertIdField(SOURCE, field, screen.screenId);
+      if (ids.has(screen.screenId)) throw new InputRefusedError(field, `${SOURCE} ${field} must name a distinct screen.`);
+      ids.add(screen.screenId);
+    }
+  }
 
   const guardDivergedPaths = list('guardDivergedPaths', rawGuard).map((path, index) => {
     if (typeof path !== 'string') {

@@ -1485,6 +1485,29 @@ describe('the panel tells a developer what to do next', { timeout: 40_000 }, () 
       await page.context().close();
     });
 
+    it.each(['same URL', 'same displayed id'])('keeps findings unassigned when two app states have the %s', async (collision) => {
+      const first = collision === 'same URL' ? 'first' : 'state?session=test-one';
+      const second = collision === 'same URL' ? 'second' : 'state?session=test-two';
+      const secondPath = collision === 'same URL' ? '/first' : '/second';
+      const payload = projectOverlay(result({
+        coverage: {
+          changedFiles: ['src/Help.tsx'],
+          affected: [{ screenId: first, url: '/first', provenance: 'manual' }],
+          additionalScreens: [{ screenId: second, url: secondPath, reason: 'Shared code' }],
+          gaps: [], unresolvedFiles: [], nothingToCheck: false,
+        },
+        findings: [finding({ screenId: first }), finding({ screenId: second })],
+      }));
+      for (const path of new Set(['/first', secondPath])) {
+        const page = await mount(payload, { path });
+        expect(await badgeLabel(page)).toContain('cannot identify this screen');
+        const panel = await openPanel(page);
+        expect(await panel.locator('.current-screen').innerText()).toContain('matches more than one screen');
+        expect(await panel.locator('.elsewhere-link').count()).toBe(0);
+        await page.context().close();
+      }
+    });
+
     // The host scrubs the screen url and the gap ref, so both reach the panel with the value
     // replaced by the redaction mark, while the live page still holds the value. The panel reads
     // the mark as that one value. Before, it hid the gap and said there were no findings here.

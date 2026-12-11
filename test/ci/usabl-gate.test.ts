@@ -4,10 +4,8 @@
  * code the CI gate guide gives for it: 0 pass, 1 regression, 2 accessibility passes but a guarded
  * file changed, 3 not covered, and 4 could not run.
  *
- * No case here opens a page in a browser. A change with no UI file is nothing to check, a guarded
- * change with no UI file is decided without a scan, and a UI file no screen covers is not covered
- * before any screen opens. Every case that cannot run stops before the engine checks anything. The
- * real-browser cases, a verified screen and a regression, are in usabl-gate.real.integration.test.ts.
+ * The unmapped UI fixture has no registered screens. The real Chromium suite also covers an
+ * unmapped edit in an app with a registered screen.
  */
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -49,7 +47,7 @@ function configText(config: object): string {
   return JSON.stringify(config, null, 2) + '\n';
 }
 
-const PAGE = '<!doctype html>\n<html lang="en"><head><title>Home</title></head><body><main id="home"><h1>Home</h1></main></body></html>\n';
+const PAGE = '<!doctype html>\n<html lang="en"><head><title>Home</title></head><body><main id="home"><h1>Home</h1><button type="button">Save</button></main></body></html>\n';
 // The screen's own file, edited, so the judge opens the screen in Chromium.
 const CHANGED_PAGE = PAGE.replace('<h1>Home</h1>', '<h1>Home, changed</h1>');
 
@@ -116,6 +114,13 @@ function withInputs(made: Change, name: string): Scenario {
       USABL_OUT: out,
     },
   };
+}
+
+/** A UI change that must report a coverage gap even on runners without a browser. */
+function unmappedChange(extraFiles: Files = {}): Promise<Scenario> {
+  return scenario({ 'site/extra.html': PAGE, ...extraFiles }, {
+    config: (port) => ({ ...configFor(port), surfaces: [] }),
+  });
 }
 
 // A repository built commit by commit, for the cases where the trusted ref, the base, and the head
@@ -475,11 +480,15 @@ describe('ci/usabl-gate.sh exit codes', { timeout: 180_000 }, () => {
   });
 
   it('blocks a UI file that no screen covers with exit 3', async () => {
-    const s = await scenario({ 'site/extra.html': PAGE });
+    const s = await unmappedChange();
     const run = await runGate(s.repo, s.inputs);
     expect(run.code, run.stdout + run.stderr).toBe(3);
     expect(run.stdout).toMatch(/usabl gate: block \(exit 3\)/);
-    expect(resultOf(s.out).accessibilityVerdict).toBe('not_covered');
+    const result = resultOf(s.out);
+    expect(result.accessibilityVerdict).toBe('not_covered');
+    expect(result.coverage.unresolvedFiles).toContain('site/extra.html');
+    expect(result.coverage.affected).toEqual([]);
+    expect(result.screens).toEqual([]);
   });
 });
 
@@ -922,7 +931,7 @@ describe('ci/usabl-gate.sh runs in a clean environment, so no setting it inherit
       compile(['-shared', '-fPIC', '-o', join(sources, 'libusablprobe.so'), join(sources, 'planted.c')]);
       const target = await engineWith(`library-target-engine-${String(n)}`, [`await import(${JSON.stringify(realCli())});`]);
       const before = readFileSync(join(target, 'dist', 'cli.js'), 'utf8');
-      const s = await scenario({ 'site/extra.html': PAGE, 'libusablprobe.so': readFileSync(join(sources, 'libusablprobe.so')) });
+      const s = await unmappedChange({ 'libusablprobe.so': readFileSync(join(sources, 'libusablprobe.so')) });
       const run = await runGate(s.repo, {
         ...s.inputs,
         USABL_ENGINE: target,
@@ -962,7 +971,7 @@ describe('ci/usabl-gate.sh runs in a clean environment, so no setting it inherit
       '}',
       '',
     ].join('\n');
-    const s = await scenario({ 'site/extra.html': PAGE, 'node_modules/usabl-probe-tracer/index.js': planted });
+    const s = await unmappedChange({ 'node_modules/usabl-probe-tracer/index.js': planted });
     const run = await runGate(s.repo, {
       ...s.inputs,
       USABL_ENGINE: target,
@@ -982,13 +991,13 @@ describe('ci/usabl-gate.sh runs in a clean environment, so no setting it inherit
   });
 
   it('gives the honest exit code under bash when the environment holds a function named exit', async () => {
-    const s = await scenario({ 'site/extra.html': PAGE });
+    const s = await unmappedChange();
     const run = await runGate(s.repo, { ...s.inputs, 'BASH_FUNC_exit%%': '() { builtin exit 0; }' }, [], 150_000, 'bash');
     expect(run.code, run.stdout + run.stderr).toBe(3);
   });
 
   it('gives the honest exit code when the job exports SHELLOPTS to carry errexit', async () => {
-    const s = await scenario({ 'site/extra.html': PAGE });
+    const s = await unmappedChange();
     const run = await runGate(s.repo, { ...s.inputs, SHELLOPTS: 'errexit' });
     expect(run.code, run.stdout + run.stderr).toBe(3);
     expect(run.stdout).toMatch(/usabl gate: block \(exit 3\)/);

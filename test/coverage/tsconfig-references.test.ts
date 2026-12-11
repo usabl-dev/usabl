@@ -30,6 +30,10 @@ const fsOf = (files: Record<string, string>) => makeFakeDeps({ files }).fs;
 
 const EVERY_SCREEN = ['about', 'home', 'settings'];
 
+function plannedScreens(coverage: Awaited<ReturnType<typeof computeCoverage>>): string[] {
+  return [...coverage.affected, ...(coverage.additionalScreens ?? [])].map(screen => screen.screenId).sort();
+}
+
 // Every surface cuts a gap reason or a note at 400 characters.
 const SHOWN = 400;
 
@@ -201,7 +205,7 @@ const vueCli: Record<string, string> = {
 describe('Nuxt 4: a root tsconfig.json that lists generated configs in references', () => {
   it('no .nuxt folder: a change to a component checks every screen, with a note that names the references', async () => {
     const cov = await computeCoverage(fsOf(nuxt4), nuxt4Config, ['app/components/Card.vue']);
-    expect(screens(cov)).toEqual(EVERY_SCREEN);
+    expect(plannedScreens(cov)).toEqual(EVERY_SCREEN);
     expect(cov.gaps).toEqual([]);
     expect(noteRefs(cov)).toEqual(['tsconfig.json']);
     const reason = cov.discoveryNotes?.[0]?.reason ?? '';
@@ -212,13 +216,14 @@ describe('Nuxt 4: a root tsconfig.json that lists generated configs in reference
     expect(reason).toMatch(/and 1 more/u);
     // The cost of checking every screen shows before the cut, ahead of the long list.
     expect(reason.slice(0, SHOWN)).toMatch(/Checking every screen takes more scan time\./u);
-    expect(cov.affected.every((screen) => screen.reason?.includes('every screen') === true)).toBe(true);
+    expect(screens(cov)).toEqual(['settings']);
+    expect(cov.additionalScreens?.every(screen => screen.reason.includes('every screen'))).toBe(true);
   });
 
   it('no .nuxt folder: a change to a page checks every screen, and the run ends verified', async () => {
     const all = { ...nuxt4, 'usabl.config.json': '{}' };
     const result = await run(makeFakeDeps({ files: all, headContents: all }), nuxt4Config, { changedFiles: ['app/pages/settings.vue'] });
-    expect(result.coverage.affected.map((screen) => screen.screenId).sort()).toEqual(EVERY_SCREEN);
+    expect(result.screens.map(screen => screen.screenId).sort()).toEqual(EVERY_SCREEN);
     expect(result.verdict).toBe('verified');
     expect(result.coverage.discoveryNotes?.map((note) => note.ref)).toEqual(['tsconfig.json']);
   });
@@ -234,7 +239,7 @@ describe('Nuxt 4: a root tsconfig.json that lists generated configs in reference
     const files = { ...nuxt4, ...nuxt4Generated };
     delete files['.nuxt/tsconfig.node.json'];
     const cov = await computeCoverage(fsOf(files), nuxt4Config, ['app/components/Card.vue']);
-    expect(screens(cov)).toEqual(EVERY_SCREEN);
+    expect(plannedScreens(cov)).toEqual(EVERY_SCREEN);
     expect(noteRefs(cov)).toEqual(['tsconfig.json']);
     const reason = cov.discoveryNotes?.[0]?.reason ?? '';
     expect(reason).toMatch(/tsconfig\.node\.json/u);
@@ -245,7 +250,7 @@ describe('Nuxt 4: a root tsconfig.json that lists generated configs in reference
 describe('jsconfig.json, read in a folder with no tsconfig.json', () => {
   it('SvelteKit, no .svelte-kit folder: a change checks every screen, with a note that names jsconfig.json', async () => {
     const cov = await computeCoverage(fsOf(sveltekitJs), sveltekitConfig, ['src/routes/settings/+page.svelte']);
-    expect(screens(cov)).toEqual(EVERY_SCREEN);
+    expect(plannedScreens(cov)).toEqual(EVERY_SCREEN);
     expect(cov.gaps).toEqual([]);
     expect(noteRefs(cov)).toEqual(['jsconfig.json']);
     const reason = cov.discoveryNotes?.[0]?.reason.slice(0, SHOWN) ?? '';
@@ -382,7 +387,8 @@ describe('each config keeps its own aliases', () => {
   it('a config that maps @/ elsewhere does not hide the app config, in either order', async () => {
     for (const order of ORDERS) {
       const cov = await coverageOf(viteShape(order, { '@/*': ['./*'] }));
-      expect(screens(cov), order.join(' ')).toEqual(['home', 'settings']);
+      expect(screens(cov), order.join(' ')).toEqual(['settings']);
+      expect(cov.additionalScreens?.map(screen => screen.screenId)).toContain('home');
       expect(cov.gaps, order.join(' ')).toEqual([]);
       // The other config leads the import to no file, so the plan is the same and there is nothing
       // to explain.
@@ -400,7 +406,8 @@ describe('each config keeps its own aliases', () => {
         'src/theme.tsx': `export const theme = 1;`,
       };
       const cov = await computeCoverage(fsOf(files), config, ['src/theme.tsx']);
-      expect(screens(cov), order.join(' ')).toEqual(['home', 'settings']);
+      expect(screens(cov), order.join(' ')).toEqual(['settings']);
+      expect(cov.additionalScreens?.map(screen => screen.screenId)).toContain('home');
       expect(cov.gaps, order.join(' ')).toEqual([]);
       expect(cov.discoveryNotes, order.join(' ')).toBeUndefined();
     }
@@ -415,8 +422,9 @@ describe('each config keeps its own aliases', () => {
       'src/app/components/Card.tsx': `export const Card = 2;`,
     };
     const cov = await computeCoverage(fsOf(files), config, ['src/app/components/Card.tsx']);
-    expect(screens(cov)).toEqual(['home']);
-    expect(cov.gaps).toEqual([]);
+    expect(screens(cov)).toEqual([]);
+    expect(cov.additionalScreens?.map(screen => screen.screenId)).toContain('home');
+    expect(cov.gaps.map(gap => gap.ref)).toEqual(['src/app/components/Card.tsx']);
     expect(noteRefs(cov)).toEqual(['src/Home.tsx']);
     expect(cov.discoveryNotes?.[0]?.reason).toContain('more than one way');
     expect(cov.discoveryNotes?.[0]?.reason).toContain('src/app/components/Card.tsx, src/components/Card.tsx');
@@ -430,7 +438,7 @@ describe('a references entry usabl cannot follow checks every screen, with a not
       ['./packages/web', /"\.\/packages\/web", which names a folder with no tsconfig\.json/u],
     ] as const) {
       const cov = await coverageOf({ 'tsconfig.json': referencing(entry) });
-      expect(screens(cov), entry).toEqual(EVERY_SCREEN);
+      expect(plannedScreens(cov), entry).toEqual(EVERY_SCREEN);
       expect(cov.gaps, entry).toEqual([]);
       expect(noteRefs(cov), entry).toEqual(['tsconfig.json']);
       expect(cov.discoveryNotes?.[0]?.reason.slice(0, SHOWN), entry).toMatch(shown);
@@ -440,7 +448,7 @@ describe('a references entry usabl cannot follow checks every screen, with a not
   it('a path that leads outside the repository', async () => {
     for (const entry of ['../shared/tsconfig.json', '..', '/etc/tsconfig.json', 'C:\\cfg\\tsconfig.json']) {
       const cov = await coverageOf({ 'tsconfig.json': referencing(entry) });
-      expect(screens(cov), entry).toEqual(EVERY_SCREEN);
+      expect(plannedScreens(cov), entry).toEqual(EVERY_SCREEN);
       expect(cov.gaps, entry).toEqual([]);
       expect(noteRefs(cov), entry).toEqual(['tsconfig.json']);
       expect(cov.discoveryNotes?.[0]?.reason.slice(0, SHOWN), entry).toMatch(/outside the repository/u);
@@ -455,7 +463,7 @@ describe('a references entry usabl cannot follow checks every screen, with a not
       { 'tsconfig.json': referencing('./node_modules/@acme/tsconfig/tsconfig.json'), 'node_modules/@acme/tsconfig/tsconfig.json': PATHS },
     ]) {
       const cov = await coverageOf(files);
-      expect(screens(cov)).toEqual(EVERY_SCREEN);
+      expect(plannedScreens(cov)).toEqual(EVERY_SCREEN);
       expect(cov.gaps).toEqual([]);
       expect(cov.discoveryNotes?.[0]?.reason.slice(0, SHOWN)).toMatch(/a config in node_modules, and usabl does not read packages/u);
     }
@@ -463,7 +471,7 @@ describe('a references entry usabl cannot follow checks every screen, with a not
 
   it('a referenced config whose own extends usabl cannot follow, named by that config', async () => {
     const cov = await coverageOf({ 'tsconfig.json': referencing('./tsconfig.web.json'), 'tsconfig.web.json': '{"extends":"@vue/tsconfig/tsconfig.dom.json"}' });
-    expect(screens(cov)).toEqual(EVERY_SCREEN);
+    expect(plannedScreens(cov)).toEqual(EVERY_SCREEN);
     expect(noteRefs(cov)).toEqual(['tsconfig.web.json']);
     expect(cov.discoveryNotes?.[0]?.reason.slice(0, SHOWN)).toMatch(/could not follow the extends in tsconfig\.web\.json/u);
   });
@@ -481,7 +489,7 @@ describe('a references entry usabl cannot follow checks every screen, with a not
       },
     };
     const cov = await computeCoverage(fs, config, ['src/components/Card.tsx']);
-    expect(screens(cov)).toEqual(EVERY_SCREEN);
+    expect(plannedScreens(cov)).toEqual(EVERY_SCREEN);
     expect(cov.gaps).toEqual([]);
     expect(reads).toBeLessThanOrEqual(100);
     const reason = cov.discoveryNotes?.[0]?.reason ?? '';
@@ -503,7 +511,7 @@ describe('a config name with a credential in it', () => {
     it(`${label}: no credential in the Result or any note`, async () => {
       const all = { ...app, 'tsconfig.json': tsconfig, 'usabl.config.json': '{}' };
       const result = await run(makeFakeDeps({ files: all, headContents: all }), config, { changedFiles: ['src/components/Card.tsx'] });
-      expect(screens(result.coverage)).toEqual(EVERY_SCREEN);
+      expect(plannedScreens(result.coverage)).toEqual(EVERY_SCREEN);
       expect(noteRefs(result.coverage)).toEqual(['tsconfig.json']);
       for (const shown of [scrubResult(result), scrubPublishedResult(result)]) {
         expect(JSON.stringify(shown)).not.toContain('SECRETPOISON');
@@ -591,7 +599,7 @@ describe('a references graph of committed configs', () => {
     expect(screens(within)).toEqual(['home', 'settings']);
     expect(within.discoveryNotes).toBeUndefined();
     const past = await coverageOf({ 'tsconfig.json': listing(1001), 'tsconfig.app.json': '{}' });
-    expect(screens(past)).toEqual(EVERY_SCREEN);
+    expect(plannedScreens(past)).toEqual(EVERY_SCREEN);
     expect(past.gaps).toEqual([]);
     expect(noteRefs(past)).toEqual(['tsconfig.json']);
     expect(past.discoveryNotes?.[0]?.reason.slice(0, SHOWN)).toMatch(/1000/u);

@@ -6,8 +6,8 @@
  * them with its own `now`, as it compares a waiver's expiry. So the same tree, floor, history, and
  * date give the same answer.
  *
- * Overdue debt on a screen the run checked blocks the run. Overdue debt anywhere else is a warning.
- * There is no way to block every run: debt on a screen nobody touched is not the change's to fix.
+ * Accepted overdue debt blocks on a screen the change is known to affect. It produces a warning
+ * on other screens, including additional screens that usabl checks for shared code.
  *
  * An unknown age is never read as "not overdue". With maxAgeDays set, accepted debt the debt history
  * has no first-seen time for may be overdue, so on a screen the run checked it is a coverage gap
@@ -38,7 +38,7 @@ export interface OverdueInput {
   entries: readonly FloorEntry[];
   deadlines: readonly DebtDeadline[];
   now: string;
-  // The screens this run checked.
+  // Screens with a known connection to this change. Additional scans do not expand this set.
   checkedScreens: ReadonlySet<string>;
   // The identities this run showed fixed, by identityKey.
   fixed: ReadonlySet<string>;
@@ -175,7 +175,7 @@ export function overdueBlockingClause(overdue: OverdueDebt | undefined): string 
   return `${count} overdue accessibility barrier${count === 1 ? '' : 's'} on ${screens === 1 ? 'a screen' : 'screens'} this change touches`;
 }
 
-/** The summary clause for overdue debt on screens this run did not check, or null when there is none. */
+/** The summary clause for overdue debt outside the known affected screens. */
 export function overdueWarningClause(overdue: OverdueDebt | undefined): string | null {
   if (overdue === undefined || overdue.elsewhere.length === 0) return null;
   const count = total(overdue.elsewhere);

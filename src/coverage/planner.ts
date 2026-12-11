@@ -5,7 +5,7 @@
  * Unmapped UI becomes a written gap so the gate can return not_covered.
  */
 import { posix as path } from 'node:path';
-import type { AffectedScreen, Coverage, CoverageGap, DiscoveryNote, ExcludedFile, FsGlob, UsablConfig } from '../contracts/index.js';
+import type { AdditionalScreen, AffectedScreen, Coverage, CoverageGap, DiscoveryNote, ExcludedFile, FsGlob, UsablConfig } from '../contracts/index.js';
 import { type AliasConfig, type ConfigPart, loadAppAliasConfig } from './alias-config.js';
 import { aliasConfigConflictReason, buildUnresolvedReason, describeLoad } from './discovery-diagnostics.js';
 import { buildImportGraph, inspectDirectImports, type PackageFolder, readPackageFolders } from './import-graph.js';
@@ -170,12 +170,8 @@ function openedUrls(config: UsablConfig, manifest: RouteManifest, docs: DocsMani
 
 function addAffected(target: Map<string, AffectedScreen>, candidate: AffectedScreen): void {
   const existing = target.get(candidate.screenId);
-  // Keep the declared global scope. For an individual screen, prefer a direct import to a
-  // manual mapping, and either of those to a guess through a file we could not read.
-  const direct = candidate.provenance === 'route-graph' && candidate.reason === undefined;
-  const guess = existing?.provenance === 'route-graph' && existing.reason !== undefined;
-  if (existing === undefined || (direct && existing.provenance === 'manual') ||
-      (guess && (direct || candidate.provenance === 'manual'))) {
+  // A resolved import supplies a source path for a screen that also has a manual mapping.
+  if (existing === undefined || (candidate.provenance === 'route-graph' && existing.provenance === 'manual')) {
     target.set(candidate.screenId, candidate);
   }
 }
@@ -391,6 +387,7 @@ interface RouteGraph {
   aliasConfig: AliasConfig;
   // The import closure of each route entry file, keyed by screen id.
   closures: Map<string, Set<string>>;
+  knownConsumers: Map<string, Set<string>>;
   // For each screen whose closure holds a file usabl did not read for imports, the first such
   // file by name and why it was not read. That file may load any file, so the screen reaches
   // every changed UI file.
@@ -410,8 +407,12 @@ async function buildRouteGraph(
   const aliasConfig = await loadAppAliasConfig(fs, routerFile);
   const graph = await buildImportGraph(fs, routeEntries, aliasConfig, { globImports: budgets.globImports });
   const closures = new Map<string, Set<string>>();
+  const knownConsumers = new Map<string, Set<string>>();
+  const hasChoices = graph.unresolvable.some(entry => entry.kind === 'alias-conflict' || entry.kind === 'ambiguous-candidates');
   for (const route of attributedRoutes) {
-    closures.set(route.screenId, importClosure(graph, route.entryFile));
+    const possible = importClosure(graph, route.entryFile);
+    closures.set(route.screenId, possible);
+    knownConsumers.set(route.screenId, hasChoices ? importClosure({ get: graph.resolved }, route.entryFile) : possible);
   }
   const unread = new Map<string, string>();
   for (const entry of graph.unresolvable) {
@@ -423,7 +424,7 @@ async function buildRouteGraph(
     const file = unreadFiles.find((name) => closure.has(name));
     if (file !== undefined) unreadOnPath.set(screenId, { file, reason: unread.get(file) ?? '' });
   }
-  return { graph, aliasConfig, closures, unreadOnPath };
+  return { graph, aliasConfig, closures, knownConsumers, unreadOnPath };
 }
 
 /**
@@ -660,18 +661,44 @@ export async function computeCoverage(
     ...workspaceGaps.map((gap) => gap.ref),
   ];
   const gaps: CoverageGap[] = [...quotedGaps, ...folderGaps, ...untestedGaps, ...testFileGaps, ...workspaceGaps];
-  if (uiFiles.length === 0 && dependencyReason === null && !fullInventory) {
-    return { changedFiles, affected: [], unresolvedFiles, gaps, nothingToCheck: false, ...excluded };
-  }
   const affectedByScreen = new Map<string, AffectedScreen>();
   const overrides = new Map(config.surfaces.filter(surface => surface.overridesDiscoveredRoute).map(surface => [surface.id, surface.url]));
   const scanUrl = (route: RouteEntry): string => {
     const url = routeUrl(config.appBaseUrl, route.url);
     return overrides.get(route.screenId) ?? url;
   };
-  // The route graph is read before the plan, because its alias config can decide that every screen
-  // is checked.
-  const { graph, aliasConfig, closures: routeClosures, unreadOnPath } = await loadRouteGraph();
+  const inventory = new Map<string, string>();
+  for (const route of manifest.routes) inventory.set(route.screenId, scanUrl(route));
+  for (const surface of config.surfaces) inventory.set(surface.id, surface.url);
+  const scanReasons = new Map<string, string>();
+  function additionalScans(defaultReason: string): Pick<Coverage, 'additionalScreens'> {
+    const additionalScreens: AdditionalScreen[] = [];
+    for (const [screenId, url] of inventory) {
+      if (!affectedByScreen.has(screenId)) {
+        additionalScreens.push({ screenId, url, reason: scanReasons.get(screenId) ?? defaultReason });
+      }
+    }
+    return additionalScreens.length > 0 ? { additionalScreens } : {};
+  }
+  const sharedCodeReason = 'Shared app code may render on this screen. The known file mappings do not cover every consumer.';
+  for (const route of manifest.unusable ?? []) {
+    gaps.push({
+      ref: route.url,
+      state: 'skipped',
+      reason: `${route.reason} Name this route in usabl.routes.json with a visible screen id of its own, or change the route path.`,
+    });
+  }
+  for (const route of manifest.unreadable ?? []) {
+    gaps.push({
+      ref: route.line === null || route.wholeFile === true ? route.file : `${route.file}:${route.line}`,
+      state: 'skipped',
+      reason: `${route.reason} Write the routes into usabl.routes.json, which usabl reads instead of the router file.`,
+    });
+  }
+  if (uiFiles.length === 0 && dependencyReason === null && !fullInventory) {
+    return { changedFiles, affected: [], ...additionalScans(sharedCodeReason), unresolvedFiles, gaps, nothingToCheck: false, ...excluded };
+  }
+  const { graph, aliasConfig, closures: routeClosures, knownConsumers, unreadOnPath } = await loadRouteGraph();
   // usabl could not follow a tsconfig extends or references entry for a reason no committed file can
   // fix, such as a config a framework writes when it sets up, which the CI check never runs. It does
   // not know every path alias then, and a screen that reaches a changed UI file only through one
@@ -679,7 +706,7 @@ export async function computeCoverage(
   // screen, and a discovery note says why. See notFollowedAliasConfigNotes.
   const aliasEveryScreen = uiFiles.length > 0 && (aliasConfig.notFollowed?.length ?? 0) > 0;
   const everyScreenReason = fullInventory ? 'This command checks every registered app screen.'
-    : dependencyReason ?? (aliasEveryScreen ? UNFOLLOWED_ALIAS_CONFIG_REASON : null);
+    : dependencyReason;
   const wideBlastReason = everyScreenReason === null ? {} : { reason: everyScreenReason };
 
   const globalUiFiles = new Set(uiFiles.filter(isWideBlastFile));
@@ -704,28 +731,6 @@ export async function computeCoverage(
         ...wideBlastReason,
       });
     }
-    // The router fallback can find a route whose path yields no valid screen id. Wide blast would
-    // have queued that route, so leaving it out in silence would report the blast as covered
-    // while one discovered screen was never opened. It is written down as a gap instead, with
-    // the position and code point of the refused character and never the id itself, and the
-    // gate reads it as not covered. The route url is the ref, as a file path is for other gaps.
-    for (const route of manifest.unusable ?? []) {
-      gaps.push({
-        ref: route.url,
-        state: 'skipped',
-        reason: `${route.reason} Name this route in usabl.routes.json with a visible screen id of its own, or change the route path.`,
-      });
-    }
-    // The same holds for a route the router fallback could not read, and for a router file that
-    // does not parse: wide blast would have queued those routes, so the blast is not covered. The
-    // ref names the router file and the line, which is where the operator looks.
-    for (const route of manifest.unreadable ?? []) {
-      gaps.push({
-        ref: route.line === null || route.wholeFile === true ? route.file : `${route.file}:${route.line}`,
-        state: 'skipped',
-        reason: `${route.reason} Write the routes into usabl.routes.json, which usabl reads instead of the router file.`,
-      });
-    }
   }
 
   if (dependencyReason !== null && affectedByScreen.size === 0) {
@@ -741,10 +746,8 @@ export async function computeCoverage(
     }
   }
 
-  // Graph unresolvable entries are diagnostics about discovery fidelity.
-  // They are not coverage gaps unless a changed UI file maps to no screen. A file usabl did not
-  // read for imports is the one exception: it may load any file, so the screen whose closure holds
-  // it reaches every changed UI file. See unreadOnPath.
+  // A file with unread imports can hide consumers. Its route gets an additional scan
+  // reason. A changed file still needs an observed mapping to resolve its coverage gap.
   // A tsconfig usabl could not read may hide a screen from the plan for any changed UI file. See
   // unreadableAliasConfigGaps.
   if (uiFiles.length > 0) gaps.push(...unreadableAliasConfigGaps(aliasConfig));
@@ -766,16 +769,14 @@ export async function computeCoverage(
       if (closure !== undefined && !closure.has(file) && unread !== undefined) {
         // The screen may reach the file through a file whose imports usabl did not read.
         if (!unreadGuesses.includes(unread.reason)) unreadGuesses.push(unread.reason);
-        addAffected(affectedByScreen, {
-          screenId: route.screenId,
-          url: scanUrl(route),
-          provenance: 'route-graph',
-          importChain: [route.entryFile, unread.file, file],
-          reason: `${unread.reason}, including ${file}.`,
-        });
+        if (!scanReasons.has(route.screenId)) scanReasons.set(route.screenId, `${unread.reason}, including ${file}.`);
         continue;
       }
       if (closure === undefined || !closure.has(file)) {
+        continue;
+      }
+      if (!knownConsumers.get(route.screenId)?.has(file)) {
+        scanReasons.set(route.screenId, `An import on this route could resolve more than one way. One possible path reaches ${file}.`);
         continue;
       }
       mapped = true;
@@ -847,6 +848,7 @@ export async function computeCoverage(
   return {
     changedFiles,
     affected: [...affectedByScreen.values()],
+    ...additionalScans(aliasEveryScreen ? UNFOLLOWED_ALIAS_CONFIG_REASON : sharedCodeReason),
     unresolvedFiles,
     gaps,
     nothingToCheck: false,

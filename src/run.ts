@@ -146,6 +146,7 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
       : { changedFiles: inputs === 'all' ? [] : inputs, affected: [], unresolvedFiles: [], gaps: [], nothingToCheck: false };
     const docsCoverage = computeDocsCoverage(docsManifest, discoveredCoverage.changedFiles, undefined, opts.fullScan);
     const affected = [...discoveredCoverage.affected, ...docsCoverage.affected];
+    const planned = [...affected, ...(discoveredCoverage.additionalScreens ?? [])];
     // Idle means nothing UI-touching changed. A run whose scan configuration could not be read
     // cannot tell whether anything UI-touching changed, because the globs that decide it are the
     // ones it failed to read. Both states plan zero screens, so without this the two arrive at the
@@ -205,11 +206,11 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
     const scanned: ScreenScan[] = [];
     const canScan = loadedRequirements.ok && !nothingToCheck;
     if (canScan) {
-      for (const s of affected) {
+      for (const s of planned) {
         scanned.push(await deps.checkRunner.scan({
           id: s.screenId,
           url: s.url,
-          ...(s.profile !== undefined ? { profile: s.profile } : {}),
+          ...('profile' in s && s.profile !== undefined ? { profile: s.profile } : {}),
         }));
       }
     }
@@ -274,7 +275,7 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
       return {
         schemaVersion: 'usabl.result.v1',
         verdict: null,
-        summary: unseenRunSummary(unseenScreenIds),
+        summary: unseenRunSummary(unseenScreenIds, (discoveredCoverage.additionalScreens?.length ?? 0) > 0),
         screens,
         coverage,
         findings: [],
@@ -342,7 +343,7 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
       gated.verdict === 'verified'
         ? await mintReceipt(deps, config, {
             surfaces: ['cli'],
-            checked: coverageWithFloorGaps.affected.map((a) => a.screenId),
+            checked: screens.map((screen) => screen.screenId),
             notCovered: coverageWithFloorGaps.unresolvedFiles,
             applicability: summarizeApplicability(screens),
             findingsSummary: summarize(gated.findings),
@@ -415,10 +416,10 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
 
 // Read by the CLI, by `usabl enforce`, and by the baseline and prune refusals, so it has to say
 // what happened on its own. Per-screen detail is already on coverage.gaps.
-function unseenRunSummary(unseenScreenIds: string[]): string {
+function unseenRunSummary(unseenScreenIds: string[], includesAdditional: boolean): string {
   const count = unseenScreenIds.length;
   return (
-    `usabl never saw the application: all ${count} affected screen${count === 1 ? '' : 's'} ` +
+    `usabl never saw the application: all ${count} ${includesAdditional ? 'planned' : 'affected'} screen${count === 1 ? '' : 's'} ` +
     `(${unseenScreenIds.join(', ')}) scanned without rendering, so nothing was measured and no ` +
     'accessibility verdict would be honest. See coverage gaps for what each screen returned.'
   );

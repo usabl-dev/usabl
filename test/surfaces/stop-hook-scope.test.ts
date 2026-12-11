@@ -112,9 +112,15 @@ function hook() {
   const stdout: string[] = [];
   const stderr: string[] = [];
   const scanned: string[] = [];
+  const affected: string[] = [];
   const base = makeStopHookRunnerPorts({ startDir: repo, env: {} });
   const ports: StopHookRunnerPorts = {
     ...base,
+    runEngine: async (deps, loaded, options) => {
+      const result = await base.runEngine(deps, loaded, options);
+      affected.push(...result.coverage.affected.map(screen => screen.screenId));
+      return result;
+    },
     pins: memoryPinStore(),
     stdoutWrite: async (text) => {
       stdout.push(text);
@@ -137,7 +143,7 @@ function hook() {
       };
     },
   };
-  return { ports, scanned, stdout: () => stdout.join(''), stderr: () => stderr.join('') };
+  return { ports, scanned, affected, stdout: () => stdout.join(''), stderr: () => stderr.join('') };
 }
 
 // Each stop below runs several real git processes, and some tests stop two or three times, so
@@ -152,7 +158,8 @@ describe('the Stop hook checks what CI will check', { timeout: REAL_PROCESS_BUDG
 
     const h = hook();
     expect(await runStopHookFromStdin('{}', h.ports)).toBe(0);
-    expect(h.scanned).toEqual(['home']);
+    expect(h.affected).toEqual(['home']);
+    expect(h.scanned).toEqual(['home', 'other']);
     expect(h.stderr()).not.toContain('IDLE');
     expect(h.stderr()).toContain('VERIFIED');
   });
@@ -166,7 +173,8 @@ describe('the Stop hook checks what CI will check', { timeout: REAL_PROCESS_BUDG
 
     const h = hook();
     await runStopHookFromStdin('{}', h.ports);
-    expect(h.scanned).toEqual(['home']);
+    expect(h.affected).toEqual(['home']);
+    expect(h.scanned).toEqual(['home', 'other']);
   });
 
   it('says nothing to check when the branch changed no UI file', async () => {
@@ -208,7 +216,8 @@ describe('the receipt binds the starting commit', { timeout: REAL_PROCESS_BUDGET
     // No trusted branch yet, so this stop checks only the uncommitted change.
     const first = hook();
     await runStopHookFromStdin('{}', first.ports);
-    expect(first.scanned).toEqual(['home']);
+    expect(first.affected).toEqual(['home']);
+    expect(first.scanned).toEqual(['home', 'other']);
     expect(first.stderr()).toContain('VERIFIED');
     expect((await storedReceipt()).baseRevision).toBeNull();
 
@@ -291,7 +300,8 @@ describe('no trusted branch at all', { timeout: REAL_PROCESS_BUDGET_MS }, () => 
     await write('src/App.tsx', 'export const App = 2;\n');
     const h = hook();
     await runStopHookFromStdin('{}', h.ports);
-    expect(h.scanned).toEqual(['home']);
+    expect(h.affected).toEqual(['home']);
+    expect(h.scanned).toEqual(['home', 'other']);
     expect(h.stderr()).toContain('VERIFIED');
     expect(h.stderr()).toContain(NOTE);
     expect(h.stderr()).toContain('git remote set-head origin --auto');
@@ -318,7 +328,8 @@ describe('no trusted branch at all', { timeout: REAL_PROCESS_BUDGET_MS }, () => 
     await write('src/App.tsx', 'export const App = 2;\n');
     const h = hook();
     await runStopHookFromStdin('{}', h.ports);
-    expect(h.scanned).toEqual(['home']);
+    expect(h.affected).toEqual(['home']);
+    expect(h.scanned).toEqual(['home', 'other']);
     const first = h.stderr().split('\n')[0] ?? '';
     expect(verdictParentheses(first)).toMatch(/^VERIFIED \(exit 0, /);
     expect(verdictParentheses(first)).toContain(WARNING);
@@ -615,7 +626,8 @@ describe('a stale origin/HEAD after the default branch moves', { timeout: REAL_P
 
     const h = hook();
     await runStopHookFromStdin('{}', h.ports);
-    expect(h.scanned).toEqual(['home']);
+    expect(h.affected).toEqual(['home']);
+    expect(h.scanned).toEqual(['home', 'other']);
     expect(h.stderr()).not.toContain('this branch sets usabl up');
     expect((await storedReceipt()).baseRevision).toBe(commitOf('origin/main'));
   });
@@ -634,7 +646,8 @@ describe('a stale origin/HEAD after the default branch moves', { timeout: REAL_P
     const h = hook();
     await runStopHookFromStdin('{}', h.ports);
     expect(h.stdout()).not.toContain('"decision":"block"');
-    expect(h.scanned).toEqual(['home']);
+    expect(h.affected).toEqual(['home']);
+    expect(h.scanned).toEqual(['home', 'other']);
     expect(h.stderr()).toContain('Note: this branch sets usabl up.');
   });
 
@@ -652,7 +665,8 @@ describe('a stale origin/HEAD after the default branch moves', { timeout: REAL_P
     const h = hook();
     await runStopHookFromStdin('{}', h.ports);
     expect(h.stdout()).not.toContain('"decision":"block"');
-    expect(h.scanned).toEqual(['home']);
+    expect(h.affected).toEqual(['home']);
+    expect(h.scanned).toEqual(['home', 'other']);
     expect(h.stderr()).toContain('Note: this branch sets usabl up.');
   });
 
@@ -669,7 +683,8 @@ describe('a stale origin/HEAD after the default branch moves', { timeout: REAL_P
       const h = hook();
       await runStopHookFromStdin('{}', h.ports);
       expect(h.stdout()).not.toContain('"decision":"block"');
-      expect(h.scanned).toEqual(['home']);
+      expect(h.affected).toEqual(['home']);
+      expect(h.scanned).toEqual(['home', 'other']);
       expect(h.stderr()).toContain('Note: this branch sets usabl up.');
     }
 
@@ -1054,7 +1069,8 @@ describe('the scope in the cases that look like a missing starting commit', { ti
 
     const h = hook();
     await runStopHookFromStdin('{}', h.ports);
-    expect(h.scanned).toEqual(['home']);
+    expect(h.affected).toEqual(['home']);
+    expect(h.scanned).toEqual(['home', 'other']);
     expect((await storedReceipt()).baseRevision).toBe(commitOf('main'));
   });
 
@@ -1080,7 +1096,8 @@ describe('the scope in the cases that look like a missing starting commit', { ti
 
     const second = hook();
     await runStopHookFromStdin('{}', second.ports);
-    expect(second.scanned).toEqual(['home']);
+    expect(second.affected).toEqual(['home']);
+    expect(second.scanned).toEqual(['home', 'other']);
     expect((await storedReceipt()).baseRevision).toBe(commitOf('main'));
     expect(commitOf('main')).not.toBe(oldBase);
   });
@@ -1098,7 +1115,8 @@ describe('the scope in the cases that look like a missing starting commit', { ti
     await write('src/App.tsx', 'export const App = 2;\n');
     const h = hook();
     await runStopHookFromStdin('{}', h.ports);
-    expect(h.scanned).toEqual(['home']);
+    expect(h.affected).toEqual(['home']);
+    expect(h.scanned).toEqual(['home', 'other']);
     expect((await storedReceipt()).baseRevision).toBe(commitOf('origin/main'));
   });
 
@@ -1110,7 +1128,8 @@ describe('the scope in the cases that look like a missing starting commit', { ti
 
     const h = hook();
     await runStopHookFromStdin('{}', h.ports);
-    expect(h.scanned).toEqual(['home']);
+    expect(h.affected).toEqual(['home']);
+    expect(h.scanned).toEqual(['home', 'other']);
     expect((await storedReceipt()).baseRevision).toBe(pushed);
   });
 });

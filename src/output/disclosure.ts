@@ -12,7 +12,13 @@
  *
  * This unit renders no verdict and reads no coverage rule. It formats what the gate already said.
  */
-import type { CoverageGap, Finding } from '../contracts/index.js';
+import type { Coverage, CoverageGap, Finding } from '../contracts/index.js';
+
+export function additionalScreenNotice(coverage: Coverage): string[] {
+  const count = Array.isArray(coverage.additionalScreens) ? coverage.additionalScreens.length : 0;
+  if (count === 0) return [];
+  return [`The plan includes ${count} additional app screen${count === 1 ? '' : 's'} that may use shared code.`];
+}
 
 /**
  * Printed in place of a fix when the engine recorded none. Only five axe rules carry a curated

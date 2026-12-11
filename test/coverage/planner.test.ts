@@ -331,9 +331,7 @@ describe('computeCoverage', () => {
     expect(cov.gaps.map((gap) => gap.state)).toEqual(['skipped', 'unresolved']);
   });
 
-  it('does not report an unusable fallback route as a gap when no wide-blast file changed', async () => {
-    // Fallback routes have no entry file, so only wide blast can queue them. A change that does
-    // not touch a wide-blast file would never have scanned the route, so there is nothing to gap.
+  it('reports an unusable fallback route when an app change needs additional scans', async () => {
     const fs = fsOf({
       'src/router.tsx': `export const App = () => <Routes><Route path="/acct\u202eadmin" element={<Admin />} /></Routes>;`,
       'src/pages/Other.tsx': `export default function Other() {}`,
@@ -341,7 +339,7 @@ describe('computeCoverage', () => {
     const cov = await computeCoverage(fs, baseConfig, ['src/pages/Other.tsx']);
 
     expect(cov.affected).toEqual([]);
-    expect(cov.gaps.map((gap) => gap.state)).toEqual(['unresolved']);
+    expect(cov.gaps.map((gap) => gap.state)).toEqual(['skipped', 'unresolved']);
   });
 
   it('records unresolved coverage when wide-blast matches and no routes exist', async () => {
@@ -683,11 +681,12 @@ describe('computeCoverage', () => {
       'src/Widget.vue': `<template><div /></template>`,
     });
     const cov = await computeCoverage(fs, baseConfig, ['src/Widget.tsx']);
-    expect(cov.affected.map((screen) => screen.screenId).sort()).toEqual(['a', 'b']);
+    expect(cov.affected.map((screen) => screen.screenId)).toEqual(['a']);
+    expect(cov.additionalScreens?.map(screen => screen.screenId)).toContain('b');
     expect(cov.unresolvedFiles).toEqual([]);
   });
 
-  it('maps a change to either candidate of an ambiguous import, and names both when a file is unmapped', async () => {
+  it('scans for either candidate of an ambiguous import and keeps the unresolved change visible', async () => {
     const fs = fsOf({
       'usabl.routes.json': JSON.stringify({
         routes: [{ screenId: 'page', url: '/page', entryFile: 'src/Page.tsx' }],
@@ -699,8 +698,9 @@ describe('computeCoverage', () => {
     });
     for (const changed of ['src/Widget.tsx', 'src/Widget.vue']) {
       const cov = await computeCoverage(fs, { ...baseConfig, uiFileGlobs: ['src/**/*.tsx', 'src/**/*.vue'] }, [changed]);
-      expect(cov.affected.map((screen) => screen.screenId)).toEqual(['page']);
-      expect(cov.unresolvedFiles).toEqual([]);
+      expect(cov.affected).toEqual([]);
+      expect(cov.additionalScreens?.map(screen => screen.screenId)).toContain('page');
+      expect(cov.unresolvedFiles).toEqual([changed]);
     }
     // The ambiguity stays disclosed in the gap of a changed file that maps to no screen.
     const orphan = await computeCoverage(fs, baseConfig, ['src/Orphan.tsx']);
@@ -712,7 +712,7 @@ describe('computeCoverage', () => {
   // A monorepo app's own tsconfig sets its aliases. Reading only the root config resolved the
   // app's @/ imports into the root src folder, so a changed component the app renders mapped to
   // no screen.
-  it('resolves aliases from the app folder of the router file in a monorepo', async () => {
+  it('checks the app route when root and app configs map its alias to different folders', async () => {
     const fs = fsOf({
       'tsconfig.json': JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['src/*'] } } }),
       'packages/admin/tsconfig.json': JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['src/*'] } } }),
@@ -729,8 +729,9 @@ describe('computeCoverage', () => {
       discovery: { routerFile: 'packages/admin/src/router.tsx', wideBlastGlobs: [] },
     };
     const cov = await computeCoverage(fs, config, ['packages/admin/src/components/Card.tsx']);
-    expect(cov.unresolvedFiles).toEqual([]);
-    expect(cov.affected.map((screen) => screen.screenId)).toEqual(['home']);
+    expect(cov.unresolvedFiles).toEqual(['packages/admin/src/components/Card.tsx']);
+    expect(cov.affected).toEqual([]);
+    expect(cov.additionalScreens?.map(screen => screen.screenId)).toEqual(['home']);
   });
 
   // The tsconfig and the Vite config of an app can sit in different folders. Reading only the
@@ -787,8 +788,8 @@ describe('computeCoverage', () => {
     });
     for (const changed of ['apps/web/src/components/Card.tsx', 'legacy/components/Card.tsx']) {
       const cov = await computeCoverage(fs, sharedCardConfig, [changed]);
-      expect(cov.unresolvedFiles).toEqual([]);
-      expect(cov.affected.map((screen) => screen.screenId)).toContain('home');
+      expect(cov.unresolvedFiles).toEqual(changed.startsWith('legacy/') ? [changed] : []);
+      expect(cov.additionalScreens?.map(screen => screen.screenId)).toContain('home');
       expect(cov.discoveryNotes).toHaveLength(1);
       expect(cov.discoveryNotes?.[0]?.ref).toBe('apps/web/src/Home.tsx');
       expect(cov.discoveryNotes?.[0]?.reason).toContain("'@/components/Card'");

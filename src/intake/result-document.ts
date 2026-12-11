@@ -27,6 +27,7 @@
  */
 import type {
   AffectedScreen,
+  AdditionalScreen,
   AnnouncementToken,
   AppSourceMapping,
   Coverage,
@@ -401,6 +402,15 @@ function excludedFile(value: unknown, field: string): ExcludedFile {
   };
 }
 
+function additionalScreen(value: unknown, field: string): AdditionalScreen {
+  const source = record(value, field);
+  return {
+    screenId: text(source['screenId'], at(field, 'screenId')),
+    url: text(source['url'], at(field, 'url')),
+    reason: text(source['reason'], at(field, 'reason')),
+  };
+}
+
 function coverage(value: unknown, field: string): Coverage {
   const source = record(value, field);
   const out: Coverage = {
@@ -410,6 +420,9 @@ function coverage(value: unknown, field: string): Coverage {
     gaps: list(source['gaps'], at(field, 'gaps'), gap),
     nothingToCheck: flag(source['nothingToCheck'], at(field, 'nothingToCheck')),
   };
+  if (has(source, 'additionalScreens')) {
+    out.additionalScreens = list(source['additionalScreens'], at(field, 'additionalScreens'), additionalScreen);
+  }
   // Absent in a Result from an engine that never excluded a file. Disclosure only, never a gap.
   if (has(source, 'excludedFiles')) {
     out.excludedFiles = list(source['excludedFiles'], at(field, 'excludedFiles'), excludedFile);

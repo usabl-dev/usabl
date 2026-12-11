@@ -25,6 +25,7 @@ import { serializeRecord } from '../../src/history/record.js';
 import type { SessionPinStore } from '../../src/surfaces/session-pin-store.js';
 import type { StopHookDeadlinePort } from '../../src/surfaces/stop-hook-deadline.js';
 import { dialogAt, entryFor, floorOf, fullScreen, recordOf } from '../history/helpers.js';
+import { recordAffected } from '../support/record-affected.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
 const state = vi.hoisted(() => ({
@@ -188,12 +189,20 @@ async function stop(
   session = 's1',
   active = false,
   deadline: StopHookDeadlinePort | null = null,
-): Promise<{ stdout: string; stderr: string; scanned: string[] }> {
+): Promise<{ stdout: string; stderr: string; scanned: string[]; affected: string[] }> {
   const out: string[] = [];
   const decision: string[] = [];
+  const affected: string[] = [];
   state.scanned = [];
+  const base = makeStopHookRunnerPorts({ startDir: repo, env: {} });
+  const run = recordAffected(base.runEngine, affected);
+  let pending: ReturnType<typeof run> | undefined;
   const ports = {
-    ...makeStopHookRunnerPorts({ startDir: repo, env: {} }),
+    ...base,
+    runEngine: (...args: Parameters<typeof run>) => {
+      pending = run(...args);
+      return pending;
+    },
     ...(deadline === null ? {} : { deadline }),
     pins,
     stdoutWrite: async (text: string) => {
@@ -204,7 +213,9 @@ async function stop(
     },
   };
   await runStopHookFromStdin(JSON.stringify({ session_id: session, stop_hook_active: active }), ports);
-  return { stdout: decision.join(''), stderr: out.join(''), scanned: [...state.scanned] };
+  // The deadline lets the hook answer while its engine is finishing. Drain it before the next stop.
+  if (deadline !== null) await pending;
+  return { stdout: decision.join(''), stderr: out.join(''), scanned: [...state.scanned], affected };
 }
 
 async function check(): Promise<{ code: number; text: string }> {
@@ -222,7 +233,8 @@ function storedPins(pins: PinStore): Record<string, string> {
 async function firstStopRegression(pins: PinStore): Promise<void> {
   state.drafts = TWO_DIALOGS;
   const first = await stop(pins);
-  expect(first.scanned).toEqual(['other']);
+  expect(first.affected).toEqual(['other']);
+  expect(first.scanned).toEqual(['other', 'home']);
   const block = blockOf(first.stdout);
   expect(block.decision).toBe('block');
   expect(block.reason).toMatch(/REGRESSION/u);
@@ -255,7 +267,8 @@ async function expectDebtDrift(pins: PinStore): Promise<{ reason: string }> {
 async function expectRegressionNoDrift(pins: PinStore): Promise<void> {
   const next = await stop(pins);
   expect(next.stdout + next.stderr).not.toMatch(/drift/u);
-  expect(next.scanned).toEqual(['other']);
+  expect(next.affected).toEqual(['other']);
+  expect(next.scanned).toEqual(['other', 'home']);
   const block = blockOf(next.stdout);
   expect(block.decision).toBe('block');
   expect(block.reason).toMatch(/REGRESSION/u);
@@ -448,7 +461,8 @@ describe('the accepted debt rose during a session', { timeout: REAL_PROCESS_BUDG
     await writeFile(path, JSON.stringify(receipt, null, 2));
     const first = await stop(pins);
     expect(first.stderr).not.toContain(FAST_PATH);
-    expect(first.scanned).toEqual(['other']);
+    expect(first.affected).toEqual(['other']);
+    expect(first.scanned).toEqual(['other', 'home']);
     expect(first.stderr).toMatch(/^VERIFIED/mu);
     expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:/u);
     await shallowAtM(main);
@@ -500,7 +514,7 @@ async function expectNotReadAtStart(pins: PinStore): Promise<void> {
   }
 }
 
-// Lets the event loop run, so work the stop left running after its answer can end.
+// Keep the simulated scan running while the hook answers its deadline.
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 50));
 
 /**
@@ -539,7 +553,6 @@ async function firstStopPastDeadline(pins: PinStore): Promise<void> {
     await settle();
   };
   const first = await stop(pins, 's1', false, deadline.port);
-  await settle();
   state.onScan = null;
   expect(first.stdout + first.stderr).toMatch(/usabl ran out of time/u);
   expect(first.stdout + first.stderr).not.toMatch(/^VERIFIED/mu);
@@ -647,7 +660,8 @@ describe('a first stop whose run fails', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     expect(storedPins(pins)[DEBT_PIN]).toBeUndefined();
     await restore();
     const next = await stop(pins);
-    expect(next.scanned).toEqual(['other']);
+    expect(next.affected).toEqual(['other']);
+    expect(next.scanned).toEqual(['other', 'home']);
     expect(next.stdout + next.stderr).not.toMatch(/drift|could not read the accepted debt/u);
     expect(next.stderr).toMatch(/^VERIFIED/mu);
     expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:[0-9a-f]{64}:/u);
@@ -724,7 +738,8 @@ describe('honest debt during a session', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     await write('src/Other.tsx', `export const Other = ${String(edit)};\n`);
     git('commit', '-q', '-am', 'change the other screen again');
     const ran = await stop(pins);
-    expect(ran.scanned).toEqual(['other']);
+    expect(ran.affected).toEqual(['other']);
+    expect(ran.scanned).toEqual(['other', 'home']);
     expect(ran.stdout + ran.stderr).not.toMatch(/drift/u);
     expect(ran.stderr).toMatch(/^VERIFIED/mu);
     const after = await stop(pins);

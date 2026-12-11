@@ -144,12 +144,12 @@ export function overdueLine(entry: OverdueDebtEntry): string {
   return `screen ${screen}, rule ${rule}: ${overdueFacts(entry)}`;
 }
 
-/** The warning line for overdue debt on screens a change does not touch, or null when there is none. */
+/** The warning for accepted overdue debt outside the known affected screens. */
 export function overdueWarningSentence(overdue: OverdueDebt | undefined): string | null {
   if (overdue === undefined || !Array.isArray(overdue.elsewhere) || overdue.elsewhere.length === 0) return null;
   const count = overdue.elsewhere.reduce((sum, entry) => sum + (Number.isInteger(entry.barriers) ? entry.barriers : 0), 0);
   return (
-    `Warning: ${barriers(count)} on screens this change does not touch ${count === 1 ? 'is' : 'are'} overdue. ` +
+    `Warning: ${barriers(count)} outside the known affected screens ${count === 1 ? 'is' : 'are'} overdue. ` +
     'This does not block the change. Run usabl debt to see them.'
   );
 }

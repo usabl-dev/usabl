@@ -226,6 +226,7 @@ interface Stopped {
   stdout: string;
   stderr: string;
   scanned: string[];
+  affected: string[];
   decision: string;
   reason: string;
   runOptions: RunOptions[];
@@ -235,6 +236,7 @@ async function stop(pins: SessionPinStore, active = false): Promise<Stopped> {
   const out: string[] = [];
   const decision: string[] = [];
   const runOptions: RunOptions[] = [];
+  const affected: string[] = [];
   state.scanned = [];
   const base = makeStopHookRunnerPorts({ startDir: repo, env: {} });
   const ports = {
@@ -242,7 +244,9 @@ async function stop(pins: SessionPinStore, active = false): Promise<Stopped> {
     pins,
     runEngine: async (deps: Deps, cfg: UsablConfig, opts?: RunOptions) => {
       runOptions.push(opts ?? {});
-      return base.runEngine(deps, cfg, opts);
+      const result = await base.runEngine(deps, cfg, opts);
+      affected.push(...result.coverage.affected.map(screen => screen.screenId));
+      return result;
     },
     stdoutWrite: async (text: string) => {
       decision.push(text);
@@ -257,6 +261,7 @@ async function stop(pins: SessionPinStore, active = false): Promise<Stopped> {
     stdout: decision.join(''),
     stderr: out.join(''),
     scanned: [...state.scanned],
+    affected,
     decision: block.decision ?? 'allow',
     reason: block.reason ?? '',
     runOptions,
@@ -321,7 +326,8 @@ describe('the debt main confirmed after the branch left it', { timeout: REAL_PRO
     state.drafts = TWO_DIALOGS;
     expect((await check(['check', '--ci', '--trusted-ref', main.b, '--json'])).code).toBe(1);
     const stopped = await stop(memoryPinStore());
-    expect(stopped.scanned).toEqual(['other']);
+    expect(stopped.affected).toEqual(['other']);
+    expect(stopped.scanned).toEqual(['other', 'home']);
     expect(stopped.decision).toBe('block');
     expect(stopped.reason).toMatch(/REGRESSION/u);
     expect(stopped.reason).toMatch(BEHIND_LINE);
@@ -353,15 +359,17 @@ describe('the debt main confirmed after the branch left it', { timeout: REAL_PRO
     expect((await check(['check', '--ci', '--trusted-ref', main.b, '--json'])).code).toBe(1);
   });
 
-  it('does not block when the fix main confirmed is on a screen the branch does not check', async () => {
+  it('blocks when an additional screen brings back a barrier that main fixed', async () => {
     const main = await setUp({ touch: 'src/App.tsx' });
     state.drafts = TWO_DIALOGS;
-    expect((await check(['check', '--ci', '--trusted-ref', main.b, '--json'])).code).toBe(0);
+    expect((await check(['check', '--ci', '--trusted-ref', main.b, '--json'])).code).toBe(1);
     const stopped = await stop(memoryPinStore());
-    expect(stopped.scanned).toEqual(['home']);
-    expectVerified(stopped);
-    expect(stopped.stderr).not.toContain(NOT_JUDGED_NOTE);
-    expect((await check()).code).toBe(0);
+    expect(stopped.affected).toEqual(['home']);
+    expect(stopped.scanned).toEqual(['home', 'other']);
+    expect(stopped.decision).toBe('block');
+    expect(stopped.reason).toMatch(/REGRESSION/u);
+    expect(stopped.reason).toMatch(BEHIND_LINE);
+    expect((await check()).code).toBe(1);
   });
 
   it('changes nothing for a branch level with main, and adds one pin name', async () => {
@@ -810,7 +818,8 @@ describe('receipts and the tip of the trusted branch', { timeout: REAL_PROCESS_B
     git('update-ref', 'refs/remotes/origin/main', c);
     const stopped = await stop(memoryPinStore());
     expect(stopped.stderr).not.toContain(FAST_PATH);
-    expect(stopped.scanned).toEqual(['other']);
+    expect(stopped.affected).toEqual(['other']);
+    expect(stopped.scanned).toEqual(['other', 'home']);
     expect(stopped.decision).toBe('block');
     expect(stopped.reason).toMatch(/REGRESSION/u);
   });
