@@ -1,5 +1,15 @@
 {
   "name": "monorepo-shape",
   "private": true,
-  "workspaces": ["packages/*"]
+  "workspaces": [
+    "packages/*"
+  ],
+  "devDependencies": {
+    "@vitejs/plugin-react": "6.0.1",
+    "vite": "8.4.2"
+  },
+  "scripts": {
+    "dev": "vite packages/admin --config packages/admin/vite.config.ts",
+    "build": "npm run build --workspaces --if-present"
+  }
 }
