@@ -16,7 +16,7 @@ import {
   isBlockingBarrier,
 } from './disclosure.js';
 import { boundField } from './bounded-text.js';
-import { ADVISORY_HEADING, ADVISORY_NOTE_SENTENCES, isAdvisoryFinding } from './disclosure.js';
+import { additionalScreenNotice, ADVISORY_HEADING, ADVISORY_NOTE_SENTENCES, isAdvisoryFinding } from './disclosure.js';
 import { SANDBOX_OFF_NOTICE } from './sandbox-notice.js';
 import {
   GRADIENT_CONTRAST_CHECK,
@@ -530,6 +530,7 @@ export function formatSummary(result: Result, verdictNote?: string): string {
   lines.push(...renderNotes(result));
   lines.push(...renderExcludedFiles(result));
   lines.push(...renderDiscoveryNotes(result));
+  lines.push(...additionalScreenNotice(result.coverage).map(line => `  ${line}`));
   lines.push(...renderBrowserSandbox(result));
   lines.push(...renderNoHistory(result));
   if (result.dirtyGuardedPaths.length > 0) {

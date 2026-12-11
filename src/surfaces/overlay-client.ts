@@ -328,7 +328,7 @@ export const overlayClientSource = `(() => {
   // Split findings into the screen the browser is on and every other scanned screen.
   //
   // The overlay is screen-aware: it guides the developer one screen at a time. It matches the live
-  // pathname to a scanned screen through coverage.affected, then partitions findings by screenId.
+  // pathname to a planned screen, then partitions findings by screenId.
   // "here" is a flat list of this screen's findings, each individually locatable. "elsewhere" is a
   // per-screen count plus a path to navigate to, and never the other screens' individual findings.
   //
@@ -345,6 +345,9 @@ export const overlayClientSource = `(() => {
     const affected = (payload && payload.coverage && Array.isArray(payload.coverage.affected))
       ? payload.coverage.affected
       : [];
+    const additional = (payload && payload.coverage && Array.isArray(payload.coverage.additionalScreens))
+      ? payload.coverage.additionalScreens
+      : [];
     const findings = (payload && Array.isArray(payload.findings)) ? payload.findings : [];
     const normalizedCurrent = normalizePath(currentPath);
 
@@ -359,8 +362,11 @@ export const overlayClientSource = `(() => {
     const otherScreenPaths = new Set();
     const screenPath = new Map();
     const screenIds = new Set();
+    const duplicateIds = new Set();
+    const bestMatches = new Set();
     const screenLocations = new Set();
-    for (const screen of affected) {
+    for (const screen of [...affected, ...additional]) {
+      if (screenIds.has(screen.screenId)) duplicateIds.add(screen.screenId);
       screenIds.add(screen.screenId);
       const location = locationKeyOf(screen.url);
       if (location !== null) {
@@ -388,7 +394,17 @@ export const overlayClientSource = `(() => {
         currentScreenId = screen.screenId;
         currentScreenLocation = location;
         currentScreenPath = path;
+        bestMatches.clear();
+        bestMatches.add(screen.screenId);
+      } else if (locationScore === bestLocation && pathScore === bestPath) {
+        bestMatches.add(screen.screenId);
       }
+    }
+    const ambiguous = bestMatches.size > 1 || duplicateIds.has(currentScreenId);
+    if (ambiguous) {
+      currentScreenId = null;
+      currentScreenLocation = null;
+      currentScreenPath = null;
     }
 
     const hereBlocking = [];
@@ -445,7 +461,8 @@ export const overlayClientSource = `(() => {
       // Prefer the scan-time pathname for this screen when we have one, so the navigating link is a
       // real route. When a finding names a screen that is not in coverage.affected, we have no path
       // and omit the link rather than guess a route that may not exist.
-      const path = screenPath.get(entry.screenId) || null;
+      const path = duplicateIds.has(entry.screenId) || (ambiguous && bestMatches.has(entry.screenId))
+        ? null : screenPath.get(entry.screenId) || null;
       elsewhereTotal += entry.count;
       elsewhereBlockingTotal += entry.blockingCount;
       elsewhereAdvisoryTotal += entry.advisoryCount;
@@ -470,6 +487,7 @@ export const overlayClientSource = `(() => {
 
     return {
       matched: currentScreenId !== null,
+      ambiguous,
       currentScreenId,
       currentPath: normalizedCurrent,
       here,
@@ -480,7 +498,7 @@ export const overlayClientSource = `(() => {
       elsewhereTotal,
       elsewhereBlockingTotal,
       elsewhereAdvisoryTotal,
-      gap: gaps.here,
+      gap: ambiguous ? null : gaps.here,
       unattributedGaps: gaps.unattributed,
     };
   }
@@ -636,6 +654,7 @@ export const overlayClientSource = `(() => {
   function emptySplit(currentPath) {
     return {
       matched: false,
+      ambiguous: false,
       currentScreenId: null,
       currentPath: normalizePath(currentPath),
       here: [],
@@ -898,6 +917,10 @@ export const overlayClientSource = `(() => {
       return 'usabl has not loaded a result yet.';
     }
     const verdict = verdictFor(payload, error, scanning);
+    if (split.ambiguous) {
+      const detail = 'This page matches more than one screen in the scan. The findings below are grouped by their reported screen.';
+      return verdict.key === 'approval' ? [...approvalLines(payload, split), detail] : detail;
+    }
     if (verdict.key === 'not-covered') {
       // not_covered has two causes. When coverage failed, part of the change was not checked, and
       // the sentence says so. When the only cause is a check usabl could not decide, the screens
@@ -1053,6 +1076,9 @@ export const overlayClientSource = `(() => {
     }
 
     const word = verdict.word.toLowerCase();
+    if (split.ambiguous) {
+      return { key: verdict.key, symbol: '?', count: null, label: 'usabl: ' + word + '. usabl cannot identify this screen. Open inspector.' };
+    }
     if (!isSettledClean(verdict.key)) {
       if (split.matched && split.hereBlocking.length > 0) {
         return {
@@ -2960,6 +2986,11 @@ export const overlayClientSource = `(() => {
     const section = make('section', 'section current-screen');
     const heading = make('div', 'section-heading');
     heading.appendChild(make('h3', '', 'Findings on this screen'));
+    if (split.ambiguous) {
+      section.appendChild(heading);
+      section.appendChild(make('p', 'empty', 'This page matches more than one screen. Read the findings by screen below.'));
+      return section;
+    }
 
     if (split.gap) {
       // In scope but not checked. An empty list here must not read as a clean screen.
@@ -3118,6 +3149,7 @@ export const overlayClientSource = `(() => {
   // screens are debt the gate has already accepted. Telling a developer to go and work on a run
   // that holds nothing against them is the same defect one screen over.
   function elsewhereLead(payload, split) {
+    if (split.ambiguous) return 'Findings are grouped by the screen labels recorded during the scan.';
     if (isSettledClean(verdictFor(payload, false, false).key)) {
       // Advisory findings were never recorded, so the sentence names them only as findings.
       return split.elsewhereAdvisoryTotal > 0
@@ -3145,7 +3177,7 @@ export const overlayClientSource = `(() => {
     }
     const section = make('section', 'section elsewhere');
     const heading = make('div', 'section-heading');
-    heading.appendChild(make('h3', '', 'On other screens'));
+    heading.appendChild(make('h3', '', split.ambiguous ? 'Findings by screen' : 'On other screens'));
     // "finding", not "issue": this count holds barriers and recorded debt together, and only the
     // per-screen rows below can say which is which.
     heading.appendChild(make('span', 'section-count', countLabel(split.elsewhereTotal, 'finding')));
@@ -3219,7 +3251,7 @@ export const overlayClientSource = `(() => {
       appendTokenList(
         definition,
         value,
-        term === 'Affected screens' || term === 'Checked screens' ? 'screen-token' : 'path-token',
+        term === 'Affected screens' || term === 'Additional screens' || term === 'Checked screens' ? 'screen-token' : 'path-token',
       );
     } else {
       definition.textContent = displayText(value);
@@ -3238,6 +3270,9 @@ export const overlayClientSource = `(() => {
 
     const list = make('dl', 'coverage-list');
     appendDefinition(list, 'Affected screens', payload.coverage.affected.map((screen) => screen.screenId));
+    if (payload.coverage.additionalScreens && payload.coverage.additionalScreens.length > 0) {
+      appendDefinition(list, 'Additional screens', payload.coverage.additionalScreens.map((screen) => screen.screenId));
+    }
     appendDefinition(list, 'Unresolved files', payload.coverage.unresolvedFiles);
     list.appendChild(make('dt', '', 'Coverage gaps'));
     const gaps = make('dd');
@@ -3441,7 +3476,8 @@ export const overlayClientSource = `(() => {
         make(
           'span',
           'screen-counts',
-          split.here.length + ' here · ' + split.elsewhereTotal + ' on other screens',
+          split.ambiguous ? countLabel(split.elsewhereTotal, 'finding') + ' across the scan'
+            : split.here.length + ' here · ' + split.elsewhereTotal + ' on other screens',
         ),
       );
     }

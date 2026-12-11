@@ -29,6 +29,7 @@ export interface OverlayProjection {
   summary: string;
   coverage: {
     affected: Result['coverage']['affected'];
+    additionalScreens?: NonNullable<Result['coverage']['additionalScreens']>;
     unresolvedFiles: Result['coverage']['unresolvedFiles'];
     gaps: Result['coverage']['gaps'];
     // Carried through because a null verdict means two different things. With nothingToCheck true
@@ -392,6 +393,7 @@ export function projectOverlay(
     summary: frameUntrusted(safe.summary),
     coverage: {
       affected: safe.coverage.affected,
+      ...(safe.coverage.additionalScreens === undefined ? {} : { additionalScreens: safe.coverage.additionalScreens }),
       unresolvedFiles: safe.coverage.unresolvedFiles,
       gaps: safe.coverage.gaps.map((gap) => ({ ref: gap.ref, state: gap.state, reason: frameUntrusted(gap.reason) })),
       nothingToCheck: safe.coverage.nothingToCheck,

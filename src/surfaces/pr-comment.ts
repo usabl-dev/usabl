@@ -20,7 +20,7 @@ import { NOT_A_LIST, ownEntry, wholeNumberText } from '../output/carried.js';
 import { listFileNotes } from '../output/file-notes.js';
 import { computeConformance } from '../output/conformance.js';
 import { fixOrAbsence, isBlockingBarrier, UNRECOGNIZED_GAP_STATE } from '../output/disclosure.js';
-import { ADVISORY_HEADING, ADVISORY_NOTE, isAdvisoryFinding } from '../output/disclosure.js';
+import { additionalScreenNotice, ADVISORY_HEADING, ADVISORY_NOTE, isAdvisoryFinding } from '../output/disclosure.js';
 import { unconfirmedNotice } from '../output/floor-notice.js';
 import { hasKnownLimits, screenNotes } from '../output/notes.js';
 import { debtSentence, overdueFacts, overdueLabels, overdueNextStep, overdueWarningSentence, trackingOffSentence } from '../output/debt.js';
@@ -1425,6 +1425,7 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
       COMMENT_MARKER,
       projectHeadline(safe.verdict, hasKnownLimits(safe), approvalReasons(safe).requirementsUnloaded),
       ...renderAccessibilitySplit(safe),
+      ...additionalScreenNotice(safe.coverage),
       ...renderJudge(safe),
     ]),
     { kind: 'cut-note' },

@@ -225,14 +225,14 @@ export interface AffectedScreen {
   url: string;
   provenance: 'route-graph' | 'wide-blast' | 'manual' | 'docs-manifest';
   importChain?: string[];
-  // Why a wide-blast screen is checked, naming the changed file, when a dependency change of the
-  // app queued it: a change to the app's dependencies or to a lockfile. When usabl checks every
-  // screen because it could not follow a tsconfig extends or references entry, a fixed sentence that
-  // says so; the discovery notes name the config. For a route-graph screen,
-  // why it is checked when its import chain passes a file usabl did not read for imports, which
-  // may load any file. Absent otherwise.
+  // Why this change or command applies to every screen.
   reason?: string;
   profile?: ProfileName;
+}
+export interface AdditionalScreen {
+  screenId: string;
+  url: string;
+  reason: string;
 }
 /**
  * One floored identity where the evidence floor records more barriers than the run observed.
@@ -331,6 +331,8 @@ export interface CoverageGap {
 export interface Coverage {
   changedFiles: string[];
   affected: AffectedScreen[];
+  // App screens that may share code with a known consumer. Older results omit this list.
+  additionalScreens?: AdditionalScreen[];
   unresolvedFiles: string[];
   gaps: CoverageGap[]; // in-scope surfaces or checks that could not be exercised, each with a reason
   nothingToCheck: boolean; // no UI-touching files; not a verdict
@@ -1624,9 +1626,9 @@ export interface OverdueDebtEntry {
 
 /**
  * What the overdue debt policy found on a run. Present only when the policy is on.
- * - `blocking`: overdue debt on a screen this run checked. Each entry blocks the run.
- * - `elsewhere`: overdue debt on a screen this run did not check. A warning, never a block.
- * - `nextDue`: the earliest time still ahead at which debt on a checked screen would change the
+ * - `blocking` holds overdue debt on the known affected screens.
+ * - `elsewhere` holds overdue debt outside that set, including on additional screens the run checked.
+ * - `nextDue` is the earliest time at which debt on a known affected screen would change the
  *   verdict, or null: a deadline not yet reached, or the end of a live waiver that covers debt with a
  *   deadline or an unknown age. A receipt binds it, so it stops standing for the tree at that time.
  */

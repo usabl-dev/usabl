@@ -24,7 +24,7 @@ function screenLines(screen: BriefScreen): string[] {
   );
   const lines = [
     `screen ${screen.id}: ${screen.url}`,
-    `  reached by: ${reached.join(', ')}`,
+    screen.scanReason === undefined ? `  reached by: ${reached.join(', ')}` : `  ${screen.scanReason}`,
     `  checks: ${applying.length === 0 ? 'none' : applying.map(checkLabel).join(', ')}`,
   ];
   if (notApplying.length > 0) {
@@ -37,8 +37,11 @@ function screenLines(screen: BriefScreen): string[] {
 }
 
 export function formatBrief(brief: Brief): string {
+  const additional = brief.screens.filter(screen => screen.scanReason !== undefined).length;
   const lead = brief.nothingToCheck
     ? `usabl brief: ${plural(brief.files.length, 'changed file')}, nothing to check. The brief is a plan. Only the gate decides a verdict.`
+    : additional > 0
+    ? `usabl plans to check ${plural(brief.screens.length, 'screen')}. File mappings identify ${brief.screens.length - additional} as affected. The brief is a plan. Only the gate decides a verdict.`
     : `usabl brief: ${plural(brief.files.length, 'changed file')} ${brief.files.length === 1 ? 'reaches' : 'reach'} ` +
       `${plural(brief.screens.length, 'screen')}. ` +
       'The brief is a plan. Only the gate decides a verdict.';

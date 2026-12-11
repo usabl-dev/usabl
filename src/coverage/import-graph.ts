@@ -32,7 +32,7 @@ export type UnresolvableImport =
   | {
       importer: string;
       specifier: string;
-      kind: 'alias-unconfigured' | 'alias-unmapped' | 'file-not-found';
+      kind: 'alias-unconfigured' | 'alias-unmapped' | 'file-not-found' | 'missing-alias-config';
     }
   | {
       importer: string;
@@ -1056,7 +1056,7 @@ export function importMayLoad(
   if (entry.kind === 'base-url') {
     return entry.candidates.includes(file);
   }
-  if (entry.kind === 'unread-source') {
+  if (entry.kind === 'unread-source' || entry.kind === 'missing-alias-config') {
     return true;
   }
   if (entry.kind === 'package-subpath') {
@@ -1133,7 +1133,7 @@ export class LoadIndex {
     };
     loads.forEach((entry, index) => {
       if (testedForEachFile(entry)) return;
-      if (entry.kind === 'glob-import' || entry.kind === 'dynamic-import' || entry.kind === 'unread-source') {
+      if (entry.kind === 'glob-import' || entry.kind === 'dynamic-import' || entry.kind === 'unread-source' || entry.kind === 'missing-alias-config') {
         // A glob with no patterns usabl can read, or a dynamic import with no fixed start.
         this.anyFile.push(index);
       } else if (entry.kind === 'base-url') {
@@ -1332,7 +1332,7 @@ export async function readPackageFolders(
  * or a bare import no package explains. The other kinds name the files they may load by path.
  */
 export function namesFilesByName(entry: UnresolvableImport): boolean {
-  return !['glob-import', 'dynamic-import', 'base-url', 'package-subpath', 'unread-source'].includes(entry.kind);
+  return !['glob-import', 'dynamic-import', 'base-url', 'package-subpath', 'unread-source', 'missing-alias-config'].includes(entry.kind);
 }
 
 /** Every folder that holds a file, nearest first, without the repository root. */
@@ -1672,15 +1672,17 @@ export async function buildImportGraph(
   entryFiles: string[],
   aliasConfig?: AliasConfig,
   options: ImportGraphOptions = {},
-): Promise<ImportGraphView> {
+): Promise<ImportGraphView & { resolved(file: string): string[] }> {
   const fs = readOnce(rawFs);
   const complete = options.complete === true;
   const baseUrlDirs = complete ? (options.baseUrlDirs ?? []) : [];
   const edges = new Map<string, string[]>();
+  const resolvedOnly = new Map<string, string[]>();
   const visited = new Set<string>();
   const queue = [...entryFiles];
   const unresolvable: UnresolvableImport[] = [];
   const aliases = aliasConfig ?? NO_ALIASES;
+  const missingAliases = complete && ((aliases.unreadable?.length ?? 0) > 0 || (aliases.notFollowed?.length ?? 0) > 0);
   const packages = complete && options.declaredPackages !== undefined ? new Set(options.declaredPackages) : null;
   const workspacePackages = complete ? (options.workspacePackages ?? []) : [];
   const context: LoadContext = { aliases, baseUrlDirs, packages, rootedUnderEveryFolder: complete, globImports: options.globImports };
@@ -1705,8 +1707,19 @@ export async function buildImportGraph(
       continue;
     }
     const calls = findLoaderCallsInCode(source, file);
+    let missingAliasRecorded = false;
+    const resolvedEdges: string[] = [];
+    function link(target: string, resolved: boolean): void {
+      pushUnique(fileEdges, target);
+      if (resolved) pushUnique(resolvedEdges, target);
+      queue.push(target);
+    }
     for (const entry of loaderEntries(file, calls, context)) pushUniqueUnresolvable(unresolvable, entry);
     for (const specifier of complete ? extractEverySpecifier(source, calls) : extractSpecifiers(source)) {
+      if (missingAliases && !missingAliasRecorded && !isRelativeSpecifier(specifier) && !specifier.startsWith('node:')) {
+        pushUniqueUnresolvable(unresolvable, { importer: file, specifier, kind: 'missing-alias-config' });
+        missingAliasRecorded = true;
+      }
       // The complete reading also follows a bare import that a configured alias maps, whatever its
       // prefix, as the bundler does.
       if (
@@ -1716,8 +1729,7 @@ export async function buildImportGraph(
         const { targets, disclosure } = await resolveAliasImport(fs, file, specifier, aliases);
         if (disclosure !== null) pushUniqueUnresolvable(unresolvable, disclosure);
         for (const target of targets) {
-          pushUnique(fileEdges, target);
-          queue.push(target);
+          link(target, disclosure === null);
         }
         continue;
       }
@@ -1740,8 +1752,7 @@ export async function buildImportGraph(
         if (inPackage.exportTarget !== null) {
           const exported = path.normalize(path.join(inPackage.dir, inPackage.exportTarget));
           if (exported.startsWith(`${inPackage.dir}/`) && (await fs.readFile(exported)) !== null) {
-            pushUnique(fileEdges, exported);
-            queue.push(exported);
+            link(exported, true);
             continue;
           }
         }
@@ -1754,8 +1765,7 @@ export async function buildImportGraph(
         }
         if ('candidates' in resolved) pushUniqueUnresolvable(unresolvable, unresolvedEntry(file, specifier, resolved));
         for (const found of edgeTargets(resolved)) {
-          pushUnique(fileEdges, found);
-          queue.push(found);
+          link(found, 'file' in resolved);
         }
         continue;
       }
@@ -1778,16 +1788,19 @@ export async function buildImportGraph(
         pushUniqueUnresolvable(unresolvable, unresolvedEntry(file, specifier, resolved));
       }
       for (const target of edgeTargets(resolved)) {
-        pushUnique(fileEdges, target);
-        queue.push(target);
+        link(target, resolved !== null && 'file' in resolved);
       }
     }
     edges.set(file, fileEdges);
+    if (resolvedEdges.length !== fileEdges.length) resolvedOnly.set(file, resolvedEdges);
   }
 
   return {
     get(file: string): string[] {
       return edges.get(file) ?? [];
+    },
+    resolved(file: string): string[] {
+      return resolvedOnly.get(file) ?? edges.get(file) ?? [];
     },
     unresolvable,
     visited,

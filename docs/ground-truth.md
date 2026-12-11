@@ -2818,6 +2818,23 @@ Given a set of changed files, discover which surfaces they affect:
    into scope. Full scans include these files too.
 6. Anything resolving to nothing stays in `unresolvedFiles` and forces `not_covered`.
 
+For a change in the app's scan scope, usabl also plans to open every other registered
+app screen. A shared header, layout or provider can render outside a route's import
+tree. A route import or a hand-written list of consumers shows where to check first.
+Neither proves the file is exclusive to those screens. A change confined to docs
+sources outside the app's scope still checks only the pages selected by the docs planner.
+
+`coverage.affected` holds known consumers and screens covered by an explicit global
+rule. `coverage.additionalScreens` lists the other app screens and explains why each
+is in the plan. Each screen runs once. The gate counts new barriers and missing
+coverage on either list. Existing overdue debt blocks only on known affected screens.
+A verified receipt lists every screen actually checked.
+
+An import with several possible targets puts the route among the additional screens.
+An explicit surface mapping or a second, uniquely resolved import path can still
+establish a known consumer. A test-folder file stays unresolved when a missing app
+alias configuration could point an import to that file.
+
 Baseline, history recording and floor pruning request the full inventory. They check every
 registered route, surface and docs page, including a route with a null entry file and a
 surface with an empty file list. Each command reads the route and docs policy through the
