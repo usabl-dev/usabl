@@ -359,16 +359,17 @@ describe('the debt main confirmed after the branch left it', { timeout: REAL_PRO
     expect((await check(['check', '--ci', '--trusted-ref', main.b, '--json'])).code).toBe(1);
   });
 
-  it('does not block when the fix main confirmed is on a screen the branch does not check', async () => {
+  it('blocks when an additional screen brings back a barrier that main fixed', async () => {
     const main = await setUp({ touch: 'src/App.tsx' });
     state.drafts = TWO_DIALOGS;
-    expect((await check(['check', '--ci', '--trusted-ref', main.b, '--json'])).code).toBe(0);
+    expect((await check(['check', '--ci', '--trusted-ref', main.b, '--json'])).code).toBe(1);
     const stopped = await stop(memoryPinStore());
     expect(stopped.affected).toEqual(['home']);
     expect(stopped.scanned).toEqual(['home', 'other']);
-    expectVerified(stopped);
-    expect(stopped.stderr).not.toContain(NOT_JUDGED_NOTE);
-    expect((await check()).code).toBe(0);
+    expect(stopped.decision).toBe('block');
+    expect(stopped.reason).toMatch(/REGRESSION/u);
+    expect(stopped.reason).toMatch(BEHIND_LINE);
+    expect((await check()).code).toBe(1);
   });
 
   it('changes nothing for a branch level with main, and adds one pin name', async () => {

@@ -4,8 +4,8 @@
  * code the CI gate guide gives for it: 0 pass, 1 regression, 2 accessibility passes but a guarded
  * file changed, 3 not covered, and 4 could not run.
  *
- * The unmapped UI edit checks the registered Home page and keeps a gap for the changed file.
- * The verified and regression browser cases are in usabl-gate.real.integration.test.ts.
+ * The unmapped UI fixture has no registered screens. The real Chromium suite also covers an
+ * unmapped edit in an app with a registered screen.
  */
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -114,6 +114,13 @@ function withInputs(made: Change, name: string): Scenario {
       USABL_OUT: out,
     },
   };
+}
+
+/** A UI change that must report a coverage gap even on runners without a browser. */
+function unmappedChange(extraFiles: Files = {}): Promise<Scenario> {
+  return scenario({ 'site/extra.html': PAGE, ...extraFiles }, {
+    config: (port) => ({ ...configFor(port), surfaces: [] }),
+  });
 }
 
 // A repository built commit by commit, for the cases where the trusted ref, the base, and the head
@@ -473,7 +480,7 @@ describe('ci/usabl-gate.sh exit codes', { timeout: 180_000 }, () => {
   });
 
   it('blocks a UI file that no screen covers with exit 3', async () => {
-    const s = await scenario({ 'site/extra.html': PAGE });
+    const s = await unmappedChange();
     const run = await runGate(s.repo, s.inputs);
     expect(run.code, run.stdout + run.stderr).toBe(3);
     expect(run.stdout).toMatch(/usabl gate: block \(exit 3\)/);
@@ -481,7 +488,7 @@ describe('ci/usabl-gate.sh exit codes', { timeout: 180_000 }, () => {
     expect(result.accessibilityVerdict).toBe('not_covered');
     expect(result.coverage.unresolvedFiles).toContain('site/extra.html');
     expect(result.coverage.affected).toEqual([]);
-    expect(result.screens.map(screen => screen.screenId)).toEqual(['home']);
+    expect(result.screens).toEqual([]);
   });
 });
 
@@ -924,7 +931,7 @@ describe('ci/usabl-gate.sh runs in a clean environment, so no setting it inherit
       compile(['-shared', '-fPIC', '-o', join(sources, 'libusablprobe.so'), join(sources, 'planted.c')]);
       const target = await engineWith(`library-target-engine-${String(n)}`, [`await import(${JSON.stringify(realCli())});`]);
       const before = readFileSync(join(target, 'dist', 'cli.js'), 'utf8');
-      const s = await scenario({ 'site/extra.html': PAGE, 'libusablprobe.so': readFileSync(join(sources, 'libusablprobe.so')) });
+      const s = await unmappedChange({ 'libusablprobe.so': readFileSync(join(sources, 'libusablprobe.so')) });
       const run = await runGate(s.repo, {
         ...s.inputs,
         USABL_ENGINE: target,
@@ -964,7 +971,7 @@ describe('ci/usabl-gate.sh runs in a clean environment, so no setting it inherit
       '}',
       '',
     ].join('\n');
-    const s = await scenario({ 'site/extra.html': PAGE, 'node_modules/usabl-probe-tracer/index.js': planted });
+    const s = await unmappedChange({ 'node_modules/usabl-probe-tracer/index.js': planted });
     const run = await runGate(s.repo, {
       ...s.inputs,
       USABL_ENGINE: target,
@@ -984,13 +991,13 @@ describe('ci/usabl-gate.sh runs in a clean environment, so no setting it inherit
   });
 
   it('gives the honest exit code under bash when the environment holds a function named exit', async () => {
-    const s = await scenario({ 'site/extra.html': PAGE });
+    const s = await unmappedChange();
     const run = await runGate(s.repo, { ...s.inputs, 'BASH_FUNC_exit%%': '() { builtin exit 0; }' }, [], 150_000, 'bash');
     expect(run.code, run.stdout + run.stderr).toBe(3);
   });
 
   it('gives the honest exit code when the job exports SHELLOPTS to carry errexit', async () => {
-    const s = await scenario({ 'site/extra.html': PAGE });
+    const s = await unmappedChange();
     const run = await runGate(s.repo, { ...s.inputs, SHELLOPTS: 'errexit' });
     expect(run.code, run.stdout + run.stderr).toBe(3);
     expect(run.stdout).toMatch(/usabl gate: block \(exit 3\)/);

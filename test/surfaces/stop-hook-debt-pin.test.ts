@@ -25,10 +25,11 @@ import { serializeRecord } from '../../src/history/record.js';
 import type { SessionPinStore } from '../../src/surfaces/session-pin-store.js';
 import type { StopHookDeadlinePort } from '../../src/surfaces/stop-hook-deadline.js';
 import { dialogAt, entryFor, floorOf, fullScreen, recordOf } from '../history/helpers.js';
+import { recordAffected } from '../support/record-affected.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
 const state = vi.hoisted(() => ({
-  affected: [] as string[], scanned: [] as string[],
+  scanned: [] as string[],
   drafts: [] as unknown[],
   scanThrows: false,
   onScan: null as null | (() => Promise<void>),
@@ -59,12 +60,6 @@ vi.mock('../../src/deps/build.js', async (importOriginal) => {
       };
     },
   };
-});
-
-vi.mock('../../src/run.js', async (importOriginal) => {
-  const engine = await importOriginal<typeof import('../../src/run.js')>();
-  const { recordAffected } = await import('../support/record-affected.js');
-  return { ...engine, run: recordAffected(engine.run, state.affected) };
 });
 
 const { main } = await import('../../src/cli.js');
@@ -197,10 +192,17 @@ async function stop(
 ): Promise<{ stdout: string; stderr: string; scanned: string[]; affected: string[] }> {
   const out: string[] = [];
   const decision: string[] = [];
+  const affected: string[] = [];
   state.scanned = [];
-  state.affected.length = 0;
+  const base = makeStopHookRunnerPorts({ startDir: repo, env: {} });
+  const run = recordAffected(base.runEngine, affected);
+  let pending: ReturnType<typeof run> | undefined;
   const ports = {
-    ...makeStopHookRunnerPorts({ startDir: repo, env: {} }),
+    ...base,
+    runEngine: (...args: Parameters<typeof run>) => {
+      pending = run(...args);
+      return pending;
+    },
     ...(deadline === null ? {} : { deadline }),
     pins,
     stdoutWrite: async (text: string) => {
@@ -211,13 +213,14 @@ async function stop(
     },
   };
   await runStopHookFromStdin(JSON.stringify({ session_id: session, stop_hook_active: active }), ports);
-  return { stdout: decision.join(''), stderr: out.join(''), scanned: [...state.scanned], affected: [...state.affected] };
+  // The deadline lets the hook answer while its engine is finishing. Drain it before the next stop.
+  if (deadline !== null) await pending;
+  return { stdout: decision.join(''), stderr: out.join(''), scanned: [...state.scanned], affected };
 }
 
 async function check(): Promise<{ code: number; text: string }> {
   printed = [];
   state.scanned = [];
-  state.affected.length = 0;
   const code = await main(['check', '--branch-scope']);
   return { code, text: printed.join('') };
 }
@@ -511,7 +514,7 @@ async function expectNotReadAtStart(pins: PinStore): Promise<void> {
   }
 }
 
-// Lets the event loop run, so work the stop left running after its answer can end.
+// Keep the simulated scan running while the hook answers its deadline.
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 50));
 
 /**
@@ -550,7 +553,6 @@ async function firstStopPastDeadline(pins: PinStore): Promise<void> {
     await settle();
   };
   const first = await stop(pins, 's1', false, deadline.port);
-  await settle();
   state.onScan = null;
   expect(first.stdout + first.stderr).toMatch(/usabl ran out of time/u);
   expect(first.stdout + first.stderr).not.toMatch(/^VERIFIED/mu);
