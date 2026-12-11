@@ -2808,11 +2808,18 @@ Given a set of changed files, discover which surfaces they affect:
 1. Build a route manifest from the router source (or use a configured override).
 2. Build a static import graph from each route's entry file (BFS over imports).
 3. Match each changed file against the import-graph closures.
-4. Wide-blast fallback: files matching `wideBlastGlobs` (global CSS, app shell, build
-   config) affect every extracted route. So does a dependency change of the app (see
-   below), which also affects every configured surface.
-5. Manual surface globs in config are an additive fallback, never a replacement.
+4. A file matching `wideBlastGlobs` affects every discovered route and every configured
+   surface, including states that share a URL. App dependencies have the same scope.
+5. Add every surface that lists the changed path in `surfaces[].files`. These are exact
+   paths. A direct import on one route and a declared use on another select both screens.
+   A route entry, a listed file or a global pattern can bring a file outside `uiFileGlobs`
+   into scope. Full scans include these files too.
 6. Anything resolving to nothing stays in `unresolvedFiles` and forces `not_covered`.
+
+Baseline, history recording and floor pruning request the full inventory. They check every
+registered route, surface and docs page, including a route with a null entry file and a
+surface with an empty file list. Each command reads the route and docs policy through the
+same guard as a change check. A source that cannot be mapped still produces a coverage gap.
 
 **Dependency changes.** A pull request that bumps the UI component library touches the app's
 `package.json` and the lockfile, and neither matches `uiFileGlobs`. A new version of the
@@ -2847,11 +2854,11 @@ configured surface with provenance `wide-blast`, and each such screen carries a 
 names each dependency file and why it counts. With no route and no surface, each dependency file
 is an `unresolved` gap that says there was no screen to check, never nothing to check.
 Surfaces are queued by screen id, never by url, on every path: a dependency change, a changed
-file that matches `wideBlastGlobs` and that a surface lists in its `files`, a route-graph match,
+file that matches `wideBlastGlobs`, a route-graph match,
 and a manual surface match. A surface that shares its url with a discovered route or with another
 surface is queued under its own id, with its own readiness signal and requirements, because a url
 does not determine which screen renders. A surface that overrides a discovered route
-(`overridesDiscoveredRoute`) has the route's id, so the two are one entry.
+(`overridesDiscoveredRoute`) has the route's id. Every scan of that id opens the surface URL.
 
 **Test files.** A test file is a file under `uiFileGlobs` that test tools load. It is named like a
 test file (`*.test.*`, `*.spec.*`, a story `*.stories.*`, a test setup file `setupTests.*`, or a

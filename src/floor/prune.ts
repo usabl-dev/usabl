@@ -4,7 +4,7 @@
  * It must never mint a verdict, never edit the floor inside `run()`, and never treat an unscanned screen as fixed.
  */
 import type { Deps, FloorEntry, UsablConfig } from '../contracts/index.js';
-import { EVIDENCE_FLOOR_PATH, everyScannableFile } from '../baseline/index.js';
+import { EVIDENCE_FLOOR_PATH } from '../baseline/index.js';
 import { parseEvidenceFloor } from '../evidence/floor.js';
 import { identityKey, identitySchemeFor } from '../primitives/identity.js';
 import { sortBy } from '../primitives/sortKey.js';
@@ -136,10 +136,9 @@ export async function runFloorPrune(
     // scanned, its entries are always kept as unscanned, and even --unconfirmed cannot remove a
     // docs barrier that was fixed. Reaching this point means no guarded file other than the floor
     // is dirty, so the manifest read here matches the trusted one.
-    const changedFiles = await everyScannableFile(deps, config);
     const result = await run(deps, config, {
       ...(opts.trustedRef === undefined ? {} : { trustedRef: opts.trustedRef }),
-      changedFiles,
+      fullScan: true,
     });
     // Exit 4 covers a crash and a run that never saw the application. Either way there is no
     // observation to prune against, and the run's own summary says which one happened. A crash

@@ -12,7 +12,6 @@
 import type { CoverageGap, Deps, EvidenceFloor, FloorEntry, Finding, Result, UsablConfig } from '../contracts/index.js';
 import { buildFindings, TRUNCATED_WALK_RULE } from '../gate/index.js';
 import { coverageIncomplete, notEvaluatedCounts } from '../coverage/completeness.js';
-import { parseDocsManifest } from '../coverage/docs-manifest.js';
 import { credentialKeyWords, ELEMENT_KEY_RULE, SCREEN_ID_KEY_RULE } from '../primitives/credential-query.js';
 import { computeIdentity, FLOOR_VERSION, identityKey, identitySchemeFor } from '../primitives/identity.js';
 import { sortBy } from '../primitives/sortKey.js';
@@ -661,20 +660,6 @@ function refusedRun(result: Result): BaselineOutcome | null {
 }
 
 /**
- * Every app file under uiFileGlobs and every docs page source in the manifest, sorted, so a run
- * over them scans every screen and every docs page. uiFileGlobs never matches docs sources, so
- * without the manifest a docs page is never scanned. Baseline and floor prune both read the floor
- * for the whole application, so both scan with this.
- */
-export async function everyScannableFile(deps: Deps, config: UsablConfig): Promise<string[]> {
-  const appFiles = await deps.fs.glob(config.uiFileGlobs);
-  const docsManifest = await parseDocsManifest(deps.fs);
-  const docsSourceFiles =
-    docsManifest === null ? [] : docsManifest.pages.flatMap((page) => page.sources);
-  return [...new Set([...appFiles, ...docsSourceFiles])].sort();
-}
-
-/**
  * The refusal for a floor that would record a credential-like URL parameter name, or null. Exit 2,
  * as for the other refusals the operator clears by changing an input. The whole floor is refused,
  * so nothing is written. The gate still reads an existing floor that holds such a name, so a floor
@@ -753,14 +738,9 @@ export async function runBaseline(
     return { exitCode: 4, wrote: false, message: formatUnreadableFloorRefusal(previous.reason), entryCount: 0 };
   }
 
-  // The floor must absorb docs debt too, not only app debt, so every docs page source is scanned
-  // as well as every app file. Reaching this point means no guarded file other than the floor is
-  // dirty, so the working-tree manifest matches the trusted one; enumerating its sources cannot
-  // smuggle in attacker-chosen scan targets.
-  const changedFiles = await everyScannableFile(deps, config);
   const runOptions = {
     ...(opts.trustedRef === undefined ? {} : { trustedRef: opts.trustedRef }),
-    changedFiles,
+    fullScan: true,
   };
   // Two full scans, one after the other, on the same tree. Only what both found is recorded.
   const firstRun = await runWithFloorGaps(deps, config, runOptions);

@@ -10,7 +10,6 @@
  * checkout whose guarded files differ from HEAD, because a record speaks for the committed floor.
  */
 import type { Deps, EvidenceFloor, Result, UsablConfig } from '../contracts/index.js';
-import { everyScannableFile } from '../baseline/index.js';
 import { EMPTY_FLOOR, EVIDENCE_FLOOR_PATH, parseEvidenceFloor } from '../evidence/floor.js';
 import { computePolicyHash } from '../evidence/receipt.js';
 import { run } from '../run.js';
@@ -33,9 +32,8 @@ export async function recordMainScan(
   config: UsablConfig,
   opts: { trustedRef?: string } = {},
 ): Promise<RecordOutcome> {
-  const changedFiles = await everyScannableFile(deps, config);
   const result = await run(deps, config, {
-    changedFiles,
+    fullScan: true,
     ...(opts.trustedRef === undefined ? {} : { trustedRef: opts.trustedRef }),
   });
   if (result.exitCode === 4) return refused(4, `${result.summary}.`, result);

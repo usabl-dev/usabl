@@ -45,6 +45,7 @@ export function computeDocsCoverage(
   changedFiles: string[],
   // Only a test passes a smaller budget, to check the work by its step count.
   budget: GlobMatchBudget = new GlobMatchBudget(RUN_GLOB_MATCH_STEPS),
+  fullScan = false,
 ): DocsCoverage {
   if (manifest === null) {
     return { affected: [], unresolvedFiles: [], gaps: [], nothingToCheck: true };
@@ -68,7 +69,8 @@ export function computeDocsCoverage(
   const untestedFiles = changedFiles.filter((file) => untested.has(file));
   const docFiles = changedFiles.filter((file) => !untested.has(file) && (sharedFiles.has(file) || file.endsWith('.adoc')));
   const isWideBlastFile = (file: string): boolean => sharedFiles.has(file);
-  if (docFiles.length === 0 && untestedFiles.length === 0) {
+  const fullInventory = fullScan && manifest.pages.length > 0;
+  if (docFiles.length === 0 && untestedFiles.length === 0 && !fullInventory) {
     return { affected: [], unresolvedFiles: [], gaps: [], nothingToCheck: true };
   }
 
@@ -77,7 +79,7 @@ export function computeDocsCoverage(
   const untestedReason = globBudgetGapReason('the sharedGlobs of usabl.docs.json');
   const gaps: CoverageGap[] = untestedFiles.map((file) => ({ ref: file, state: 'unresolved', reason: untestedReason }));
 
-  const hasWideBlast = docFiles.some((file) => isWideBlastFile(file));
+  const hasWideBlast = fullInventory || docFiles.some((file) => isWideBlastFile(file));
   if (hasWideBlast) {
     for (const page of manifest.pages) {
       addAffected(affectedByScreen, {

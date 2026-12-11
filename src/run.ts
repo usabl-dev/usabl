@@ -55,6 +55,8 @@ const CONFIG_PATH = 'usabl.config.json';
 
 export interface RunOptions {
   changedFiles?: string[];
+  /** Baseline, debt history and floor pruning check the full registered inventory. */
+  fullScan?: boolean;
   trustedRef?: string;
   // The commit the changed list was taken from, when the caller listed every change since it. The
   // receipt records it, so the receipt does not stand for a check of a different set of changes.
@@ -128,7 +130,7 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
     // the second tree read, and the receipt binds this first value. Null when the run binds no
     // local files, as a --ci run does.
     const localFilesBeforePlanning = await readLocalFilesHash(deps, config);
-    const changed = opts.changedFiles ?? (await deps.git.statusZ()).map((c) => c.path);
+    const inputs = opts.fullScan ? 'all' : opts.changedFiles ?? (await deps.git.statusZ()).map((c) => c.path);
     const guardDivergedPaths = await checkGuard(deps, opts.trustedRef ?? 'HEAD');
     const scanConfigResolution = await scanConfigForCoverage(deps, config, guardDivergedPaths, opts.trustedRef);
     const scanConfig = scanConfigResolution.config;
@@ -138,10 +140,11 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
     const docsManifest = await parseDocsManifest(coverageFs);
     // The workspace manifests are read at the same trusted ref the guard compares against.
     const trustedRef = opts.trustedRef ?? 'HEAD';
-    const discoveredCoverage = await computeCoverage(coverageFs, scanConfig, changed, docsManifest, (file) =>
-      deps.git.show(trustedRef, file),
-    );
-    const docsCoverage = computeDocsCoverage(docsManifest, changed);
+    // App scan targets require a readable app configuration at the trusted ref.
+    const discoveredCoverage: Coverage = scanConfigResolution.unreadable === null
+      ? await computeCoverage(coverageFs, scanConfig, inputs, docsManifest, file => deps.git.show(trustedRef, file))
+      : { changedFiles: inputs === 'all' ? [] : inputs, affected: [], unresolvedFiles: [], gaps: [], nothingToCheck: false };
+    const docsCoverage = computeDocsCoverage(docsManifest, discoveredCoverage.changedFiles, undefined, opts.fullScan);
     const affected = [...discoveredCoverage.affected, ...docsCoverage.affected];
     // Idle means nothing UI-touching changed. A run whose scan configuration could not be read
     // cannot tell whether anything UI-touching changed, because the globs that decide it are the
