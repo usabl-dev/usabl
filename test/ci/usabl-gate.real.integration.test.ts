@@ -112,7 +112,9 @@ describe.skipIf(process.env['USABL_INTEGRATION'] !== '1')('ci/usabl-gate.sh in r
     expect(run.result.coverage.unresolvedFiles).toContain(SHARED_FILE);
     expect(run.result.coverage.affected).toEqual([]);
     expect(run.result.coverage.additionalScreens?.map(screen => screen.screenId)).toEqual(['self-gate']);
-    expect(run.result.screens.map(screen => screen.screenId)).toEqual(['self-gate']);
+    expect(run.result.screens).toMatchObject([{ screenId: 'self-gate', reachedSelectorPresent: true, gaps: [] }]);
+    const stops = run.result.screens[0]?.stops ?? [];
+    expect(stops.some(stop => stop.announcement.some(token => token.kind === 'name' && token.text === 'Release name'))).toBe(true);
   });
 
   it("blocks the same screen with exit 1 when Chromium is only in PLAYWRIGHT_BROWSERS_PATH, as in Playwright's own image", async () => {
