@@ -776,7 +776,7 @@ export async function computeCoverage(
         continue;
       }
       if (!knownConsumers.get(route.screenId)?.has(file)) {
-        scanReasons.set(route.screenId, `An import on this route has several possible targets. One of them reaches ${file}.`);
+        scanReasons.set(route.screenId, `An import on this route could resolve more than one way. One possible path reaches ${file}.`);
         continue;
       }
       mapped = true;

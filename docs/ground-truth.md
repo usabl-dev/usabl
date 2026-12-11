@@ -3179,12 +3179,12 @@ source can hold credential-shaped text or a forged frame marker.
 
 An import with no extension is probed against a fixed list: `.mjs`, `.js`, `.mts`, `.ts`, `.jsx`,
 `.tsx`, `.vue`, and `.svelte`, then the same names as `index` files in a directory. usabl does not
-read `resolve.extensions` from the Vite config, because it cannot run the config. When more than
-one candidate exists, for example `Widget.vue` beside `Widget.tsx`, usabl does not pick one: the
-import links every candidate, so a change to any of them maps to the screen. That can scan a
-screen that does not render the changed file, and never leaves out one that does. The ambiguity
-is still disclosed: the gap of a changed file that maps to no screen names every candidate of an
-ambiguous import on its way. Write the import with its extension to resolve it.
+read `resolve.extensions` from the Vite config. When `Widget.vue` and `Widget.tsx` both
+exist, a route importing `./Widget` is a possible consumer of either file. usabl opens that
+route. It counts the route as affected when a separate import or surface mapping identifies
+the changed file. Different alias configurations can also point an import at different paths,
+even if only one path exists in the checkout. The file stays unresolved until a known
+consumer is found. An explicit file extension or a consistent alias can resolve the import.
 
 An import with an extension loads the file of that name when it exists. When it does not, a
 `.js` import is read as the TypeScript file the compiler and the bundler load for it, `.ts` or
