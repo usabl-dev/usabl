@@ -43,8 +43,9 @@ describe('public Pages security', () => {
     expect(html).toContain('font-src https://fonts.gstatic.com');
   });
 
-  it(`${walkthroughPage} pins its one inline script by hash`, async () => {
-    const html = await readFile(walkthroughPage, 'utf8');
+  it.each([walkthroughPage, 'docs/index.html'])('%s pins its one inline script by hash', async (page) => {
+    const html = await readFile(page, 'utf8');
+    expectRestrictiveMetadata(html);
     const blocks = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)];
     // One block, with no src and no attributes: a remote script would not be covered
     // by a hash, and a second block would need a second hash nobody would remember to add.
@@ -60,8 +61,9 @@ describe('public Pages security', () => {
 
   it('core README points to the published walkthrough and the contributor files', async () => {
     const readme = await readFile('README.md', 'utf8');
-    // The walkthrough is the first document the README hands out.
+    // The product page and the walkthrough have separate public URLs.
     expect(readme).toContain('https://usabl-dev.github.io/usabl/');
+    expect(readme).toContain('https://usabl-dev.github.io/usabl/usabl-walkthrough.html');
     // An open-source README must lead a visitor to the contribution and security policies.
     for (const file of ['CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md']) {
       expect(readme).toContain(`](${file})`);

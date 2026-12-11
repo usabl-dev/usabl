@@ -23,6 +23,7 @@ describe('stage-public-pages command', () => {
     await mkdir(join(source, 'archive'));
     await writeFile(join(source, 'how-usabl-works.html'), 'how\n', 'utf8');
     await writeFile(join(source, 'code-walkthrough.html'), 'code\n', 'utf8');
+    await writeFile(join(source, 'index.html'), 'product page\n', 'utf8');
     await writeFile(join(source, 'usabl-walkthrough.html'), 'walkthrough\n', 'utf8');
     await writeFile(join(source, 'archive', 'old-deck.html'), 'not public\n', 'utf8');
     await writeFile(join(source, 'threat-model.md'), 'not public\n', 'utf8');
@@ -36,7 +37,7 @@ describe('stage-public-pages command', () => {
     await expect(readdir(output)).resolves.not.toContain('threat-model.md');
     // An HTML page that is not on the allowlist stays out, even in a subdirectory.
     await expect(readdir(output)).resolves.not.toContain('archive');
-    // The site root serves the walkthrough, because that is the page the project hands out.
-    await expect(readFile(join(output, 'index.html'), 'utf8')).resolves.toBe('walkthrough\n');
+    // Both public URLs serve their own page.
+    await expect(readFile(join(output, 'index.html'), 'utf8')).resolves.toBe('product page\n');
   });
 });
