@@ -3233,6 +3233,335 @@ capture, the only source that would produce real reader data inside the product,
 
 ---
 
+## Threat 20: A release that npm publishes but the repository did not make
+
+**Attack:** someone uses the publish workflow, `.github/workflows/publish.yml`, to put a version
+on npm that was not built from a commit on main: by a manual run, by a tag on another commit, by
+an edited copy of the workflow, by code that runs during the build, or by swapping the package
+between the build and npm.
+
+**The approval is on npm.** The workflow never publishes. It stages the package with
+`npm stage publish`, and npm keeps a staged package out of public view until a maintainer
+approves it with two-factor sign-in, on npmjs.com or with `npm stage approve`. No workflow file,
+repository setting, or GitHub token can approve a staged package: npm does not accept the
+workflow's short-lived token for any stage command except staging. A tampered workflow or a stolen
+GitHub token can at worst stage a package that a person must still approve.
+
+**What the workflow file enforces:**
+
+- No npm token exists in the repository or its secrets. npm trusts the workflow through OIDC
+  (trusted publishing).
+- Only a pushed `v*` tag reaches the `stage` job. A manual run with no input is a dry run of
+  `build`. A manual run with a version runs only `verify`, which changes nothing.
+- The `build` job runs the repository's code and dev dependencies with a read-only token and no
+  `id-token`. It fails unless the tag equals `v` plus the `package.json` version, the tagged
+  commit is on main, `npm run check` and the release build check pass, and
+  `dist/build-info.json` names a clean build of that commit. It packs the tarball and records its
+  sha256.
+- The `stage` job is the only job with `id-token: write`. It runs no repository code: no
+  checkout, no `npm ci`, no `npm run`. Its inline programs read files as data and run nothing
+  from the tarball. It fails unless the version in the tag name has the strict form `verify`
+  also accepts: three numbers, then an optional prerelease part after a hyphen, with no leading
+  zero in a number or in a numeric prerelease part, no empty prerelease part, and no build
+  metadata after a `+`. So in a staged version a hyphen means a prerelease, and only then. npm
+  drops build metadata and leading zeros when it stages, so `1.2.3+b` and `01.2.3` would both be
+  staged as `1.2.3`, and the run would fail after the upload. With the strict form, npm stages
+  every accepted version under the name in the tag. It
+  also fails unless the downloaded tarball's sha256 equals the build's, and
+  the tarball holds only what `npm pack` writes: gzip data with no bytes after it, plain ustar
+  file entries, each name in plain form under `package/` (no empty, `.`, or `..` segment, no
+  backslash, no control character, only printable ASCII), no name twice even by letter case, no
+  link or folder, no extended header, and nothing after the end of the archive. It does not
+  require one gzip member: a tarball split across two gzip members passes, because the check
+  reads the members one after another, as npm does, so both read the same archive. Extended
+  headers (pax types `x` and `g`, GNU long names `L` and `K`) are refused by their type wherever
+  they are named, because npm applies them to the entries after them. The check reads the raw tar
+  headers itself and refuses anything unusual instead of looking for the right `package.json`,
+  because npm must read the same file the check reads. Then there is exactly one
+  `package/package.json`. That file must name `usabl` at the tag's version, its
+  `publishConfig` must hold nothing but `access`, and it must have no top-level `tag` field.
+  npm 11.21.3 stages under that field's value when it is set, in place of the tag the workflow
+  chose (`libnpmpublish`, `manifest.tag || defaultTag`). It must have no top-level `versions`
+  field either. npm keeps such a field in the manifest it publishes, and
+  `npm view usabl versions` prints the field of the manifest `latest` names, when it has one,
+  in place of the registry's list of versions. A limit: `npm pack` writes a pax extended
+  header for a file name outside plain ASCII and for a path too long to split into the ustar name
+  and prefix fields. The check refuses it, so such a release stops before staging, with a
+  message that names the cause and says how to find the file. The job then
+  installs npm 11.21.3 from a tarball whose sha512 matches a fixed value. It stages the file
+  with provenance and `--ignore-scripts`; staging a tarball file runs no lifecycle script. The
+  step picks the tag from the version in the tag name. It passes `--tag next` for a version
+  with a hyphen, such as `0.3.0-rc.1`, and no `--tag` for any other, so npm applies `latest`
+  itself. It never passes `--force`. Neither an input nor a package.json field sets the tag.
+  The workflow sets no npm config, and no config from the repository reaches npm. npm also
+  reads config the runner image may supply: a global, user, or project config file, or an
+  environment variable. So a step of its own, before the Stage step, checks the runner. When it
+  refuses, the runner skips the Stage step, and the note for a failure after staging does not
+  run. It stops if the environment sets `https_proxy`, `http_proxy`, `proxy`,
+  `NODE_EXTRA_CA_CERTS`, or `NODE_TLS_REJECT_UNAUTHORIZED`, in any letter case. It stops
+  unless `npm config get tag` gives `latest`, and it then prints no tag value: it says the
+  dist-tag in npm's config is not `latest`, or, when `usage` is set, that npm printed its help
+  text in place of the tag. And it stops if
+  `npm config list --no-json --no-long` shows any of these keys in any config layer: `tag`,
+  even `latest`, and `force`, which turn off npm's check against a lower version (below);
+  `registry` and `scope`, which can pick another host for the upload; `offline`,
+  `prefer-offline`, `cache-min`, `cache`, `fetch-timeout`, and `fetch-retries`, which can make
+  npm's read of the published versions fail, time out, or come from a cache, so npm skips that
+  check while the upload, which it never takes from a cache, still goes; `proxy` and
+  `https-proxy`, because a proxy could drop that read alone; and `strict-ssl`, `ca`, and
+  `cafile`, which can let a host that is not the registry answer for it.
+  `NODE_EXTRA_CA_CERTS` adds trusted certificates to Node's own list, which npm uses for every
+  request when no `ca` is set, so it does what `ca` does. npm ignores
+  `NODE_TLS_REJECT_UNAUTHORIZED`, because it sets certificate checks from `strict-ssl`. Node's
+  `fetch`, which the step's own read below uses, does not: with the variable set to `0`, it
+  read from a server with a self-signed certificate (measured with Node 22.22.2). So the step
+  refuses it too. npm 11.21.3 uses `https_proxy` for the registry, which it reaches over
+  `https:`. It uses `http_proxy` and `proxy` only for
+  `http:` addresses, which none of these requests use, so refusing them costs nothing on a
+  hosted runner. The step names each key or variable it finds and never its value, which can
+  hold a password or a path. With npm 11.21.3, `offline` made that read fail (ENOTCACHED). A
+  cache folder npm cannot write does not: npm stops before any request (EACCES), so nothing is
+  read or staged. `cache` is still refused, because a cache folder could hold a planted entry.
+  No other npm setting is known to change the tag, the upload host, or these checks here: the
+  stage command line sets `access`, `provenance`, and `--ignore-scripts`, which win over config.
+  Node's own environment variables other than `NODE_EXTRA_CA_CERTS` and
+  `NODE_TLS_REJECT_UNAUTHORIZED`, such as `NODE_OPTIONS`, and the resolver's, such as
+  `LOCALDOMAIN` and `RES_OPTIONS`, are outside these checks. Each needs a hostile runner image
+  or environment, which could also replace npm. The list leaves out npm's built-in defaults,
+  and `--no-long` keeps them out when config sets `long`, so with none of these settings it
+  shows none of these keys. `--no-json` keeps the list in text form: config can set `json`,
+  and the JSON form shows the default tag too, on no line the check reads.
+
+  Then the same step reads the published versions of `usabl` itself, within 120 seconds. It
+  reads the registry's package document, `https://registry.npmjs.org/usabl`, with Node's
+  `fetch`, and takes the keys of its `versions` object. `fetch` reads no npm config, and the
+  step sets no header, so the read carries no token, whatever the runner's npm config holds (a
+  test plants a token for the registry in a user config file), and no npm setting changes
+  where the read goes. The read runs before the Stage step, and npm 11.21.3 exchanges the OIDC
+  token only in the stage command (read in its source, not run). The step does not use
+  `npm view usabl versions`, which prints the `versions` field of the manifest `latest` names
+  when that manifest has one, so a published manifest could give it a false list. What the
+  read trusts: the answer of the host at `registry.npmjs.org` over TLS, checked against Node's
+  own list of certificate authorities, which the refused `NODE_EXTRA_CA_CERTS` and
+  `NODE_TLS_REJECT_UNAUTHORIZED` would change. For a plain version, the step stops unless the
+  version is greater than every published plain version, compared by number, with prereleases
+  left out and deprecated versions counted. A prerelease stages under `next`, so it is not
+  compared. The step also stops, and names the cause, when the read fails, takes more than 120
+  seconds, answers with a status other than 200 (it follows no redirect), sends more than 16
+  MiB, or gives anything but a package document for `usabl` whose `versions` object lists at
+  least one version. When a listed version is not in the strict form above, the step names
+  it, in quotes and in printable ASCII only, so registry text cannot start a new log line or a
+  workflow command, and says that a rerun reads the same list. So the check against a lower
+  version no longer rests on npm's own read, which npm skips without a word when it fails
+  (below). npm's check stays as a second layer. The Stage step then picks the dist-tag and
+  stages, and refuses nothing itself. The job then fails unless npm reports the staged
+  integrity as the tarball's sha512, then writes the tag, commit, version, dist-tag, sha256, sha512, stage
+  id, and the release checklist's six steps, in the checklist's order, to the run summary. A
+  test fails if the summary's steps and the checklist's steps differ.
+- The file contains no direct publish command. A test pins that, the job conditions as exact
+  strings, `--ignore-scripts` on every npm install, pack, publish, and stage except the build
+  job's `npm ci`, no expression inside any `run` script, and an allowlist of the stage job's
+  commands. These tests read each `run` script with a small shell reader in the test file. The
+  reader is a check on this repository's own workflow, not a general shell parser, and bash
+  runs forms it does not read. So the allowlist test also fails, and names the form, on any
+  `run` script in the workflow that holds one of these forms. It refuses each form outright
+  and does not try to read it:
+  - A backtick, a `$(` other than the nine forms the workflow uses, `<(`, and `>(`, which run
+    a command; `eval` and `exec`, which run their arguments; `xargs` and `find -exec`, which
+    run a command for each input; and `source` or `.` of a file.
+  - Arithmetic, because bash evaluates an array index inside a value, and a `$(` in that index
+    runs a command: `$[`, `((`, `let`, `declare` and `typeset`, which can set a variable to
+    arithmetic, the test operators `-eq`, `-ne`, `-lt`, `-le`, `-gt`, `-ge`, and `-v`, and the
+    expansions `${name:offset}`, `${name[index]}`, and `${!name}`.
+  - A transformation such as `${name@P}`, whose prompt expansion runs a `$(` in a value.
+  - A function definition, with `()` or `function`, which could take the name of an allowed
+    command such as `echo`.
+  - `node -e "..."`, which runs code from a variable rather than from the workflow text.
+
+  Each form in the last four items was measured: in bash 5.3, a line in that form ran a
+  stand-in command, and the reader did not see it. No test shows that this list holds every
+  form that can hide a command. `publish.yml` is a guarded path, so the owner's review of
+  every change to it is the control, and these tests help that review. The tests also run the
+  manifest step on crafted tarballs, the `verify` program on crafted certificates, and the
+  stage job's check step and Stage step with npm config planted where a runner could supply
+  it, read by the real npm: the `NPM_CONFIG_` and
+  `npm_config_` environment variables, a user config file, a global config file, and a project
+  config file in the package folder. Each gets the tag `latest`, `next`, and another value, and
+  `force`, and each file also gets an empty tag. A user config file gets each other refused
+  key, and six cases set a refused environment variable: `HTTPS_PROXY`, `https_proxy`,
+  `HTTP_PROXY`, `proxy`, `NODE_EXTRA_CA_CERTS`, and `NODE_TLS_REJECT_UNAUTHORIZED`. For each
+  refused key and variable, a test checks that the message names it alone and not its value.
+  Two more cases plant `json` with a tag of `latest`, and `usage`, and two plant `long` alone,
+  which must still stage. Two check that the tag message prints no tag value, and that it says
+  npm printed its help when `usage` is set. A stand-in registry on 127.0.0.1 answers the step's
+  own read, and the tests put its address in place of the registry's: today's registry,
+  against which `0.3.0-rc.1` and `0.3.0` both stage, a lower, an equal, a higher, and a
+  deprecated higher plain version, only prereleases, `0.0.0` alone, versions that order
+  differently by number and as text, a `latest` manifest whose own `versions` field lists only
+  lower versions, a registry that does not listen, one that stops before or during its answer,
+  answers other than 200 and a redirect, a body over 16 MiB, answers that are not a package
+  document for `usabl` with a `versions` object, an empty `versions` object, and listed
+  versions not in the strict form. They check that the read sends no `authorization` or
+  `cookie` header, also with a token for the registry in the runner's npm config. The tests
+  fail on `continue-on-error`, an `exit` other than `exit 1`, a workflow or job `env`, a
+  registry setting, an `.npmrc` write, any npm config command but the two reads of the tag and
+  of the config list, or a write to `GITHUB_ENV`.
+- The `verify` run, after approval, fails unless the live integrity equals the value from the
+  staging run's summary, the provenance signature verifies, and the signing certificate names
+  this repository, `.github/workflows/publish.yml` at the tag, the commit the tag points at now, a
+  push trigger, and a GitHub-hosted runner. That commit must be on main, and the signed statement
+  must name the live digest. The signature, the certificate chain, and the transparency log entry
+  are checked with the Sigstore verifier that the pinned npm ships, taken from the same npm
+  tarball and checked against the same integrity. `npm audit signatures` uses that verifier too,
+  but it does not check which repository, workflow, or commit the certificate names.
+- Why the certificate and not the statement: the statement body, with its commit and workflow
+  fields, is written by the npm client in the staging run, so a changed copy of the workflow could
+  write any commit there. The certificate is issued by Sigstore's certificate authority (Fulcio)
+  from GitHub's identity token for the job. GitHub sets the repository, workflow ref, commit, and
+  trigger in that token, and the job's steps cannot change them. Fulcio's list of certificate
+  fields ([OID information](https://github.com/sigstore/fulcio/blob/main/docs/oid-info.md)) maps
+  each one to a token claim, and npm's provenance documentation says the certificate "contains
+  that build information". A public provenance attestation from another project, checked here,
+  carries those fields with the values its workflow run had. So `verify` ignores the statement's
+  commit and workflow fields.
+
+**What npm enforces:** the trusted publisher on npmjs.com allows staging only, so npm rejects a
+direct publish from this workflow, and only a maintainer with two-factor sign-in can approve a
+staged package. That approval is the release control. The provenance attestation is signed in
+the staging run, so it names the run that staged the bytes, not the person who approved them.
+
+**Before approval, the owner checks from their own clone.** The run summary comes from the run
+under review, and a changed copy of the workflow controls what it says. So the owner runs the
+[release checklist](guides/make-a-contribution.md#9-release-a-version) from their own up-to-date
+clone of main. It uses only the stage id and the sha256 digest from the run. It fetches main and
+the tag by full ref names (`refs/remotes/origin/main` and `refs/tags/v<version>`), resolves the
+tag to a commit id once, and uses that commit id after that. It checks that the commit is on
+main, that `.github/workflows/publish.yml` at that commit is the same file as on main, that npm
+shows the expected name and version, and that the downloaded staged package has the digest in
+the summary, compared with `sha256sum -c`. A required step, until a rule limits who can create
+and move `v*` tags, builds that commit in a throwaway container or virtual machine that is not
+signed in to npm (`npm ci` runs dependency install scripts) and compares the unzipped tar with
+the staged download. The compare fails closed: it reports a match only when both files exist,
+are not empty, are not the same file, and are valid gzip, because two missing files unzip to two
+empty streams that `cmp` calls the same. It compares the tar, not the gzip file, because gzip bytes can differ
+between tools for the same content: the same files packed under Node.js 22.22.2 and 24.15.0
+gave the same tar and different gzip bytes. That step works because the package build is
+reproducible: two clean clones of the same commit, each with its own `npm ci`, built and packed
+tarballs with the same sha256 on one machine. The build job packs with the npm 10 that ships with
+Node.js 22. On one machine, npm 10.9.7, 11.12.1, and 11.19.1 packed the same files into the same
+tar. The build was not measured across machines, and the build runner's exact npm 10 release and
+npm 11.21.3 were not measured.
+
+**Not confirmed:**
+
+- That the provenance attestation is kept when a staged package is approved. npm's
+  documentation does not say so. What is known: npm 11.21.3 signs the attestation in the staging
+  run and sends it with the staged upload (its `libnpmpublish` source). A user report on npm's
+  issue tracker ([npm/cli issue 9405](https://github.com/npm/cli/issues/9405)) says that three
+  packages staged with `--provenance` and then approved carry attestations that verify. Those
+  packages are not named there, and this was not checked here. The `verify` run is what proves it
+  for each release, and it runs only after the package is public.
+- Whether a stage counts as the first use of a new trusted publisher. npm's documentation says a
+  new trusted publisher entry expires unless its first successful publish happens within two
+  days. It does not say whether a stage is that publish or only an approved one is.
+- That npm stages from this workflow through trusted publishing, with provenance, and refuses a
+  direct publish from it, and npm's error text when it refuses.
+- How long a staged package waits before npm removes it.
+- Whether the registry checks the provenance statement against its certificate when it takes
+  the upload. `verify` does not rely on it.
+- Whether `verify` passes on a real signing certificate. It has never run on a real usabl
+  attestation.
+- Whether the stage job's failure note runs after a job timeout. Its condition includes
+  `cancelled()`, and whether that is true after a timeout was not checked.
+- Whether the checklist's local build gives the same content on the owner's machine as on the
+  build runner.
+- That GitHub starts a manual run from `--ref refs/heads/main` on the branch main. GitHub's
+  documentation says the ref can be a branch or tag name and does not mention a full ref name.
+  This was not run here. The checklist tells the owner to check the run's branch.
+- That a release candidate staged under `next` leaves `latest` where it was after approval.
+  On 2026-12-09 the registry had `latest` at `0.0.0`.
+- That a GitHub-hosted runner sets none of the npm keys or environment variables the stage
+  job refuses. If one does, the job stops before staging, and no release can stage until that
+  setting is removed.
+- That the stage job's own read of the published versions works on a GitHub-hosted runner.
+  On 2026-12-10 the same read, run once from a workstation with the `fetch` of Node 22.22.2 and
+  no token, got status 200 and a package document of 3269 bytes whose `versions` object has
+  the keys `0.0.0-stage` and `0.0.0`. If the read fails on the runner, the job stops before
+  staging.
+
+Only a first real release can prove these. So the checklist says the first release should be a
+release candidate under an npm dist-tag other than `latest`, so these are proven before a
+release that users install by default. npm 11 refuses to stage a prerelease version without
+`--tag` (read in `lib/commands/publish.js` of the pinned npm 11.21.3, not run). The
+`npm stage publish` command is a subclass of that command. So the stage job passes `--tag next` for a release
+candidate. For a plain version it passes no `--tag`. npm then applies `latest`, and it refuses
+to stage a plain version lower than the highest version already published that is not a
+prerelease and not deprecated (`lib/commands/publish.js` lines 176 to 188 and 254 to 280, read,
+not run). It does not compare with where `latest` points. An explicit `--tag`, even
+`--tag latest`, turns that check off, and so do `tag` in any npm config and `publishConfig.tag`
+(`lib/commands/publish.js` line 126 turns it off when any config layer holds `tag`; read, not
+run). `force` in any npm config skips it too (lines 128 and 176). That is why the workflow
+passes no `--tag` for a plain version and sets no npm config, why the manifest check refuses
+every `publishConfig` key but `access`, and why the stage job stops when npm config on the
+runner sets `tag` at all, even to `latest`, or sets `force`, or sets one of the other keys
+listed above. `npm config get tag` gives `latest` either way, so the job also reads
+`npm config list`. Both reads were run here with npm 10.9.7 and 11.21.3 for each refused key.
+npm 10.9.7 picks the tag and the registry from the same keys, and it has no stage command and
+no check against a lower version. npm's own check has limits. npm skips it without a word when
+it cannot read the package from the registry, for example on a registry or network error or a
+read slower than `fetch-timeout`, because it then sees no published versions (lines 277 to
+279). It ignores a deprecated higher version. And its read runs after the OIDC exchange and
+carries the exchanged token, so a registry that refused that token for a read would turn the
+check off on every run (read, not run). So the stage job makes its own read first, with no
+token, and stops when that read fails, and it counts deprecated versions too. npm's check is
+the second layer, and the checklist still tells the owner to reject a version lower than the
+current `latest`.
+
+**Settings someone must make. None of these is made yet:**
+
+- On npmjs.com: the trusted publisher for `usabl`, with owner `usabl-dev`, repository `usabl`,
+  workflow `publish.yml`, environment `npm`, and staging only (direct publish not allowed). Also
+  set the package's publishing access to require two-factor sign-in and disallow tokens. A new
+  trusted publisher entry expires unless its first successful publish happens within two days,
+  and it is not confirmed that a stage counts. So make it shortly before the first release tag,
+  and approve the first staged package within two days.
+- On GitHub: a tag ruleset on `refs/tags/v*` that lets only the owner create, update, or delete
+  those tags, and the `npm` environment limited to `v*` tags by a deployment rule.
+
+**What stays open:** a `v*` tag pushed on a commit that is not on main runs that commit's copy of
+the workflow, and that copy may lack every check above. It can still only stage: the npm
+setting stops it from publishing, and the approver must reject it. Without a rule that limits who
+can create and move `v*` tags, a person with write access can stage from an unmerged commit and
+move the tag afterwards. Then the checklist's tag and workflow checks pass on the moved tag, and
+the digest in the summary is whatever that run wrote. The same person can also push a tag whose
+name is a branch's short name, such as `origin/main`, on the unmerged commit. Git tries a tag
+before a remote branch for a short name, so checks that name `origin/main` would read that
+commit as main and pass. A tag named `main` works the same way on a manual run: the run uses
+the workflow file at the ref it is started on, and GitHub's documentation does not say whether a
+branch or a tag wins when both have that name. The checklist names main and the tag by full ref
+names in its git commands, it starts `verify` with `--ref refs/heads/main`, and `verify` compares
+with `refs/heads/main`, so such a tag does not get past them. A test fails if the workflow, the
+checklist, or this file names any other `--ref`, or any other `-r` in a `gh` command, also after
+a line continued with a backslash. A moved tag still gets past them.
+Before approval, only the local build in the checklist catches a moved tag, so that step is
+required until the tag rule exists. After approval, `verify` catches it, because the certificate
+names the commit the staging run really used, but by then the package is public. The `build` job
+runs dev dependency code, so a compromised dev dependency could change the package it packs. A
+local build installs the same versions from the lockfile, so it would not catch that. The stage
+job checks only that it
+got the bytes `build` made, not that they are right. Unlike the trusted jobs of the generated
+gate, the stage job unpacks the artifact with `actions/download-artifact`, then fails unless the
+folder holds only the expected tarball. That is accepted because the artifact comes from the same
+run. The owner is the only maintainer, so the approval is self-approval: it proves a person with
+the owner's npm two-factor device acted, not that a second person reviewed the release. The
+trusted publisher names the repository by owner and name, so renaming or transferring the
+repository needs it set again. The workflow has not run on a real runner yet. The Sigstore check
+in `verify` has not run on a real usabl attestation: the tests give it a stand-in verifier, and
+the real verifier was run here only on another project's public attestation, with the older
+Sigstore library of a different npm.
+
+---
+
 ## Decision: Stop hook fail-open on exit 4
 
 After the guard runs before any coverage, floor, or waiver parse, a diverged
