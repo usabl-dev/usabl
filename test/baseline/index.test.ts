@@ -464,7 +464,7 @@ describe('runBaseline', () => {
   });
 
   it('refuses with exit 2 when no UI files match the configured globs', async () => {
-    const config: UsablConfig = testConfig({ uiFileGlobs: ['src/**/*.tsx'] });
+    const config: UsablConfig = testConfig({ uiFileGlobs: ['src/**/*.tsx'], surfaces: [] });
     const deps = makeFakeDeps({
       ...withPolicyFiles({ README: '# docs\n' }),
       scans: {
@@ -482,7 +482,7 @@ describe('runBaseline', () => {
   });
 
   it('names the config field to fix when no UI files match the configured globs', async () => {
-    const config: UsablConfig = testConfig({ uiFileGlobs: ['src/**/*.tsx'] });
+    const config: UsablConfig = testConfig({ uiFileGlobs: ['src/**/*.tsx'], surfaces: [] });
     const deps = makeFakeDeps({
       ...withPolicyFiles({ README: '# docs\n' }),
       scans: { clusters: scanWith([draft()]) },
@@ -498,7 +498,7 @@ describe('runBaseline', () => {
   // A run with --config reads another file, so naming only usabl.config.json sent the reader to
   // the wrong file.
   it('names the file --config gives as well, when no UI files match', async () => {
-    const config: UsablConfig = testConfig({ uiFileGlobs: ['src/**/*.tsx'] });
+    const config: UsablConfig = testConfig({ uiFileGlobs: ['src/**/*.tsx'], surfaces: [] });
     const deps = makeFakeDeps({
       ...withPolicyFiles({ README: '# docs\n' }),
       scans: { clusters: scanWith([draft()]) },

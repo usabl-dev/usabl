@@ -293,7 +293,7 @@ describe('runFloorPrune', () => {
     expect(crash.wrote).toBe(false);
     expect(crashWriter.writes).toHaveLength(0);
 
-    const noUiConfig: UsablConfig = testConfig({ uiFileGlobs: ['src/**/*.tsx'] });
+    const noUiConfig: UsablConfig = testConfig({ uiFileGlobs: ['src/**/*.tsx'], surfaces: [] });
     const noUiDeps = makeFakeDeps({
       ...withPolicyFiles({
         '.usabl-evidence.json': JSON.stringify(

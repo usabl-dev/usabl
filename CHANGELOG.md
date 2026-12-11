@@ -635,6 +635,12 @@
 
 ### Fixed
 
+- Screen selection checks every declared use of a changed file, including uses outside
+  `uiFileGlobs`. Global files also check configured screen states. Each route with a
+  declared URL override uses that URL on every scan. Baseline, history and floor pruning
+  check every registered screen, including states with no source file. An unreadable trusted app
+  configuration leaves an app coverage gap while eligible docs pages can still run.
+
 - A pull request that changes the design requirements so they do not load can no longer merge.
   The judge reads requirements only at the base, so it judged such a head against the base copy,
   and a code owner's approval passed it. Once merged, every later pull request that changed a UI
