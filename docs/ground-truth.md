@@ -2809,7 +2809,9 @@ Given a set of changed files, discover which surfaces they affect:
 2. Build a static import graph from each route's entry file (BFS over imports).
 3. Match each changed file against the import-graph closures.
 4. A file matching `wideBlastGlobs` affects every discovered route and every configured
-   surface, including states that share a URL. App dependencies have the same scope.
+   surface, including states that share a URL. If discovery found no routes, this file
+   also needs an explicit surface mapping to close its coverage gap. App dependencies
+   have the same scan scope.
 5. Add every surface that lists the changed path in `surfaces[].files`. These are exact
    paths. A direct import on one route and a declared use on another select both screens.
    A route entry, a listed file or a global pattern can bring a file outside `uiFileGlobs`

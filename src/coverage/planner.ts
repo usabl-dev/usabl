@@ -752,8 +752,9 @@ export async function computeCoverage(
   const packageFolderReads = new Map<string, PackageFolder | null>();
 
   for (const file of [...uiFiles].sort()) {
-    // A global file reaches every registered screen. An empty inventory still leaves a gap.
-    if (isWideBlastFile(file) && affectedByScreen.size > 0) continue;
+    // A global change scans every registered state. Without a discovered route, it still needs
+    // an explicit surface mapping below to close the coverage gap for this file.
+    if (isWideBlastFile(file) && manifest.routes.length > 0) continue;
 
     let mapped = false;
     // The unread files that may load this file, on the screens planned for it only because of

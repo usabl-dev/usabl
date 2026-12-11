@@ -282,6 +282,8 @@ describe('run phase 3 wiring', () => {
 
     const result = await run(deps, config, { changedFiles: ['src/Shell.tsx'] });
 
+    expect(result.screens.map(screen => screen.screenId)).toEqual(['clusters']);
+    expect(result.coverage.unresolvedFiles).toContain('src/Shell.tsx');
     expect(result.verdict).toBe('not_covered');
     expect(result.verdict).not.toBe('verified');
     expect(result.coverage.gaps[0]?.reason).not.toBe('');
