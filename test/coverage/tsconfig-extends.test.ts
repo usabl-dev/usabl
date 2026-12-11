@@ -52,6 +52,10 @@ const app: Record<string, string> = {
 
 const EVERY_SCREEN = ['about', 'home', 'settings'];
 
+function plannedScreens(coverage: Awaited<ReturnType<typeof computeCoverage>>): string[] {
+  return [...coverage.affected, ...(coverage.additionalScreens ?? [])].map(screen => screen.screenId).sort();
+}
+
 const PATHS = JSON.stringify({ compilerOptions: { paths: { '@/*': ['./src/*'] } } });
 // A config that maps the alias somewhere that holds no card, so a run that reads it in place of
 // the right one leaves Home out.
@@ -82,7 +86,7 @@ describe('an extends usabl cannot follow checks every screen, with a note', () =
   // never runs that step, so the target is missing there on every run.
   it('a relative extends whose file is missing', async () => {
     const cov = await coverageOf({ 'tsconfig.json': '{"extends":"./.svelte-kit/tsconfig.json"}' });
-    expect(screens(cov)).toEqual(EVERY_SCREEN);
+    expect(plannedScreens(cov)).toEqual(EVERY_SCREEN);
     expect(cov.gaps).toEqual([]);
     expect(noteRefs(cov)).toEqual(['tsconfig.json']);
     const reason = cov.discoveryNotes?.[0]?.reason ?? '';
@@ -96,14 +100,14 @@ describe('an extends usabl cannot follow checks every screen, with a note', () =
 
   it('ends a run whose extends target is missing verified when every screen passes', async () => {
     const result = await verdictOf({ 'tsconfig.json': '{"extends":"./.svelte-kit/tsconfig.json"}' });
-    expect(result.coverage.affected.map((screen) => screen.screenId).sort()).toEqual(EVERY_SCREEN);
+    expect(result.screens.map(screen => screen.screenId).sort()).toEqual(EVERY_SCREEN);
     expect(result.verdict).toBe('verified');
   });
 
   // TypeScript tries the name as written, then with .json added.
   it('a relative extends with no .json ending, when neither name exists', async () => {
     const cov = await coverageOf({ 'tsconfig.json': '{"extends":"./base"}' });
-    expect(screens(cov)).toEqual(EVERY_SCREEN);
+    expect(plannedScreens(cov)).toEqual(EVERY_SCREEN);
     expect(cov.gaps).toEqual([]);
     expect(cov.discoveryNotes?.[0]?.reason).toMatch(/base\.json/u);
   });
@@ -113,7 +117,7 @@ describe('an extends usabl cannot follow checks every screen, with a note', () =
       'tsconfig.json': '{"extends":"./tsconfig.base.json"}',
       'tsconfig.base.json': '{"extends":"./.nuxt/tsconfig.json"}',
     });
-    expect(screens(cov)).toEqual(EVERY_SCREEN);
+    expect(plannedScreens(cov)).toEqual(EVERY_SCREEN);
     expect(cov.gaps).toEqual([]);
     expect(noteRefs(cov)).toEqual(['tsconfig.base.json']);
   });
@@ -122,7 +126,7 @@ describe('an extends usabl cannot follow checks every screen, with a note', () =
   it('says a setup step usually writes a target in a folder git ignores', async () => {
     for (const ignore of ['.svelte-kit', '/.svelte-kit', '.svelte-kit/', '# build output\n/.svelte-kit/\n']) {
       const cov = await coverageOf({ '.gitignore': `node_modules\n${ignore}\n`, 'tsconfig.json': '{"extends":"./.svelte-kit/tsconfig.json"}' });
-      expect(screens(cov), ignore).toEqual(EVERY_SCREEN);
+      expect(plannedScreens(cov), ignore).toEqual(EVERY_SCREEN);
       const reason = cov.discoveryNotes?.[0]?.reason ?? '';
       expect(reason.slice(0, SHOWN), ignore).toMatch(/git ignores \.svelte-kit/u);
       expect(reason.slice(0, SHOWN), ignore).toMatch(/setup step/u);
@@ -139,7 +143,7 @@ describe('an extends usabl cannot follow checks every screen, with a note', () =
     ]) {
       const cov = await coverageOf(files);
       const name = JSON.parse(files['tsconfig.json']).extends as string;
-      expect(screens(cov), name).toEqual(EVERY_SCREEN);
+      expect(plannedScreens(cov), name).toEqual(EVERY_SCREEN);
       expect(cov.gaps, name).toEqual([]);
       expect(noteRefs(cov), name).toEqual(['tsconfig.json']);
       expect(cov.discoveryNotes?.[0]?.reason.slice(0, SHOWN), name).toContain(name);
@@ -152,7 +156,7 @@ describe('an extends usabl cannot follow checks every screen, with a note', () =
     const files: Record<string, string> = { 'tsconfig.json': '{"extends":"./c1.json"}', 'c10.json': PATHS };
     for (let index = 1; index < 10; index += 1) files[`c${index}.json`] = `{"extends":"./c${index + 1}.json"}`;
     const cov = await coverageOf(files);
-    expect(screens(cov)).toEqual(EVERY_SCREEN);
+    expect(plannedScreens(cov)).toEqual(EVERY_SCREEN);
     expect(cov.gaps).toEqual([]);
     expect(noteRefs(cov)).toEqual(['c9.json']);
     expect(cov.discoveryNotes?.[0]?.reason.slice(0, SHOWN)).toMatch(/c10\.json/u);
@@ -162,7 +166,7 @@ describe('an extends usabl cannot follow checks every screen, with a note', () =
   it('an extends outside the repository', async () => {
     for (const target of ['../shared/tsconfig.base.json', '/etc/tsconfig.base.json']) {
       const cov = await coverageOf({ 'tsconfig.json': JSON.stringify({ extends: target }) });
-      expect(screens(cov), target).toEqual(EVERY_SCREEN);
+      expect(plannedScreens(cov), target).toEqual(EVERY_SCREEN);
       expect(cov.gaps, target).toEqual([]);
       expect(noteRefs(cov), target).toEqual(['tsconfig.json']);
       expect(cov.discoveryNotes?.[0]?.reason.slice(0, SHOWN), target).toContain(target);
@@ -172,7 +176,7 @@ describe('an extends usabl cannot follow checks every screen, with a note', () =
   it('plans every screen in a run that ends verified, for each kind', async () => {
     for (const tsconfig of ['{"extends":"@vue/tsconfig/tsconfig.dom.json"}', '{"extends":"../shared/tsconfig.base.json"}']) {
       const result = await verdictOf({ 'tsconfig.json': tsconfig });
-      expect(result.coverage.affected.map((screen) => screen.screenId).sort(), tsconfig).toEqual(EVERY_SCREEN);
+      expect(result.screens.map(screen => screen.screenId).sort(), tsconfig).toEqual(EVERY_SCREEN);
       expect(result.verdict, tsconfig).toBe('verified');
       expect(result.coverage.discoveryNotes?.map((note) => note.ref), tsconfig).toEqual(['tsconfig.json']);
     }
@@ -207,7 +211,7 @@ describe('an extends usabl cannot follow checks every screen, with a note', () =
       },
     };
     const cov = await computeCoverage(fs, config, ['src/components/Card.tsx']);
-    expect(screens(cov)).toEqual(EVERY_SCREEN);
+    expect(plannedScreens(cov)).toEqual(EVERY_SCREEN);
     expect(cov.gaps).toEqual([]);
     expect(reads).toBeLessThanOrEqual(100);
     expect(noteRefs(cov)).toEqual(['tsconfig.json']);
@@ -230,7 +234,7 @@ describe('an extends usabl cannot follow checks every screen, with a note', () =
       },
     };
     const cov = await computeCoverage(fs, config, ['src/components/Card.tsx']);
-    expect(screens(cov)).toEqual(EVERY_SCREEN);
+    expect(plannedScreens(cov)).toEqual(EVERY_SCREEN);
     expect(reads).toBeLessThanOrEqual(16);
     expect(cov.discoveryNotes?.[0]?.reason.length ?? 0).toBeLessThan(1000);
   });
@@ -524,7 +528,7 @@ describe('a SvelteKit or Nuxt app whose base config the framework writes', () =>
 
   it('SvelteKit, no generated folder: a change to one page plans every screen and ends verified', async () => {
     const result = await verdictIn(sveltekitConfig, sveltekit, 'src/routes/settings/+page.svelte');
-    expect(planned(result)).toEqual(EVERY_SCREEN);
+    expect(result.screens.map(screen => screen.screenId).sort()).toEqual(EVERY_SCREEN);
     expect(result.verdict).toBe('verified');
     expect(result.coverage.gaps).toEqual([]);
     expect(result.coverage.discoveryNotes?.map((note) => note.ref)).toEqual(['tsconfig.json']);
@@ -543,7 +547,7 @@ describe('a SvelteKit or Nuxt app whose base config the framework writes', () =>
 
   it('Nuxt, no generated folder: a change to one page plans every screen and ends verified', async () => {
     const result = await verdictIn(nuxtConfig, nuxt, 'pages/settings.vue');
-    expect(planned(result)).toEqual(EVERY_SCREEN);
+    expect(result.screens.map(screen => screen.screenId).sort()).toEqual(EVERY_SCREEN);
     expect(result.verdict).toBe('verified');
     expect(result.coverage.gaps).toEqual([]);
     expect(result.coverage.discoveryNotes?.map((note) => note.ref)).toEqual(['tsconfig.json']);
@@ -563,7 +567,7 @@ describe('a SvelteKit or Nuxt app whose base config the framework writes', () =>
   // plan would leave Home out. Every screen is checked instead.
   it('Nuxt, a change to a component Home reaches only through an alias', async () => {
     const absent = await verdictIn(nuxtConfig, nuxt, 'components/Card.vue');
-    expect(planned(absent)).toEqual(EVERY_SCREEN);
+    expect(absent.screens.map(screen => screen.screenId).sort()).toEqual(EVERY_SCREEN);
     expect(absent.verdict).toBe('verified');
     const present = await verdictIn(nuxtConfig, { ...nuxt, ...nuxtGenerated }, 'components/Card.vue');
     expect(planned(present)).toEqual(['home', 'settings']);

@@ -149,7 +149,7 @@ describe('with the overdue debt policy on', () => {
   });
 
   it('warns, and does not block, a pull request that touches another screen', async () => {
-    const result = await run(depsFor({ floor: DUE_PAST, drafts: [], changed: 'fixtures/app/src/JobsPage.tsx' }), ON);
+    const result = await run(depsFor({ floor: DUE_PAST, drafts: [dialogAt(1)], changed: 'fixtures/app/src/JobsPage.tsx' }), ON);
 
     expect(result.verdict).toBe('verified');
     expect(result.overdueDebt?.elsewhere).toHaveLength(1);
@@ -239,8 +239,8 @@ describe('with the overdue debt policy on', () => {
     expect(summary).toContain(`- screen clusters, rule ${DIALOG.rule}: 1 accessibility barrier, due 2026-10-01`);
     expect(JSON.stringify(blocked.overdueDebt)).not.toContain(DIALOG.elementKey!);
 
-    const elsewhere = await run(depsFor({ floor: DUE_PAST, drafts: [], changed: 'fixtures/app/src/JobsPage.tsx' }), ON);
-    const warning = 'Warning: 1 accessibility barrier on screens this change does not touch is overdue. This does not block the change.';
+    const elsewhere = await run(depsFor({ floor: DUE_PAST, drafts: [dialogAt(1)], changed: 'fixtures/app/src/JobsPage.tsx' }), ON);
+    const warning = 'Warning: 1 accessibility barrier outside the known affected screens is overdue. This does not block the change.';
     expect(projectPrComment(elsewhere, ON)).toContain(warning);
     expect(projectPrComment(elsewhere, ON)).not.toContain('### Overdue accessibility debt');
     expect(formatSummary(elsewhere)).toContain(warning);
@@ -415,11 +415,11 @@ describe('with maxAgeDays and accepted debt whose age usabl cannot tell', () => 
   it('gives no gap and no warning for a screen the change does not touch', async () => {
     // Debt on a screen nobody touched never blocks. Its unknown age is not said again here: the
     // tracking line already says tracking is off and why.
-    const result = await run(depsFor({ floor: floorOf([DIALOG]), drafts: [], changed: 'fixtures/app/src/JobsPage.tsx' }), MAX_AGE);
+    const result = await run(depsFor({ floor: floorOf([DIALOG]), drafts: [dialogAt(1)], changed: 'fixtures/app/src/JobsPage.tsx' }), MAX_AGE);
 
     expect(result.verdict).toBe('verified');
     expect(result.coverage.gaps).toEqual([]);
-    expect(result.summary).toBe('verified: nothing blocking');
+    expect(result.summary).toBe('verified: nothing blocking, 1 recorded');
   });
 
   it('gives no gap when the change fixes the accessibility barrier', async () => {

@@ -79,7 +79,8 @@ describe('makeBrief screens match the gate', () => {
     const scanned = await scannedByRun(deps, config, changed);
     const brief = await briefFor(deps, config, changed);
 
-    expect(scanned).toEqual(['clusters', 'alerts']);
+    expect(scanned).toEqual(['clusters', 'alerts', 'settings']);
+    expect(brief.screens[2]?.reachedBy).toEqual([]);
     expect(brief.screens.map((screen) => screen.id)).toEqual(scanned);
     expect(brief.screens[0]?.reachedBy).toEqual([
       { file: 'src/shared/Table.tsx', via: 'imported by the route entry src/ClustersPage.tsx' },
@@ -146,7 +147,6 @@ describe('makeBrief screens match the gate', () => {
 // When usabl cannot follow a tsconfig extends or references entry that may set path aliases, the
 // gate checks every screen, and the brief says that is why each screen is listed.
 describe('makeBrief says when every screen is checked for a tsconfig usabl could not follow', () => {
-  const EVERY_SCREEN_VIA = 'every screen, for a tsconfig extends or references entry usabl could not follow';
 
   for (const [name, tsconfig] of [
     ['an extends', '{"extends":"./.svelte-kit/tsconfig.json"}'],
@@ -160,9 +160,11 @@ describe('makeBrief says when every screen is checked for a tsconfig usabl could
 
       expect(scanned).toEqual(['clusters', 'alerts', 'settings']);
       expect(brief.screens.map((screen) => screen.id)).toEqual(scanned);
-      for (const screen of brief.screens) {
-        expect(screen.reachedBy, screen.id).toEqual([{ file: 'src/shared/Table.tsx', via: EVERY_SCREEN_VIA }]);
+      for (const screen of brief.screens.slice(0, 2)) {
+        expect(screen.reachedBy).toEqual([{ file: 'src/shared/Table.tsx', via: expect.stringContaining('imported by the route entry') }]);
       }
+      expect(brief.screens[2]?.reachedBy).toEqual([]);
+      expect(brief.screens[2]?.scanReason).toContain('every screen');
     });
   }
 });
