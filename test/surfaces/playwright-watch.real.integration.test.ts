@@ -509,6 +509,11 @@ const PAGES: Record<string, string> = {
   '/late-nested-root': LATE_NESTED_ROOT,
 };
 
+// Add the marker from each fixed fixture name before the server accepts requests.
+const FIXTURES = new Map(Object.entries(PAGES).map(([name, html]) => [
+  name, html.replace('<main>', `<main data-fixture="${name}">`),
+]));
+
 function silentChange(drafts: readonly Draft[]): Draft[] {
   return drafts.filter((draft) => draft.rule === 'voicing/silent-change');
 }
@@ -527,7 +532,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the watch of a test\'s o
     browser = await chromium.launch({ headless: true });
     server = createServer((req, res) => {
       const path = (req.url ?? '/').split(/[?#]/)[0] ?? '/';
-      const body = PAGES[path];
+      const body = FIXTURES.get(path);
       if (body === undefined) {
         res.writeHead(404, { 'content-type': 'text/plain' });
         res.end('not found');
@@ -587,7 +592,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the watch of a test\'s o
       await use('/silent', async (pwPage, watch) => {
         await pwPage.click('#save');
         await expect.poll(() => pwPage.textContent('#out')).toBe('Saved');
-        const result = await checkPage(pwPage, { watch, keyboardWalk: false });
+        const result = await checkPage(pwPage, { reachedWhen: '#save', watch, keyboardWalk: false });
         const drafts = silentChange(result.advisory ?? []);
         expect(outcomes(drafts)).toEqual(['finding']);
         expect(drafts[0]).toMatchObject({ elementPath: '#save', role: 'button', evidenceClass: 'preview' });
@@ -602,12 +607,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the watch of a test\'s o
     it('records the next click when a new watch starts on the same document', async () => {
       await use('/silent', async (page, first) => {
         await page.click('#save');
-        const initial = await checkPage(page, { watch: first, keyboardWalk: false });
+        const initial = await checkPage(page, { reachedWhen: '#save', watch: first, keyboardWalk: false });
         expect(initial.observed?.actions).toBe(1);
         const second = await watchActions(page);
         expect(await second.settled()).toBe(true);
         await page.click('#save');
-        const next = await checkPage(page, { watch: second, keyboardWalk: false });
+        const next = await checkPage(page, { reachedWhen: '#save', watch: second, keyboardWalk: false });
         expect(next.observed?.actions).toBe(1);
       });
     });
@@ -616,7 +621,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the watch of a test\'s o
       await use('/silent', async (page, first) => {
         await expect(watchActions(page)).rejects.toThrow(/already has an active watch/);
         await page.click('#save');
-        const result = await checkPage(page, { watch: first, keyboardWalk: false });
+        const result = await checkPage(page, { reachedWhen: '#save', watch: first, keyboardWalk: false });
         expect(result.observed?.actions).toBe(1);
       });
     });
@@ -626,7 +631,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the watch of a test\'s o
         await pwPage.focus('#save');
         await pwPage.keyboard.press('Enter');
         await expect.poll(() => pwPage.textContent('#out')).toBe('Saved');
-        const result = await checkPage(pwPage, { watch, keyboardWalk: false });
+        const result = await checkPage(pwPage, { reachedWhen: '#save', watch, keyboardWalk: false });
         const drafts = silentChange(result.advisory ?? []);
         expect(outcomes(drafts)).toEqual(['finding']);
         expect(drafts[0]?.evidence.extra).toMatchObject({ action: { number: 1, input: 'Enter', control: '#save' } });
@@ -644,7 +649,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the watch of a test\'s o
             await pwPage.keyboard.press('Enter');
           }
           await expect.poll(() => pwPage.textContent('#status')).toBe('Saved');
-          const result = await checkPage(pwPage, { watch, keyboardWalk: false });
+          const result = await checkPage(pwPage, { reachedWhen: '#save', watch, keyboardWalk: false });
           expect(silentChange(result.advisory ?? [])).toEqual([]);
           expect(result.observed).toEqual({ actions: 1, judged: 1, gaps: 0 });
         });
@@ -655,7 +660,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the watch of a test\'s o
       await use('/silent', async (pwPage, watch) => {
         await pwPage.evaluate(() => (document.getElementById('save') as HTMLButtonElement).click());
         await expect.poll(() => pwPage.textContent('#out')).toBe('Saved');
-        const result = await checkPage(pwPage, { watch, keyboardWalk: false });
+        const result = await checkPage(pwPage, { reachedWhen: '#save', watch, keyboardWalk: false });
         expect(result.observed?.actions).toBe(0);
         expect(result.summary).toContain('0 actions observed');
       });
@@ -693,7 +698,7 @@ requirements:
 `,
         );
         await use('/silent', async (pwPage, watch) => {
-          const result = await checkPage(pwPage, { watch, screenId: 'save', projectRoot: dir, keyboardWalk: false });
+          const result = await checkPage(pwPage, { reachedWhen: '#save', watch, screenId: 'save', projectRoot: dir, keyboardWalk: false });
           // The flow clicked Save, and the flow's own loop judged it. The watch observed nothing.
           expect(result.observed).toEqual({ actions: 0, judged: 0, gaps: 0 });
           expect(await pwPage.textContent('#out')).toBe('Saved');
@@ -719,7 +724,7 @@ requirements:
           if (watch !== null) {
             await watch.stop();
           }
-          const result = await checkPage(pwPage, { tabCap: 10 });
+          const result = await checkPage(pwPage, { reachedWhen: '#save', tabCap: 10 });
           expect(result).not.toHaveProperty('observed');
           results.push(JSON.stringify(result));
         } finally {
@@ -745,7 +750,8 @@ requirements:
               expect(await watch.settled()).toBe(true);
               await watch.stop();
             }
-            const result = await checkPage(pwPage, { tabCap: 10 });
+            const result = await checkPage(pwPage, { reachedWhen: `main[data-fixture="${path}"]`, tabCap: 10 });
+            expect(result.gaps.map((gap) => gap.ref)).not.toContain('readiness:page');
             expect(result).not.toHaveProperty('observed');
             results.push(JSON.stringify(result));
           } finally {

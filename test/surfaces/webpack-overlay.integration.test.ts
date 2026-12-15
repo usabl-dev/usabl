@@ -56,7 +56,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('webpack overlay on a liv
           appBaseUrl: base,
           uiFileGlobs: ['src/**'],
           discovery: { routerFile: 'src/index.tsx', wideBlastGlobs: [] },
-          surfaces: [{ id: 'deployments', url: `${base}/`, files: [BARRIER_FILE] }],
+          surfaces: [{ id: 'deployments', url: `${base}/`, files: [BARRIER_FILE], reachedWhen: 'main button.icon-only' }],
           guardedPaths: [],
         },
         null,

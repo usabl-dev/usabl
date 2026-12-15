@@ -769,6 +769,11 @@ export async function inferInit(fs: InitFs, options: InferInitOptions = {}): Pro
           : `the router has a sign-in route, ${shownText(signInRoute)}`;
   if (loginReason !== null) {
     notes.push(...readinessRecommendation(loginReason, surfaces));
+  } else if (surfaces.length > 0) {
+    notes.push(
+      'For each app screen that runs scripts, set reachedWhen in usabl.config.json before baseline. ' +
+        'Choose content unique to the loaded screen, such as its results table or empty state.',
+    );
   }
 
   notes.push('Review: these files are drafts. Merge only after you check routes, globs, and URLs.');
