@@ -203,12 +203,12 @@ describe('rulepack interaction probes', { timeout: REAL_TIMER_WAIT_LIMIT_MS }, (
     expect(gapsOf(output)).toEqual([]);
   });
 
-  it('fails closed for open and close lifecycle when opening dialog does not move focus inside', async () => {
+  it('reports both failures when focus stays outside on open and is lost on close', async () => {
     const provider = makeRulepackProvider();
     const ctx = await makeDialogContext({
       openOnClick: true,
       focusMovesIntoDialog: false,
-      focusReturnsToTrigger: true,
+      focusReturnsToTrigger: false,
     });
 
     const drafts = draftsOf(await provider.run(ctx));

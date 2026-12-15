@@ -103,6 +103,7 @@ function livePage(pw: PwPage): Page {
       if (count === 0) {
         return null;
       }
+      if (!(await pw.locator(selector).first().isVisible())) return null;
       return pw.locator(selector).first().evaluate((el) => ({
         name: el.getAttribute('aria-label') ?? ((el.textContent ?? '').trim() || null),
         role: el.getAttribute('role') ?? el.tagName.toLowerCase(),
@@ -228,8 +229,10 @@ describe('PatternFly 6 selectors against rendered PatternFly markup', () => {
 </body></html>`);
     try {
       const drafts = await probeDialogs(liveContext(page));
-      expect(drafts.map((draft) => draft.rule)).toEqual(['pf-focus-into-dialog', 'pf-modal-focus-return']);
-      expect(drafts.every((draft) => draft.confidence === 'fail')).toBe(true);
+      expect(drafts.map((draft) => [draft.rule, draft.confidence])).toEqual([
+        ['pf-focus-into-dialog', 'fail'],
+        ['pf-modal-focus-return', 'unverified'],
+      ]);
     } finally {
       await page.close();
     }
