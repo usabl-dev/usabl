@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { CoverageGap, Draft, Page, ProviderOutput, UnreadableRegionListing } from '../../src/contracts/index.js';
 import { makeRealBrowserDriver } from '../../src/deps/real.js';
+import { makeCheckRunner } from '../../src/providers/check-runner.js';
 import { makeKeyboardWalkProvider } from '../../src/providers/keyboard-walk/index.js';
 import { makeStepRunner } from '../../src/providers/keyboard-walk/steps.js';
 import { draftsOf, gapsOf, testConfig } from '../helpers.js';
@@ -41,8 +42,28 @@ const TRAP_SCRIPT =
   `document.getElementById('b').addEventListener('keydown', (event) => {` +
   ` if (event.key === 'Tab' && !event.shiftKey) { event.preventDefault(); document.getElementById('a').focus(); } });`;
 
+// A repeated path does not mean the page has stopped reacting to focus.
+function changingPage(add: boolean): string {
+  return page(`<button id="first">Show details</button>${add ? '' : '<button id="extra"></button>'}
+    <script>
+      let visits = 0;
+      document.getElementById('first').addEventListener('focus', () => {
+        if (++visits !== 5) return;
+        const extra = document.getElementById('extra');
+        if (extra) extra.remove();
+        else {
+          const button = document.createElement('button');
+          button.id = 'extra';
+          document.querySelector('main').append(button);
+        }
+      });
+    </script>`);
+}
+
 function pages(crossOrigin: string): Record<string, string> {
   return {
+    '/add-on-focus': changingPage(true),
+    '/remove-on-focus': changingPage(false),
     // The case the walk got wrong: both shadow buttons read as the host, the second read as a
     // completed cycle, and the unnamed button after the component was never reached.
     '/two-shadow-buttons': page(
@@ -339,6 +360,34 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('keyboard walk through sh
     const stops = await makeStepRunner().run(page, Array.from({ length: tabs }, () => ({ do: 'tab' })));
     return stops.map((stop) => stop.elementPath);
   }
+
+  it.each([
+    ['/add-on-focus', ['#extra']],
+    ['/remove-on-focus', []],
+  ] as const)('checks the page after repeated Tab presses on %s', async (path, expected) => {
+    const screen = { id: 'details', url: fixture.url(path) };
+    const stepRunner = makeStepRunner();
+    let presses = 0;
+    const runner = makeCheckRunner({
+      browser: driver,
+      providers: [makeKeyboardWalkProvider()],
+      config: testConfig({ surfaces: [{ ...screen, files: [], reachedWhen: '#first' }] }),
+      allowedCapabilities: ['live'],
+      stepRunner: {
+        async run(page, steps) {
+          const stops = await stepRunner.run(page, steps);
+          presses += stops.length;
+          return stops;
+        },
+      },
+    });
+    const scan = await runner.scan(screen);
+    expect(scan.gaps).toEqual([]);
+    expect(presses).toBe(50);
+    expect(scan.stops.filter((stop) => stop.elementPath === '#first')).toHaveLength(1);
+    expect(scan.drafts.filter((draft) => draft.rule === 'keyboard-walk-unnamed-interactive')
+      .map((draft) => draft.elementPath)).toEqual(expected);
+  });
 
   it('reports the unnamed button after a component with two shadow buttons', async () => {
     const opened = await open('/two-shadow-buttons');
