@@ -60,6 +60,7 @@ export function makeFakePage(overrides: Partial<Page> = {}): Page {
   return {
     // No real wait. A declared probe is asked once, as if the page were settled at once, so a fake
     // reports held or timed-out the way the real wait would on a page that never changes.
+    hasAppScript: async () => false,
     gotoReady: async (readyWhen) => {
       if (readyWhen === undefined) return { signal: 'not-declared' };
       return { signal: (await readyWhen.holds()) ? 'held' : 'timed-out' };

@@ -1562,7 +1562,13 @@ the tool errored, not because the page is accessible.
   on a screen configured without a query; and a move made by the last flow or voice contract that
   runs, or by a timer while it runs, on a screen with no selector. A `reachedWhen` selector that the
   other page lacks, measured at the same read points and at the end, can catch each of these. See
-  ground-truth section 8. A
+  ground-truth section 8. Scripted app screens need a signal. The browser looks
+  for executable script elements, inline event handlers and script requests in the main
+  document. It remembers script elements removed after observation began. On an
+  adopted Playwright page, Chromium also reports scripts it still holds from
+  before adoption. Code a test ran in the page can count as script too. Code
+  discarded before adoption or running in a child frame can escape these reads.
+  A failed read without a signal leaves a gap. A
   per-surface readiness signal (`reachedWhen`: a selector, a data response path, or both) is the
   positive check for what they miss, such as a passkey page, a magic-link page, or an
   authentication wall that answers 200 but does not request the screen's data path or answers it

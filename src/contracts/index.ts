@@ -1019,6 +1019,8 @@ export interface Page {
   // before the probe held, it returns timed-out rather than throwing, and the caller treats the
   // screen as a gap.
   gotoReady(readyWhen?: ReadinessProbe): Promise<ReadinessOutcome>;
+  // Whether the browser observed script that could change this document after it settled.
+  hasAppScript(): Promise<boolean>;
   // Where the browser actually is now, which is not always where it was sent. An application can
   // answer a request for a screen with a redirect, and a scan that never asks has no way to know
   // it measured a different page. Read it after the screen has loaded and before anything on the
@@ -1153,7 +1155,7 @@ export interface Page {
   // or a closed shadow root, and a shadow root climbs to its host. A missing attribute reads as
   // null. See AncestorAttributesRead for the two results that carry no chain.
   ancestorAttributes(selector: string, names: readonly string[]): Promise<AncestorAttributesRead>;
-  queryAll(selector: string): Promise<ElementRef[]>;
+  queryAll(selector: string, purpose?: 'readiness'): Promise<ElementRef[]>;
   // The table row the one element a target names sits in. See RowContextRead and ElementTarget. A
   // selector the page cannot parse, or one that matches no element or more than one, is
   // 'unreadable', never 'none'. It throws when the page cannot be read.

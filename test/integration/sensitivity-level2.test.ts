@@ -11,7 +11,6 @@
  * Without USABL_FIXTURE_APP_CWD the suite skips. With a path that is not the demo app it fails.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { UsablConfig } from '../../src/contracts/index.js';
 import { SENSITIVITY_CATALOG } from '../../src/measure/sensitivity/catalog.js';
 import { runLevel2 } from '../../src/measure/sensitivity/level2.js';
 import {
@@ -19,6 +18,7 @@ import {
   budgetsFor,
   createDisposableApp,
   fixtureReadyTimeoutMs,
+  loadFixtureConfig,
   requestFixtureApp,
   startFixtureServer,
   stopFixtureServer,
@@ -37,16 +37,6 @@ const budgets = fixture.kind === 'run' ? budgetsFor(fixtureReadyTimeoutMs(fixtur
 const testTimeoutMs = budgets === null ? 0 : LOADS * budgets.readyTimeoutMs + TIMEOUT_MARGIN_MS;
 const setupTimeoutMs = budgets === null ? 0 : SETUP_GIT_CALLS * budgets.gitMs + budgets.serverStartMs + TIMEOUT_MARGIN_MS;
 const teardownTimeoutMs = budgets === null ? 0 : budgets.gitMs + TIMEOUT_MARGIN_MS;
-
-function demoConfig(baseUrl: string): UsablConfig {
-  return {
-    appBaseUrl: baseUrl,
-    uiFileGlobs: ['src/**/*.tsx'],
-    discovery: { routerFile: 'src/App.tsx', wideBlastGlobs: [] },
-    surfaces: [{ id: 'settings', url: `${baseUrl}/settings`, files: ['src/pages/Settings.tsx'] }],
-    guardedPaths: ['usabl.config.json'],
-  };
-}
 
 describe('Level 2 sensitivity on the demo app', () => {
   if (fixture.kind === 'skip') {
@@ -84,11 +74,13 @@ describe('Level 2 sensitivity on the demo app', () => {
       if (app === null || server === null) {
         throw new Error('fixture app and server were not started');
       }
-      const config = demoConfig(server.baseUrl);
+      const config = loadFixtureConfig(app.cwd, server.baseUrl);
+      const settings = config.surfaces.find((surface) => surface.id === 'settings');
+      if (!settings) throw new Error('The demo has no settings surface.');
       const measurements = await runLevel2({
         config,
         cwd: app.cwd,
-        screens: [{ id: 'settings', url: config.surfaces[0]?.url ?? '' }],
+        screens: [{ id: settings.id, url: settings.url }],
         now: '2026-11-09T00:00:00.000Z',
         entries: SENSITIVITY_CATALOG.filter((entry) => ENTRIES.includes(entry.id)),
       });
