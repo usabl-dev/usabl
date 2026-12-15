@@ -873,7 +873,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
             },
           ],
         }),
-        config: testConfig(),
+        config: testConfig({ surfaces: [{ id: 'clusters', url: 'http://127.0.0.1:5173/clusters', files: [], reachedWhen: '#save' }] }),
         allowedCapabilities: ['live'],
         stepRunner: makeStepRunner(),
         transcriptTabCap: 3,
@@ -960,7 +960,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
               },
             ],
           }),
-          config: testConfig(),
+          config: testConfig({ surfaces: [{ id: 'clusters', url: 'http://127.0.0.1:5173/clusters', files: [], reachedWhen: '#save' }] }),
           allowedCapabilities: ['live'],
           stepRunner: makeStepRunner(),
         });
@@ -1066,7 +1066,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     const runner = makeCheckRunner({
       browser: driver,
       providers: [deniedProvider],
-      config: testConfig(),
+      config: testConfig({ surfaces: [{ id: 'integration-screen', url: fixture.url, files: [], reachedWhen: '#labelledby-button' }] }),
       allowedCapabilities: ['live'],
       stepRunner: makeStepRunner(),
       transcriptTabCap: 2,
@@ -1198,7 +1198,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
       providers: [],
       config: testConfig({
         appBaseUrl: fixture.url,
-        surfaces: [{ id: 'forbidden-screen', url: fixture.forbiddenApiUrl, files: [] }],
+        surfaces: [{ id: 'forbidden-screen', url: fixture.forbiddenApiUrl, files: [], reachedWhen: '#root h1' }],
       }),
       allowedCapabilities: ['live'],
       stepRunner: makeStepRunner(),
@@ -1218,7 +1218,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
       providers: [barrierOnEveryPage],
       config: testConfig({
         appBaseUrl: fixture.url,
-        surfaces: [{ id: 'expired-session-screen', url: fixture.expiredSessionUrl, files: [] }],
+        surfaces: [{ id: 'expired-session-screen', url: fixture.expiredSessionUrl, files: [], reachedWhen: '#root h1' }],
       }),
       allowedCapabilities: ['live'],
       stepRunner: makeStepRunner(),
@@ -1245,7 +1245,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
       providers: [],
       config: testConfig({
         appBaseUrl: fixture.url,
-        surfaces: [{ id: 'expired-session-screen', url: fixture.expiredSessionUrl, files: [] }],
+        surfaces: [{ id: 'expired-session-screen', url: fixture.expiredSessionUrl, files: [], reachedWhen: '#root h1' }],
       }),
       allowedCapabilities: ['live'],
       stepRunner: makeStepRunner(),
@@ -1258,7 +1258,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     expect(scan.gaps).toEqual([]);
   });
 
-  it('does not cover a screen with no reachedWhen whose page navigates away when a control is focused', async () => {
+  it('does not cover a screen whose page navigates away when a control is focused', async () => {
     // The page loads at its own address with no password field and no refused request, so none of
     // the load rules fire. The first Tab focuses the button and the page goes to a clean page,
     // where axe and the walk would otherwise have run and found nothing.
@@ -1266,7 +1266,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     const runner = makeCheckRunner({
       browser: driver,
       providers: [axeProvider],
-      config: testConfig({ appBaseUrl: fixture.url, surfaces: [{ id: 'clusters', url, files: [] }] }),
+      config: testConfig({ appBaseUrl: fixture.url, surfaces: [{ id: 'clusters', url, files: [], reachedWhen: '#open' }] }),
       allowedCapabilities: ['live'],
       stepRunner: makeStepRunner(),
       transcriptTabCap: 5,
@@ -1288,7 +1288,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     const runner = makeCheckRunner({
       browser: driver,
       providers: [axeProvider],
-      config: testConfig({ appBaseUrl: fixture.url, surfaces: [{ id: 'home', url, files: [] }] }),
+      config: testConfig({ appBaseUrl: fixture.url, surfaces: [{ id: 'home', url, files: [], reachedWhen: '#open' }] }),
       allowedCapabilities: ['live'],
       stepRunner: makeStepRunner(),
       transcriptTabCap: 5,
@@ -1309,7 +1309,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     const runner = makeCheckRunner({
       browser: driver,
       providers: [axeProvider, makeRulepackProvider()],
-      config: testConfig({ appBaseUrl: fixture.url, surfaces: [{ id: 'clusters', url, files: [] }] }),
+      config: testConfig({ appBaseUrl: fixture.url, surfaces: [{ id: 'clusters', url, files: [], reachedWhen: '#open' }] }),
       allowedCapabilities: ['live'],
       stepRunner: makeStepRunner(),
       transcriptTabCap: 5,
@@ -1325,7 +1325,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     expect(scan?.drafts).toEqual([]);
   }, ONE_SCAN_LIMIT_MS);
 
-  it('still covers a screen with no reachedWhen whose tab panel sets the hash when focused', async () => {
+  it('still covers a screen whose tab panel sets the hash when focused', async () => {
     // A plain fragment is a place on the page, not a route, so the read after the checks lets it
     // stay. The wrapper records each address the page reports, to show the hash really changed.
     const url = `${fixture.url}hash-on-focus.html`;
@@ -1347,7 +1347,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     const runner = makeCheckRunner({
       browser: recording,
       providers: [axeProvider],
-      config: testConfig({ appBaseUrl: fixture.url, surfaces: [{ id: 'panels', url, files: [] }] }),
+      config: testConfig({ appBaseUrl: fixture.url, surfaces: [{ id: 'panels', url, files: [], reachedWhen: '#show-1' }] }),
       allowedCapabilities: ['live'],
       stepRunner: makeStepRunner(),
       transcriptTabCap: 5,
@@ -1392,7 +1392,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
       providers: [alwaysFiringProvider('late-screen'), slowProvider],
       config: testConfig({
         appBaseUrl: fixture.url,
-        surfaces: [{ id: 'late-screen', url: fixture.lateUnauthorizedUrl, files: [] }],
+        surfaces: [{ id: 'late-screen', url: fixture.lateUnauthorizedUrl, files: [], reachedWhen: '#first' }],
       }),
       allowedCapabilities: ['live'],
       stepRunner: makeStepRunner(),
@@ -1426,7 +1426,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
       providers: [axeProvider],
       config: testConfig({
         appBaseUrl: fixture.url,
-        surfaces: [{ id: 'tooltip-screen', url: fixture.tooltipOnFocusUrl, files: [] }],
+        surfaces: [{ id: 'tooltip-screen', url: fixture.tooltipOnFocusUrl, files: [], reachedWhen: '#tipped' }],
       }),
       allowedCapabilities: ['live'],
       stepRunner: makeStepRunner(),
@@ -1436,6 +1436,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     // Repeated, because the defect was intermittent: about one run in five before the wait.
     for (let attempt = 0; attempt < TOOLTIP_SCANS; attempt += 1) {
       const scan = await runner.scan({ id: 'tooltip-screen', url: fixture.tooltipOnFocusUrl });
+      expect(scan.gaps).toEqual([]);
       // Nothing about the tooltip node itself, and no orphan-content violation, which is the
       // shape axe reported it in on the real application.
       expect(scan.drafts.filter((draft) => draft.elementPath === '#tip')).toEqual([]);
@@ -1874,7 +1875,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
     // screen never renders the table at all.
     type Content = 'ok' | 'broken' | 'fail';
 
-    async function scanOrders(content: Content, reachedWhen: SurfaceConfig['reachedWhen']): Promise<ScreenScan[]> {
+    async function scanOrders(content: Content, reachedWhen: SurfaceConfig['reachedWhen'], profile: 'app' | 'docs' = 'app'): Promise<ScreenScan[]> {
       const url = `${fixture.partialRenderUrl}?content=${content}`;
       const runner = makeCheckRunner({
         browser: driver,
@@ -1887,7 +1888,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
         stepRunner: makeStepRunner(),
         transcriptTabCap: 5,
       });
-      return markUnseenScreens([await runner.scan({ id: 'orders', url })]).screens;
+      return markUnseenScreens([await runner.scan({ id: 'orders', url, profile })]).screens;
     }
 
     function floorFrom(screens: ScreenScan[]): EvidenceFloor {
@@ -1925,7 +1926,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
 
     let floor: EvidenceFloor;
     beforeAll(async () => {
-      floor = floorFrom(await scanOrders('broken', undefined));
+      floor = floorFrom(await scanOrders('broken', 'table#orders'));
     }, SCAN_WITH_WAIT_LIMIT_MS);
 
     it('records the barriers a real axe scan finds in the table', () => {
@@ -1938,8 +1939,19 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
       expect(image?.identityBasis).toBe('structural');
     });
 
-    it('claims nothing fixed when the content did not mount, keeps the verdict, and gives the notice', async () => {
-      const out = gateOn(await scanOrders('fail', undefined), floor);
+    for (const content of ['fail', 'ok', 'broken'] as const) {
+      it(`withholds the scripted ${content} screen and its debt changes without a signal`, async () => {
+        const screens = await scanOrders(content, undefined);
+        expect(screens[0]?.gaps).toMatchObject([{ ref: 'readiness:orders', state: 'not-covered' }]);
+        expect(screens[0]?.drafts).toEqual([]);
+        const out = gateOn(screens, floor);
+        expect(out.accessibilityVerdict).toBe('not_covered');
+        expect(out.findings.filter((finding) => finding.status === 'fixed')).toEqual([]);
+      }, SCAN_WITH_WAIT_LIMIT_MS);
+    }
+
+    it('claims nothing fixed on a docs page when the content did not mount and gives the notice', async () => {
+      const out = gateOn(await scanOrders('fail', undefined, 'docs'), floor);
       expect(out.findings.filter((finding) => finding.status === 'fixed')).toEqual([]);
       expect(out.floorGaps).toEqual([]);
       expect(out.accessibilityVerdict).toBe('verified');
@@ -1948,10 +1960,10 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real browser driver inte
       expect(out.floorUnconfirmed[0]!.barriers).toBe(floor.entries.reduce((total, e) => total + e.count, 0));
     }, SCAN_WITH_WAIT_LIMIT_MS);
 
-    it('does not claim a genuinely fixed image barrier fixed with no signal, and gives the notice', async () => {
+    it('does not claim a genuinely fixed image barrier on a docs page fixed with no signal, and gives the notice', async () => {
       // The image is not focusable and the fixed page raises no draft on it, so nothing in the run
       // meets that element. Fixed and never mounted look the same here, so it is not paid down.
-      const out = gateOn(await scanOrders('ok', undefined), floor);
+      const out = gateOn(await scanOrders('ok', undefined, 'docs'), floor);
       expect(out.findings.some((finding) => finding.status === 'fixed' && finding.rule === 'image-alt')).toBe(false);
       expect(out.accessibilityVerdict).toBe('verified');
       expect(out.floorUnconfirmed.flatMap((u) => u.rules)).toContain('image-alt');

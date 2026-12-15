@@ -451,9 +451,12 @@ export function App() {
     expect(notes.some((note) => note.includes('.usabl/session/storage-state.json'))).toBe(true);
   });
 
-  it('says nothing about a readiness signal when nothing suggests a login', async () => {
+  it('asks for a signal on scripted screens without suggesting a login', async () => {
     const draft = await inferInit(memoryFs(fixtureFiles()), { sessionConfigured: false });
-    expect(recommendationsIn(draft.notes)).toEqual([]);
+    const notes = recommendationsIn(draft.notes);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain('scripts');
+    expect(notes[0]).not.toMatch(/login|session|USABL_STORAGE_STATE/);
   });
 
   it('writes no readiness signal itself, because only the operator knows what the screen shows', async () => {

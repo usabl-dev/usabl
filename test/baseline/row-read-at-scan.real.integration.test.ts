@@ -205,7 +205,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('row read at scan time on
       appBaseUrl: fixture.origin,
       uiFileGlobs: ['src/**'],
       discovery: { routerFile: 'src/App.tsx', wideBlastGlobs: [] },
-      surfaces: [{ id: 'jobs', url, files: [PAGE_FILE] }],
+      surfaces: [{ id: 'jobs', url, reachedWhen: 'table[aria-label="Jobs"]', files: [PAGE_FILE] }],
       guardedPaths: ['usabl.config.json'],
     };
   }

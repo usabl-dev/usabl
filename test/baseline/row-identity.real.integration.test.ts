@@ -136,7 +136,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('row identity edge cases 
   ): Promise<{ baselineFloor: string | null; baselineExit: number; result: Result }> {
     setPhase('before');
     const url = fixture.set(path, page(before, headScript));
-    const config = configFor(url);
+    const config = configFor(url, headScript === '' ? undefined : '#jobs');
     let floorJson: string | null = null;
     const outcome = await runBaseline(depsFor(config, null), config, {
       writeFile: async (_path, contents) => {
@@ -624,7 +624,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('row identity edge cases 
           try {
             const pw = await context.newPage();
             await pw.goto(`${fixture.origin}${path}`);
-            const result = await checkPage(pw, { keyboardWalk: false });
+            const result = await checkPage(pw, { reachedWhen: '#jobs', keyboardWalk: false });
             return result.drafts
               .filter((d) => d.rule === 'button-name')
               .map((d) => d.evidence.extra?.['rowScope'] ?? null);

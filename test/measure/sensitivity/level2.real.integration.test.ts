@@ -38,7 +38,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('Level 2 sensitivity in C
       discovery: { routerFile: 'src/App.tsx', wideBlastGlobs: [] },
       surfaces: [
         { id: 'settings', url: `${app.baseUrl}/sensitivity-basic`, files: ['src/Settings.tsx'] },
-        { id: 'clusters', url: `${app.baseUrl}/sensitivity-pf`, files: ['src/Clusters.tsx'] },
+        { id: 'clusters', url: `${app.baseUrl}/sensitivity-pf`, reachedWhen: '#open-dialog', files: ['src/Clusters.tsx'] },
       ],
       guardedPaths: ['usabl.config.json'],
     };
