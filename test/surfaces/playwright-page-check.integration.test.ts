@@ -148,6 +148,27 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage on a live Play
     }
   });
 
+  it.each([
+    ['an empty mount point', '<div id="ready"></div>'],
+    ['an empty reserved area', '<section id="ready" style="min-height:4rem">  </section>'],
+    ['a navigation link', '<div role="NAVIGATION"><a id="ready" href="/">Home</a></div>'],
+    ['a fallback navigation role', '<div role="custom Navigation"><a id="ready" href="/">Home</a></div>'],
+  ])('rejects %s while the booking controls are still missing', async (_, marker) => {
+    const html = `<!doctype html><html lang="en"><title>Bookings</title>
+      <main><h1>Bookings</h1><a href="#guide">Booking guide</a>${marker}</main>
+      <script>setTimeout(() => document.querySelector('main').append(document.createElement('button')), 120000)</script></html>`;
+    const { context, page } = await openPage(html);
+    try {
+      const result = await checkPage(page, { reachedWhen: '#ready', tabCap: 10 });
+      expect(await page.locator('button').count()).toBe(0);
+      expect(result.verdict).toBe('not_covered');
+      expect(result.gaps.map((gap) => gap.ref)).toContain('readiness:page');
+      expect(result.drafts).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
   it('remembers a bootstrap that removed itself before checkPage adopted the page', async () => {
     const { context, page } = await openPage(CLEAN_HTML + `<script>
       setTimeout(() => document.body.append(document.createElement('button')), 120000);

@@ -3793,8 +3793,10 @@ meet, and firing on them would turn every deliberate signed-out scan into a gap.
 
 **The operator chooses the readiness signal.** On a page with script markup, a
 selector must match a visible element outside navigation. The document root,
-body and hidden placeholders do not count. These checks cannot tell whether
-the operator chose a unique marker. A persistent heading or footer can still
+body and hidden placeholders do not count. A container such as a div or section
+that reserves space for the app needs rendered text, a visible control or media,
+or an open shadow root. Prefer a specific control over its container.
+These checks cannot tell whether the operator chose a unique marker. A persistent heading or footer can still
 appear on a sign-in page and let Rule B pass the wrong page.
 
 That is also why the override does not extend to Rule A. A same-host 401 with a configured session

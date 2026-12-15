@@ -721,12 +721,17 @@ export const PATHS_FOR_SELECTOR_FUNCTION = `function (query, readiness) {
   ${PATH_FOR_IMPL}
   const matches = Array.from(document.querySelectorAll(query));
   if (!readiness || !window.__usablHasAppScript()) return matches.map(element => pathFor(element));
-  // Shared navigation and hidden placeholders can both appear before screen content.
-  return matches.filter(element =>
-    element !== document.documentElement && element !== document.body &&
-    !element.closest('nav, [role="navigation"], [hidden]') &&
-    element.checkVisibility({ visibilityProperty: true, opacityProperty: true })
-  ).map(element => pathFor(element));
+  const visible = element => !element.closest('nav, [role~="navigation" i], [hidden]') &&
+    element.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  return matches.filter(element => {
+    if (element === document.documentElement || element === document.body || !visible(element)) return false;
+    // A container can reserve space before the app fills it. A control or image can be ready
+    // without text, including when the missing name is the defect we need to report.
+    if (!element.matches('div, span, main, section, article, aside, header, footer, p, h1, h2, h3, h4, h5, h6, form, ul, ol') ||
+        element.shadowRoot || element.innerText.trim()) return true;
+    return Array.from(element.querySelectorAll('button, input, select, textarea, img, svg, canvas, video, iframe'))
+      .some(visible);
+  }).map(element => pathFor(element));
 }`;
 
 // The path of the focused element, followed into open shadow roots and same-origin frames, or the
