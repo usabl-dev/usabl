@@ -38,11 +38,10 @@ each stage matters; this section is what a team actually types, in order.
 
 ### Phase 1: scaffold the policy (human)
 
-1. (human) Confirm the basics: the app runs on a local dev server, the repo is git,
-   and Node 22 is available. Install the headless browser the scanner drives with
-   `npx playwright install chromium`, then install usabl. usabl is not on npm yet, so
-   this means building the engine from `usabl-dev/usabl` in a folder next to the app
-   and running `npm install --save-dev file:../usabl`. The generated CI clones
+1. (human) Confirm that the app runs on a local dev server and uses Git and Node 22.
+   Follow the [installation guide](../README.md#install) for your version of usabl.
+   For 0.3.0, after adding usabl to the app, run `npx usabl install --browser` in
+   the app root. This selects the Chromium revision usabl uses. The generated CI clones
    `usabl-dev/usabl` and pins the engine to a commit you choose.
 2. (automatic, `usabl init`) Drafts `usabl.config.json` and `usabl.routes.json` from
    the working tree. It infers `appBaseUrl` from the Vite port and https setting, reads
@@ -317,9 +316,8 @@ read as a useful open tool.
 
 **Friction risk:**
 
-- Playwright browser is missing or slow to install (document
-  `npx playwright install chromium` as a prerequisite; the engine drives Chromium
-  through Playwright)
+- Chromium is missing or slow to install. In 0.3.0, run `npx usabl install --browser`
+  before checking the app.
 - No config yet, so `check` has nothing to load (this is why `init` comes first)
 - Too many findings on a legacy app, which feels noisy before the floor is set
 

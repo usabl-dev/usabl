@@ -9,7 +9,7 @@ import { formatSummary } from '../output/summary.js';
 import { scrubPublishedResult } from './scrub.js';
 
 // The one integration each install run wires. Exactly one per invocation.
-export type InstallTarget = 'overlay' | 'claude' | 'claude-skill' | 'cursor' | 'ci' | 'docs-ci' | 'branch-rule';
+export type InstallTarget = 'browser' | 'overlay' | 'claude' | 'claude-skill' | 'cursor' | 'ci' | 'docs-ci' | 'branch-rule';
 
 // The flags that name an install target, in the order the refusal message lists them.
 // --ci is dual-purpose: it keeps its CI-mode meaning on check and only names a target
@@ -18,7 +18,7 @@ export type InstallTarget = 'overlay' | 'claude' | 'claude-skill' | 'cursor' | '
 // documentation rather than the app dev server. --claude-skill is a distinct target from
 // --claude: --claude wires the Stop hook that gates continuation, while --claude-skill writes
 // the on-demand /usabl-check skill the assistant runs during implementation.
-export const INSTALL_TARGET_FLAGS = ['--overlay', '--claude', '--claude-skill', '--cursor', '--ci', '--docs-ci', '--branch-rule'] as const;
+export const INSTALL_TARGET_FLAGS = ['--browser', '--overlay', '--claude', '--claude-skill', '--cursor', '--ci', '--docs-ci', '--branch-rule'] as const;
 
 export interface CliOptions {
   // The command name as typed. CLI_COMMANDS in ./cli-commands.ts lists every command usabl knows;
@@ -120,12 +120,13 @@ function isFlag(value: string): boolean {
 // rather than half-wiring an integration.
 function resolveInstallTarget(
   command: string,
-  seen: { overlay: boolean; claude: boolean; claudeSkill: boolean; cursor: boolean; ci: boolean; docsCi: boolean; branchRule: boolean },
+  seen: { browser: boolean; overlay: boolean; claude: boolean; claudeSkill: boolean; cursor: boolean; ci: boolean; docsCi: boolean; branchRule: boolean },
 ): InstallTarget | null {
   if (command !== 'install') {
     return null;
   }
   const selected: InstallTarget[] = [];
+  if (seen.browser) selected.push('browser');
   if (seen.overlay) {
     selected.push('overlay');
   }
@@ -182,6 +183,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
   let cursor = false;
   let docsCi = false;
   let branchRule = false;
+  let browser = false;
   let isolatedBrowser = false;
   let branchScope = false;
   let files: string[] | null = null;
@@ -332,6 +334,10 @@ export function parseCliArgs(argv: string[]): CliOptions {
       cursor = true;
       continue;
     }
+    if (token === '--browser') {
+      browser = true;
+      continue;
+    }
     if (token === '--branch-rule') {
       branchRule = true;
       continue;
@@ -455,7 +461,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     }
   }
 
-  const installTarget = resolveInstallTarget(command, { overlay, claude, claudeSkill, cursor, ci, docsCi, branchRule });
+  const installTarget = resolveInstallTarget(command, { browser, overlay, claude, claudeSkill, cursor, ci, docsCi, branchRule });
   // --cursor on stop-hook switches the output protocol. On install, it is consumed as a
   // target flag and cursorStopHook stays false so the two uses never collide.
   const cursorStopHook = command === 'stop-hook' && cursor;
