@@ -21,7 +21,7 @@ import type { CoverageGap, FsGlob, UsablConfig } from '../contracts/index.js';
 import { FS_GLOB_BOUND, fsGlobBoundProblem, globUnderFolder } from '../deps/fs-glob-reading.js';
 import { trimTrailingSlashes } from '../primitives/trailing-text.js';
 import { countBraceExpansions } from '../primitives/match-glob.js';
-import { loadAliasConfig } from './alias-config.js';
+import { type AliasConfig, type AliasMapping, loadAliasConfig } from './alias-config.js';
 import { mentionsPackage } from './import-graph.js';
 
 const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'] as const;
@@ -341,6 +341,36 @@ function appPackages(config: UsablConfig, packages: readonly PackageManifest[]):
 const SOURCE_EXTENSIONS = ['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs', 'vue', 'svelte'];
 const SOURCE_PATTERNS = SOURCE_EXTENSIONS.map((extension) => `**/*.${extension}`);
 
+/**
+ * The files with a source extension under a package folder, as globUnderFolder lists them, or null
+ * when the reader cannot list them. A glob from the repository root walks all of node_modules,
+ * where an install keeps thousands of source files that are dropped after they are listed. So for
+ * the root package, when the reader can list a folder, the root's own files and each folder in it
+ * are listed apart, and node_modules is never entered. The glob's ** enters no folder whose name
+ * starts with a dot and follows no symbolic link to a folder, so neither is entered here either,
+ * and the files listed are the same.
+ */
+async function sourceFilesUnder(fs: FsGlob, dir: string): Promise<string[] | null> {
+  const entries = dir === '' && fs.folderKinds !== undefined ? await fs.folderKinds('') : null;
+  if (entries === null) return globUnderFolder(fs, dir, SOURCE_PATTERNS);
+  const found = await globUnderFolder(fs, '', SOURCE_EXTENSIONS.map((extension) => `*.${extension}`));
+  if (found === null) return null;
+  for (const [name, kind] of entries) {
+    if (kind !== 'folder' || name === 'node_modules' || name.startsWith('.')) continue;
+    let under: string[] | null;
+    try {
+      under = await globUnderFolder(fs, name, SOURCE_PATTERNS);
+    } catch {
+      // A folder the reader refuses to list, such as one whose name is not valid UTF-8, may hold
+      // any import, so the caller reads its files as unknown.
+      return null;
+    }
+    if (under === null) return null;
+    found.push(...under);
+  }
+  return found;
+}
+
 // What a package links to without declaring it: the names its source files import, and the
 // folders its path aliases point into. With npm, Yarn classic, or Bun hoisting, a package can import
 // another workspace package it does not list, and a tsconfig paths or Vite alias can point into one.
@@ -355,7 +385,7 @@ async function undeclaredLinks(fs: FsGlob, pkg: PackageManifest, workspace: read
   const prefix = pkg.dir === '' ? '' : `${pkg.dir}/`;
   // The folder comes from the disk, so its name is read as plain text, never as a pattern. A
   // package whose sources cannot be listed that way may import any package.
-  const found = await globUnderFolder(fs, pkg.dir, SOURCE_PATTERNS);
+  const found = await sourceFilesUnder(fs, pkg.dir);
   if (found === null) return { sources: null, aliasTargets: [] };
   const sources: string[] = [];
   for (const raw of found) {
@@ -373,8 +403,10 @@ async function undeclaredLinks(fs: FsGlob, pkg: PackageManifest, workspace: read
     ...(fs.globBoundProblem === undefined ? {} : { globBoundProblem: fs.globBoundProblem.bind(fs) }),
     ...(fs.globUnder === undefined ? {} : { globUnder: fs.globUnder.bind(fs) }),
   };
-  const aliasTargets = (await loadAliasConfig(scoped)).mappings.map(({ target }) => path.normalize(path.join(pkg.dir === '' ? '.' : pkg.dir, target)));
-  if (pkg.dir !== '') aliasTargets.push(...(await loadAliasConfig(fs)).mappings.map(({ target }) => path.normalize(target)));
+  // Every list counts: each tsconfig keeps its own aliases, and any of them may link the package.
+  const everyMapping = (config: AliasConfig): AliasMapping[] => [config.mappings, ...(config.otherSources ?? [])].flat();
+  const aliasTargets = everyMapping(await loadAliasConfig(scoped)).map(({ target }) => path.normalize(path.join(pkg.dir === '' ? '.' : pkg.dir, target)));
+  if (pkg.dir !== '') aliasTargets.push(...everyMapping(await loadAliasConfig(fs)).map(({ target }) => path.normalize(target)));
   return { sources, aliasTargets };
 }
 
@@ -730,7 +762,7 @@ export async function workspacePackages(fs: FsGlob): Promise<WorkspacePackage[]>
  * never as a pattern. Null when the reader cannot list the folder that way.
  */
 export async function packageSourceFiles(fs: FsGlob, dir: string): Promise<string[] | null> {
-  const found = await globUnderFolder(fs, dir, SOURCE_PATTERNS);
+  const found = await sourceFilesUnder(fs, dir);
   if (found === null) return null;
   const files = found.map(insideRepository).filter((file): file is string => file !== null && !isInstalledPath(file));
   return [...new Set(files)].sort();

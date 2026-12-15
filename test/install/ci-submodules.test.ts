@@ -18,7 +18,9 @@ import {
   classifyGateWorkflow,
   docsGateWorkflowFor,
   EARLIER_GATE_WORKFLOW,
+  earlierForm,
   gateWorkflowFor,
+  LATEST_GATE_TEXT,
   pinEngineRef,
   USABL_DOCS_GATE_WORKFLOW,
   USABL_DOCS_GATE_WORKFLOW_PATH,
@@ -30,6 +32,7 @@ import {
   classifyHistoryWorkflow,
   historyWorkflow,
   installCi,
+  LATEST_HISTORY_TEXT,
   USABL_HISTORY_WORKFLOW,
   USABL_HISTORY_WORKFLOW_PATH,
 } from '../../src/install/history-ci.js';
@@ -147,17 +150,19 @@ function expectNote(result: InstallResult, checkouts = 'build-app, usabl-scan, h
 // bytes. A later change that edits a draft on purpose updates these digests in that change. The two
 // gate digests changed when the Enforce accessibility step began to name what holds the merge, and
 // again when the verdict step grouped its outputs into one redirect; previous-draft.test.ts holds
-// the digests from before the first of those changes.
+// the digests from before the first of those changes. Every digest changed again when every job got
+// a time limit, and again when each limit began to test the variable's first character;
+// workflow-timeouts.test.ts holds the digests from before the limits.
 const MAIN_DRAFT_DIGESTS = {
   main: {
-    gate: '33a561e89605a852e79bfad4cd5a01f28c6feb1801333221e55f4fe7531d2b1e',
-    docs: 'd29f77a303cd2aa3383414bc8646c1242e3d325f0de5e2bfdbb3a969d096e2de',
-    history: '3dc922e7acad920b500fa56ae2f9e3d495046789664d5cd4f0cb7bb82a9ea502',
+    gate: 'be862805b33b440a5c646a418e2b1cf7bb4f0c59c3175d07fe4366c109392849',
+    docs: '356a25404195bc9ef5d1fcfa2b567174bb0a0b6a5eab209e123c4b503bfd996d',
+    history: '162b569cbfc715833b596cb23f1d3772a42fe1eb4352340be501e82fb0ea4272',
   },
   trunk: {
-    gate: '6aa5d4a4b697596d00735d0190484fa61cdf5c6b820c299f9ab7e7ec9249f668',
-    docs: '808c664580d9456afbf4e2d5bfab195f6e2909a1fcd586221bfb1844f7d1ccc5',
-    history: 'a2ea4f1ab26d2ef8bebf2b8450fccfcb9d558166d2445a485eda201cf8a2e4b2',
+    gate: '1ffd0496d45bb9a3fa8837cec3cbb485d5d66c80462f797603206db273601509',
+    docs: '0a19edd873423482622876f2f21004a7c9b821ba6cf83829ffbdd189caaed874',
+    history: '239b0352b17c6a0ea0a51428c070132126de42a0c1a2a4c627009989da9e5b78',
   },
 } as const;
 
@@ -183,9 +188,11 @@ describe('install --ci without a .gitmodules file', () => {
 
   it('keeps every draft without submodules byte for byte as main wrote it', () => {
     for (const branch of ['main', 'trunk'] as const) {
-      expect(sha256(gateWorkflowFor(branch)), branch).toBe(MAIN_DRAFT_DIGESTS[branch].gate);
-      expect(sha256(docsGateWorkflowFor(branch)), branch).toBe(MAIN_DRAFT_DIGESTS[branch].docs);
-      expect(sha256(historyWorkflow(branch)), branch).toBe(MAIN_DRAFT_DIGESTS[branch].history);
+      // The gates gained the full fetch of a missing base commit. Everything else is the bytes main wrote.
+      expect(sha256(earlierForm(gateWorkflowFor(branch), LATEST_GATE_TEXT)), branch).toBe(MAIN_DRAFT_DIGESTS[branch].gate);
+      expect(sha256(earlierForm(docsGateWorkflowFor(branch), LATEST_GATE_TEXT)), branch).toBe(MAIN_DRAFT_DIGESTS[branch].docs);
+      // The history draft gained the overdue-debt job. Everything else is the bytes main wrote.
+      expect(sha256(earlierForm(historyWorkflow(branch), LATEST_HISTORY_TEXT)), branch).toBe(MAIN_DRAFT_DIGESTS[branch].history);
     }
   });
 

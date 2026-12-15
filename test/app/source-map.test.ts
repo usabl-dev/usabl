@@ -131,6 +131,11 @@ describe("mapFindingToAppSource", () => {
     ]);
   });
 
+  it("lists a single global file as a candidate when only the scan scope connects it to the finding", () => {
+    const mapped = mapFindingToAppSource(finding(), coverage({ changedFiles: ["styles/base.css"] }), screen({ provenance: "wide-blast" }));
+    expect(mapped).toEqual({ tier: "coverage", file: null, line: null, candidates: ["styles/base.css"] });
+  });
+
   it("returns null when no changed files apply to the screen", () => {
     const mapped = mapFindingToAppSource(
       finding(),

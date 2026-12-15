@@ -31,6 +31,24 @@ re-baseline to green.
   requirements YAML from `--trusted-ref`, not working tree bytes.
 - The requirements root is also read from trusted-ref `usabl.config.json`, so a
   PR cannot rewrite the requirements path to bypass baseline intake providers.
+- A pull request cannot merge requirements that do not load. The judge never applies the head's
+  requirements, so it judged a head that broke them against the base copy, and an owner's
+  approval passed the policy job. After the merge, every pull request that changes a UI file was
+  blocked as not covered, and one that changes none passed with a comment that asked for an
+  approval nobody could give. Now `usabl enforce policy` loads the requirements at the head, from
+  git objects, with the judge's loader and size limit, whenever the pull request changes the
+  `requirements` entry of `usabl.config.json` or a requirement file under it. It reads them only
+  to see whether they load and never applies them, so it can only add a block. When they do not
+  load it exits 3 before it reads any review, so no approval clears it, and it names each file and
+  its error, scrubbed. A pull request that repairs requirements that do not load at the base passes
+  with a code owner's approval, because its head loads. One that leaves them as the base has them
+  is decided as before.
+- Requirements that already do not load at the base stop every scan, so every pull request that
+  changes a UI file is not covered and blocks until a pull request repairs them. A pull request that
+  changes no UI file and no guarded file passes; its comment says the requirements at the base do
+  not load and that nothing was checked. Limit: a head `usabl.config.json` that is not a JSON object
+  with a string `requirements` entry is not loaded. It is a changed guarded file, so it still needs
+  a code owner's approval.
 - A trusted ref that is not in the repository, such as a base commit a shallow clone lacks, is an
   error, never an absent file, so missing policy is never read as no policy. The git reader reads
   a trusted file from git objects only: the commit the ref names, each tree on the path, and the
@@ -1296,6 +1314,10 @@ awareness.
   fix in its browser line.
 - Dependabot bumps require explicit maintainer review for policy impact.
 
+- The source parser, `@babel/parser`, reads route files and import edges, so its output decides
+  which screens a change touches. Its version is joined into the engine identity in
+  `runnerVersion`, so a receipt made with one parser version fails `verifyReceipt` under another.
+  A parser version usabl cannot read stops the run before it scans, with no receipt.
 - When an optional commercial engine is on, its installed package version is recorded in
   `scannerVersions.engines`, so a vendor upgrade, or an engine turned on or off, fails
   `verifyReceipt` the same way. usabl cannot pin a vendor package; the operator installs it.
@@ -1357,9 +1379,78 @@ comments.
   kept as written, because the overlay matches screen URLs and gap refs against the live location. The last one matters for config errors: a token pasted into the
   wrong key used to be repeated back in full in the unknown-key message.
 - A quoted password or secret value is redacted to its closing quote on the same line, so a
-  value with spaces in it (`password: "two words"`) is removed whole. Userinfo is also found
+  value with spaces in it (`password: "two words"`) is removed whole. A backslash before a quote
+  keeps that quote inside the value, as in JSON and JavaScript, and two backslashes are one
+  character, so `password="a\" b\" <value>"` loses all of `a\" b\" <value>`, and the quote after
+  `\\` closes the value. Before, `scrubString` printed `password="[REDACTED]" <value>"`: its
+  second reading closed the value at the second escaped quote and printed the rest. With one
+  escaped quote, `password="a\" b"`, only `redactSecrets` printed the rest, ` b"`. A value with no
+  closing quote on its line is redacted to the end of the line; before, only its first word was.
+  The next line is kept. The cost on ordinary text: a Windows path that ends in a backslash,
+  `password="C:\temp\" is the folder`, and shell text in single quotes, where a backslash escapes
+  nothing, `secret='C:\' then the rest`, each lose the rest of the line; a hint or an error with an
+  open quote, `Hint: password: "at least 12 characters, see the policy` or `Config error: secret:
+  "the value must be quoted`, loses the rest of the line too. Userinfo is also found
   after a backslash authority opener (`https:\\user:pass@host`) and after JSON-escaped slashes
   (`https:\/\/user:pass@host`).
+- A URL parameter whose name looks like a credential loses its value in every scrub, including in
+  identity fields. The name is read with the element key rule of the baseline refusal below (the
+  long words only: `token`, `session`, `secret`, `password`, `passwd`, `apikey`, `signature`, and
+  `credential`, anywhere in the name), and the same way: after `?`, `&`, `#`, or `;`, as written or
+  percent-escaped, after up to four passes of percent decoding, with selector backslashes removed,
+  and with the `=` that `#` and `;` need. The value starts after `=`, `\=`, or `/` when one follows
+  the name, and otherwise at the first character a name cannot hold, such as the `%` of `token%3D`.
+  So `orders?token%3D<value>`, `app;jsessionid=<value>`, and `orders?api_key/<value>`, which the
+  key patterns did not read, lose the value and keep the name. A query value runs to the next `&`
+  or `#`; any other value runs to the next parameter mark. Every value ends at white space, a
+  quote, `<`, `>`, or a backtick. Only the first 1,024 characters after a mark are read for the
+  name. The cost: an ordinary parameter with such a word loses its value too, such as
+  `agenda?session=keynote` and `reports?signature_date=2024-01-01`. The word is found anywhere in
+  the name, not as a whole word, so `?secretary=bob`, `?tokenizer=bpe`, and `?sessionsPerPage=20`
+  lose their values as well.
+- The overlay matches a coverage gap to the screen in front of the developer by the whole location,
+  query and hash included, and both the gap ref and the screen URL reach it scrubbed. So a URL with
+  a credential-like parameter, such as `/agenda?session=demo`, reaches it as
+  `/agenda?session=[REDACTED]`, while the live page still holds the value. The overlay reads each
+  `[REDACTED]` in a URL-shaped gap ref or screen URL as one run of characters other than `&` and
+  `#`, and matches the rest exactly, at both ends. The removed value never reaches the browser, and
+  a ref with no mark is still matched exactly, so a gap for `/report?view=b` is never shown on
+  `/report?view=a`. An exact match takes priority over a match with a hidden value. A hidden path value can span
+  a slash or the start of a query. When several marked paths match, the most literal characters win. A matching
+  query or fragment can identify the screen when affected routes overlap. Before, the overlay
+  compared the two exactly. It hid that gap for a `?token=` value of eight characters or more and
+  for a `password` or `secret` value of any length, and said there were no findings on a screen
+  usabl did not see; with the parameter rule above, it would have hidden it for every name that
+  rule reads, and with `;jsessionid=` in the path no screen matched at all.
+- Two identity lookups now fail safe where a value is redacted. An identity field keeps its URL
+  but is still redacted, so an axe selector such as
+  `a[href="https://conf.example/agenda?session=keynote"]` reaches the overlay with
+  `session=[REDACTED]` in it, finds no element, and the overlay says the element was flagged at the
+  last scan and is not on the page right now. An `elementKey` copied from `usabl check --json` into
+  a waiver scope holds the mark, so it does not match the floor key, and the finding still gates.
+  Both were already so for a `token` value of eight characters or more.
+- What the scrub still does not read, so a credential there is printed as written:
+  - a credential under a parameter with an ordinary name, such as `?q=...` or `?state=...`, or a
+    short one, such as `?code=...`, `?sig=...`, or `?key=...`, which ordinary links use. The short
+    words are read only where a screen id is checked or printed by baseline, below;
+  - a credential in a path, such as `/reset/<token>`, or in an accessible name or other page text
+    with no key word before it, unless it has a shape the patterns know, such as a JWT or a GitHub
+    token;
+  - a parameter after `#` or `;` with no `=` after its name;
+  - a name that extends past the first 1,024 characters after a mark, including a name after an
+    escaped separator deep in a value;
+  - a credential in base64, encoded more than four times, or encoded in a form other than percent
+    escapes and backslashes, such as a CSS hex escape (`\3F`).
+- A run of millions of characters of one shape no longer makes the scrub throw `Maximum call
+  stack size exceeded`. On 2026-12-09 on main, 5.6 million characters of `eyJa-` repeated, an
+  open `secret="` before 8.4 million characters, and 16 million characters after `http://` each
+  threw, and a throw stops the command that called the scrub. A pattern loop with a choice in it,
+  or a repeat with a lower count and no upper one, takes a stack entry per character in the
+  engine. Those patterns are now written to match the same text without one, and the search that
+  skips a run after a miss always moves at least one character forward. A text built to defeat
+  the patterns anyway, such as a URL user name of millions of backslash pairs, is printed as one
+  fixed note, `[REDACTED: usabl could not check this text for credentials, so none of it is
+  shown]`, and none of the text. `test/surfaces/scrub-long-runs.test.ts` holds both.
 - A label word inside a quote that is still open is not a key. In `aria-label="Password :"` or
   `{"label":"Password:"}` the quote after the colon closes the label, so the text after it is
   kept. A bare label followed by more text, such as `Password : Enter a new one`, is still
@@ -1367,8 +1458,55 @@ comments.
 - The surfaces CI publishes, the CLI text, the JSON Result, and the pull request comment, drop
   the userinfo, the query, and the fragment of every URL in the Result, as `checkPage` output
   already did. A preview token in a configured screen URL no longer reaches a pull request. The
-  overlay and the stop hook keep the URL as written, because the overlay matches a gap to its
-  screen by the exact URL, and the config loader warns about that.
+  overlay and the stop hook keep the query and the fragment of each URL, though its credentials are
+  still redacted, because the overlay matches a gap to its screen and to the live page by the whole
+  URL, and the config loader warns about a query in a screen URL. The CI judge gives the same
+  warning for the config it reads from the trusted ref, which is the config it runs on in CI.
+- Screen ids and element keys are an exception to that rule: they keep URL queries as written, so
+  floor keys match byte for byte, and hashing the query would break every existing floor. The
+  floor is a committed file, so `usabl baseline` refuses, writing nothing, to record an identity
+  with a URL parameter whose name looks like a credential (`token`, `session`, `secret`, `api_key`,
+  and, in a screen id only, `code`, `sig`, and the other short words the ground truth lists). It
+  reads the query, the fragment, and path parameters, after up to four passes of percent decoding,
+  and inside a value that is itself a URL. The message prints the field, the screen cut at its first
+  URL parameter mark, and the words of the rule that matched. It never prints a parameter name as
+  written or any value. The gate does not change, so a floor that already holds such a name keeps
+  working in a check run; the refusal applies when a baseline is written, so that floor blocks
+  every later baseline until the entry is removed or renamed.
+- What the baseline refusal still does not catch, so a credential in these places is still written
+  into the floor:
+  - a credential under a parameter with an ordinary name, such as `?q=...` or `?state=...`;
+  - a credential in the path itself, such as `/reset/<token>`, or in an accessible name that keys
+    an element;
+  - in an element key, a credential under a short name such as `?code=...` or `?sig=...`, which the
+    element key rule leaves alone so ordinary links do not block every baseline;
+  - a fragment or path parameter with no `=` after its name, such as `#<token>`;
+  - an identity encoded more than four times, or in a form other than percent escapes and
+    backslashes, such as a CSS hex escape (`\3F`) or base64.
+  A credential that is already in a committed floor or config stays in the git history; the refusal
+  does not remove it. Revoke it.
+- Where baseline, floor prune, `usabl debt`, and the debt ledger table print a screen id, it is
+  scrubbed and cut to 80 characters, and the ledger table cuts an element key to 400, each marked
+  `[shortened, N characters omitted]`. A screen id of 10,000 characters used to be printed whole.
+  Each of them also prints a screen id, or in baseline a coverage gap ref, without its URL
+  parameters when one of them looks like a credential under the screen id rule, so
+  `orders?code=<value>` prints as `orders`. Only the printed copy changes: the floor, the JSON, and
+  every key keep the identity whole. The lines for floor entries kept or removed because a run
+  could not confirm them, which baseline and floor prune both print, report entries carried from
+  the committed floor, where a hand edit can put anything.
+- Baseline, floor prune, `usabl debt`, and the debt ledger table print a rule id only when it has
+  the shape of one (letters and digits with `-`, `_`, `.`, `/`, or `:` between them, at most 120
+  characters). A credential-like name before another part can introduce a value. These surfaces hide
+  `api_key/<value>` and explain why. They show a final requirement name such as `intake:auth-login`.
+  A value under an ordinary name such as `abc/<value>` can still look like a rule id.
+- `usabl floor prune` scrubs and cuts to 400 characters the run summary it prints when the run ends
+  with exit 4, and the message of its own crash, as baseline prints the same summary. Before, both
+  were printed as written, and a crash message can quote a URL or page text.
+- Redaction and URL stripping take time in proportion to the length of the text on the shapes
+  measured: a page dense with credential-shaped strings, and near misses built to make a pattern
+  or the URL search reread the text. The dense 1 MB page in the time test took 0.6 to 0.9 s through
+  `scrubString` under a load of 11 to 19 on eight cores. The shapes, the functions, the numbers,
+  and the tests that hold them are under Threat 9, "Credential-dense input".
 
 **Status:** [x] Local-first; egress redaction and neutralization ship, with anchors matched
 through invisible characters and redaction on both sides of the strip. [ ] Telemetry decision
@@ -1398,6 +1536,13 @@ the tool errored, not because the page is accessible.
   deterministic failure, the failure outranks the gap and the verdict is `regression`. Both
   block, and the summary reports the gap count under either one, so incomplete proof is never
   presented as proof.
+- A baseline taken while a screen's content failed to mount carries that screen's floored entries
+  at their recorded counts, so a render failure never pays debt down. It does not carry an entry
+  from a version 1 or 2 floor into version 3: that entry may count accessibility barriers in table
+  rows, and version 3 would read it as accepting the same number outside table rows, which nobody
+  recorded. Baseline refuses with exit 3 and names the screens, the rules, and the two ways
+  forward instead. It prints each screen cut at its first URL parameter mark, as the credential
+  key refusal does, because this refusal runs before that check.
 
 - A scan that reached the wrong page, such as a sign-in page served in place of a screen with
   a dead session, is a coverage gap, never a measurement of that screen. Three heuristics catch
@@ -1417,7 +1562,13 @@ the tool errored, not because the page is accessible.
   on a screen configured without a query; and a move made by the last flow or voice contract that
   runs, or by a timer while it runs, on a screen with no selector. A `reachedWhen` selector that the
   other page lacks, measured at the same read points and at the end, can catch each of these. See
-  ground-truth section 8. A
+  ground-truth section 8. Scripted app screens need a signal. The browser looks
+  for executable script elements, inline event handlers and script requests in the main
+  document. It remembers script elements removed after observation began. On an
+  adopted Playwright page, Chromium also reports scripts it still holds from
+  before adoption. Code a test ran in the page can count as script too. Code
+  discarded before adoption or running in a child frame can escape these reads.
+  A failed read without a signal leaves a gap. A
   per-surface readiness signal (`reachedWhen`: a selector, a data response path, or both) is the
   positive check for what they miss, such as a passkey page, a magic-link page, or an
   authentication wall that answers 200 but does not request the screen's data path or answers it
@@ -1722,11 +1873,15 @@ the tool errored, not because the page is accessible.
   read above the repository: a brace group with `..` is refused, and a glob result that is
   absolute or leaves the repository is dropped.
 
-  Not handled: a tsconfig `paths` entry that names one file rather than a `/*` pair, and paths
-  inherited through `extends` from a file such as `tsconfig.base.json`, are not read. An import
-  of the package by its name still counts. A workspace package that declares its own
-  `workspaces`, a nested workspace root as Yarn Berry allows, is not read as a root, so the
-  packages it lists are found only when a root pattern also matches them. Markdown files in a
+  Not handled: this check reads the path aliases of a package's own configs, the configs they
+  extend or list in `references` inside the package folder, and the repository root's
+  `tsconfig.json` (or `jsconfig.json` when the root has no `tsconfig.json`), `tsconfig.app.json`,
+  and the configs they list in `references`. It does not read the `paths` a package's tsconfig
+  inherits from a config above the package folder, the usual monorepo shape
+  `../../tsconfig.base.json`, unless a root config reads them too. An import of the package by its name still counts. A workspace package
+  that declares its own `workspaces`, a nested workspace root as Yarn Berry allows, is not read as
+  a root, so the packages it lists are found only when a root pattern also matches them. Markdown
+  files in a
   dependency are exempt and never gap. That is an accepted miss for a package that ships Markdown
   the app renders, such as help text read with a `?raw` import.
 
@@ -1753,6 +1908,25 @@ blocking CI merge forever or holding the assistant in an infinite check loop.
   (exit 3), not an infinite block.
 - `not_covered` is a blocking verdict, so a pathological page fails the gate closed rather
   than passing as green. There is no warn-only mode; usabl is on or off.
+- In CI, every job of the workflows `usabl install --ci` and `--docs-ci` write has a time limit,
+  so a browser call that never returns ends with its job instead of holding a runner for hours.
+  GitHub cancels a job at its limit, and `usabl-required` takes only the exact success shape, so
+  a job that ran out of time blocks. Each limit comes from a repository variable such as
+  `USABL_SCAN_TIMEOUT_MINUTES`, with usabl's number as the default when it is unset or invalid.
+  Variables live in the repository's settings, not in the tree: a pull request cannot set one,
+  and no code-owner review covers them. GitHub lets a person with write access to an organization
+  repository, or a collaborator on a personal one, create them, and a variable set for the
+  organization applies when the repository sets none. A longer limit only costs runner time, up
+  to the six hours GitHub allows a job on its own runners. A shorter one can only end a job
+  sooner, which blocks. GitHub does not document what a job does with a limit that is not a
+  positive whole number, and a skipped `usabl-required` would count as a passed check. So the
+  expression passes the variable on only when it starts with a digit from 1 to 9 and is a whole
+  number from 1 to 360, and the default otherwise. That holds by the rules GitHub documents and
+  by the source of GitHub's open-source runner; it has not run on a real GitHub runner. A
+  workflow started from a fork gets no secrets. GitHub's documentation does not say whether a
+  pull request from a fork sees repository variables; when a variable is not visible, the
+  default applies. Either way the value is the base repository's setting or the default, never
+  something the pull request chose.
 - On a stop, the checks run in a worker thread and the deadline in the hook's own thread, and no
   working-tree read waits on a named pipe, so no input the agent writes can hold the stop past the
   host's limit, apart from the limits stated under the timeout rule above: a stop held by the
@@ -1978,7 +2152,7 @@ clickable `mailto:` link, a notification to a user who has access to the reposit
 link to a repository object. None of these can forge a verdict, close the untrusted-text
 frame, or leak engine data. Every page-derived value in the comment is now written as an
 inline code span under an engine-authored label, `experience: `, `why: `, `fix: `,
-`source: `, `candidates: `, `ref: `, `reason: `, `announced: `, and `engine summary: `,
+`source: `, `candidates: `, `ref: `, `reason: `, `observed: `, `element path: `, and `engine summary: `,
 inside the untrusted frame, whose markers stay outside the spans. GitHub's post-render
 filters skip code spans, so nothing in the value becomes a link, a mention, or a
 notification. The span is fenced with one more backtick than the longest run inside the
@@ -2135,23 +2309,161 @@ Every other field on the endpoint is unframed, and each is listed here with its 
   `importChain`, and a finding's `appSource` hold file paths from the repository, and
   `workspaceRoot` is the folder the dev server runs in.
 
-**Not handled:** credential-dense hostile input costs more than it did. About three million
-characters of back-to-back credentials take roughly 0.7 s to redact, and roughly 1.5 s with
-a 100 MiB peak when a look-through character is present, against about 0.1 s before the
-value-split fix. Ordinary large text got faster. This is a denial-of-service hardening item
-for later, not a correctness defect: every span is still redacted, and the surface-level
-field caps limit what reaches an agent. Addresses with userinfo are now redacted spans too.
-Measured on one machine, 2.8 million characters made of nothing but `http://u:p@h/ ` took 1.6 to
-2.8 s to scrub, about 0.6 to 1.0 microseconds per character, against 66 to 92 ms (about 0.03
-microseconds per character) before. Ordinary text with plain URLs, 2.9 million characters, took 98
-to 344 ms against 78 to 270 ms before.
+**Credential-dense input:** redaction and URL stripping take time in proportion to the length of
+the text on the input shapes listed below, measured through the functions listed below. That is a
+measured result on those shapes, not a proof for every input. Page text is chosen by whoever
+controls the page, so a pattern whose cost grew with the square of the text would let one page
+stall a scan.
+
+That was true of the two JWT patterns until 2026-12-08. A run such as `eyJa-eyJa-eyJa` gave them a
+fresh start after every hyphen, and each start reread the rest of the run looking for a dot. As one
+run with no dot, 100 KB took 9 s to redact once and 28 s to scrub, and the time grew about a hundred
+times when the text grew ten times, so 1 MB would have taken many minutes. The search now resumes at
+the end of the run after a miss. Every later start in that run would fail the same way, so it finds
+exactly the same matches. Text is never cut to a length to get there.
+
+The URL search had the same flaw until 2026-12-09. It finds a URL by its scheme: a letter at a word
+boundary, then letters, digits, plus signs, dots, and hyphens, then `://`. A plus sign, a dot, or a
+hyphen makes a word boundary, so a run like `a.a.a` gave a fresh start after each one, and each
+start reread the rest of the run looking for a colon. `scrubOutboundData` and `scrubPublishedResult`
+run it on page text through `stripUrlSecrets`. Measured on 2026-12-09 on a shared eight-core machine
+under a load of 10 to 21: through `scrubOutboundData`, `a.` repeated to 10 KB took 0.37 s and to
+100 KB took 31 s, about a hundred times longer for ten times the text. A run of JWT near misses is
+a scheme near miss too: through `scrubPublishedResult`, 100 KB of `eyJa-` repeated took 16 s. The
+URL search now skips the rest of the run after a miss in the same way, and finds exactly the same
+URLs. After the change, under a load of 11 to 19, the scheme near misses took about 50 ms at 1 MB
+through `scrubOutboundData`.
+
+Measured on 2026-12-08 on a shared eight-core machine under a load of 15 to 21, `scrubString`,
+median of five runs, at 1 MB: back-to-back credentials of every shape the scrubber redacts, about
+0.47 s; the same with a zero width space between every character, about 0.25 s; a JWT near-miss
+run, about 0.19 s, or 0.43 s with an invisible character in each unit; quoted values that never
+close, about 0.57 s; ordinary prose, about 40 ms.
+
+Measured on 2026-12-09 under a load of 11 to 19: the dense 1 MB page in
+`test/surfaces/scrub-redaction-time.test.ts` (every credential shape and JWT near miss in that
+file, one after another) took 0.6 to 0.9 s through `scrubString` over five runs, and 0.6 to 0.7 s
+through `scrubOutboundData`. Under a load of 34 the same page took 1.2 to 1.9 s through
+`scrubString`.
+
+The shapes measured on 2026-12-09, each at 10 KB and 100 KB: ordinary prose; back-to-back
+credentials; `authorization:` and `authorization: bearer` before a long run of spaces; a token or
+password key before a long run of spaces, and short token values; password and secret values with a quote that never closes;
+JWT near-miss runs of several kinds, with and without invisible characters; userinfo with no `@`;
+runs of slashes and backslashes; GitHub prefixes one character short; `storageState` before spaces;
+a frame marker that never ends and a run of `[`; unterminated terminal escape sequences; URL scheme
+near misses made of dots, hyphens, plus signs, mixed case, and colons with no `//`; and one URL with
+a long query. The functions: `removeFrameMarkers`, `redactSecrets`, `scrubString`,
+`stripUrlSecrets`, `scrubOutboundData`, `scrubResult`, `scrubPublishedResult`, `frameUntrusted`,
+and `frameUntrustedBlock`, under a load of 15 to 21. Before the change, through `stripUrlSecrets`,
+`scrubOutboundData`, and `scrubPublishedResult`, a scheme near miss made of one long run of dots,
+hyphens, or plus signs grew 63 to 152 times for ten times the text, and `eyJa-` repeated grew 86 to
+177 times. Through `stripUrlSecrets` alone, three more JWT near-miss shapes grew 107 to 145 times.
+After the change, no pair grew more than 42 times, and a ratio above 15 came only from
+pairs that took a few milliseconds, where one pause of the machine moves the ratio. Each pair above
+15 was timed again from 100 KB to 1 MB, and those still above 15 from 250 KB to 1 MB to 4 MB. Those
+grew 3.0 to 4.6 times for each 4 times the text. Unterminated escape sequences varied most between
+runs: 4.5 to 5.2 times on repeated runs, with single runs of 2.6 to 9.7 times. A search that
+rereads its run grows about 16 times for 4 times the text.
+
+`test/surfaces/scrub-redaction-time.test.ts` holds this: one long text against ten short pieces of
+the same total length, a ratio near 1 when the cost is linear and near 10 when it is not, with the
+test failing at 4. It runs the credential shapes through `scrubString` and the URL shapes through
+`scrubOutboundData` and `scrubPublishedResult`, and it holds a dense 1 MB page under 10 s. The old
+JWT search measured a ratio of 11.2 on that test, and the old URL search 10.5.
+`test/surfaces/scrub-redaction-agreement.test.ts` compares the scrub with a fixed copy of the old
+searches: 12,000 generated inputs for redaction, 6,000 for URL stripping through `stripUrlSecrets`
+and `scrubOutboundData`, and 1,500 whole Results through `scrubPublishedResult`, plus fixed cases.
+Ordinary text, the JWT shapes, and `stripUrlSecrets` must match the old output exactly. Since the
+quoted value and URL parameter rules, the rest may differ only by removing more: the new output
+must be the old output with runs of it replaced by `[REDACTED]`, and nothing else. The pieces of
+the new output between its marks must be whole pieces of the old output, in order, the first at
+its start and the last at its end. Every generated value has a text of its own. So a value the
+old scrub removed cannot come back by matching letters spread through the old output, the letters
+of an old mark, or another copy of the value. An earlier, looser check read the new output, with
+its marks taken out, as a character subsequence of the old one, and accepted
+`secret=ACE[REDACTED]` against `secret=[REDACTED]`, and `token=<value>[REDACTED]` against
+`token=[REDACTED] <value>`; the test holds both as failures. A second generator, half of it quoted
+values and URL parameters the old searches did not read, adds 8,000 inputs. On 2026-12-09 the
+counts that differ were 2,883 of those 8,000, 8 of 6,000 credential shapes, 106 of 4,000 frame
+marker and control sequence inputs, 222 of 6,000 URL-like runs, and 34 of 1,500 Results, each
+only by removing more, and on 2026-12-10, under the stricter check, they were the same.
+Inside `scrubString`, the scrub holds that by construction: the old spans are cut first, exactly
+as before, and each new span is moved through every later edit and removed last, so no step there
+reads text the old scrub did not read. URL stripping does read it: `scrubOutboundData` and
+`scrubPublishedResult` strip URLs from what `scrubString` returns, marks included. What keeps that
+sound is how a new span meets a URL (`applyWidenings` in `src/surfaces/scrub.ts`): it takes in the
+whole URL, unless it lies after the host and keeps the end of the host, the first `?`, the first
+`#`, and the character that ends the URL. So the stripping finds the same URL and still removes
+its query and fragment whole. Frame marker removal and the neutralizer must match fixed copies of
+themselves exactly on 4,000 generated inputs, so a change to either one fails that test; before,
+the test used the same functions on both sides and could not see one.
+`test/surfaces/scrub-skip-pins.test.ts` pins each pattern beside the start and the run its skip
+uses, so an edit to one of them alone fails.
+
+The quoted value and URL parameter rules added these shapes to the time test on 2026-12-09: a long
+run of escaped quotes in a quoted value, keys whose values are runs of escaped quotes, an open
+quote before a long text with and without line breaks, a long run of `%3D` and of `%253D` after a
+parameter name, credential-like parameters back to back, and a query value that runs over many
+marks. Under a load of 21 to 27 on eight cores, through `scrubString` and `scrubOutboundData`, one
+100 KB text took 0.61 to 2.21 times as long as ten 10 KB pieces, fastest of three; the test fails
+at 4. At 1 MB, single runs took from 0.05 s (escaped quotes) to 3.8 s (`%253D`), and a run of
+`%253Fa`, which the test did not hold then, took 3.8 to 4.7 s. The URL parameter shapes cost the
+most: 1 MB of `%3D` after `orders?token`, or of credential-like
+parameters back to back, took 1.4 to 3.4 s through `scrubString` under a load of 21 to 27,
+against 0.05 to 0.09 s before the rule, and doubling the text to 2 MB took 1.9 to 2.4 times as
+long. At 1 MB, back-to-back credentials and quoted values took 1.0 to 1.4 times as long as before.
+The dense 1 MB page took 0.8 to 1.8 s, against 0.7 to 1.9 s before, under a load of 27 to 30,
+where the noise is larger than the difference.
+
+On 2026-12-10 two changes cut the cost of the URL parameter search. A piece is read for its name
+only in its first 1,024 characters after the mark, so a megabyte run of escapes after one name is
+no longer decoded whole, up to ten times. And a name with no percent sign and no backslash is read
+directly, with an escaped mark decoded on its own, instead of through every decoded form of the
+piece. That is done only when no pass of decoding could change what the piece names: the rest of
+the piece holds no backslash, no `%25`, and no percent sign without two hex digits after it.
+Otherwise the piece still goes through every form, so a name behind a mark hidden as `%%33F` in a
+value is read within the first 1,024 characters after the original mark. Best of three at 1 MB through `scrubString`, in two runs under a load of 29
+and of 17, before and after the change, with the scrub before the parameter rule in brackets:
+`orders?token` then `%3D` repeated, 1.57 to 2.47 s before and 0.48 to 0.49 s after (0.08 to
+0.11 s); then `%253D` repeated, 2.72 to 3.75 s and 0.35 to 0.48 s (0.07 to 0.08 s); then `%41`
+repeated, 2.18 to 2.32 s and 0.43 to 0.52 s (0.10 to 0.15 s); credential-like parameters back to
+back, 1.94 to 2.14 s and 1.48 to 1.89 s (0.06 s); `?a=1` repeated, 1.11 to 1.98 s and 1.06 to
+1.61 s (0.06 s); `%253Fa` repeated, 4.45 to 4.79 s and 0.92 to 1.19 s (0.04 s); escaped quotes in
+a quoted value, 0.07 to 0.09 s and 0.08 to 0.09 s (0.01 to 0.02 s); and an open quote before
+text, 0.43 to 0.73 s and 0.37 to 0.70 s (0.22 to 0.23 s). The slowest shape at 1 MB is now
+credential-like parameters back to back, at 1.5 to 1.9 s. On the parameter shapes the scrub still
+costs about 3 to 30 times what it did before the parameter rule, in proportion to the text.
+
+The time test now holds a run of `%253Fa` and a run of `?a=1` as well. Each timing runs in a worker
+thread with a deadline of 90 s, so a scrub whose cost grows with the square of the text fails with
+the name of its shape instead of holding the test until the job's own time limit. The dense page
+checks its ratio at 100 KB before it is scrubbed at 1 MB. The run of `?a=1`, which has a parameter
+mark in every four characters, is also compared at 1 MB against ten 100 KB pieces, because a small
+cost per mark that grows with the rest of the text, such as one fast native scan of it, is ten
+times larger against the linear cost at that size. A scrub with that scan measured a ratio of 7.7
+there, and stayed under 4 at 100 KB. A scrub that read the rest of the text as each parameter
+piece failed at 100 KB, or at the deadline, with the name of its shape.
+
+The constant cost of dense input is still higher than it once was. About three million characters
+of back-to-back credentials take roughly 0.7 s to redact, and roughly 1.5 s with a 100 MiB peak
+when a look-through character is present, against about 0.1 s before the value-split fix. Ordinary
+large text got faster. Every span is still redacted, and the surface-level field caps limit what
+reaches an agent. Addresses with userinfo are redacted spans too. Measured on one machine, 2.8
+million characters made of nothing but `http://u:p@h/ ` took 1.6 to 2.8 s to scrub, about 0.6 to 1.0
+microseconds per character, against 66 to 92 ms (about 0.03 microseconds per character) before.
+Ordinary text with plain URLs, 2.9 million characters, took 98 to 344 ms against 78 to 270 ms
+before. The figures in this paragraph come from an earlier change, and the machine load was not
+recorded for them.
 
 **Status:** [x] All three controls ship. The bidirectional controls are the full Unicode
 `Bidi_Control` set. Eleven splitters, every split position, the reordering payload, eight
 renderer forgeries, and the block-markup and autolink forms are covered by tests. [x]
 Post-render autolinks are mitigated by the code spans, as above. [ ] usabl does not report
 that a page attempted a forgery; it removes them silently. [ ] Compatibility-normalized
-markers are out of scope, as above. [ ] Credential-dense input cost is open, as above.
+markers are out of scope, as above. [x] On the shapes measured, credential-dense input is
+scrubbed in time that grows in proportion to its length, as above. [ ] That is not proven for
+every input.
 
 ---
 
@@ -2178,6 +2490,18 @@ outside every table as the control in an accepted row. Either way a new barrier 
   `parentElement`, or `querySelectorAll` calls a row key and a table identity are read through.
   It reads same-origin frames from that world too, so a frame's own page script cannot change
   them there either.
+- A finding's table row is read on the page the check judged, before a probe or a flow changes it
+  (ground truth, Row keys, When the row is read). Before this, every row was read after the
+  PatternFly probes, and a probe that opened a row disclosure inserted a detail row. A selector
+  that names an element by its place then named the control one row up, and a new accessibility
+  barrier in one row read as the carried one of another. The same held for a page whose own script adds,
+  removes, or sorts rows during the scan: the window is now the time from the check to its row
+  read, not the whole scan. Every provider's drafts are read when it returns. The probes read a
+  control's row before they click it, and a voice contract reads the row at each stop. Still open:
+  a library provider that clicks between its checks and carries no row (this includes
+  `makeVirtualSrProvider` called with no `stopRows`), a page script that moves rows between a
+  check and its row read, and a voice contract stop whose place holds another control by the time
+  its row is read. In each, the row can be another row's and the run can read as carried.
 - The path function and the row read are sent with every query, so there is no installed helper
   to trust. The
   capture is started at document start on a page usabl opens and at adoption on a caller's page,
@@ -2293,6 +2617,35 @@ outside every table as the control in an accepted row. Either way a new barrier 
   values and no removed node's name, so page script cannot answer for it and a deleted row's data
   does not reach output.
 
+- Voicing lane: the watch of a test's own actions (`watchActions` in the Playwright helper) runs
+  its listener and observer in an isolated world the page cannot see or call, and its one binding,
+  exposed only in that world, carries an integer that the client checks against the calling context
+  and frame. It counts only trusted events, so a page cannot forge an action. A page can suppress
+  one, with an earlier capture listener or `document.open()`, so a change with no input is an
+  `unobserved change` gap and `document.open()` is a navigation, never a pass. A watch started
+  after `page.goto` can miss a click that a page listener added earlier stops while the pointer
+  events still arrive, which leaves no gap; the supported order, the watch before `page.goto`,
+  puts the watch's listener first. Its tree reads and actions are capped per page, and its
+  evidence holds no names and no values. Its output is preview and helper-only: it never reaches
+  the gate, a receipt, or CI.
+
+- Voicing lane findings on the surfaces: a voice finding carries page text, such as the observed
+  announcement, and every surface seals it by the same carrier rule as any other finding. It is
+  scrubbed, framed for a model on the stop hook, neutralized on the terminal, put in a code span
+  inside the frame on the pull request comment, and set as text on the overlay. A preview voice
+  finding is listed in each surface's advisory group and never blocks; the stop hook's allow line
+  for advisory findings holds a count and usabl's own words only. Tests feed markup, an
+  instruction, and a credential-shaped value through a voice finding on each surface.
+
+- Voicing lane: the stop role rule (`voicing/stop-no-role`) drives no step of its own. It reads the
+  accessibility tree the browser computes over CDP at each keyboard walk stop, and its scroll facts
+  in an isolated world. After the walk it finds each failing stop's element again by its path in
+  the same isolated world and reads its node over CDP, without moving focus. When the class is
+  promoted, it reads the table row of each element it confirmed by key from that same element, in
+  the isolated row world, before later providers run. Its evidence holds only
+  the stop number and the role, so page script cannot answer for it and a name or value does not
+  reach output.
+
 **Not handled:** the interaction contract tiers drain through the keyboard step runner, which does
 not run the closed shadow root check, so a change outside a modal there can still count as heard.
 One page operation still runs in the page's own world: the element count that
@@ -2329,7 +2682,13 @@ client and, for webpack, to the refresh event stream.
 (`src/surfaces/overlay-host.ts`), so the rules cannot differ between bundlers. A request must
 carry exactly one Host header that names a local host or the configured bind host on the server's
 own port, and any Origin must be a browser's exact serialization matching that origin. Anything
-else gets 403. The Result is scrubbed before it is projected, and a failed run's reason stays in
+else gets 403. A read of the result can start an engine run, so it must also carry the header
+`x-usabl-overlay: 1`, which the overlay client sends. A cross-site GET with no Origin header, from an
+image tag, a link, a form, or a no-cors fetch, cannot add a header, and a cross-site request that
+adds one is a CORS request, which always carries an Origin header and is refused. Such a GET used to
+start a scan on each request; its response was opaque to the other site, so nothing leaked, but the
+cost was a scan each time. It now gets 403 and starts nothing. The Result is scrubbed before it
+is projected, and a failed run's reason stays in
 the dev server log. The webpack event stream carries only the event name, never a result, path,
 or page text. Neither plugin puts anything in a production build. The webpack plugin does nothing
 outside development mode. The Vite plugin adds the overlay loader and source attributes only when
@@ -2337,7 +2696,8 @@ Vite resolves its config with the `serve` command: `vite build`, an SSR build, a
 `vite build --watch` run with `build`, and a tool that never resolves the config gets nothing. So
 a production bundle has no overlay loader, no endpoints, and no source attributes.
 
-**Tests:** `test/surfaces/vite-plugin.test.ts` (Host, Origin, duplicate Host, IPv6, live port),
+**Tests:** `test/surfaces/vite-plugin.test.ts` (Host, Origin, duplicate Host, IPv6, live port, a
+result read without the overlay header starts no run; the webpack test covers the same),
 `test/surfaces/vite-plugin-build.test.ts` (a real `vite build` carries no overlay loader, the dev
 server still serves it, and nothing is added before Vite resolves its config; this test does not
 check source attributes), `test/surfaces/webpack-plugin.test.ts` (foreign Host, foreign Origin, and
@@ -2488,10 +2848,14 @@ same holds for `usabl check`, which keeps no pins: a rewound ref reads as an old
 deleted ref reads as no history. With no ref, the output says that a local run cannot tell a
 deleted history ref from one never fetched and that CI reads the ref it fetches. Which records
 apply is still read from the base's commits as git stores them, not through the checked reader.
-So a `.git/shallow` file that names a commit of main between the base and the scanned commit, a
-loose main commit overwritten with the same bytes minus its parent line, and a forward record that
-marks a fixed identity intermittent each still give a slot back before the first stop and in
-`usabl check`; during a session the accepted debt pin blocks them. What the pin cannot catch: a
+So a loose main commit overwritten with the same bytes minus its parent line, and a forward record
+that marks a fixed identity intermittent, each still give a slot back before the first stop and in
+`usabl check`; during a session the accepted debt pin blocks them. A `.git/shallow` file no longer
+does: git then reports the clone as shallow, tracking is off with cause `shallow`, and a change that
+shows an accessibility barrier the committed floor accepts is a coverage gap, not a pass. That
+holds in the Stop hook and in `usabl check --trusted-ref` too. Both read the history through a
+reader that wraps the git one. Each wrapper passes every reader method on, a test fails when one is
+not, and a reader that cannot answer is read as shallow. What the pin cannot catch: a
 change before the first stop of a session that leaves the history readable, since the first stop
 then pins the raised debt; `usabl check`, which keeps no pins; and pins an older usabl wrote, or a
 session whose first stop ended before its run (a stop that blocked on a scope gap, or the exit for a
@@ -2507,7 +2871,16 @@ trusted branch this clone records for origin, so a fetch older than the pull req
 an older tip than CI does. A tip moved before the first stop of a session cannot be caught
 locally, as for the history ref, and `usabl check` without `--branch-scope` judges only the ref it
 is given. CI, which reads the tip itself, catches both. The accepted debt drift message says to
-merge main in, not to delete the pin, when the user switched to a branch that is behind main. The shallow file is still read so an honestly shallow clone keeps working. Deleting the pin
+merge main in, not to delete the pin, when the user switched to a branch that is behind main. A
+clone git reports as shallow, with a history branch, turns tracking off with its own cause and
+does not fall back to the committed floor quietly: the gate raises a not-covered gap for any
+finding that floor accepts, so a forged shallow file gives a gap, not a pass, before the first stop
+and in `usabl check` too, with or without `--trusted-ref`. A shallow CI checkout with a history
+branch gets the same gap; the generated workflows check out with `fetch-depth: 0`, and a test pins
+that. Two setups are newly blocked by this, until the full history is fetched: the Stop hook in a
+shallow clone, and a hand-written CI workflow that checks out with a short depth and fetches
+`usabl/history`. The gap tells each to run `git fetch --unshallow` or to check out with
+`fetch-depth: 0`. Deleting the pin
 file resets the baseline with no message, as for every pin. In a blobless partial clone the record blobs are not
 local and usabl never fetches, so a local run there fails until they are fetched. CI fetches the
 ref and checks every object it fetches, so it is not affected by any of these.
@@ -2516,6 +2889,33 @@ A forged history can also still lower counts and block pull requests (denial of 
 false green). A ruleset on `usabl/history` that blocks force pushes and deletion and
 allows updates only from the default-branch job closes most of that, and signing records with the
 workflow identity would close the rest. Both are optional hardening, not built.
+
+**The overdue debt policy as a gate input.** With `debtPolicy.enforce` on, the run gives the gate
+a deadline for each accepted identity and the gate blocks a change that touches a screen with
+overdue debt. The attacks are: a change that turns the policy off, moves a `due` date, or edits
+the clock so its own overdue debt does not block; a deadline list that names page text; and an
+old receipt that skips the check. Controls: the policy and the floor are read from the trusted
+ref in CI and under the guard, so a change that edits `usabl.config.json` or
+`.usabl-evidence.json` is judged by the trusted copies and needs approval. The clock is the run's
+injected `now`, never read inside the gate. The gate checks every deadline field on input (screen
+id grammar, ISO-8601 UTC times, a known source) and refuses a list it cannot read. Each deadline
+carries the element key the floor already holds, and that key never leaves the gate input: the
+Result, comment, and summary show only screen, rule, counts, and dates, and the comment frames
+them as untrusted data. The policy can only add a reason to block: it never
+lowers a floor or clears a gap. An age the run cannot tell is never read as "not overdue": with
+`maxAgeDays` set, accepted debt on a touched screen with no first-seen date (tracking off for any
+cause, a `.git/shallow` file among them, or a screen main never fully scanned) is a named coverage
+gap, so an agent that hides the history cannot turn an overdue block into a pass. With the policy
+on, a receipt without a `debtDueAt` does not verify, and one whose time has come fails, so the Stop
+hook runs a full check. That time includes the end of a live waiver over debt on a checked screen
+that the run did not see, so a receipt does not outlive the waiver that let it pass. Residual risk:
+a forged history that resets first-seen dates can delay a `maxAgeDays` deadline (this threat,
+above); a `due` date cannot be moved that way. `usabl debt overdue` on main checks only due dates
+when tracking is off, and says so. With tracking on, debt on a screen no full scan of main has seen
+has no first-seen date, so `maxAgeDays` sets it no deadline there; the report says how many
+accessibility barriers that leaves unchecked. It decides no pull request. Tests: `test/gate/overdue.test.ts`,
+`test/history/run-policy.test.ts`, `test/gate/history-unapplied.test.ts`, and
+`test/intake/config-debt-policy.test.ts`.
 
 ---
 
@@ -2784,6 +3184,58 @@ Figma's published file format, not against a real design file. The answer size c
 peak memory (above). A designer who can edit the file can still write a
 wrong name or level; that is why every requirement needs a person to approve it. The token is
 whatever scope the person gave it; usabl only reads files with it.
+
+---
+
+## Threat 19: A calibration number that claims more than was measured
+
+**Attack:** `usabl verify calibration` decides which voice classes a person may later promote to
+blocking. A number that looks like a screen reader measurement but is not one (words written by
+hand, an edited capture file, one lucky run, or both sides missing the same word) would let a class
+block pull requests on evidence that does not exist.
+
+**Controls:**
+
+- The harness is measurement only. It mints no verdict and no receipt. No module that run(), the
+  gate, a provider, the voicing lane, the stop hook, the CI judge, checkPage, or the library entry
+  imports reaches it, and the CLI loads it by a dynamic import inside the verify command. Its file,
+  `.usabl/calibration.json`, is named by the report module only. Promotion stays a line a person
+  commits to `promotedObligations`.
+- A capture file is untrusted input: checked against the corpus, size bounded, and its reader name
+  limited to a plain id, and it is read only when it is a regular file, so a pipe or a device cannot
+  block the command or fill memory. Every file must name the corpus version and hash it was made
+  for. A file that names another corpus, or none, is refused, so a capture taken on older pages by
+  mistake is not scored against changed pages. The check rests on whoever made the file: it
+  catches a mistake, not a forgery. A file with the current version and hash typed in is scored,
+  whatever pages it was captured on. A file that claims a real reader must name the reader version, when it ran, the
+  operating system, and the browser, and carry a speech-dispatcher field (null when there was
+  none). usabl's own side is never read from a file. Each file's SHA-256 is in the
+  report, and a reference line built on recorded files names them by the start of their hash.
+- Synthetic captures are labeled on every summary line and never get a reference line. A class gets
+  a number only when every case was decided on both sides in every run, a should-fail case was
+  decided, no case has both sides agreeing against the label in any run, and at most one case
+  changed between the two runs. A recorded file must be run 1 or run 2, so a third run is refused,
+  never dropped, and a file that is an exact copy of another apart from its run number is refused
+  (what an edited copy gets past is listed below). The bound
+  uses the case count, not the run count, and the summary says it treats cases as independent
+  although some share a page.
+- Report text and printed lines go through `scrubOutboundData` and `scrubString`. The report holds
+  verdicts and phrase labels from the corpus, not the reader's words.
+
+**Tests:** `test/measure/calibration/isolation.test.ts`, `report.test.ts`, `recorded.test.ts`,
+`command.test.ts`, `read-capture.test.ts`, `cli.test.ts`, `usabl-runs.test.ts`.
+
+**What stays open:** a capture file that lies about its basis cannot be detected; the hash lets a
+reviewer trace it to the run that wrote it. For recorded files the corpus check and the two-run
+bound rest on whoever made them, and the summary says so. The copy check catches only an exact
+copy. It compares every field the file reader keeps, in a fixed order of fixtures and steps. It
+leaves out `run`, `schemaVersion`, `corpusVersion`, `corpusHash`, and any field the file reader
+drops, such as `note`. A copy with any kept field edited is read as a second run, even
+when no word changed: `capturedAt`, `environment.os`, `environment.browser`,
+`environment.readerSettings`, `environment.loadAverage`, an utterance's `atMs`, a step's
+`windowEndMs`, or a fixture's `failed`. A copy with `reader.name`, `reader.version`, `basis`, or
+`speechDispatcher` edited is read as another reader with one run, which gets no number. Live Orca
+capture, the only source that would produce real reader data inside the product, is not built yet.
 
 ---
 
@@ -3169,9 +3621,74 @@ get the judge split. The record it uploads goes through the same fetcher, so its
 directory, and the append job trusts the default-branch app with the accuracy of the counts. An inconsistent
 record can restore a previously lowered allowance. The committed floor sets the maximum.
 
+**Other CI systems.** `ci/usabl-gate.sh` runs the judge's steps in one CI step for a CI other
+than GitHub Actions. It holds less than the generated gate, and the CI gate guide says so. It
+keeps: policy read at the base commit only, with the base required to be the commit a trusted ref
+names, given as a full commit id of the repository's hash length or as a full ref name that must
+exist with exactly that name, so a tag cannot stand in for it; a full clone at the head, not
+shallow or sparse, with no file marked skip-worktree or assume-unchanged and nothing changed or
+ignored, and every tracked file read again from disk into a new index made from the head commit,
+with `GIT_NO_REPLACE_OBJECTS=1`, so the guarded files `usabl check` reads from the checkout are the
+head commit's even when git status reads clean: git status trusts the time and size it recorded,
+so a replace ref the clone fetched, which made the checkout write a guarded file's trusted bytes,
+and a guarded file changed after checkout in a clone that does not trust ctime each gave exit 0
+for a guarded edit, and each now exits 4 and names the file; an
+engine and a result folder outside the checkout; the environment rule: the script does not trust
+the environment it inherits for anything that changes which code runs, so its first command, with
+special builtins only, runs it again under `/usr/bin/env -i` with only its inputs, `PATH`, `HOME`,
+`TMPDIR`, `PLAYWRIGHT_BROWSERS_PATH`, and the locale, which drops `LD_LIBRARY_PATH` and every
+other `LD_` variable,
+`NODE_OPTIONS`, `NODE_PATH`, every `GIT_` variable, `SHELLOPTS`, `BASH_ENV`, and exported
+functions, since an empty `LD_LIBRARY_PATH` entry loaded a library the change committed into git
+and mkdir, and a bare `NODE_OPTIONS` preload loaded a module from the checkout's `node_modules`,
+each giving exit 0 for a change that is not covered; every `PATH` entry, and `HOME`, `TMPDIR`,
+and `PLAYWRIGHT_BROWSERS_PATH` when set, absolute, not empty, and outside the checkout and the
+result folder, checked with shell builtins before any program runs, since node reads an empty
+`HOME` as no home folder, and Playwright then ran a browser file the change committed in the
+checkout and gave exit 0; each program it runs (node, git, mkdir, grep, cat, sleep) checked by its real path,
+so a link from an outside folder into the checkout is refused, node's own link read with a
+`readlink` that is no link itself; node found from the root folder so a version manager shim picks
+nothing from the checkout; the script's own git calls with no settings from the home folder, no
+fsmonitor, hook, or fetch program, and `GIT_NO_REPLACE_OBJECTS=1`; the build unpacked by
+`usabl extract-build` and served only on the trusted loopback origin; the isolated, sandboxed browser; the Result checked before it is read, with a
+policy answer of exactly hold or clear. When accessibility passes, `enforce policy-refs`
+checks both commits and the checkout. It reads the head requirements only to test whether
+they load. An approval cannot clear changed requirements that fail to load. Broken base
+requirements alone do not block an idle change. A failed comparison stops the check. It
+does not hold: a code owner's approval of a guarded change (it exits 2 and cannot see approvals;
+the guide says when a team may let exit 2 through), any check of the branch rule or of who owns
+the pipeline file, the forge's choice of base (the CI passes it, and a commit id given as both
+the base and the trusted ref checks nothing), job isolation (the judge must run on a
+fresh machine or container with a fresh home folder that no job running the change's code has
+used; separate jobs on a shared host are not enough, since a file left in the home folder, such
+as `~/.npmrc` or Playwright's browser folder, or a process left running, reaches the judge),
+digests for the engine and the build that only their own jobs could set (the build digest is
+checked only when the team passes one), and a required aggregate that cannot be skipped. A change
+can edit the pipeline file that runs the script, exactly as on GitHub, so the verdict on such a
+change is not evidence; the protection is the team's own code owner review. Some shell settings
+act before the script's first line, so the clean run cannot undo them: when `sh` is bash, a
+`SHELLOPTS` with `onecmd` makes bash read only the first line, a comment, and exit 0, and one with
+`noexec` makes it run nothing and exit 0; with tracing on, from an exported `SHELLOPTS` with
+`xtrace` or from `sh -x`, bash expands an exported `PS4` before each traced command, so a `PS4`
+that runs a command by name runs it before the clean run, and with a `PATH` slip such as an empty
+entry, that command can be a program the change commits, which can rewrite the script file before
+the clean run reads it and so give exit 0; under `bash` rather than `sh`, `BASH_ENV` runs a file
+first, and an exported function named `exec` replaces the builtin the script runs itself again
+with. These are the CI's own settings, not the change's. The guide says to run the script with
+`sh`, not to trace the step, and to drop `SHELLOPTS`, `BASHOPTS`, `BASH_ENV`, and `PS4` in the
+step with `env -u`. dash reads none of the first three, and traces only with `sh -x`. `PS1` and
+`PROMPT_COMMAND` matter only to an interactive shell, and the script's shell is not one. The script reads the size and SHA-256 from each committed LFS pointer and
+compares them with the checked-out file. It reads only the line-ending settings from the user's
+Git configuration. A filter that changes the file must come from the administrator's system
+configuration. Locale values containing a slash stop the check. The script compares
+paths by their letters as written, so on a file system that ignores letter case, a path that
+differs from the checkout's only in letter case may not be seen as inside it; the script has not
+run on macOS or Windows.
+
 **Status:** [x] The generated gates run the judge split, with no engine token, and forks run
 them. [ ] A live run on GitHub of the hostile cases and a fork pull request. [ ] An
-organization-level required workflow (human task H9).
+organization-level required workflow (human task H9). [ ] A run of `ci/usabl-gate.sh` on a hosted
+CI other than GitHub.
 
 ---
 

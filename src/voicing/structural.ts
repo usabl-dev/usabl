@@ -8,6 +8,7 @@
 import type { AnnouncementToken, Draft, InteractionContract, SpeechObligation, TranscriptStop } from '../contracts/index.js';
 import { ANNOUNCEMENT_UNDECIDABLE_FIX, announcementUndecidableCause } from '../primitives/announcement-undecidable.js';
 import { FOCUS_UNREADABLE_FIX, focusUnreadableCause } from '../primitives/focus-unreadable.js';
+import { carryStopRow, type StopRows } from './stop-rows.js';
 
 function nonEmptyText(text: string | null): text is string {
   return text !== null && text.trim().length > 0;
@@ -165,8 +166,13 @@ export function runStructuralTier(
   stops: TranscriptStop[],
   screenId: string,
   promotedObligations: readonly string[] = [],
+  stopRows?: StopRows,
 ): Draft[] {
   const drafts: Draft[] = [];
+  // Each window draft is about the element at its stop, so it carries the row read at that stop.
+  const carryRows = (from: number, stop: TranscriptStop): void => {
+    for (let at = from; at < drafts.length; at += 1) drafts[at] = carryStopRow(drafts[at]!, stop, stopRows);
+  };
   // Promotion is caller-provided policy, read only. A window draft gates when its own obligation
   // class is promoted. A draft about the whole contract gates only when every obligation class in
   // the contract is promoted, because a person has then opted the whole contract in.
@@ -207,8 +213,10 @@ export function runStructuralTier(
       continue;
     }
 
+    const first = drafts.length;
     if (isUndecidedWindow(windowStop)) {
       drafts.push(undecidedWindowDraft(contract, obligation, windowStop, screenId, counted));
+      carryRows(first, windowStop);
       continue;
     }
 
@@ -249,6 +257,7 @@ export function runStructuralTier(
         ),
       );
     }
+    carryRows(first, windowStop);
   }
 
   if (contract.maxTabPath !== undefined && stops.length > contract.maxTabPath) {

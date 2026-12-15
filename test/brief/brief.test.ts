@@ -79,7 +79,8 @@ describe('makeBrief screens match the gate', () => {
     const scanned = await scannedByRun(deps, config, changed);
     const brief = await briefFor(deps, config, changed);
 
-    expect(scanned).toEqual(['clusters', 'alerts']);
+    expect(scanned).toEqual(['clusters', 'alerts', 'settings']);
+    expect(brief.screens[2]?.reachedBy).toEqual([]);
     expect(brief.screens.map((screen) => screen.id)).toEqual(scanned);
     expect(brief.screens[0]?.reachedBy).toEqual([
       { file: 'src/shared/Table.tsx', via: 'imported by the route entry src/ClustersPage.tsx' },
@@ -141,6 +142,31 @@ describe('makeBrief screens match the gate', () => {
     expect(brief.screens[0]?.reachedBy).toEqual([{ file: 'src/util.ts', via: 'surface files' }]);
     expect(brief.unresolved).toEqual([]);
   });
+});
+
+// When usabl cannot follow a tsconfig extends or references entry that may set path aliases, the
+// gate checks every screen, and the brief says that is why each screen is listed.
+describe('makeBrief says when every screen is checked for a tsconfig usabl could not follow', () => {
+
+  for (const [name, tsconfig] of [
+    ['an extends', '{"extends":"./.svelte-kit/tsconfig.json"}'],
+    ['a references entry', '{"files":[],"references":[{"path":"./.nuxt/tsconfig.app.json"}]}'],
+  ] as const) {
+    it(`for ${name} whose config does not exist`, async () => {
+      const deps = depsFor({ files: { 'tsconfig.json': tsconfig } });
+      const changed = ['src/shared/Table.tsx'];
+      const scanned = await scannedByRun(deps, config, changed);
+      const brief = await briefFor(deps, config, changed);
+
+      expect(scanned).toEqual(['clusters', 'alerts', 'settings']);
+      expect(brief.screens.map((screen) => screen.id)).toEqual(scanned);
+      for (const screen of brief.screens.slice(0, 2)) {
+        expect(screen.reachedBy).toEqual([{ file: 'src/shared/Table.tsx', via: expect.stringContaining('imported by the route entry') }]);
+      }
+      expect(brief.screens[2]?.reachedBy).toEqual([]);
+      expect(brief.screens[2]?.scanReason).toContain('every screen');
+    });
+  }
 });
 
 describe('makeBrief reads the manifests the way a local run does', () => {
@@ -377,6 +403,7 @@ describe('makeBrief done', () => {
     expect(DONE_CONDITIONS.nothingToCheck).not.toMatch(/exits 0/u);
     expect(DONE_CONDITIONS.nothingToCheck).toMatch(/^No verdict from the scan/u);
     expect(DONE_CONDITIONS.nothingToCheck).toMatch(/approvals/u);
+    expect(DONE_CONDITIONS.nothingToCheck).toContain('Changed requirements must load');
   });
 
   it('keeps the done lines plain: no "X, never Y" turn', () => {

@@ -18,6 +18,8 @@ import { NOTES_HEADING, screenNotes } from '../output/notes.js';
 import { describeVerdict, formatVerdictWord } from '../output/verdict-line.js';
 import { printableName } from '../primitives/tree-names.js';
 import {
+  ADVISORY_HEADING,
+  ADVISORY_NOTE,
   APPROVAL_REQUIRED_HOW_IT_CLEARS,
   APPROVAL_REQUIRED_HUMAN_LEVER,
   discloseGaps,
@@ -272,6 +274,54 @@ export function barrierLines(
         ? 'Checks undecided, need a person to review:'
         : 'Findings that block this run:';
   return { groupHeading, groups, groupFooter };
+}
+
+/** The advisory findings a model-facing message lists, ready for assembleBoundedMessage. */
+export interface AdvisoryLines {
+  advisoryHeading?: string;
+  advisoryGroups: BoundedGroup[];
+  advisoryFooter: (shownGroups: number) => string | null;
+}
+
+/**
+ * The advisory findings a blocked stop lists after the blocking list, one group per rule.
+ *
+ * usabl never blocks on these, and the heading says so in the words every surface uses, then says
+ * they are not part of the next step, so a model does not read them as work it must finish before
+ * it may stop. The heading is printed only while a group is shown. A headline, outside the frame,
+ * carries the number, the evidence class, the checked status and severity, and the count. The
+ * class is printed there because the caller passes only findings whose class is preview or
+ * model-judgment, two words usabl chose. The pieces, inside the frame, name the layer and rule,
+ * the screen, and what a user experiences, each label starting with "advisory". The fix is left
+ * out to keep the group short; the terminal prints it.
+ */
+export function advisoryLines(view: NoiseBudgetView): AdvisoryLines {
+  const advisoryFooter = (shownGroups: number): string | null =>
+    view.grouped || view.collapsed || shownGroups < view.groups.length
+      ? formatShowAllHint(
+          { totalFindingCount: view.totalCount, shownGroupCount: shownGroups, totalGroupCount: view.totalGroupCount },
+          'advisory findings',
+        )
+      : null;
+  const advisoryGroups = view.groups.map((raw, index): BoundedGroup => {
+    const group = boundGroup(raw);
+    const n = index + 1;
+    return {
+      headline: `- advisory ${n} (${group.evidenceClass === 'model-judgment' ? 'model-judgment' : 'preview'}): ${formatCollapsedGroupStatus(group)}`,
+      // Every label starts with "advisory", so "screen (1)" here never reads as the screen of
+      // accessibility barrier 1 in the same frame.
+      pieces: [
+        `advisory ${n}: ${group.layer}/${group.rule}`,
+        `advisory screen (${n}): ${group.screenId}`,
+        `advisory experience (${n}): ${boundField(group.representative.whatUserExperiences, 'experience')}`,
+      ],
+    };
+  });
+  return {
+    advisoryHeading: `${ADVISORY_HEADING}: ${ADVISORY_NOTE} They are not part of the next step.`,
+    advisoryGroups,
+    advisoryFooter,
+  };
 }
 
 /**

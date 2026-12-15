@@ -16,7 +16,7 @@ import { readRegularFile, readRegularText } from './deps/regular-file.js';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { run } from './run.js';
+import { parseWaiverLedger, run } from './run.js';
 import type { GitReader, Result, UsablConfig } from './contracts/index.js';
 import { buildDeps, readCoreVersions, readPackageVersion } from './deps/build.js';
 import { makeFsGlob, makeWorkflowReader } from './deps/fs.js';
@@ -35,7 +35,7 @@ import { runBaseline, type BaselineFs } from './baseline/index.js';
 import { runFloorPrune, type FloorPruneFs } from './floor/prune.js';
 import { makeGitReader } from './deps/git.js';
 import { depsAtCommit, gitReaderAtCommit } from './deps/pinned-ref.js';
-import { loadConfig, loadConfigWithBytes, parseConfigText } from './intake/load-config.js';
+import { ConfigNotFoundError, loadConfig, loadConfigWithBytes, parseConfigText } from './intake/load-config.js';
 import {
   branchScopeRefusal,
   ciRefusal,
@@ -77,6 +77,7 @@ import { planCursor, readCursorUiFileGlobs, writeCursor } from './install/cursor
 import { installCi } from './install/history-ci.js';
 import { installDocsCi } from './install/docs-ci.js';
 import { readEnginePin } from './install/build-info.js';
+import { installChromium } from './install/browser.js';
 import { gitRunner } from './install/repo-git.js';
 import { gateBranchTarget, verifyBranchRule, type GhReader } from './install/branch-rule.js';
 import { generateDocs } from './surfaces/docs.js';
@@ -86,6 +87,7 @@ import {
   collectReviews,
   enforceAccessibility,
   enforcePolicy,
+  enforcePolicyRefs,
   GithubAnswerError,
   parsePullRequestEvent,
   parseResultText,
@@ -106,7 +108,9 @@ import { appendRecord } from './history/append.js';
 import { makeHistoryGit } from './history/git.js';
 import { serializeRecord } from './history/record.js';
 import { recordMainScan } from './history/record-run.js';
-import { runDebt } from './history/report.js';
+import { runDebt, runOverdue, type DebtPolicyInputs } from './history/report.js';
+import { dueDateFrom, pastDueRefusal, policySentence, setDebtPolicy } from './history/policy.js';
+import { parseEvidenceFloor } from './evidence/floor.js';
 import { runServeBuild } from './judge/serve-build.js';
 import { runExtractBuild } from './judge/extract-build.js';
 import { prepareJudge, withoutRuntimeSettings } from './judge/prepare.js';
@@ -117,8 +121,89 @@ import { formatBrief } from './output/brief.js';
 // loading every command. Re-exported here for callers that import it from the CLI.
 export { loadConfig, parseConfigText };
 
+/**
+ * The exit code for an error that a command did not handle. A missing config file is a refusal
+ * (exit 2): the request cannot be run as asked until usabl init drafts the file or --config names
+ * it. Any other error is a run that failed (exit 4). Neither is a pass.
+ */
+export function exitCodeForUncaught(err: unknown): number {
+  return err instanceof ConfigNotFoundError ? 2 : 4;
+}
+
 function isErrnoException(error: unknown): error is NodeJS.ErrnoException {
   return typeof error === 'object' && error !== null && 'code' in error;
+}
+
+// A working-tree file as text, or null when it does not exist.
+async function readTextOrNull(path: string): Promise<string | null> {
+  try {
+    return await readRegularText(path);
+  } catch (error) {
+    if (isErrnoException(error) && error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+// How many entries of the working-tree floor carry a due date. Zero when there is no floor or it
+// cannot be read; usabl doctor reports a floor that cannot be read.
+async function dueDateCount(): Promise<number> {
+  try {
+    const text = await readTextOrNull('.usabl-evidence.json');
+    return text === null ? 0 : parseEvidenceFloor(JSON.parse(text)).entries.filter((entry) => entry.due !== undefined).length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * The overdue debt policy and the waivers, for usabl debt. Throws when either file exists and
+ * cannot be read. No config means no policy, and no waiver file means no waivers.
+ */
+async function debtPolicyInputs(read: (path: string) => Promise<string | null>, configPath: string): Promise<DebtPolicyInputs> {
+  const configText = await read(configPath);
+  const policy = configText === null ? undefined : parseConfigText(configText, () => {}).debtPolicy;
+  const waiverText = await read('.usabl-waivers.json');
+  const waivers = waiverText === null ? [] : parseWaiverLedger(JSON.parse(waiverText)).waivers;
+  return { policy, waivers };
+}
+
+/**
+ * `usabl debt policy` prints the overdue debt policy. `usabl debt policy on|off` writes its one line,
+ * debtPolicy.enforce, in usabl.config.json or the file --config names, so nobody edits JSON by hand.
+ * It scans nothing.
+ */
+async function runDebtPolicyCommand(configPath: string, action: 'on' | 'off' | undefined): Promise<number> {
+  let raw: string | null;
+  try {
+    raw = await readTextOrNull(configPath);
+  } catch (error) {
+    process.stderr.write(`usabl: ${scrubString(configPath)} could not be read: ${scrubString(error instanceof Error ? error.message : String(error))}\n`);
+    return 4;
+  }
+  if (raw === null) {
+    process.stderr.write(`usabl: there is no ${scrubString(configPath)}. Run usabl init first.\n`);
+    return 2;
+  }
+  if (action === undefined) {
+    let config: UsablConfig;
+    try {
+      config = parseConfigText(raw);
+    } catch (error) {
+      process.stderr.write(`usabl: ${scrubString(error instanceof Error ? error.message : String(error))}\n`);
+      return 2;
+    }
+    process.stdout.write(`${policySentence(config.debtPolicy, await dueDateCount())}\n`);
+    return 0;
+  }
+  // The path as the person typed it, scrubbed, so the message names the file this command wrote.
+  const edit = setDebtPolicy(raw, action === 'on', scrubString(configPath));
+  if (edit.kind === 'refused') {
+    process.stderr.write(`usabl: ${scrubString(edit.message)}\n`);
+    return 2;
+  }
+  if (edit.kind === 'changed') await writeFile(configPath, edit.text, 'utf8');
+  process.stdout.write(`${edit.message}\n`);
+  return 0;
 }
 
 // A full commit id, as GitHub writes the pull request head into the event file: exactly 40 or 64
@@ -128,8 +213,8 @@ const HEAD_COMMIT_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
 async function runEnforce(opts: CliOptions): Promise<number> {
   try {
-    if (opts.enforceCheck !== 'accessibility' && opts.enforceCheck !== 'policy') {
-      process.stderr.write('usabl: enforce requires accessibility or policy\n');
+    if (opts.enforceCheck === null) {
+      process.stderr.write('usabl: enforce requires accessibility, policy or policy-refs\n');
       return 2;
     }
     const result = parseResultText(await readStdin());
@@ -141,6 +226,20 @@ async function runEnforce(opts: CliOptions): Promise<number> {
     if (opts.trustedRef === null) {
       process.stderr.write('usabl: enforce policy requires --trusted-ref\n');
       return 2;
+    }
+    if (opts.enforceCheck === 'policy-refs') {
+      const git = makeGitReader();
+      const head = await git.commitOf?.('HEAD');
+      if (!head || !HEAD_COMMIT_ID.test(head) || !HEAD_COMMIT_ID.test(opts.trustedRef)) {
+        process.stderr.write('usabl: policy-refs needs a checked out head and a full trusted commit id\n');
+        return 4;
+      }
+      const outcome = await enforcePolicyRefs(result, { git, fs: makeFsGlob() }, opts.trustedRef, head);
+      // The runner needs an explicit answer. Usage errors also return 2 on older engines.
+      const answer = { 0: 'clear', 2: 'hold', 3: 'broken', 4: 'error' }[outcome.exitCode];
+      process.stdout.write(`${answer}\n`);
+      if (outcome.exitCode === 3 || outcome.exitCode === 4) process.stderr.write(`${outcome.message}\n`);
+      return outcome.exitCode;
     }
     const pr = parsePullRequestEvent(readEventPayload());
     if (pr === null) {
@@ -362,6 +461,12 @@ async function runInstall(opts: CliOptions): Promise<number> {
     return refusal.exitCode;
   }
 
+  if (opts.installTarget === 'browser') {
+    const status = installChromium();
+    if (status !== 0) process.stderr.write('usabl: Chromium installation failed. Check the Playwright output and retry "usabl install --browser".\n');
+    return status;
+  }
+
   // branch-rule is read-only. It writes nothing and only verifies through a read-only gh
   // GET, so it takes the gh reader rather than a filesystem port.
   if (opts.installTarget === 'branch-rule') {
@@ -459,12 +564,56 @@ async function runHistory(opts: CliOptions): Promise<number> {
 }
 
 /**
- * `usabl verify sensitivity`. The measurement modules are loaded here and nowhere else in the CLI, by
- * a dynamic import, so no other command's code path can reach the mutation browser.
+ * `usabl verify sensitivity` and `usabl verify calibration`. The measurement modules are loaded here
+ * and nowhere else in the CLI, by a dynamic import, so no other command's code path can reach the
+ * mutation browser or the calibration harness.
  */
 async function runVerify(opts: CliOptions): Promise<number> {
-  if (opts.verifySubcommand !== 'sensitivity') {
-    process.stderr.write('usabl: verify has one subcommand: usabl verify sensitivity. Run "usabl verify --help".\n');
+  if (opts.verifySubcommand !== 'sensitivity' && opts.verifySubcommand !== 'calibration') {
+    process.stderr.write(
+      'usabl: verify has two subcommands: usabl verify sensitivity and usabl verify calibration. Run "usabl verify --help".\n',
+    );
+    return 2;
+  }
+  if (opts.verifySubcommand === 'calibration') {
+    if (opts.verifyApp || opts.screens !== null) {
+      process.stderr.write('usabl: --app and --screen belong to usabl verify sensitivity. Calibration always runs its own corpus.\n');
+      return 2;
+    }
+    const [{ runVerifyCalibration, readCaptureFile }, { makeUsablSource }, { plannedReaderSources }] = await Promise.all([
+      import('./measure/calibration/command.js'),
+      import('./measure/calibration/usabl-source.js'),
+      import('./measure/calibration/source.js'),
+    ]);
+    return runVerifyCalibration(
+      { transcripts: opts.transcripts, json: opts.json },
+      {
+        now: () => new Date().toISOString(),
+        engineVersion: async () => (await readCoreVersions()).runnerVersion,
+        readFile: readCaptureFile,
+        readerSources: plannedReaderSources,
+        usablSource: () => {
+          let versions: Promise<Awaited<ReturnType<typeof readCoreVersions>>> | null = null;
+          return {
+            id: 'usabl',
+            async capture(corpus, run) {
+              versions ??= readCoreVersions();
+              const { runnerVersion, scannerVersions } = await versions;
+              return makeUsablSource({ engineVersion: runnerVersion, browserVersion: scannerVersions.chromium }).capture(corpus, run);
+            },
+          };
+        },
+        writeReport: async (path, text) => {
+          await mkdir(dirname(path), { recursive: true });
+          await writeFile(path, text, 'utf8');
+        },
+        stdout: (text) => process.stdout.write(text),
+        stderr: (text) => process.stderr.write(text),
+      },
+    );
+  }
+  if (opts.transcripts !== null) {
+    process.stderr.write('usabl: --transcripts belongs to usabl verify calibration.\n');
     return 2;
   }
   const [{ runVerifySensitivity }, { runLevel1 }, { loadLevel2Requirements, runLevel2 }] = await Promise.all([
@@ -721,6 +870,16 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
 
   if (opts.command === 'baseline') {
     // Baseline is an explicit local generator. It writes only the floor draft and returns.
+    const due = opts.due === undefined ? undefined : dueDateFrom(opts.due);
+    if (due === null) {
+      process.stderr.write('usabl: --due must be a date such as 2027-03-01, or an ISO-8601 UTC timestamp such as 2027-03-01T00:00:00.000Z. Nothing was scanned or written.\n');
+      return 2;
+    }
+    const pastDue = due === undefined ? null : pastDueRefusal(due, new Date().toISOString());
+    if (pastDue !== null) {
+      process.stderr.write(`usabl: ${pastDue}\n`);
+      return 2;
+    }
     const config = await loadConfig(opts.configPath);
     const deps = await buildDeps(config, {
       ...(opts.trustedRef === null ? {} : { trustedRef: opts.trustedRef }),
@@ -734,6 +893,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const outcome = await runBaseline(deps, config, baselineFs, {
         ...(opts.trustedRef === null ? {} : { trustedRef: opts.trustedRef }),
         partial: opts.partial,
+        ...(due === undefined ? {} : { due }),
       });
       if (outcome.exitCode === 0) {
         process.stdout.write(`${outcome.message}\n`);
@@ -808,6 +968,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     return 0;
   }
 
+  if (opts.command === 'debt' && opts.debtSubcommand === 'policy') {
+    // Shows the overdue debt policy, or writes its one line in usabl.config.json. Nothing else.
+    return runDebtPolicyCommand(opts.configPath, opts.debtPolicyAction);
+  }
+
   if (opts.command === 'debt') {
     // A projection of the floor and the history. It scans nothing and never decides a verdict.
     if (opts.outPath !== null) {
@@ -815,20 +980,30 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return 2;
     }
     const git = makeGitReader();
-    const readFloor = async (): Promise<string | null> => {
-      if (opts.trustedRef !== null) {
-        return git.show(opts.trustedRef, '.usabl-evidence.json');
-      }
+    // Policy files are read at the trusted ref when one is named, and from the working tree otherwise.
+    const readPolicyFile = async (path: string): Promise<string | null> =>
+      opts.trustedRef !== null ? git.show(opts.trustedRef, path) : readTextOrNull(path);
+    const readFloor = (): Promise<string | null> => readPolicyFile('.usabl-evidence.json');
+    const now = new Date().toISOString();
+    if (opts.debtSubcommand === 'overdue') {
+      // The scheduled main-branch check. A policy or waiver file it cannot read is a failure, never
+      // a report that nothing is overdue.
+      let inputs: DebtPolicyInputs;
       try {
-        return await readRegularText('.usabl-evidence.json');
+        inputs = await debtPolicyInputs(readPolicyFile, opts.configPath);
       } catch (error) {
-        if (isErrnoException(error) && error.code === 'ENOENT') {
-          return null;
-        }
-        throw error;
+        process.stderr.write(`usabl debt overdue: ${scrubString(error instanceof Error ? error.message : String(error))}\n`);
+        return 4;
       }
-    };
-    const outcome = await runDebt(makeHistoryGit(), readFloor, opts.trustedRef ?? 'HEAD', new Date().toISOString());
+      const outcome = await runOverdue(makeHistoryGit(), readFloor, opts.trustedRef ?? 'HEAD', now, inputs);
+      const stream = outcome.exitCode === 4 ? process.stderr : process.stdout;
+      stream.write(`${opts.json ? outcome.json : outcome.text}\n`);
+      return outcome.exitCode;
+    }
+    // Plain usabl debt shows the policy when it can read it. It decides nothing, so a config it
+    // cannot read leaves the report as it always was; usabl doctor names that problem.
+    const inputs = await debtPolicyInputs(readPolicyFile, opts.configPath).catch(() => undefined);
+    const outcome = await runDebt(makeHistoryGit(), readFloor, opts.trustedRef ?? 'HEAD', now, inputs);
     const stream = outcome.exitCode === 0 ? process.stdout : process.stderr;
     stream.write(`${opts.json ? outcome.json : outcome.text}\n`);
     return outcome.exitCode;

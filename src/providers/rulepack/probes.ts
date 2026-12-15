@@ -1,10 +1,11 @@
 /**
  * Interaction probes for PatternFly dialog and menu focus behavior.
- * This unit emits Drafts only. It must never mint a verdict, and it must never treat a dead click as coverage.
+ * This unit reports observations and gaps. It never treats a dead click as coverage.
  * Focus checks stay inside Page predicates so selector strings are never compared to DOM path strings.
  */
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AxNode, Draft, ElementRef, ProviderContext } from '../../contracts/index.js';
+import { type CarriedRow, readDraftRowsNow, readElementRow, withCarriedRow } from '../row-scope.js';
 import { SEL } from './selectors.js';
 
 const FOCUS_SETTLE_TIMEOUT_MS = 2_500;
@@ -61,23 +62,86 @@ async function waitFor(predicate: () => Promise<boolean>, timeoutMs = FOCUS_SETT
   return false;
 }
 
+/**
+ * Carries the table row of the control the probe acted on onto each draft made for that control.
+ * The row is read before the click, because the click, the Escape after it, or the page's reaction
+ * to them can move the control's own row, and the control's path then names a control in another
+ * row. When the probe did not click, the page has not changed since the last control, so the row is
+ * read now. Every draft a probe makes for a control is about that control.
+ */
+async function carryRowsSince(ctx: ProviderContext, drafts: Draft[], first: number, row: CarriedRow | null): Promise<void> {
+  const made = drafts.slice(first);
+  drafts.splice(first, made.length, ...(row === null ? await readDraftRowsNow(ctx.page, made) : made.map((d) => withCarriedRow(d, row))));
+}
+
 export async function probeDialogs(ctx: ProviderContext): Promise<Draft[]> {
-  const triggers = await ctx.page.queryAll(SEL.dialogTrigger);
+  return (await checkDialogTriggers(ctx, true)).drafts;
+}
+
+// A portal can place the modal outside the trigger's subtree. A hidden dialog
+// already in the document should count only after it becomes exposed.
+async function exposedDialogs(ctx: ProviderContext): Promise<string[]> {
+  const exposed: string[] = [];
+  for (const dialog of await ctx.page.queryAll(SEL.dialog)) {
+    if (await ctx.page.axAt(dialog.selector)) exposed.push(dialog.selector);
+  }
+  return exposed;
+}
+
+const PF_DIALOG = `:is(${SEL.dialog}):is(${SEL.pfMarker}), :is(${SEL.dialog}):has(:is(${SEL.pfMarker}))`;
+
+async function dialogTarget(ctx: ProviderContext, opened: string[], controls: string | null) {
+  if (opened.length <= 1) return opened[0];
+  const ids = new Set(controls?.trim().split(/\s+/).filter(Boolean));
+  const matches: string[] = [];
+  for (const selector of opened) {
+    if (ids.has(await ctx.page.getAttribute(selector, 'id') ?? '')) matches.push(selector);
+  }
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+export async function checkDialogTriggers(ctx: ProviderContext, markedPage: boolean) {
+  const triggers = await ctx.page.queryAll(markedPage ? SEL.dialogTrigger : '[aria-haspopup="dialog"]');
   const drafts: Draft[] = [];
+  const gaps: string[] = [];
+  let measured = false;
 
   for (const trigger of triggers) {
+    const first = drafts.length;
+    let row: CarriedRow | null = null;
+    let activated = false;
     try {
       const triggerNode = await ctx.page.axAt(trigger.selector);
+      if (!triggerNode || triggerNode.states['disabled'] === true ||
+        await ctx.page.getAttribute(trigger.selector, 'disabled') !== null ||
+        (await ctx.page.getAttribute(trigger.selector, 'aria-disabled'))?.toLowerCase() === 'true') continue;
       // SEL.dialogTrigger has two arms and they mean different things when no dialog opens.
       // aria-haspopup="dialog" is a promise, so a dialog that never appears is a broken promise.
       // A plain disclosure control is only a candidate for being a dialog trigger, so it
       // showing something that is not a dialog says nothing about the page and is not reported.
       const declaresDialog = (await ctx.page.getAttribute(trigger.selector, 'aria-haspopup')) === 'dialog';
+      if (!markedPage && !declaresDialog) continue;
+      const controls = await ctx.page.getAttribute(trigger.selector, 'aria-controls');
+      const openerId = await ctx.page.controlNodeId(trigger.selector);
+      const before = new Set(await exposedDialogs(ctx));
+      row = await readElementRow(ctx.page, trigger.selector);
       await ctx.page.click(trigger.selector);
+      activated = true;
 
-      const dialogAppeared = await waitFor(async () => (await ctx.page.queryAll(SEL.dialog)).length > 0);
-      if (!dialogAppeared) {
-        if (!declaresDialog) {
+      let candidates: string[] = [];
+      await waitFor(async () => {
+        candidates = (await exposedDialogs(ctx)).filter(selector => !before.has(selector));
+        return candidates.length > 0;
+      });
+      const dialog = await dialogTarget(ctx, candidates, controls);
+      if (dialog === undefined) {
+        if (!declaresDialog && candidates.length === 0) continue;
+        const reason = candidates.length > 0
+          ? 'Several dialogs appeared. Use aria-controls to identify the dialog that should receive focus.'
+          : 'The trigger declares aria-haspopup="dialog" but no dialog appeared. Check the trigger and its dialog.';
+        await ctx.page.press('Escape');
+        if (!markedPage) {
+          gaps.push(reason);
           continue;
         }
         drafts.push(
@@ -88,15 +152,18 @@ export async function probeDialogs(ctx: ProviderContext): Promise<Draft[]> {
             trigger.selector,
             'unverified',
             'Could not verify dialog focus behavior.',
-            'The trigger declares aria-haspopup="dialog" but no dialog appeared when activated; the probe could not establish the fact.',
+            reason,
             'Confirm the trigger opens a dialog, or remove aria-haspopup="dialog".',
           ),
         );
         continue;
       }
 
-      const focusEnteredDialog = await waitFor(() => ctx.page.activeElementWithin(SEL.dialog));
-      if (!focusEnteredDialog) {
+      const opened = dialog;
+      const applies = markedPage || (await ctx.page.queryAll(PF_DIALOG)).some(item => item.selector === opened);
+      const focusEnteredDialog = applies && await waitFor(() => ctx.page.activeElementWithin(opened));
+      measured ||= applies;
+      if (applies && !focusEnteredDialog) {
         drafts.push(
           draft(
             ctx,
@@ -112,25 +179,32 @@ export async function probeDialogs(ctx: ProviderContext): Promise<Draft[]> {
       }
 
       await ctx.page.press('Escape');
-      // We fail closed on close-lifecycle checks when open-lifecycle focus never established.
-      // A modal that never receives focus cannot honestly prove that close restores context.
-      if (!focusEnteredDialog) {
+      activated = false;
+      const closed = await waitFor(async () => !(await exposedDialogs(ctx)).includes(opened));
+      if (!closed) {
+        if (!applies) {
+          gaps.push('The dialog stayed open after Escape. Check how it closes before probing other triggers.');
+          break;
+        }
         drafts.push(
           draft(
             ctx,
             triggerNode,
             'pf-modal-focus-return',
             trigger.selector,
-            'fail',
-            'The dialog focus lifecycle is broken, so focus return on close is not reliable for keyboard users.',
-            'Focus never moved into the dialog, which means close behavior cannot restore a well-defined keyboard position.',
-            "Move focus into the modal on open, then call .focus() on the trigger in the modal's onClose handler.",
+            'unverified',
+            'Could not verify focus after closing the dialog.',
+            'The dialog was still open after Escape.',
+            'Check how the dialog closes and where focus goes after it closes.',
           ),
         );
-        continue;
+        break;
       }
-
-      if (!(await waitFor(() => ctx.page.activeElementIs(trigger.selector)))) {
+      if (!applies) continue;
+      // A table can reorder its rows on dismissal. The old path can name a different button.
+      if (!(await waitFor(async () => openerId === null
+        ? ctx.page.activeElementIs(trigger.selector)
+        : await ctx.page.focusedNodeId() === openerId))) {
         drafts.push(
           draft(
             ctx,
@@ -145,6 +219,11 @@ export async function probeDialogs(ctx: ProviderContext): Promise<Draft[]> {
         );
       }
     } catch (err) {
+      if (activated) await ctx.page.press('Escape').catch(() => {});
+      if (!markedPage) {
+        gaps.push('Could not complete the dialog interaction. Check that the trigger opens and closes its dialog.');
+        break;
+      }
       const message = err instanceof Error ? err.message : String(err);
       drafts.push(
         draft(
@@ -158,10 +237,12 @@ export async function probeDialogs(ctx: ProviderContext): Promise<Draft[]> {
           'Verify the dialog opens and closes cleanly, then re-run.',
         ),
       );
+    } finally {
+      await carryRowsSince(ctx, drafts, first, row);
     }
   }
 
-  return drafts;
+  return { drafts, measured, gaps };
 }
 
 /**
@@ -191,6 +272,8 @@ export async function probeMenus(ctx: ProviderContext): Promise<Draft[]> {
   const drafts: Draft[] = [];
 
   for (const toggle of toggles) {
+    const first = drafts.length;
+    let row: CarriedRow | null = null;
     try {
       const toggleNode = await ctx.page.axAt(toggle.selector);
       // A toggle whose menu is already open closes it on the click, so the click would show no new
@@ -235,6 +318,7 @@ export async function probeMenus(ctx: ProviderContext): Promise<Draft[]> {
           hiddenBefore.push(menu);
         }
       }
+      row = await readElementRow(ctx.page, toggle.selector);
       await ctx.page.click(toggle.selector);
 
       // A menu can mount a moment after the click, so wait for it the way the dialog probe waits
@@ -311,6 +395,8 @@ export async function probeMenus(ctx: ProviderContext): Promise<Draft[]> {
           'Verify the menu opens and closes cleanly, then re-run.',
         ),
       );
+    } finally {
+      await carryRowsSince(ctx, drafts, first, row);
     }
   }
 

@@ -9,6 +9,7 @@ import type { Deps, Draft, ScreenScan } from '../../src/contracts/index.js';
 import { makeFakeDeps } from '../../src/deps/fakes.js';
 import { runBaseline } from '../../src/baseline/index.js';
 import { parseEvidenceFloor } from '../../src/evidence/floor.js';
+import { run } from '../../src/run.js';
 import { testConfig } from '../helpers.js';
 
 function buttonInRow(row: string): Draft {
@@ -48,6 +49,13 @@ async function baseline(deps: Deps) {
   const outcome = await runBaseline(deps, testConfig(), { writeFile: async (_p, c) => { written = c; } });
   return { outcome, written: written as string | null };
 }
+
+// An icon button with no name that sits in no table row, so it keys by count under every scheme.
+const buttonOutsideRows: Draft = {
+  rule: 'pf-icon-button-name', layer: 'pf', severity: 'serious', evidenceClass: 'deterministic',
+  screenId: 'clusters', elementPath: 'main > header > button', elementName: null, role: 'button',
+  whatUserExperiences: '', why: '', fix: '', evidence: {}, confidence: 'fail',
+};
 
 const A = 'aaaaaaaaaaaaaaaa';
 const B = 'bbbbbbbbbbbbbbbb';
@@ -89,6 +97,54 @@ describe('baseline over an old floor', () => {
     const { outcome, written } = await baseline(depsWith(v2, [scan([buttonInRow(A)], gap)]));
     expect(outcome.exitCode).toBe(3);
     expect(written).toBeNull();
+  });
+
+  it('does not carry an unconfirmed version 2 count entry into a version 3 floor as a count', async () => {
+    // The version 2 entry counted icon buttons in every table row as one identity. This run did not
+    // see them and has nothing to show that part of the page rendered, so the entry is unconfirmed.
+    const v2 = { version: 2, entries: [{ screenId: 'clusters', layer: 'pf', rule: 'pf-icon-button-name', elementKey: null, identityBasis: 'count', count: 2 }] };
+    const { outcome, written } = await baseline(depsWith(v2, [scan([named])]));
+
+    // Whatever floor is on disk after the baseline, a new icon button with no name outside any table
+    // row is debt nobody recorded. It must not read as carried.
+    const onDisk = written ?? JSON.stringify(v2);
+    const later = makeFakeDeps({
+      files: { 'usabl.config.json': '{}', 'fixtures/app/src/ClustersPage.tsx': 'export {};\n', '.usabl-evidence.json': onDisk },
+      headContents: { 'usabl.config.json': '{}', 'fixtures/app/src/ClustersPage.tsx': 'export {};\n', '.usabl-evidence.json': onDisk },
+      changed: [{ code: 'M', path: 'fixtures/app/src/ClustersPage.tsx' }],
+      scans: { clusters: scan([named, buttonOutsideRows]) },
+    });
+    const result = await run(later, testConfig());
+    if (written !== null) {
+      const newButton = result.findings.find((finding) => finding.rule === 'pf-icon-button-name');
+      expect(newButton?.status).toBe('new');
+      expect(result.verdict).not.toBe('verified');
+    }
+
+    // The entry ends as a refusal that names the screen and rule and the two ways forward.
+    expect(outcome.exitCode).toBe(3);
+    expect(written).toBeNull();
+    expect(outcome.message).toContain('screen clusters (pf-icon-button-name)');
+    expect(outcome.message).toContain('reachedWhen');
+    expect(outcome.message).toContain('usabl floor prune --unconfirmed');
+  });
+
+  it('refuses a carried version 2 name entry the same way', async () => {
+    const v2 = {
+      version: 2,
+      entries: [{ screenId: 'clusters', layer: 'pf', rule: 'pf-button-label', elementKey: 'clusters|pf-button-label|name:edit', identityBasis: 'name', count: 3 }],
+    };
+    const { outcome, written } = await baseline(depsWith(v2, [scan([named])]));
+    expect(outcome.exitCode).toBe(3);
+    expect(written).toBeNull();
+    expect(outcome.message).not.toContain('name:edit');
+  });
+
+  it('still carries an unconfirmed entry of a version 3 floor, whose keys already tell rows apart', async () => {
+    const entry = { screenId: 'clusters', layer: 'pf', rule: 'pf-icon-button-name', elementKey: null, identityBasis: 'count', count: 2 };
+    const { outcome, written } = await baseline(depsWith({ version: 3, entries: [entry] }, [scan([named])]));
+    expect(outcome.exitCode).toBe(0);
+    expect(parseEvidenceFloor(JSON.parse(written ?? '')).entries).toContainEqual(entry);
   });
 
   it('refuses on that gap with no old floor at all', async () => {

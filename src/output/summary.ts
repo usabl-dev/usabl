@@ -16,6 +16,7 @@ import {
   isBlockingBarrier,
 } from './disclosure.js';
 import { boundField } from './bounded-text.js';
+import { additionalScreenNotice, ADVISORY_HEADING, ADVISORY_NOTE_SENTENCES, isAdvisoryFinding } from './disclosure.js';
 import { SANDBOX_OFF_NOTICE } from './sandbox-notice.js';
 import {
   GRADIENT_CONTRAST_CHECK,
@@ -27,6 +28,7 @@ import { FULL_LIST_NOTE, listFileNotes, MAX_LISTED_FILES } from './file-notes.js
 import { NOTES_HEADING, screenNotes } from './notes.js';
 import { formatAppSourceLocation, formatDocsSourceLocation } from './source-location.js';
 import { describeVerdict, formatVerdictLine } from './verdict-line.js';
+import { overdueFacts, overdueLabels, overdueNextStep, overdueWarningSentence } from './debt.js';
 
 /**
  * Page and scanner strings are untrusted at terminal egress.
@@ -176,8 +178,8 @@ function renderOtherUnplacedFiles(gaps: readonly CoverageGap[]): string[] {
  * differently from the gate or from the other surfaces.
  *
  * The recorded list holds carried and waived findings. Fixed findings are left out, as they always
- * were: a finding the run proved gone is not something a developer can act on. Advisory evidence is
- * left out too, again as before, because this surface has never listed it.
+ * were: a finding the run proved gone is not something a developer can act on. Advisory findings
+ * are printed in a third group of their own; see renderAdvisory.
  */
 const BLOCKING_HEADING = 'blocking this run';
 const RECORDED_HEADING = 'recorded, not blocking';
@@ -279,6 +281,30 @@ function renderNoHistory(result: Result): string[] {
     '    CI reads the history ref it fetches, so its verdict can be stricter. If the',
     '    branch exists on the remote, fetch it with git fetch origin usabl/history.',
   ];
+}
+
+/**
+ * The overdue debt policy's lines, only when the policy was on. Overdue debt on a checked screen is
+ * listed by screen and rule with its age and due date, then what to do. Overdue debt elsewhere is
+ * one warning line. A screen id can come from a route literal, so it is neutralized like any
+ * printed value; the rest are usabl's words and numbers.
+ */
+function renderOverdueDebt(result: Result): string[] {
+  const overdue = result.overdueDebt;
+  if (overdue === undefined) return [];
+  const lines: string[] = [];
+  if (overdue.blocking.length > 0) {
+    lines.push('  overdue accessibility debt on screens this change touches (blocks this run):');
+    for (const entry of overdue.blocking) {
+      const { screen, rule } = overdueLabels(entry);
+      const where = `screen ${boundField(neutralizePrintedText(screen), 'gapRef')}, rule ${boundField(neutralizePrintedText(rule), 'gapRef')}`;
+      lines.push(`    - ${where}: ${overdueFacts(entry)}`);
+    }
+    lines.push(`    next: ${overdueNextStep(overdue.blocking)}`);
+  }
+  const warning = overdueWarningSentence(overdue);
+  if (warning !== null) lines.push(`  ${warning}`);
+  return lines;
 }
 
 /**
@@ -417,6 +443,34 @@ function renderFindingList(findings: Finding[], fixLabel: string): string[] {
   return lines;
 }
 
+/** The label on the fix line of an advisory finding. Nothing confirmed it, so the fix is offered. */
+const ADVISORY_FIX_LABEL = 'possible fix';
+
+/**
+ * The advisory findings, in a group of their own after the blocking and recorded groups and the
+ * floor lines that belong to them.
+ *
+ * An advisory finding comes from a check not approved to block a run, such as a voice lane
+ * obligation that no team has promoted. usabl never blocks on one, so it is neither work nor
+ * recorded debt, and the note under the heading says so in the words every surface uses. Each
+ * finding is printed and bounded like any other, and at most MAX_LISTED_FILES are named, because
+ * an optional engine can report hundreds. The rest are counted. Nothing here touches the verdict
+ * line or the exit code.
+ */
+function renderAdvisory(result: Result): string[] {
+  const advisory = result.findings.filter(isAdvisoryFinding);
+  if (advisory.length === 0) {
+    return [];
+  }
+  const hidden = advisory.length - MAX_LISTED_FILES;
+  return [
+    `  ${ADVISORY_HEADING.toLowerCase()}: ${advisory.length} finding(s)`,
+    ...ADVISORY_NOTE_SENTENCES.map((sentence) => `    ${sentence}`),
+    ...renderFindingList(advisory.slice(0, MAX_LISTED_FILES), ADVISORY_FIX_LABEL),
+    ...(hidden > 0 ? [`    ${hidden} more not shown. usabl check --json lists every finding.`] : []),
+  ];
+}
+
 /**
  * Human CLI projection of a Result. Never re-derives findings or a verdict.
  *
@@ -468,12 +522,15 @@ export function formatSummary(result: Result, verdictNote?: string): string {
     lines.push(`    ${RECORDED_NOTE}`);
     lines.push(...renderFindingList(recorded, RECORDED_FIX_LABEL));
   }
+  lines.push(...renderOverdueDebt(result));
   lines.push(...renderFloorHeadroom(result));
   lines.push(...renderFloorUnconfirmed(result));
+  lines.push(...renderAdvisory(result));
   lines.push(...renderNotEvaluated(result));
   lines.push(...renderNotes(result));
   lines.push(...renderExcludedFiles(result));
   lines.push(...renderDiscoveryNotes(result));
+  lines.push(...additionalScreenNotice(result.coverage).map(line => `  ${line}`));
   lines.push(...renderBrowserSandbox(result));
   lines.push(...renderNoHistory(result));
   if (result.dirtyGuardedPaths.length > 0) {

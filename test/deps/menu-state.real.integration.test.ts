@@ -5,8 +5,10 @@ import { makeRealBrowserDriver } from '../../src/deps/real.js'
 import { checkPfKebabExpandedState } from '../../src/providers/rulepack/pf-kebab-expanded-state.js'
 import { probeMenus } from '../../src/providers/rulepack/probes.js'
 import { testConfig } from '../helpers.js'
+import { BROWSER_HOOK_LIMIT_MS, ONE_SCAN_LIMIT_MS } from '../support/timing.js'
 
-describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real menu state attributes', () => {
+// Time limits follow the rule in test/support/timing.ts. Each test opens one page and reads it.
+describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real menu state attributes', { timeout: ONE_SCAN_LIMIT_MS }, () => {
   const driver = makeRealBrowserDriver()
   let server: Server
   let url: string
@@ -35,7 +37,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real menu state attribut
       throw new Error('menu state fixture failed to bind')
     }
     url = `http://127.0.0.1:${address.port}/`
-  })
+  }, BROWSER_HOOK_LIMIT_MS)
 
   afterAll(async () => {
     await driver.close()
@@ -45,7 +47,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('real menu state attribut
         else resolve()
       })
     })
-  })
+  }, BROWSER_HOOK_LIMIT_MS)
 
   it('accepts false expanded and menu popup attributes from a real page', async () => {
     const page = await driver.open(url)
@@ -148,7 +150,7 @@ function menuPage(script: string): string {
   </body></html>`;
 }
 
-describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the PatternFly menu probe in Chromium', { timeout: 30_000 }, () => {
+describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the PatternFly menu probe in Chromium', { timeout: ONE_SCAN_LIMIT_MS }, () => {
   const driver = makeRealBrowserDriver()
   let server: Server
   let base: string
@@ -165,12 +167,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the PatternFly menu prob
       throw new Error('menu probe fixture failed to bind')
     }
     base = `http://127.0.0.1:${address.port}`
-  })
+  }, BROWSER_HOOK_LIMIT_MS)
 
   afterAll(async () => {
     await driver.close()
     await new Promise<void>((resolve) => server.close(() => resolve()))
-  })
+  }, BROWSER_HOOK_LIMIT_MS)
 
   async function probe(path: string): Promise<{ drafts: Array<[string, string]>; menuOpen: boolean }> {
     const page = await driver.open(`${base}${path}`)

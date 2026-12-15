@@ -29,6 +29,7 @@ import {
   heldThroughout,
   measureReadiness,
   readApiResponses,
+  missingReadinessGap,
   readinessSignalOf,
   selectorHeldBeforeWalk,
   signalTimeoutMsFor,
@@ -93,7 +94,7 @@ function urlFix(screen: { id: string; url: string }, config: UsablConfig): strin
 function openFailureReason(screen: { id: string; url: string }, config: UsablConfig, message: string): string {
   if (message.startsWith('browserType.launch:')) {
     if (message.includes("Executable doesn't exist")) {
-      return 'screen failed to open: Playwright Chromium is missing. Run "npx playwright install chromium" from your app root, then run "usabl doctor".';
+      return 'screen failed to open: Playwright Chromium is missing. Run "npx usabl install --browser" from your app root, then run "usabl doctor".';
     }
     return `screen failed to open: Chromium could not start. Run "usabl doctor" to check the browser installation. ${message}`;
   }
@@ -304,9 +305,7 @@ export function makeCheckRunner(deps: CheckRunnerDeps): CheckRunner {
         return failedScan(screen, openFailureReason(screen, deps.config, errorMessage(err)));
       }
 
-      // Look up the surface's optional readiness signal by screen id. Only manually declared
-      // surfaces set an id that matches a scan target, so route-discovered screens find nothing here
-      // and make no reachability claim.
+      // Scripted app screens need a signal on the surface with this id.
       const reachedWhen = deps.config.surfaces.find((surface) => surface.id === screen.id)?.reachedWhen;
       const signal = readinessSignalOf(reachedWhen);
 
@@ -346,7 +345,8 @@ export function makeCheckRunner(deps: CheckRunnerDeps): CheckRunner {
         // more after the checks, for a different question: whether the page was still this screen
         // when they ended. See leftScreenGap below.
         const landing = await observeLanding(page, landingOptions);
-        const notReached = redirectedAwayGap(screen.id, landing);
+        const missingSignal = () => missingReadinessGap(page, screen.id, screen.profile ?? 'app', signal);
+        const notReached = redirectedAwayGap(screen.id, landing) ?? await missingSignal();
         if (notReached !== null) {
           // Not this screen. The walk and the providers are skipped rather than run and thrown
           // away: a keyboard order and a rule result from a sign-in page are not weak evidence
@@ -405,7 +405,7 @@ export function makeCheckRunner(deps: CheckRunnerDeps): CheckRunner {
               ? null
               : (await measureReadiness(page, { selector, response: null }, deps.config.appBaseUrl)).selectorPresent;
           const navigation: {
-            readPoint: { providerId: string; url: string | null; selectorPresent: boolean | null } | null;
+            readPoint: { providerId: string; url: string | null; selectorPresent: boolean | null; missing: CoverageGap | null } | null;
             lastRan: string | null;
             lastRanDrafts: Draft[];
             movedBy: { id: string; lostSelector: string | null } | null;
@@ -421,6 +421,7 @@ export function makeCheckRunner(deps: CheckRunnerDeps): CheckRunner {
                     providerId: provider.id,
                     url: await readPageAddress(page),
                     selectorPresent: await selectorHolds(),
+                    missing: await missingSignal(),
                   };
                   navigation.lastRan = provider.id;
                   return null;
@@ -445,8 +446,10 @@ export function makeCheckRunner(deps: CheckRunnerDeps): CheckRunner {
               },
             },
           );
-          // The row a finding sits in is read on the same page the providers saw, before anything
-          // else changes it, so the gate can key a control repeated in every table row per row.
+          // The row a finding sits in keys a control repeated in every table row per row. Most
+          // providers read it on the page they judged and carry it on the draft. This reads the row
+          // of every other draft, on the page as the last provider left it, which a probe or a flow
+          // may have changed.
           const rows = await attachRowScopeToDrafts(
             page,
             screen,
@@ -532,7 +535,7 @@ export function makeCheckRunner(deps: CheckRunnerDeps): CheckRunner {
             loadedUrl: landing.landedUrl,
             checkedUrl: navigation.readPoint === null ? await readPageAddress(page) : navigation.readPoint.url,
             readBefore: navigation.readPoint === null ? null : navigation.readPoint.providerId,
-          });
+          }) ?? (navigation.readPoint === null ? await missingSignal() : navigation.readPoint.missing);
           if (lateRefusal !== null) {
             result = notReachedScan(screen, lateRefusal, signal);
           } else if (leftScreen !== null) {

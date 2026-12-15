@@ -198,6 +198,8 @@ describe('UsablWebpackPlugin in a production build', () => {
 describe('UsablWebpackPlugin dev server middleware', () => {
   const PORT = 9000;
   const local = { host: `127.0.0.1:${PORT}` };
+  // The header the overlay client sends with every read of the result. No run starts without it.
+  const overlayRead = { ...local, 'x-usabl-overlay': '1' };
 
   function devCompiler(root: string, plugin: UsablWebpackPlugin, devServer?: Record<string, unknown> | false): Compiler {
     const config = seedDevConfig(root, [plugin], PORT);
@@ -232,7 +234,7 @@ describe('UsablWebpackPlugin dev server middleware', () => {
     const compiler = devCompiler(root, pluginWithResult(root, baseResult({ verdict: 'regression', exitCode: 1 })));
     const [usabl] = middlewaresOf(compiler, PORT);
 
-    const result = await request(usabl!, '/__usabl/result', local);
+    const result = await request(usabl!, '/__usabl/result', overlayRead);
     expect(result.res.statusCode).toBe(200);
     const projected = JSON.parse(result.res.body) as { advisory: boolean; displayExitCode: number; verdict: string };
     expect(projected).toMatchObject({ advisory: true, displayExitCode: 0, verdict: 'regression' });
@@ -248,13 +250,52 @@ describe('UsablWebpackPlugin dev server middleware', () => {
     const [usabl] = middlewaresOf(compiler, PORT);
 
     for (const path of ['/__usabl/result', '/__usabl/client.js', '/__usabl/events']) {
-      const rebound = await request(usabl!, path, { host: `attacker.example:${PORT}` });
+      const rebound = await request(usabl!, path, { host: `attacker.example:${PORT}`, 'x-usabl-overlay': '1' });
       expect(rebound.res.statusCode).toBe(403);
-      const crossOrigin = await request(usabl!, path, { ...local, origin: 'http://attacker.example' });
+      const crossOrigin = await request(usabl!, path, { ...overlayRead, origin: 'http://attacker.example' });
       expect(crossOrigin.res.statusCode).toBe(403);
-      const otherPort = await request(usabl!, path, { host: '127.0.0.1:9001' });
+      const otherPort = await request(usabl!, path, { host: '127.0.0.1:9001', 'x-usabl-overlay': '1' });
       expect(otherPort.res.statusCode).toBe(403);
     }
+    await new Promise<void>((resolve) => compiler.close(() => resolve()));
+  });
+
+  it('starts no run for a result request that lacks the overlay request header', async () => {
+    const root = await appRoot();
+    let runs = 0;
+    const plugin = new UsablWebpackPlugin(
+      { cwd: root },
+      {
+        loadConfig: async () => ({}) as never,
+        buildDeps: async () => ({}) as never,
+        runEngine: async () => {
+          runs += 1;
+          return baseResult({ verdict: 'regression', exitCode: 1 });
+        },
+        makeBrowser: () => ({ driver: () => ({}) as never, close: async () => {} }) as never,
+        logError: () => {},
+      },
+    );
+    const compiler = devCompiler(root, plugin);
+    const [usabl] = middlewaresOf(compiler, PORT);
+
+    // A cross-site image, link, form, or no-cors fetch: a local Host, no Origin, no header of its own.
+    for (const path of ['/__usabl/result?fresh=1', '/__usabl/result']) {
+      const bare = await request(usabl!, path, local);
+      expect(bare.res.statusCode).toBe(403);
+      expect(bare.res.body).not.toContain('regression');
+      const crossSite = await request(usabl!, path, { ...local, 'sec-fetch-site': 'cross-site' });
+      expect(crossSite.res.statusCode).toBe(403);
+    }
+    expect(runs).toBe(0);
+
+    // The client and the event stream start nothing and are served as before.
+    expect((await request(usabl!, '/__usabl/client.js', local)).res.statusCode).toBe(200);
+    expect((await request(usabl!, '/__usabl/events', local)).res.statusCode).toBe(200);
+
+    const allowed = await request(usabl!, '/__usabl/result?fresh=1', overlayRead);
+    expect(allowed.res.statusCode).toBe(200);
+    expect(runs).toBe(1);
     await new Promise<void>((resolve) => compiler.close(() => resolve()));
   });
 

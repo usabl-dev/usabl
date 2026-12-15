@@ -10,6 +10,8 @@ import { run } from '../../src/run.js';
 import { makeFakeDeps } from '../../src/deps/fakes.js';
 import { currentHistoryHead, verifyReceipt } from '../../src/evidence/receipt.js';
 import { serializeRecord, type HistoryRecord } from '../../src/history/record.js';
+import { SHALLOW_UNKNOWN_DETAIL } from '../../src/history/read.js';
+import { trackingOffSentence } from '../../src/output/debt.js';
 import type { Deps, Draft, EvidenceFloor, HistoryReader, Result, UsablConfig } from '../../src/contracts/index.js';
 import { COMMIT_A, COMMIT_B, dialogAt, entryFor, floorOf, fullScreen, makeFakeHistory, recordOf, scanOf } from './helpers.js';
 
@@ -192,5 +194,103 @@ describe('without a usable history', () => {
     const second = await run(depsFor({ floor: FLOOR, drafts, history: historyOf(CONFIRMED).writer }), config);
 
     expect(second).toEqual(first);
+  });
+});
+
+describe('in a shallow clone', () => {
+  const SHALLOW_GAP = {
+    ref: '.usabl-evidence.json',
+    state: 'not-covered',
+    reason:
+      'This clone is shallow, so git cannot list every commit of main and usabl cannot tell which debt history ' +
+      'records apply. Those records say which fixes main confirmed, so this run cannot tell whether the accessibility ' +
+      'barriers it found that the evidence floor accepts are still accepted debt or new. Fetch the full history with ' +
+      'git fetch --unshallow, or check out with fetch-depth: 0, then run usabl again.',
+  };
+
+  function shallow(reader: HistoryReader): HistoryReader {
+    return { ...reader, isShallow: async () => true };
+  }
+
+  it('is a coverage gap, not a pass, when the change brings back an accessibility barrier main confirmed fixed', async () => {
+    // Main confirmed a fix at this identity, so a full clone blocks. A shallow clone cannot tell which
+    // records apply. Judging with the committed floor would accept the accessibility barrier again.
+    const drafts = [dialogAt(1), dialogAt(7)];
+    const full = await run(depsFor({ floor: FLOOR, drafts, history: historyOf(CONFIRMED).writer }), config);
+    const cut = await run(depsFor({ floor: FLOOR, drafts, history: shallow(historyOf(CONFIRMED).writer) }), config);
+
+    expect(full.verdict).toBe('regression');
+    expect(cut.verdict).toBe('not_covered');
+    expect(cut.exitCode).toBe(3);
+    expect(cut.receipt).toBeNull();
+    expect(cut.coverage.gaps).toEqual([SHALLOW_GAP]);
+    expect(cut.summary).toContain('1 gap(s)');
+    expect(cut.debt?.off).toEqual({ cause: 'shallow', detail: expect.stringContaining('shallow') });
+  });
+
+  it('is a coverage gap, not a pass, when the reader cannot say whether the clone is shallow', async () => {
+    // The walk of main stops at a cut, so the record at A drops out and one confirmation is not
+    // enough to close the slot. Read as a full clone, the accessibility barrier main confirmed fixed
+    // was carried.
+    const drafts = [dialogAt(1), dialogAt(7)];
+    const cutWalk = makeFakeHistory({
+      refs: { 'origin/usabl/history': 'h1', HEAD: COMMIT_B },
+      main: { [COMMIT_B]: [] },
+      commits: { h1: { '2026-10.jsonl': CONFIRMED.map((record) => `${serializeRecord(record)}\n`).join('') } },
+    }).writer;
+    const { isShallow: _isShallow, ...unknown } = cutWalk as HistoryReader;
+    const result = await run(depsFor({ floor: FLOOR, drafts, history: unknown }), config);
+
+    expect(result.verdict).toBe('not_covered');
+    expect(result.receipt).toBeNull();
+    // The clone may be complete, so the gap names the reader, never "This clone is shallow", whose
+    // advice git refuses in a full clone.
+    expect(result.coverage.gaps).toEqual([
+      {
+        ref: '.usabl-evidence.json',
+        state: 'not-covered',
+        reason:
+          'usabl could not tell whether this clone is shallow, because the debt history reader it was given does not ' +
+          'answer isShallow. Without that, usabl cannot tell which debt history records apply, so this run cannot tell ' +
+          'whether the accessibility barriers it found that the evidence floor accepts are still accepted debt or new. ' +
+          "Give run() a history reader that answers isShallow, such as the one usabl's command line uses.",
+      },
+    ]);
+    expect(result.debt?.off).toEqual({ cause: 'shallow', detail: SHALLOW_UNKNOWN_DETAIL });
+    // The tracking line in the comment and in usabl debt names the reader too.
+    const line = result.debt === undefined ? null : trackingOffSentence(result.debt);
+    expect(line).toBe(
+      'Automatic debt tracking is off: usabl could not tell whether this clone is shallow, because the debt history ' +
+        'reader it was given does not answer isShallow. A change that shows an accessibility barrier the evidence ' +
+        "floor accepts is a coverage gap. Give run() a history reader that answers isShallow, such as the one usabl's " +
+        'command line uses.',
+    );
+  });
+
+  it('is a coverage gap whatever the history holds, while the floor accepts what the change shows', async () => {
+    const cut = await run(depsFor({ floor: FLOOR, drafts: [dialogAt(1)], history: shallow(historyOf([]).writer) }), config);
+
+    expect(cut.verdict).toBe('not_covered');
+    expect(cut.coverage.gaps).toEqual([SHALLOW_GAP]);
+  });
+
+  it('gives no gap when the change shows nothing the floor accepts, because the history could only lower the floor', async () => {
+    const full = await run(depsFor({ floor: FLOOR, drafts: [], history: historyOf(CONFIRMED).writer }), config);
+    const cut = await run(depsFor({ floor: FLOOR, drafts: [], history: shallow(historyOf(CONFIRMED).writer) }), config);
+
+    expect(full.verdict).toBe('verified');
+    expect(cut.verdict).toBe('verified');
+    expect(cut.coverage.gaps).toEqual([]);
+  });
+
+  it("gives today's verdict, with no gap, when there is no history branch", async () => {
+    const drafts = [dialogAt(1), dialogAt(7)];
+    const none = makeFakeHistory({ refs: { HEAD: COMMIT_B }, main: { [COMMIT_B]: [] } }).writer;
+    const today = await run(depsFor({ floor: FLOOR, drafts }), config);
+    const result = await run(depsFor({ floor: FLOOR, drafts, history: shallow(none) }), config);
+
+    expect(decision(result)).toEqual(decision(today));
+    expect(result.verdict).toBe('verified');
+    expect(result.debt?.off?.cause).toBe('no-history');
   });
 });

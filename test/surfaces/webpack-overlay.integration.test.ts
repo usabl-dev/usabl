@@ -56,7 +56,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('webpack overlay on a liv
           appBaseUrl: base,
           uiFileGlobs: ['src/**'],
           discovery: { routerFile: 'src/index.tsx', wideBlastGlobs: [] },
-          surfaces: [{ id: 'deployments', url: `${base}/`, files: [BARRIER_FILE] }],
+          surfaces: [{ id: 'deployments', url: `${base}/`, files: [BARRIER_FILE], reachedWhen: 'main button.icon-only' }],
           guardedPaths: [],
         },
         null,
@@ -94,7 +94,8 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('webpack overlay on a liv
   });
 
   it('reports the barrier with its exact source line', async () => {
-    const response = await fetch(`${base}/__usabl/result`);
+    // The header the overlay client sends. The dev server starts no run without it.
+    const response = await fetch(`${base}/__usabl/result`, { headers: { 'x-usabl-overlay': '1' } });
     expect(response.status).toBe(200);
     const projected = (await response.json()) as { findings: ProjectedFinding[]; coverage: { gaps: unknown[] } };
     const finding = projected.findings.find((entry) => entry.rule === 'button-name');

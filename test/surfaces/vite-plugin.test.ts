@@ -581,6 +581,8 @@ describe('usablVitePlugin', () => {
   it('ships client source that fetches result JSON and uses textContent', () => {
     expect(overlayClientSource).toContain('/__usabl/result');
     expect(overlayClientSource).toContain('textContent');
+    // The dev server starts no run for a read without this header.
+    expect(overlayClientSource).toContain("headers: { 'x-usabl-overlay': '1' }");
   });
 
   it('registers middleware handlers for client and result endpoints', async () => {
@@ -1003,7 +1005,7 @@ describe('usablVitePlugin', () => {
     const middleware = getMiddleware(plugin);
     const status = async (headers: Record<string, string>): Promise<number> => {
       const response = makeResponse();
-      await middleware({ method: 'GET', url: '/__usabl/result', headers }, response, () => {});
+      await middleware({ method: 'GET', url: '/__usabl/result', headers: { ...OVERLAY_REQUEST, ...headers } }, response, () => {});
       return response.statusCode;
     };
 
@@ -1032,7 +1034,7 @@ describe('usablVitePlugin', () => {
       const response = makeResponse();
       let nextCalled = false;
       await middleware(
-        { method: 'GET', url: path, headers: { host: 'attacker.example.com' } },
+        { method: 'GET', url: path, headers: { host: 'attacker.example.com', ...OVERLAY_REQUEST } },
         response,
         () => {
           nextCalled = true;
@@ -1056,7 +1058,7 @@ describe('usablVitePlugin', () => {
         url: '/__usabl/result',
         // The Host is local, but the Origin is not. A cross-origin fetch from a hostile page is what
         // this guards.
-        headers: { host: 'localhost:5173', origin: 'https://attacker.example.com' },
+        headers: { host: 'localhost:5173', origin: 'https://attacker.example.com', ...OVERLAY_REQUEST },
       },
       response,
       () => {},
@@ -1065,11 +1067,51 @@ describe('usablVitePlugin', () => {
     expect(response.body).not.toContain('regression');
   });
 
+  it('starts no run for a result request that lacks the overlay request header', async () => {
+    // An image tag, a link, a form, or a no-cors fetch on another site can send a GET here with a
+    // local Host and no Origin. None of them can add a request header of its own, so the header is
+    // the proof the request came from the overlay client on the dev page.
+    let runCount = 0;
+    const plugin = usablVitePlugin({
+      run: async () => {
+        runCount += 1;
+        return baseResult({ verdict: 'regression', exitCode: 1 });
+      },
+    });
+    const middleware = getMiddleware(plugin);
+    const status = async (url: string, headers: Record<string, string | string[]>): Promise<number> => {
+      const response = makeResponse();
+      await middleware({ method: 'GET', url, headers }, response, () => {});
+      expect(response.body).not.toContain('regression');
+      return response.statusCode;
+    };
+
+    for (const url of ['/__usabl/result?fresh=1', '/__usabl/result']) {
+      expect(await status(url, { host: 'localhost:5173' })).toBe(403);
+      expect(await status(url, { host: 'localhost:5173', 'sec-fetch-site': 'cross-site' })).toBe(403);
+      expect(await status(url, { host: 'localhost:5173', 'x-usabl-overlay': '0' })).toBe(403);
+      expect(await status(url, { host: 'localhost:5173', 'x-usabl-overlay': ['1', '1'] })).toBe(403);
+    }
+    expect(runCount).toBe(0);
+
+    // The client itself starts nothing, so it is served without the header, as before.
+    const client = makeResponse();
+    await middleware({ method: 'GET', url: '/__usabl/client.js', headers: { host: 'localhost:5173' } }, client, () => {});
+    expect(client.statusCode).toBe(200);
+
+    const allowed = await callMiddleware(middleware, '/__usabl/result?fresh=1', {
+      host: 'localhost:5173',
+      'x-usabl-overlay': '1',
+    });
+    expect(allowed.statusCode).toBe(200);
+    expect(runCount).toBe(1);
+  });
+
   it('rejects a request with no Host header', async () => {
     const plugin = usablVitePlugin({ run: async () => baseResult({}) });
     const middleware = getMiddleware(plugin);
     const response = makeResponse();
-    await middleware({ method: 'GET', url: '/__usabl/result', headers: {} }, response, () => {});
+    await middleware({ method: 'GET', url: '/__usabl/result', headers: { ...OVERLAY_REQUEST } }, response, () => {});
     expect(response.statusCode).toBe(403);
   });
 
@@ -1097,7 +1139,7 @@ describe('usablVitePlugin', () => {
     const status = async (headers: Record<string, string>, rawHeaders?: string[]): Promise<number> => {
       const response = makeResponse();
       await middleware(
-        { method: 'GET', url: '/__usabl/result', headers, ...(rawHeaders ? { rawHeaders } : {}) },
+        { method: 'GET', url: '/__usabl/result', headers: { ...OVERLAY_REQUEST, ...headers }, ...(rawHeaders ? { rawHeaders } : {}) },
         response,
         () => {},
       );
@@ -1187,7 +1229,7 @@ describe('usablVitePlugin', () => {
     const live = await callMiddleware(middleware, '/__usabl/result', { host: 'localhost:5174' });
     expect(live.statusCode).toBe(200);
     const stale = makeResponse();
-    await middleware({ method: 'GET', url: '/__usabl/result', headers: { host: 'localhost:5173' } }, stale, () => {});
+    await middleware({ method: 'GET', url: '/__usabl/result', headers: { host: 'localhost:5173', ...OVERLAY_REQUEST } }, stale, () => {});
     expect(stale.statusCode).toBe(403);
   });
 
@@ -1589,6 +1631,11 @@ function makeResponse(): FakeResponse {
   };
 }
 
+// The header the overlay client sends with every read of the result. The dev server starts no run
+// without it. callMiddleware sends it, as the client does; a test of a request without it calls the
+// middleware directly.
+const OVERLAY_REQUEST = { 'x-usabl-overlay': '1' };
+
 async function callMiddleware(
   middleware: (
     req: { method?: string; url?: string; headers?: Record<string, string | string[] | undefined> },
@@ -1600,7 +1647,7 @@ async function callMiddleware(
 ): Promise<FakeResponse> {
   const res = makeResponse();
   let nextCalled = false;
-  await middleware({ method: 'GET', url, headers }, res, () => {
+  await middleware({ method: 'GET', url, headers: { ...OVERLAY_REQUEST, ...headers } }, res, () => {
     nextCalled = true;
   });
   expect(nextCalled).toBe(false);

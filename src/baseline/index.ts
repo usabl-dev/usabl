@@ -12,14 +12,23 @@
 import type { CoverageGap, Deps, EvidenceFloor, FloorEntry, Finding, Result, UsablConfig } from '../contracts/index.js';
 import { buildFindings, TRUNCATED_WALK_RULE } from '../gate/index.js';
 import { coverageIncomplete, notEvaluatedCounts } from '../coverage/completeness.js';
-import { parseDocsManifest } from '../coverage/docs-manifest.js';
+import { credentialKeyWords, ELEMENT_KEY_RULE, SCREEN_ID_KEY_RULE } from '../primitives/credential-query.js';
 import { computeIdentity, FLOOR_VERSION, identityKey, identitySchemeFor } from '../primitives/identity.js';
 import { sortBy } from '../primitives/sortKey.js';
 import { runWithFloorGaps } from '../run.js';
 import { EVIDENCE_FLOOR_PATH, parseEvidenceFloor } from '../evidence/floor.js';
 import { groupByScreen, isUnconfirmedAbsence, keptUnconfirmedLines, observeFloor } from '../floor/unconfirmed.js';
 import { boundField } from '../output/bounded-text.js';
-import { scrubOutboundData, scrubString } from '../surfaces/scrub.js';
+import {
+  HIDDEN_RULE_ID,
+  HIDDEN_RULE_ID_REASON,
+  printedScreen,
+  screenWithoutParameters,
+  scrubOutboundData,
+  scrubString,
+  shownRuleId,
+  shownScreen,
+} from '../surfaces/scrub.js';
 import { checkGuard } from '../trust/guard.js';
 
 // Re-exported for the commands that already import it from here. It is defined with the parser.
@@ -248,17 +257,167 @@ function placeholderCarry(previous: PreviousFloor, carried: FloorEntry[]): Floor
   return carried.filter((entry) => entry.identityBasis !== 'count');
 }
 
+/**
+ * The lines of an older floor refusal: each screen without its URL parameters, its rules, and how
+ * many entries it holds. These refusals run before the credential key check, so a screen id here can
+ * still hold a token. Screen ids that differ only in their parameters share one line, which says how
+ * many ids it stands for, so the person still knows how many screens to look at. Rules are grouped
+ * by their real id, and those that are not shown are counted.
+ */
+function unseenOldEntryLines(entries: FloorEntry[]): string[] {
+  const byShown = new Map<string, { ids: Set<string>; rules: Set<string>; entries: number }>();
+  for (const entry of entries) {
+    const shown = screenWithoutParameters(entry.screenId);
+    const line = byShown.get(shown) ?? { ids: new Set<string>(), rules: new Set<string>(), entries: 0 };
+    line.ids.add(entry.screenId);
+    line.rules.add(entry.rule);
+    line.entries += 1;
+    byShown.set(shown, line);
+  }
+  let anyHidden = false;
+  const lines = [...byShown.keys()].sort().map((shown) => {
+    const line = byShown.get(shown)!;
+    const screen = shownScreen(shown);
+    const ids = line.ids.size > 1 ? `, ${line.ids.size} screen ids that differ only in their URL parameters` : '';
+    const rules = [...line.rules].sort().map(shownRuleId);
+    const printed = rules.filter((rule): rule is string => rule !== null);
+    const hidden = rules.length - printed.length;
+    if (hidden > 0) anyHidden = true;
+    const names = hidden === 0 ? printed : [...printed, hidden === 1 ? HIDDEN_RULE_ID : `${hidden} rule ids that are not shown`];
+    return `  - screen ${screen}${ids} (${names.join(', ')}): ${line.entries} entr${line.entries === 1 ? 'y' : 'ies'}`;
+  });
+  return [
+    'each screen is shown without its URL parameters, so no parameter value is printed. It is the start of a screen id in usabl.config.json:',
+    ...lines,
+    ...(anyHidden ? [HIDDEN_RULE_ID_REASON] : []),
+  ];
+}
+
 function formatPlaceholderRefusal(entries: FloorEntry[]): string {
-  const screens = groupByScreen(entries);
   return [
     'refused: no baseline floor was written.',
-    `${EVIDENCE_FLOOR_PATH} is version 1, and this run did not see these entries on screens it scanned cleanly, with nothing to show that part of the page rendered:`,
-    ...screens.map((screen) =>
-      `  - screen ${scrubString(screen.screenId)} (${[...screen.rules].sort().map((rule) => scrubString(rule)).join(', ')}): ` +
-      `${screen.entries} entr${screen.entries === 1 ? 'y' : 'ies'}`,
-    ),
+    `${EVIDENCE_FLOOR_PATH} is version 1, and this run did not see these entries on screens it scanned cleanly, with nothing to show that part of the page rendered.`,
+    ...unseenOldEntryLines(entries),
     'a version 1 name or structural entry records a placeholder count of 1, and a run that did not see these barriers cannot give them real counts.',
     'either declare a reachedWhen signal for those screens and re-run usabl baseline,',
+    'or remove them on purpose with usabl floor prune --unconfirmed and then run usabl baseline.',
+  ].join('\n');
+}
+
+/**
+ * Where a credential-like URL parameter name sits, as the refusal names it. An element key this run
+ * recorded and one carried from the existing floor need different advice: a change to the page
+ * clears the first, and does nothing for the second, because this run did not see that element.
+ */
+type CredentialKeyPlace = 'screenId' | 'recordedElementKey' | 'carriedElementKey';
+
+interface CredentialKeyFound {
+  place: CredentialKeyPlace;
+  screen: string;
+  rule: string;
+  words: Set<string>;
+}
+
+/**
+ * Every identity field in the floor about to be written that holds a URL parameter whose name looks
+ * like a credential. Screen ids and element keys keep URL queries so floor keys match byte for byte,
+ * and a floor is a committed file, so baseline does not write one that may hold a token. An element
+ * key starts with its screen id, which is checked on its own, so only the rest of the key is read.
+ * Only the matched words of the rule are kept, never the key or its value.
+ */
+function credentialKeysIn(entries: readonly FloorEntry[], carriedKeys: ReadonlySet<string>): CredentialKeyFound[] {
+  const found = new Map<string, CredentialKeyFound>();
+  const add = (place: CredentialKeyPlace, screen: string, rule: string, words: string[]): void => {
+    if (words.length === 0) return;
+    const id = JSON.stringify([place, screen, rule]);
+    const item = found.get(id) ?? { place, screen, rule, words: new Set<string>() };
+    for (const word of words) item.words.add(word);
+    found.set(id, item);
+  };
+  for (const entry of entries) {
+    const screen = screenWithoutParameters(entry.screenId);
+    add('screenId', screen, '', credentialKeyWords(entry.screenId, SCREEN_ID_KEY_RULE));
+    if (entry.elementKey === null) continue;
+    const prefix = `${entry.screenId}|${entry.rule}|`;
+    const rest = entry.elementKey.startsWith(prefix) ? entry.elementKey.slice(prefix.length) : entry.elementKey;
+    const place = carriedKeys.has(identityKey(entry)) ? 'carriedElementKey' : 'recordedElementKey';
+    add(place, screen, entry.rule, credentialKeyWords(rest, ELEMENT_KEY_RULE));
+  }
+  return sortBy([...found.values()], (item) => JSON.stringify([item.place, item.screen, item.rule]));
+}
+
+function formatCredentialKeyRefusal(found: CredentialKeyFound[]): string {
+  let anyHidden = false;
+  // Items are grouped by the real rule id, so two rule ids that are not shown print two lines.
+  const lines = found.map((item) => {
+    const screen = shownScreen(item.screen);
+    const words = [...item.words].sort().map((word) => `"${word}"`).join(', ');
+    if (item.place === 'screenId') return `  - screenId of screen ${screen}: ${words}`;
+    const source = item.place === 'carriedElementKey' ? 'carried from the existing floor' : 'recorded by this run';
+    const rule = shownRuleId(item.rule);
+    if (rule === null) anyHidden = true;
+    return `  - elementKey on screen ${screen}, ${rule === null ? HIDDEN_RULE_ID : `rule ${rule}`}, ${source}: ${words}`;
+  });
+  const places = new Set(found.map((item) => item.place));
+  return [
+    'refused: no baseline floor was written.',
+    `the floor would record an identity with a URL parameter whose name looks like a credential, and ${EVIDENCE_FLOOR_PATH} is committed.`,
+    'each line names the field, the screen without its URL parameters, and the words that matched. No value is printed:',
+    ...lines,
+    ...(anyHidden ? [HIDDEN_RULE_ID_REASON] : []),
+    ...(places.has('screenId')
+      ? [
+          'for a screenId: give the screen an id with no URL parameters in usabl.config.json. If its URL needs a token,',
+          'remove it and reach the screen with a storage state (USABL_STORAGE_STATE) instead.',
+          `if ${EVIDENCE_FLOOR_PATH} has entries under the old id, in the same change`,
+          'replace the old id with the new one everywhere in that file, so those entries keep their debt.',
+          'renaming the id only in usabl.config.json drops the entries this run cannot confirm were fixed.',
+        ]
+      : []),
+    ...(places.has('recordedElementKey')
+      ? [
+          'for an elementKey recorded by this run: the element is keyed by a URL in its markup.',
+          'Fix that accessibility barrier, or give the element an accessible name or an id, so its key no longer',
+          'holds the URL. If the URL carries a credential, stop the page from writing it into the markup.',
+        ]
+      : []),
+    ...(places.has('carriedElementKey')
+      ? [
+          'for an elementKey carried from the existing floor: this run did not see that element, so a change to the',
+          'page does not clear it. Either declare a reachedWhen signal for that screen, so the scan shows the screen',
+          'rendered: an accessibility barrier that is gone is then dropped as fixed, and one still there is recorded',
+          'by this run, so its markup must change. Or, on that screen and rule, find the entry whose elementKey holds',
+          `that word and delete that one entry from ${EVIDENCE_FLOOR_PATH} by hand. The floor then accepts less,`,
+          'so the gate is stricter, and no other entry changes. The floor is a guarded file, so a code owner reviews that change.',
+        ]
+      : []),
+    'commit any change to usabl.config.json first, because baseline refuses while other guarded files are changed.',
+    'then run usabl baseline again. A credential already committed to a file stays in the git history, so revoke it.',
+  ].join('\n');
+}
+
+/**
+ * Carried entries a version 3 floor cannot hold honestly because of their keys. A version 1 or 2
+ * floor counted a control repeated in every table row as one identity, so a count, name, or
+ * structural entry there can stand for accessibility barriers in table rows. A version 3 floor keys
+ * each such row apart, so the same entry there accepts only accessibility barriers outside table
+ * rows. This run did not see them, so it cannot tell how many were in rows. Carried as written, the
+ * entry would accept that many accessibility barriers outside table rows, which nobody recorded. A version 3 floor already keys rows apart,
+ * so its entries carry as they are.
+ */
+function legacyKeyCarry(previous: PreviousFloor, carried: FloorEntry[]): FloorEntry[] {
+  if (previous.kind !== 'floor' || identitySchemeFor(previous.floor) !== 'legacy') return [];
+  return carried;
+}
+
+function formatLegacyKeyRefusal(version: number, entries: FloorEntry[]): string {
+  return [
+    'refused: no baseline floor was written.',
+    `${EVIDENCE_FLOOR_PATH} is version ${version}, and this run did not see these entries on screens it scanned cleanly, with nothing to show that part of the page rendered.`,
+    ...unseenOldEntryLines(entries),
+    `a version ${version} entry counts a control in every table row as one identity, so this run cannot tell how many of its accessibility barriers were in table rows.`,
+    'carried into a version 3 floor, it would accept that many accessibility barriers outside table rows, which nobody recorded.',
+    'either declare a reachedWhen signal for those screens, so the scan shows the screen rendered, and re-run usabl baseline,',
     'or remove them on purpose with usabl floor prune --unconfirmed and then run usabl baseline.',
   ].join('\n');
 }
@@ -287,7 +446,11 @@ function formatStability(groups: IntermittentGroup[]): string[] {
   const total = intermittentTotal(groups);
   return [
     `scanned twice: ${total} barrier${total === 1 ? '' : 's'} came and went between the two scans (intermittent) and ${total === 1 ? 'was' : 'were'} not recorded:`,
-    ...groups.map((group) => `  - screen ${scrubString(group.screenId)}, rule ${scrubString(group.rule)}: ${group.count}`),
+    ...groups.map((group) => {
+      const rule = shownRuleId(group.rule);
+      return `  - screen ${printedScreen(group.screenId)}, ${rule === null ? HIDDEN_RULE_ID : `rule ${rule}`}: ${group.count}`;
+    }),
+    ...(groups.some((group) => shownRuleId(group.rule) === null) ? [HIDDEN_RULE_ID_REASON] : []),
     'an intermittent barrier is not on the floor, so it blocks as new on any later run where it appears.',
     'to handle one: fix it (a control repeated in every table row is usually one fix);',
     'or check the screen against fixed data, so it shows the same rows on every run;',
@@ -319,7 +482,17 @@ function formatSuccessReport(entryCount: number, intermittent: IntermittentGroup
     'after merge, matching findings carry; a new identity, or more barriers at a recorded one, gates.',
     ...formatStability(intermittent),
     ...keptUnconfirmedLines(groupByScreen(carried)),
-  ].join('\n');
+  ]
+    .filter(reasonOnce)
+    .join('\n');
+}
+
+/**
+ * The stability lines and the kept lines can each end with the line that says why a rule id is not
+ * shown. A report says it once, where it first applies.
+ */
+function reasonOnce(line: string, at: number, lines: readonly string[]): boolean {
+  return line !== HIDDEN_RULE_ID_REASON || lines.indexOf(line) === at;
 }
 
 /**
@@ -361,7 +534,9 @@ function coverageGapLines(gaps: readonly CoverageGap[]): string[] {
   if (gaps.length === 0) return [];
   const lines = ['Coverage gaps:'];
   for (const gap of gaps.slice(0, MAX_LISTED_GAPS)) {
-    const ref = boundField(scrubOutboundData(gap.ref), 'gapRef');
+    // A gap ref names a screen or a URL, so it loses a credential-like parameter the way a screen id does.
+    const shownRef = credentialKeyWords(gap.ref, SCREEN_ID_KEY_RULE).length > 0 ? screenWithoutParameters(gap.ref) : gap.ref;
+    const ref = boundField(scrubOutboundData(shownRef), 'gapRef');
     const reason = boundField(scrubOutboundData(gap.reason), 'gapReason');
     lines.push(`  - ${ref}: ${reason}`);
   }
@@ -422,18 +597,18 @@ function formatPartialReport(
     'draft only: review and merge this working-tree diff.',
     // Same correction as the full report: "extra findings" promises more than the floor delivers.
     'after merge, matching findings carry; a new identity, or more barriers at a recorded one, gates.',
-    `covered ${coveredScreens.length} cleanly scanned screen${coveredScreens.length === 1 ? '' : 's'}: ${coveredScreens.join(', ')}.`,
+    `covered ${coveredScreens.length} cleanly scanned screen${coveredScreens.length === 1 ? '' : 's'}: ${coveredScreens.map(printedScreen).join(', ')}.`,
   ];
   if (skippedScreens.length > 0) {
     lines.push(
-      `skipped ${skippedScreens.length} screen${skippedScreens.length === 1 ? '' : 's'} with coverage gaps: ${skippedScreens.join(', ')}.`,
+      `skipped ${skippedScreens.length} screen${skippedScreens.length === 1 ? '' : 's'} with coverage gaps: ${skippedScreens.map(printedScreen).join(', ')}.`,
     );
   }
   // A file no screen renders, as far as usabl can tell, is not in this floor at all.
   lines.push(...unplaced);
   lines.push(...formatStability(intermittent));
   lines.push(...keptUnconfirmedLines(groupByScreen(carried)));
-  return lines.join('\n');
+  return lines.filter(reasonOnce).join('\n');
 }
 
 /**
@@ -485,17 +660,50 @@ function refusedRun(result: Result): BaselineOutcome | null {
 }
 
 /**
- * Every app file under uiFileGlobs and every docs page source in the manifest, sorted, so a run
- * over them scans every screen and every docs page. uiFileGlobs never matches docs sources, so
- * without the manifest a docs page is never scanned. Baseline and floor prune both read the floor
- * for the whole application, so both scan with this.
+ * The refusal for a floor that would record a credential-like URL parameter name, or null. Exit 2,
+ * as for the other refusals the operator clears by changing an input. The whole floor is refused,
+ * so nothing is written. The gate still reads an existing floor that holds such a name, so a floor
+ * that already holds one blocks every later baseline until that entry is removed or renamed.
  */
-export async function everyScannableFile(deps: Deps, config: UsablConfig): Promise<string[]> {
-  const appFiles = await deps.fs.glob(config.uiFileGlobs);
-  const docsManifest = await parseDocsManifest(deps.fs);
-  const docsSourceFiles =
-    docsManifest === null ? [] : docsManifest.pages.flatMap((page) => page.sources);
-  return [...new Set([...appFiles, ...docsSourceFiles])].sort();
+function credentialKeyRefusal(floor: EvidenceFloor, carriedKeys: ReadonlySet<string>): BaselineOutcome | null {
+  const found = credentialKeysIn(floor.entries, carriedKeys);
+  if (found.length === 0) return null;
+  return { exitCode: 2, wrote: false, message: formatCredentialKeyRefusal(found), entryCount: 0 };
+}
+
+/**
+ * The due dates of the entries this baseline writes from its scans. With --due, each one gets that
+ * date: the person accepting the debt says when it must be fixed. Without it, an entry keeps the
+ * due date its identity had on the floor being replaced, so a plain re-baseline never drops a
+ * deadline. Carried entries are copied from that floor as they are, with their own due date.
+ */
+function withDueDates(stable: StableFloor, previous: PreviousFloor, due: string | undefined): StableFloor {
+  const before = new Map<string, string>();
+  if (previous.kind === 'floor') {
+    for (const entry of previous.floor.entries) if (entry.due !== undefined) before.set(identityKey(entry), entry.due);
+  }
+  // Entries written from scans carry no due date of their own.
+  const entries = stable.entries.map((entry): FloorEntry => {
+    const kept = due ?? before.get(identityKey(entry));
+    return kept === undefined ? entry : { ...entry, due: kept };
+  });
+  return { ...stable, entries };
+}
+
+// The line a report adds when --due set the date. It says which entries got it: the ones written
+// from the scans. An entry carried from the floor being replaced keeps the due date it had, because
+// this baseline did not see that debt and so did not accept it again.
+function dueLine(due: string | undefined, written: number, carried: number): string[] {
+  if (due === undefined) return [];
+  const entries = (count: number): string => `${count} entr${count === 1 ? 'y' : 'ies'}`;
+  const kept =
+    carried === 0
+      ? ''
+      : ` The ${entries(carried)} carried from the floor it replaces keep${carried === 1 ? 's' : ''} the due date ${carried === 1 ? 'it' : 'they'} had, or none.`;
+  return [
+    `the ${entries(written)} this baseline wrote from its scans ${written === 1 ? 'is' : 'are'} due ${due}.${kept} With the ` +
+      'overdue debt policy on, a pull request that touches the screen of debt past its due date is blocked.',
+  ];
 }
 
 /** Adds the carried entries to a floor, keeping its sort order. */
@@ -508,7 +716,8 @@ export async function runBaseline(
   deps: Deps,
   config: UsablConfig,
   floorFs: BaselineFs,
-  opts: { trustedRef?: string; partial?: boolean } = {},
+  // due: when the debt this baseline accepts must be fixed, as ISO-8601 UTC. See withDueDates.
+  opts: { trustedRef?: string; partial?: boolean; due?: string } = {},
 ): Promise<BaselineOutcome> {
   const trustedRef = opts.trustedRef ?? 'HEAD';
   const dirtyGuardedPaths = await checkGuard(deps, trustedRef);
@@ -529,14 +738,9 @@ export async function runBaseline(
     return { exitCode: 4, wrote: false, message: formatUnreadableFloorRefusal(previous.reason), entryCount: 0 };
   }
 
-  // The floor must absorb docs debt too, not only app debt, so every docs page source is scanned
-  // as well as every app file. Reaching this point means no guarded file other than the floor is
-  // dirty, so the working-tree manifest matches the trusted one; enumerating its sources cannot
-  // smuggle in attacker-chosen scan targets.
-  const changedFiles = await everyScannableFile(deps, config);
   const runOptions = {
     ...(opts.trustedRef === undefined ? {} : { trustedRef: opts.trustedRef }),
-    changedFiles,
+    fullScan: true,
   };
   // Two full scans, one after the other, on the same tree. Only what both found is recorded.
   const firstRun = await runWithFloorGaps(deps, config, runOptions);
@@ -560,6 +764,12 @@ export async function runBaseline(
   const placeholders = placeholderCarry(previous, carried);
   if (placeholders.length > 0) {
     return { exitCode: 3, wrote: false, message: formatPlaceholderRefusal(placeholders), entryCount: 0 };
+  }
+  // The same refusal, for the same reason, for any entry of an older floor: its count cannot be
+  // carried into the row keys of a version 3 floor without accepting debt nobody recorded.
+  const legacyKeys = legacyKeyCarry(previous, carried);
+  if (legacyKeys.length > 0 && previous.kind === 'floor') {
+    return { exitCode: 3, wrote: false, message: formatLegacyKeyRefusal(previous.floor.version, legacyKeys), entryCount: 0 };
   }
 
   // Coverage must be complete in both scans. A screen one scan could not reach is not one the
@@ -599,8 +809,10 @@ export async function runBaseline(
     // Keying on entry.screenId is sound only because every provider stamps a draft's screenId from
     // the scan context, never from page-derived data. If a provider ever set screenId from the page,
     // a gapped screen's finding could carry a cleanly scanned screen's id and slip into this floor.
-    const stable = stableFloor(first, second, (screenId) => cleanScreenIds.has(screenId), carriedKeys);
+    const stable = withDueDates(stableFloor(first, second, (screenId) => cleanScreenIds.has(screenId), carriedKeys), previous, opts.due);
     const partialFloor = floorOf(stable, carried, 'partial');
+    const partialRefusal = credentialKeyRefusal(partialFloor, carriedKeys);
+    if (partialRefusal !== null) return partialRefusal;
     await floorFs.writeFile(EVIDENCE_FLOOR_PATH, `${JSON.stringify(partialFloor, null, 2)}\n`);
     const coveredScreens = [...cleanScreenIds].sort();
     const skippedScreens = [...new Set([...first.screens, ...second.screens].map((screen) => screen.screenId))]
@@ -610,24 +822,32 @@ export async function runBaseline(
       exitCode: 0,
       wrote: true,
       entryCount: partialFloor.entries.length,
-      message: formatPartialReport(
-        partialFloor.entries.length,
-        coveredScreens,
-        skippedScreens,
-        stable.intermittent,
-        carried,
-        unplacedFileLines([first.coverage, second.coverage]),
-      ),
+      message: [
+        formatPartialReport(
+          partialFloor.entries.length,
+          coveredScreens,
+          skippedScreens,
+          stable.intermittent,
+          carried,
+          unplacedFileLines([first.coverage, second.coverage]),
+        ),
+        ...dueLine(opts.due, stable.entries.length, carried.length),
+      ].join('\n'),
     };
   }
 
-  const stable = stableFloor(first, second, () => true, carriedKeys);
+  const stable = withDueDates(stableFloor(first, second, () => true, carriedKeys), previous, opts.due);
   const floor = floorOf(stable, carried, null);
+  const refusal = credentialKeyRefusal(floor, carriedKeys);
+  if (refusal !== null) return refusal;
   await floorFs.writeFile(EVIDENCE_FLOOR_PATH, `${JSON.stringify(floor, null, 2)}\n`);
   return {
     exitCode: 0,
     wrote: true,
     entryCount: floor.entries.length,
-    message: formatSuccessReport(floor.entries.length, stable.intermittent, carried),
+    message: [
+      formatSuccessReport(floor.entries.length, stable.intermittent, carried),
+      ...dueLine(opts.due, stable.entries.length, carried.length),
+    ].join('\n'),
   };
 }

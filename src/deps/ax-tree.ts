@@ -114,7 +114,7 @@ export interface AxTreeOptions {
 }
 
 /** Whether a role is one of a control that holds a value without being editable, such as a slider. */
-function isValueRole(role: string | null): boolean {
+export function isValueRole(role: string | null): boolean {
   return role !== null && VALUE_ROLES.has(role);
 }
 
@@ -320,6 +320,7 @@ export function axTreeFromCdp(result: unknown, options: AxTreeOptions = {}): { d
     const states: Record<string, string> = {};
     let busy = false;
     const controls: number[] = [];
+    const describedBy: number[] = [];
     for (const property of properties(raw)) {
       const name = readString(getProp(property, 'name'));
       const value = getProp(property, 'value');
@@ -333,13 +334,13 @@ export function axTreeFromCdp(result: unknown, options: AxTreeOptions = {}): { d
         }
       } else if (name === 'busy') {
         busy = isTrue(getProp(value, 'value'));
-      } else if (name === 'controls') {
+      } else if (name === 'controls' || name === 'describedby') {
         const related = getProp(value, 'relatedNodes');
         if (Array.isArray(related)) {
           for (const entry of related) {
             const id = readNumber(getProp(entry, 'backendDOMNodeId'));
             if (id !== null) {
-              controls.push(id);
+              (name === 'controls' ? controls : describedBy).push(id);
             }
           }
         }
@@ -355,6 +356,7 @@ export function axTreeFromCdp(result: unknown, options: AxTreeOptions = {}): { d
       states: ignored ? {} : states,
       busy: !ignored && busy,
       controls: ignored ? [] : controls,
+      ...(ignored || describedBy.length === 0 ? {} : { describedBy }),
       ...(mayShowValue ? { nameMayShowValue: true as const } : {}),
     });
   }
@@ -362,6 +364,24 @@ export function axTreeFromCdp(result: unknown, options: AxTreeOptions = {}): { d
     takeOutActedValue(nodes, options.actedValue);
   }
   return { documentNodeId, nodes };
+}
+
+/**
+ * A copy of the nodes of an earlier read, with no name that has a value taken out. Then, when an
+ * acted control is given, each of its ancestors gets its name with the control's value taken out,
+ * as a read made with that control gives it. This is for a read made before the control was known,
+ * with the texts the value showed as while that read was current.
+ */
+export function withActedValue(nodes: readonly AxTreeNode[], acted: { nodeId: number; texts: readonly string[] } | null): AxTreeNode[] {
+  const copy = nodes.map((entry) => {
+    const next = { ...entry };
+    delete next.nameWithoutActedValue;
+    return next;
+  });
+  if (acted !== null) {
+    takeOutActedValue(copy, acted);
+  }
+  return copy;
 }
 
 // Gives each ancestor of the acted control whose name holds one of its value texts that name with

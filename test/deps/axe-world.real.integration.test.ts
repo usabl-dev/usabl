@@ -17,7 +17,10 @@ import { axeProvider, type AxeRunResult } from '../../src/providers/axe/index.js
 import { makeStepRunner } from '../../src/providers/keyboard-walk/steps.js';
 import { run } from '../../src/run.js';
 import { STATE_CASES, STATE_GROUPS, X_ARIA_SCRIPT, stateGroupBody, type TreeStates } from '../support/internals-states.js';
+import { BROWSER_HOOK_LIMIT_MS } from '../support/timing.js';
 
+// Hook limits follow the rule in test/support/timing.ts. The tests keep this file's own larger
+// limit, chosen for runs that scan several pages each.
 const BUDGET_MS = 180_000;
 const PAGE_FILE = 'src/RowsPage.tsx';
 
@@ -113,12 +116,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('axe in an isolated world
 
   beforeAll(async () => {
     fixture = await makeServer();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await driver.close();
     await fixture.close();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   function configFor(url: string): UsablConfig {
     return {
@@ -286,11 +289,11 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('axe in an isolated world
     beforeAll(async () => {
       // Every cross-site frame in a process of its own, the way a caller's browser may run.
       browser = await chromium.launch({ headless: true, args: ['--site-per-process'] });
-    });
+    }, BROWSER_HOOK_LIMIT_MS);
 
     afterAll(async () => {
       await browser?.close();
-    });
+    }, BROWSER_HOOK_LIMIT_MS);
 
     it(
       'checks a frame in another process and names its elements through the frame',
@@ -372,11 +375,11 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('axe in an isolated world
 
     beforeAll(async () => {
       browser = await chromium.launch({ headless: true });
-    });
+    }, BROWSER_HOOK_LIMIT_MS);
 
     afterAll(async () => {
       await browser?.close();
-    });
+    }, BROWSER_HOOK_LIMIT_MS);
 
     // What the tree reports for one element, and what internalsRecord makes of it. The tree is
     // read the way the isolated run reads it: one full tree, matched to the element by backend id.

@@ -154,7 +154,19 @@ describe('summarizePageCheck with preview drafts', () => {
     expect(result.advisory).toEqual([previewMiss, previewFail]);
     expect(result.drafts).toEqual([previewMiss, previewFail]);
     expect(result.summary).toBe(
-      'verified: 0 blocking, 0 needs review, 0 gap(s)\nadvisory: 2 preview finding(s), shown for review and never counted in the verdict',
+      'verified: 0 blocking, 0 needs review, 0 gap(s)\nadvisory: 1 preview finding(s) and 1 preview check(s) usabl could not judge, shown for review and never counted in the verdict',
+    );
+  });
+
+  it('never counts a preview draft usabl could not judge as a finding in the advisory line', () => {
+    const previewGap = draft({ rule: 'voicing/stop-no-role', layer: 'voicing', evidenceClass: 'preview', confidence: 'unverified' });
+    const previewFail = draft({ rule: 'voicing/stop-no-role', layer: 'voicing', evidenceClass: 'preview', confidence: 'fail' });
+
+    expect(summarizePageCheck([previewGap, previewGap], []).summary).toBe(
+      'verified: 0 blocking, 0 needs review, 0 gap(s)\nadvisory: 0 preview finding(s) and 2 preview check(s) usabl could not judge, shown for review and never counted in the verdict',
+    );
+    expect(summarizePageCheck([previewFail], []).summary).toBe(
+      'verified: 0 blocking, 0 needs review, 0 gap(s)\nadvisory: 1 preview finding(s), shown for review and never counted in the verdict',
     );
   });
 

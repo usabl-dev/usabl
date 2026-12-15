@@ -26,7 +26,7 @@ import { serializeRecord } from '../../src/history/record.js';
 import { dialogAt, entryFor, floorOf, fullScreen, recordOf } from '../history/helpers.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
-const state = vi.hoisted(() => ({ scanned: [] as string[], drafts: [] as unknown[] }));
+const state = vi.hoisted(() => ({ affected: [] as string[], scanned: [] as string[], drafts: [] as unknown[] }));
 
 vi.mock('../../src/deps/build.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../src/deps/build.js')>();
@@ -51,6 +51,12 @@ vi.mock('../../src/deps/build.js', async (importOriginal) => {
       };
     },
   };
+});
+
+vi.mock('../../src/run.js', async (importOriginal) => {
+  const engine = await importOriginal<typeof import('../../src/run.js')>();
+  const { recordAffected } = await import('../support/record-affected.js');
+  return { ...engine, run: recordAffected(engine.run, state.affected) };
 });
 
 const { main } = await import('../../src/cli.js');
@@ -171,10 +177,11 @@ async function stop(
   pins: PinStore,
   session = 's1',
   wrap: (ports: Ports) => Ports = (ports) => ports,
-): Promise<{ stdout: string; stderr: string; scanned: string[] }> {
+): Promise<{ stdout: string; stderr: string; scanned: string[]; affected: string[] }> {
   const out: string[] = [];
   const decision: string[] = [];
   state.scanned = [];
+  state.affected.length = 0;
   const ports = {
     ...wrap(makeStopHookRunnerPorts({ startDir: repo, env: {} })),
     pins,
@@ -186,7 +193,7 @@ async function stop(
     },
   };
   await runStopHookFromStdin(JSON.stringify({ session_id: session }), ports);
-  return { stdout: decision.join(''), stderr: out.join(''), scanned: [...state.scanned] };
+  return { stdout: decision.join(''), stderr: out.join(''), scanned: [...state.scanned], affected: [...state.affected] };
 }
 
 /** The first stop of the session: it records the pins, checks the screen, and blocks on the regression. */
@@ -194,7 +201,8 @@ async function firstStopRegression(pins: PinStore): Promise<void> {
   state.drafts = TWO_DIALOGS;
   const first = await stop(pins);
   expect(pins.files.size).toBe(1);
-  expect(first.scanned).toEqual(['other']);
+  expect(first.affected).toEqual(['other']);
+  expect(first.scanned).toEqual(['other', 'home']);
   const block = blockOf(first.stdout);
   expect(block.decision).toBe('block');
   expect(block.reason).toMatch(/REGRESSION/u);
@@ -220,7 +228,8 @@ async function expectHistoryDrift(pins: PinStore): Promise<void> {
 async function expectRegressionNoDrift(pins: PinStore): Promise<void> {
   const next = await stop(pins);
   expect(next.stdout + next.stderr).not.toMatch(/drift/u);
-  expect(next.scanned).toEqual(['other']);
+  expect(next.affected).toEqual(['other']);
+  expect(next.scanned).toEqual(['other', 'home']);
   const block = blockOf(next.stdout);
   expect(block.decision).toBe('block');
   expect(block.reason).toMatch(/REGRESSION/u);
@@ -260,6 +269,7 @@ async function forgeRecordBlob(): Promise<void> {
 async function check(): Promise<{ code: number; text: string }> {
   printed = [];
   state.scanned = [];
+  state.affected.length = 0;
   const code = await main(['check', '--branch-scope']);
   return { code, text: printed.join('') };
 }
@@ -371,7 +381,8 @@ describe('the history ref moved after the pins are judged', { timeout: REAL_PROC
     await firstStopRegression(pins);
     const raced = await stop(pins, 's1', rewoundDuringRun);
     expect(raced.stderr).not.toMatch(/^VERIFIED/mu);
-    expect(raced.scanned).toEqual(['other']);
+    expect(raced.affected).toEqual(['other']);
+    expect(raced.scanned).toEqual(['other', 'home']);
     const block = blockOf(raced.stdout);
     expect(block.decision).toBe('block');
     expect(block.reason).toMatch(/REGRESSION/u);
@@ -383,7 +394,8 @@ describe('the history ref moved after the pins are judged', { timeout: REAL_PROC
     state.drafts = TWO_DIALOGS;
     const raced = await stop(pins, 's1', rewoundDuringRun);
     expect(raced.stderr).not.toMatch(/^VERIFIED/mu);
-    expect(raced.scanned).toEqual(['other']);
+    expect(raced.affected).toEqual(['other']);
+    expect(raced.scanned).toEqual(['other', 'home']);
     const block = blockOf(raced.stdout);
     expect(block.decision).toBe('block');
     expect(block.reason).toMatch(/REGRESSION/u);
@@ -411,7 +423,8 @@ describe('the history ref moved after the pins are judged', { timeout: REAL_PROC
     }));
     expect(raced.stderr).not.toContain(FAST_PATH);
     expect(raced.stderr).not.toMatch(/^VERIFIED/mu);
-    expect(raced.scanned).toEqual(['other']);
+    expect(raced.affected).toEqual(['other']);
+    expect(raced.scanned).toEqual(['other', 'home']);
     expect(blockOf(raced.stdout).reason).toMatch(/REGRESSION/u);
   });
 
@@ -500,7 +513,8 @@ describe('receipts and usabl check', { timeout: REAL_PROCESS_BUDGET_MS }, () => 
     git('update-ref', HISTORY_REF, git('rev-parse', `${HISTORY_REF}~1`));
     const fresh = await stop(memoryPinStore(), 's2');
     expect(fresh.stderr).not.toContain(FAST_PATH);
-    expect(fresh.scanned).toEqual(['other']);
+    expect(fresh.affected).toEqual(['other']);
+    expect(fresh.scanned).toEqual(['other', 'home']);
   });
 
   it('fails usabl check with exit 4 and no verdict when a record blob is overwritten', async () => {

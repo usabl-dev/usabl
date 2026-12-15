@@ -16,6 +16,136 @@ const baseConfig: UsablConfig = {
   guardedPaths: ['usabl.config.json'],
 };
 
+describe('runtime imports outside the UI globs', () => {
+  const app = {
+    'usabl.routes.json': JSON.stringify({ routes: [
+      { screenId: 'dashboard', url: '/dashboard', entryFile: 'src/Dashboard.tsx' },
+      { screenId: 'settings', url: '/settings', entryFile: 'src/Settings.tsx' },
+    ] }),
+    'src/router.tsx': "import Dashboard from './Dashboard'; import Settings from './Settings';",
+    'src/App.tsx': "import './router'; import Header from './Header';",
+    'src/Header.tsx': "import { account } from './shell-labels';",
+    'src/shell-labels.ts': "export const account = '';",
+    'src/Dashboard.tsx': "import { refresh } from './labels';",
+    'src/Settings.tsx': 'export default function Settings() {}',
+    'src/labels.ts': "export const refresh = '';",
+  };
+
+  it('finds the changed label through the route and checks the other screen without assigning it debt', async () => {
+    const plan = await computeCoverage(fsOf(app), baseConfig, ['src/labels.ts']);
+    expect(plan.affected.map(screen => screen.screenId)).toEqual(['dashboard']);
+    expect(plan.additionalScreens?.map(screen => screen.screenId)).toEqual(['settings']);
+    expect(plan.gaps).toEqual([]);
+    expect(plan.nothingToCheck).toBe(false);
+  });
+
+  it('follows shell imports even when neither route imports the header', async () => {
+    const plan = await computeCoverage(fsOf(app), baseConfig, ['src/shell-labels.ts']);
+    expect(plan.nothingToCheck).toBe(false);
+    expect(plan.affected).toEqual([]);
+    expect(plan.additionalScreens?.map(screen => screen.screenId)).toEqual(['dashboard', 'settings']);
+    expect(plan.gaps).toEqual([]);
+  });
+
+  it('follows a multiline re-export to a translation file', async () => {
+    const fs = fsOf({ ...app, 'src/labels.ts': "export {\n default as refresh\n} from './locale.json';", 'src/locale.json': '""' });
+    const plan = await computeCoverage(fs, baseConfig, ['src/locale.json']);
+    expect(plan.affected.map(screen => screen.screenId)).toEqual(['dashboard']);
+    expect(plan.gaps).toEqual([]);
+  });
+
+  it('keeps type-only imports, comments and unrelated modules idle', async () => {
+    const fs = fsOf({
+      ...app,
+      'src/Dashboard.tsx': "import type { Label } from './labels'; // import { value } from './unused'",
+      'src/unused.ts': 'export const value = 1;',
+    });
+    const plan = await computeCoverage(fs, baseConfig, ['src/labels.ts', 'src/unused.ts', 'README.md']);
+    expect(plan.nothingToCheck).toBe(true);
+  });
+
+  it('discloses ambiguous runtime imports and still checks the registered screens', async () => {
+    const fs = fsOf({ ...app, 'src/labels.js': 'export const refresh = "Refresh";' });
+    const plan = await computeCoverage(fs, baseConfig, ['src/labels.ts']);
+    expect(plan.unresolvedFiles).toContain('src/labels.ts');
+    expect(plan.affected).toEqual([]);
+    expect(plan.additionalScreens).toHaveLength(2);
+  });
+
+  it.each([
+    ["import labels = require('./labels');", 'src/labels.ts'],
+    ["import './test/labels';", 'src/test/labels.ts'],
+    ["import { label } from './labels.test';", 'src/labels.test.ts'],
+  ])('follows the runtime edge in %s', async (source, file) => {
+    const fs = fsOf({ ...app, 'src/Dashboard.tsx': source, [file]: "export const label = '';" });
+    const plan = await computeCoverage(fs, baseConfig, [file]);
+    expect(plan.affected.map(screen => screen.screenId)).toEqual(['dashboard']);
+    expect(plan.gaps).toEqual([]);
+  });
+
+  it('limits unknown runtime paths to plausible app files', async () => {
+    const fs = fsOf({ ...app, 'src/Dashboard.tsx': 'const label = import(locale);' });
+    const idle = await computeCoverage(fs, baseConfig, ['README.md', 'api/handler.ts', 'test/example.test.ts']);
+    expect(idle.nothingToCheck).toBe(true);
+    const possible = await computeCoverage(fs, baseConfig, ['src/labels.ts']);
+    expect(possible.unresolvedFiles).toContain('src/labels.ts');
+  });
+
+  it('scans shared UI dependencies when a glob loads the component', async () => {
+    const fs = fsOf({
+      ...app,
+      'src/Dashboard.tsx': "const pages = import.meta.glob('./pages/*.tsx');",
+      'src/pages/Page.tsx': "import { refresh } from '../labels';",
+    });
+    const plan = await computeCoverage(fs, baseConfig, ['src/labels.ts']);
+    expect(plan.additionalScreens).toHaveLength(2);
+    expect(plan.affected).toEqual([]);
+  });
+
+  it.each([
+    ["import '/src/strings.ts';", 'src/strings.ts', "export { refresh } from './labels';"],
+    ["const pages = import.meta.glob('./pages/*.ts');", 'src/pages/Page.ts', "import { refresh } from '../labels';"],
+  ])('follows possible runtime imports through a non-UI file in %s', async (source, via, next) => {
+    const fs = fsOf({ ...app, 'src/Dashboard.tsx': source, [via]: next });
+    const plan = await computeCoverage(fs, baseConfig, ['src/labels.ts']);
+    expect(plan.nothingToCheck).toBe(false);
+    expect(plan.unresolvedFiles).toContain('src/labels.ts');
+    expect(plan.affected).toEqual([]);
+    expect(plan.additionalScreens).toHaveLength(2);
+  });
+
+  it.each(['src/labels.json', 'src/labels/index.json'])('keeps an extensionless translation import in scope for %s', async file => {
+    const files: Record<string, string> = { ...app, [file]: '{"refresh":""}' };
+    delete files['src/labels.ts'];
+    const plan = await computeCoverage(fsOf(files), baseConfig, [file]);
+    expect(plan.nothingToCheck).toBe(false);
+    expect(plan.additionalScreens).toHaveLength(2);
+    expect(plan.unresolvedFiles).toContain(file);
+  });
+
+  it('keeps a deleted label in scope when the same import now loads a directory index', async () => {
+    const files: Record<string, string> = { ...app, 'src/labels/index.ts': "export const refresh = '';" };
+    delete files['src/labels.ts'];
+    const plan = await computeCoverage(fsOf(files), baseConfig, ['src/labels.ts']);
+    expect(plan.unresolvedFiles).toContain('src/labels.ts');
+    expect(plan.affected).toEqual([]);
+    expect(plan.additionalScreens).toHaveLength(2);
+  });
+
+  it('does not connect a missing relative asset to a backend module with the same name', async () => {
+    const fs = fsOf({ ...app, 'src/Dashboard.tsx': "import './assets/logo.svg';", 'api/logo.ts': '' });
+    const plan = await computeCoverage(fs, baseConfig, ['api/logo.ts']);
+    expect(plan.nothingToCheck).toBe(true);
+  });
+
+  it('discloses an unresolved Vite root when a root-relative import could load a label', async () => {
+    const fs = fsOf({ ...app, 'src/Dashboard.tsx': "import { refresh } from '/src/labels.ts';" });
+    const plan = await computeCoverage(fs, baseConfig, ['src/labels.ts']);
+    expect(plan.unresolvedFiles).toContain('src/labels.ts');
+    expect(plan.additionalScreens).toHaveLength(2);
+  });
+});
+
 describe('computeCoverage', () => {
   it('makes a changed path that ends with a slash a gap when a glob could match a file in it, because it names a folder of unknown files', async () => {
     const cov = await computeCoverage(fsOf({ 'src/router.tsx': '' }), baseConfig, ['src/third_party/lib/', 'docs/notes.md']);
@@ -331,9 +461,7 @@ describe('computeCoverage', () => {
     expect(cov.gaps.map((gap) => gap.state)).toEqual(['skipped', 'unresolved']);
   });
 
-  it('does not report an unusable fallback route as a gap when no wide-blast file changed', async () => {
-    // Fallback routes have no entry file, so only wide blast can queue them. A change that does
-    // not touch a wide-blast file would never have scanned the route, so there is nothing to gap.
+  it('reports an unusable fallback route when an app change needs additional scans', async () => {
     const fs = fsOf({
       'src/router.tsx': `export const App = () => <Routes><Route path="/acct\u202eadmin" element={<Admin />} /></Routes>;`,
       'src/pages/Other.tsx': `export default function Other() {}`,
@@ -341,7 +469,7 @@ describe('computeCoverage', () => {
     const cov = await computeCoverage(fs, baseConfig, ['src/pages/Other.tsx']);
 
     expect(cov.affected).toEqual([]);
-    expect(cov.gaps.map((gap) => gap.state)).toEqual(['unresolved']);
+    expect(cov.gaps.map((gap) => gap.state)).toEqual(['skipped', 'unresolved']);
   });
 
   it('records unresolved coverage when wide-blast matches and no routes exist', async () => {
@@ -683,11 +811,12 @@ describe('computeCoverage', () => {
       'src/Widget.vue': `<template><div /></template>`,
     });
     const cov = await computeCoverage(fs, baseConfig, ['src/Widget.tsx']);
-    expect(cov.affected.map((screen) => screen.screenId).sort()).toEqual(['a', 'b']);
+    expect(cov.affected.map((screen) => screen.screenId)).toEqual(['a']);
+    expect(cov.additionalScreens?.map(screen => screen.screenId)).toContain('b');
     expect(cov.unresolvedFiles).toEqual([]);
   });
 
-  it('maps a change to either candidate of an ambiguous import, and names both when a file is unmapped', async () => {
+  it('scans for either candidate of an ambiguous import and keeps the unresolved change visible', async () => {
     const fs = fsOf({
       'usabl.routes.json': JSON.stringify({
         routes: [{ screenId: 'page', url: '/page', entryFile: 'src/Page.tsx' }],
@@ -699,8 +828,9 @@ describe('computeCoverage', () => {
     });
     for (const changed of ['src/Widget.tsx', 'src/Widget.vue']) {
       const cov = await computeCoverage(fs, { ...baseConfig, uiFileGlobs: ['src/**/*.tsx', 'src/**/*.vue'] }, [changed]);
-      expect(cov.affected.map((screen) => screen.screenId)).toEqual(['page']);
-      expect(cov.unresolvedFiles).toEqual([]);
+      expect(cov.affected).toEqual([]);
+      expect(cov.additionalScreens?.map(screen => screen.screenId)).toContain('page');
+      expect(cov.unresolvedFiles).toEqual([changed]);
     }
     // The ambiguity stays disclosed in the gap of a changed file that maps to no screen.
     const orphan = await computeCoverage(fs, baseConfig, ['src/Orphan.tsx']);
@@ -712,7 +842,7 @@ describe('computeCoverage', () => {
   // A monorepo app's own tsconfig sets its aliases. Reading only the root config resolved the
   // app's @/ imports into the root src folder, so a changed component the app renders mapped to
   // no screen.
-  it('resolves aliases from the app folder of the router file in a monorepo', async () => {
+  it('checks the app route when root and app configs map its alias to different folders', async () => {
     const fs = fsOf({
       'tsconfig.json': JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['src/*'] } } }),
       'packages/admin/tsconfig.json': JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['src/*'] } } }),
@@ -729,8 +859,9 @@ describe('computeCoverage', () => {
       discovery: { routerFile: 'packages/admin/src/router.tsx', wideBlastGlobs: [] },
     };
     const cov = await computeCoverage(fs, config, ['packages/admin/src/components/Card.tsx']);
-    expect(cov.unresolvedFiles).toEqual([]);
-    expect(cov.affected.map((screen) => screen.screenId)).toEqual(['home']);
+    expect(cov.unresolvedFiles).toEqual(['packages/admin/src/components/Card.tsx']);
+    expect(cov.affected).toEqual([]);
+    expect(cov.additionalScreens?.map(screen => screen.screenId)).toEqual(['home']);
   });
 
   // The tsconfig and the Vite config of an app can sit in different folders. Reading only the
@@ -787,8 +918,8 @@ describe('computeCoverage', () => {
     });
     for (const changed of ['apps/web/src/components/Card.tsx', 'legacy/components/Card.tsx']) {
       const cov = await computeCoverage(fs, sharedCardConfig, [changed]);
-      expect(cov.unresolvedFiles).toEqual([]);
-      expect(cov.affected.map((screen) => screen.screenId)).toContain('home');
+      expect(cov.unresolvedFiles).toEqual(changed.startsWith('legacy/') ? [changed] : []);
+      expect(cov.additionalScreens?.map(screen => screen.screenId)).toContain('home');
       expect(cov.discoveryNotes).toHaveLength(1);
       expect(cov.discoveryNotes?.[0]?.ref).toBe('apps/web/src/Home.tsx');
       expect(cov.discoveryNotes?.[0]?.reason).toContain("'@/components/Card'");

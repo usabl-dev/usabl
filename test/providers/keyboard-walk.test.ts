@@ -185,6 +185,63 @@ describe('keyboard walk StepRunner', () => {
     });
   });
 
+  // The browser gives checked and pressed as the text "true", "false", or "mixed", and expanded
+  // and selected as true or false. A screen reader says the false and mixed states of these
+  // controls too, so a transcript that holds only true states can never meet a requirement that
+  // names one, and a checked box read as nothing at all.
+  describe('speaks the states a screen reader says', () => {
+    async function stateWords(states: Record<string, unknown>, role = 'checkbox'): Promise<Array<string | null>> {
+      const page = await makeScriptedPage({
+        activePaths: ['#control'],
+        activeNodes: [{ name: 'Subscribe', role, states }],
+        announcements: [[]],
+      });
+      const stops = await makeStepRunner().run(page, [{ do: 'tab' }]);
+      return (stops[0]?.announcement ?? []).filter((token) => token.kind === 'state').map((token) => token.text);
+    }
+
+    it.each([
+      ['checked', 'true', 'checked'],
+      ['checked', 'false', 'not checked'],
+      ['checked', 'mixed', 'mixed'],
+      ['pressed', 'true', 'pressed'],
+      ['pressed', 'false', 'not pressed'],
+      ['pressed', 'mixed', 'mixed'],
+      ['expanded', true, 'expanded'],
+      ['expanded', false, 'collapsed'],
+      // Chromium gives invalid as the text "true" for aria-invalid true, spelling, grammar, any
+      // other word, and a native field that fails its own check, except an empty required text
+      // field, which it gives as "false". Read as a boolean, it was never said.
+      ['invalid', 'true', 'invalid'],
+    ])('says %s %s as "%s"', async (state, value, words) => {
+      expect(await stateWords({ focusable: true, focused: true, [state]: value })).toEqual(['focusable', 'focused', words]);
+    });
+
+    // Chromium gives a switch the role "switch" and the checked state of a checkbox. A screen reader
+    // says "on" or "off" for a switch, not "checked".
+    it.each([
+      ['true', 'on'],
+      ['false', 'off'],
+    ])('says a switch with checked %s as "%s"', async (value, words) => {
+      expect(await stateWords({ focusable: true, checked: value }, 'switch')).toEqual(['focusable', words]);
+    });
+
+    // A switch has no mixed state. Chromium gives "mixed" only for a checkbox input with role switch
+    // that a script made indeterminate, and no reader capture shows what a reader says there.
+    it('says nothing for a switch the browser gives as mixed', async () => {
+      expect(await stateWords({ focusable: true, checked: 'mixed' }, 'switch')).toEqual(['focusable']);
+    });
+
+    it('says selected only when it is true', async () => {
+      expect(await stateWords({ focusable: true, selected: true })).toEqual(['focusable', 'selected']);
+      expect(await stateWords({ focusable: true, selected: false })).toEqual(['focusable']);
+    });
+
+    it('says nothing for a value it does not know', async () => {
+      expect(await stateWords({ checked: 'undefined', pressed: null, expanded: 'other', invalid: 'false', level: 2 })).toEqual([]);
+    });
+  });
+
   it('captures live tokens after activate when live-region text is drained', async () => {
     const runner = makeStepRunner();
     const page = await makeScriptedPage({

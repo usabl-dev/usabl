@@ -4,6 +4,7 @@ import { makeFakeDeps } from '../../src/deps/fakes.js';
 import { makeRulepackProvider } from '../../src/providers/rulepack/index.js';
 import { SEL } from '../../src/providers/rulepack/selectors.js';
 import { draftsOf, gapsOf, testConfig } from '../helpers.js';
+import { REAL_TIMER_WAIT_LIMIT_MS } from '../support/timing.js';
 
 const SCREEN = { id: 'clusters', url: 'http://127.0.0.1:5173/clusters' };
 
@@ -186,7 +187,9 @@ async function makeMenuContext(options: {
   };
 }
 
-describe('rulepack interaction probes', () => {
+// Some probes here wait out the real 2.5 second focus settle window before they decide, so the
+// tests have the real timer limit from test/support/timing.ts.
+describe('rulepack interaction probes', { timeout: REAL_TIMER_WAIT_LIMIT_MS }, () => {
   it('returns no drafts when dialog opens, focus enters, and focus returns to trigger', async () => {
     const provider = makeRulepackProvider();
     const ctx = await makeDialogContext({
@@ -200,12 +203,38 @@ describe('rulepack interaction probes', () => {
     expect(gapsOf(output)).toEqual([]);
   });
 
-  it('fails closed for open and close lifecycle when opening dialog does not move focus inside', async () => {
+  it('rejects a different button at the original position of the opener', async () => {
+    const ctx = await makeDialogContext({ openOnClick: true, focusMovesIntoDialog: true, focusReturnsToTrigger: true });
+    ctx.page.controlNodeId = async () => 42;
+    ctx.page.focusedNodeId = async () => 43;
+    const output = await makeRulepackProvider().run(ctx);
+    expect(draftsOf(output)).toMatchObject([{ rule: 'pf-modal-focus-return', confidence: 'fail' }]);
+  });
+
+  it.each([true, false])('disambiguates simultaneous dialogs with aria-controls when present (%s)', async controlled => {
+    const ctx = await makeDialogContext({ openOnClick: true, focusMovesIntoDialog: false, focusReturnsToTrigger: true });
+    const { queryAll, axAt, getAttribute } = ctx.page;
+    ctx.page.queryAll = async selector => {
+      const items = await queryAll(selector);
+      return selector === SEL.dialog && items.length ? [element('#other'), ...items] : items;
+    };
+    ctx.page.axAt = async selector => selector === '#other' ? axNode('Other', 'dialog') : axAt(selector);
+    ctx.page.getAttribute = async (selector, name) => {
+      if (controlled && name === 'aria-controls' && selector === '#dialog-trigger') return 'dialog';
+      if (name === 'id') return selector.slice(1);
+      return getAttribute(selector, name);
+    };
+    ctx.page.activeElementWithin = async selector => selector === '#other';
+    const output = await makeRulepackProvider().run(ctx);
+    expect(draftsOf(output)).toMatchObject([{ rule: 'pf-focus-into-dialog', confidence: controlled ? 'fail' : 'unverified' }]);
+  });
+
+  it('reports both failures when focus stays outside on open and is lost on close', async () => {
     const provider = makeRulepackProvider();
     const ctx = await makeDialogContext({
       openOnClick: true,
       focusMovesIntoDialog: false,
-      focusReturnsToTrigger: true,
+      focusReturnsToTrigger: false,
     });
 
     const drafts = draftsOf(await provider.run(ctx));

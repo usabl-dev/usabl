@@ -19,7 +19,7 @@ import { makeRhdsRulepackProvider } from '../../src/providers/rhds/index.js';
 import { RHDS_RULES } from '../../src/providers/rhds/sources.js';
 import { makeRulepackProvider, PF_RULES } from '../../src/providers/rulepack/index.js';
 import { draftsOf, gapsOf, testConfig } from '../helpers.js';
-import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
+import { BROWSER_HOOK_LIMIT_MS, REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
 // The modules the fixtures use, bundled once for the browser. Icons load on demand from a package
 // the fixtures do not serve, so they stay out of the bundle and an icon simply does not draw.
@@ -275,10 +275,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('RHDS rulepack and design
     fixture = await serve(await bundleRhds());
   }, REAL_PROCESS_BUDGET_MS);
 
+  // The bundle step above keeps its own larger limit. Closing follows the rule in
+  // test/support/timing.ts.
   afterAll(async () => {
     await driver.close();
     await fixture.close();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   async function open(path: string): Promise<Page> {
     const opened = await driver.open(fixture.url(path));

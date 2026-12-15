@@ -13,10 +13,11 @@ import type { AxTreeNode, BrowserDriver, Draft, Page, Step } from '../../src/con
 import { makeRealBrowserDriver } from '../../src/deps/real.js';
 import { mapRequirementsToProviders } from '../../src/intake/map-to-providers.js';
 import { draftsOf, testConfig } from '../helpers.js';
+import { BROWSER_HOOK_LIMIT_MS } from '../support/timing.js';
 
 // Each test opens a fresh page, under a second when the machine is idle, and some wait up to the
 // settle cap after a step. The budget is set well above that, so machine load cannot decide the
-// outcome.
+// outcome. The hooks follow the rule in test/support/timing.ts.
 const BROWSER_BUDGET_MS = 60_000;
 
 function dataUrl(html: string): string {
@@ -69,12 +70,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the silent change rule i
       throw new Error('test server has no port');
     }
     baseUrl = `http://127.0.0.1:${address.port}/silent-change.html`;
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await driver.close();
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   async function withPage<T>(html: string, use: (page: Page) => Promise<T>): Promise<T> {
     const page = await driver.open(dataUrl(html));

@@ -439,17 +439,20 @@
         <ol class="steps">
           <li>
             <h3>Install usabl in your app</h3>
-            <p>Run these commands in your app directory.</p>
-            <pre><code>npm install --save-dev --save-exact usabl@0.3.0
-npx playwright install chromium</code></pre>
-            <p>Chromium is the browser usabl uses to scan your app. On Linux, if Playwright reports missing system libraries, run <code>npx playwright install --with-deps chromium</code>.</p>
+            <p>Once the release candidate is on npm, run these commands in your app directory.</p>
+            <pre><code>npm install --save-dev --save-exact usabl@0.3.0-rc.1
+npx usabl install --browser</code></pre>
+            <p>The second command installs the Chromium version usabl uses. Install any missing system libraries it lists.</p>
           </li>
           <li>
             <h3>Map your screens</h3>
             <pre><code>npx --no usabl init</code></pre>
             <p>
-              Check the server address in <code>usabl.config.json</code>. If the server address differs, update the protocol, host and port in both <code>appBaseUrl</code> and each <code>surfaces[].url</code>. Keep the route paths. Review and commit the configuration and routes. On the three-route Vite app,
-              usabl found all three entry files.
+              Check the server address in <code>usabl.config.json</code>. Update
+              <code>appBaseUrl</code> and each screen URL to match your server. Keep the route paths.
+              For each app screen that runs scripts, set <code>reachedWhen</code> to a selector
+              unique to its loaded content, such as <code>#orders-table, #orders-empty</code>.
+              Review and commit the configuration and routes.
             </p>
           </li>
           <li>

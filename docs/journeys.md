@@ -6,7 +6,7 @@ rip-out prevention.
 Personas are defined in [personas.md](./personas.md). The command arc a person types to
 reach these steady states is in [adoption-model.md](./adoption-model.md).
 
-These commands apply to usabl v0.3.0. Only `usabl check`
+These commands apply to usabl v0.3.0-rc.1. Only `usabl check`
 mints a verdict; it emits `verified`, `regression`, `not_covered`, or
 `approval_required`, or `null` for idle or crash. The stop hook and the overlay are
 projections of that verdict and never mint their own.
@@ -42,8 +42,9 @@ hook), `usabl install --claude-skill` (the on-demand `/usabl-check` skill), `usa
 **Prevention:** Accurate findings on the fixture set; `not_covered` only with a reason; the
 evidence floor keeps carried debt from blocking, so what gates is a new, unwaived
 violation above the floor, unconfirmed coverage, or a guarded policy edit. The
-`stop-hook` command always exits 0 and blocks through a stdout decision, so a wedged
-hook can never freeze the assistant through an exit code.
+`stop-hook` command exits 0 for every stop it answers and blocks through a stdout decision,
+so a wedged hook can never freeze the assistant through an exit code. It exits 2 when its
+command line is refused, such as for an unknown flag.
 
 ---
 

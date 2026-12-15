@@ -23,6 +23,7 @@ import { makeStepRunner } from '../../src/providers/keyboard-walk/steps.js';
 import { attachRowScopeToDrafts } from '../../src/providers/row-scope.js';
 import { run } from '../../src/run.js';
 import { checkPage } from '../../src/surfaces/playwright-helper.js';
+import { BROWSER_HOOK_LIMIT_MS } from '../support/timing.js';
 
 const BROKEN = '<button type="button"><svg aria-hidden="true" width="12" height="12"></svg></button>';
 const NAMED = '<button type="button" aria-label="Open actions">Actions</button>';
@@ -88,14 +89,15 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('row identity edge cases 
   let fixture: Fixture;
   const driver = makeRealBrowserDriver({ readyTimeoutMs: 20_000 });
 
+  // Hook limits follow the rule in test/support/timing.ts. The tests keep their own larger limits.
   beforeAll(async () => {
     fixture = await makeServer();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await driver.close();
     await fixture.close();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   function configFor(url: string, reachedSelector?: string): UsablConfig {
     return {
@@ -134,7 +136,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('row identity edge cases 
   ): Promise<{ baselineFloor: string | null; baselineExit: number; result: Result }> {
     setPhase('before');
     const url = fixture.set(path, page(before, headScript));
-    const config = configFor(url);
+    const config = configFor(url, headScript === '' ? undefined : '#jobs');
     let floorJson: string | null = null;
     const outcome = await runBaseline(depsFor(config, null), config, {
       writeFile: async (_path, contents) => {
@@ -282,7 +284,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('row identity edge cases 
       '<p><button type="button" id="vanish" onclick="document.querySelectorAll(\'[data-vanish]\').forEach((e) => e.remove())">Remove</button></p>';
     const brokenRow = `<tr data-row-key="r1"><td>job</td><td><button type="button" data-vanish="1"><svg aria-hidden="true" width="12" height="12"></svg></button></td></tr>`;
     const url = fixture.set('/vanish', page(vanish + table(brokenRow + keyedRow('r2', false), ' id="jobs"')));
-    const config = configFor(url);
+    const config = configFor(url, '#jobs');
 
     // The floor a version 2 baseline wrote: findings keyed the old way. A floor entry on another
     // screen makes this run use the old scheme without raising the migration gap for this screen.
@@ -622,7 +624,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('row identity edge cases 
           try {
             const pw = await context.newPage();
             await pw.goto(`${fixture.origin}${path}`);
-            const result = await checkPage(pw, { keyboardWalk: false });
+            const result = await checkPage(pw, { reachedWhen: '#jobs', keyboardWalk: false });
             return result.drafts
               .filter((d) => d.rule === 'button-name')
               .map((d) => d.evidence.extra?.['rowScope'] ?? null);

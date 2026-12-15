@@ -23,6 +23,7 @@ import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 // in for a second process that writes while the check runs.
 const state = vi.hoisted(() => ({
   scanned: [] as string[],
+  affected: [] as string[],
   // How many times the check listed the working tree's changes.
   listings: 0,
   drafts: {} as Record<string, unknown[]>,
@@ -56,12 +57,18 @@ vi.mock('../../src/deps/build.js', async (importOriginal) => {
           scan: async (screen) => {
             state.scanned.push(screen.id);
             const scanned = await fake.checkRunner.scan(screen);
-            return { ...scanned, drafts: (state.drafts[screen.id] ?? []) as typeof scanned.drafts };
+            return { ...scanned, drafts: (state.drafts[screen.url] ?? state.drafts[screen.id] ?? []) as typeof scanned.drafts };
           },
         },
       };
     },
   };
+});
+
+vi.mock('../../src/run.js', async (importOriginal) => {
+  const engine = await importOriginal<typeof import('../../src/run.js')>();
+  const { recordAffected } = await import('../support/record-affected.js');
+  return { ...engine, run: recordAffected(engine.run, state.affected) };
 });
 
 const { main } = await import('../../src/cli.js');
@@ -107,12 +114,13 @@ async function storedBase(): Promise<unknown> {
   return (JSON.parse(await readFile(join(repo, '.usabl', 'receipt.json'), 'utf8')) as { baseRevision: unknown }).baseRevision;
 }
 
-async function check(...args: string[]): Promise<{ code: number; stdout: string; stderr: string; scanned: string[] }> {
+async function check(...args: string[]): Promise<{ code: number; stdout: string; stderr: string; scanned: string[]; affected: string[] }> {
   stdout = [];
   stderr = [];
   state.scanned = [];
+  state.affected.length = 0;
   const code = await main(['check', ...args]);
-  return { code, stdout: stdout.join(''), stderr: stderr.join(''), scanned: [...state.scanned] };
+  return { code, stdout: stdout.join(''), stderr: stderr.join(''), scanned: [...state.scanned], affected: [...state.affected] };
 }
 
 type RealPorts = ReturnType<typeof makeStopHookRunnerPorts>;
@@ -123,10 +131,11 @@ async function stop(
   input = '{}',
   pins: ReturnType<typeof memoryPinStore> = memoryPinStore(),
   overrides: { readConfigBytes?: (real: () => Promise<ConfigBytesRead>) => Promise<ConfigBytesRead> } = {},
-): Promise<{ stderr: string; stdout: string; scanned: string[] }> {
+): Promise<{ stderr: string; stdout: string; scanned: string[]; affected: string[] }> {
   const out: string[] = [];
   const said: string[] = [];
   state.scanned = [];
+  state.affected.length = 0;
   const real = makeStopHookRunnerPorts({ startDir: repo, env: {} });
   const wrap = overrides.readConfigBytes;
   const ports = {
@@ -141,7 +150,7 @@ async function stop(
     },
   };
   await runStopHookFromStdin(input, ports);
-  return { stderr: out.join(''), stdout: said.join(''), scanned: [...state.scanned] };
+  return { stderr: out.join(''), stdout: said.join(''), scanned: [...state.scanned], affected: [...state.affected] };
 }
 
 // The block a stop sent, or null when it let the stop through.
@@ -194,7 +203,8 @@ describe('usabl check --branch-scope', { timeout: REAL_PROCESS_BUDGET_MS }, () =
 
     const ran = await check('--branch-scope');
     expect(ran.code).toBe(0);
-    expect(ran.scanned).toEqual(['home']);
+    expect(ran.affected).toEqual(['home']);
+    expect(ran.scanned).toEqual(['home', 'other']);
     expect(await storedBase()).toBe(git('rev-parse', 'main').trim());
 
     const next = await stop();
@@ -251,7 +261,8 @@ describe('usabl check --branch-scope', { timeout: REAL_PROCESS_BUDGET_MS }, () =
 
     const plain = await check();
     expect(plain.code).toBe(0);
-    expect(plain.scanned).toEqual(['home']);
+    expect(plain.affected).toEqual(['home']);
+    expect(plain.scanned).toEqual(['home', 'other']);
     expect(await storedBase()).toBeNull();
 
     const next = await stop();
@@ -267,7 +278,8 @@ describe('usabl check --branch-scope', { timeout: REAL_PROCESS_BUDGET_MS }, () =
 
     const ran = await check('--branch-scope');
     expect(ran.code).toBe(0);
-    expect(ran.scanned).toEqual(['home']);
+    expect(ran.affected).toEqual(['home']);
+    expect(ran.scanned).toEqual(['home', 'other']);
     expect(ran.stderr).toContain(
       'Note: usabl found no trusted branch to compare this branch with, because git records no default branch for origin',
     );
@@ -334,7 +346,8 @@ describe('usabl check --branch-scope', { timeout: REAL_PROCESS_BUDGET_MS }, () =
       git('commit', '-q', '-am', 'change the app');
       const ran = await check('--branch-scope', '--config', path);
       expect(ran.code).toBe(0);
-      expect(ran.scanned).toEqual(['home']);
+      expect(ran.affected).toEqual(['home']);
+      expect(ran.scanned).toEqual(['home', 'other']);
       expect(await storedBase()).toBe(git('rev-parse', 'main').trim());
     });
   }
@@ -351,7 +364,8 @@ describe('usabl check --branch-scope', { timeout: REAL_PROCESS_BUDGET_MS }, () =
     const ran = await check('--branch-scope', '--config', '../usabl.config.json');
     expect(ran.stderr).not.toContain('--branch-scope cannot be combined with --config');
     expect(ran.code).toBe(0);
-    expect(ran.scanned).toEqual(['home']);
+    expect(ran.affected).toEqual(['home']);
+    expect(ran.scanned).toEqual(['home', 'other']);
     expect(await storedBase()).toBe(git('rev-parse', 'main').trim());
     const stopped = await stop();
     expect(stopped.scanned).toEqual([]);
@@ -465,7 +479,8 @@ describe('policy changed on the branch since the starting commit', { timeout: RE
     git('commit', '-q', '-m', 'change the app and waive its barrier');
 
     const stopped = await stop();
-    expect(stopped.scanned).toEqual(['home']);
+    expect(stopped.affected).toEqual(['home']);
+    expect(stopped.scanned).toEqual(['home', 'other']);
     expectApprovalBlock(stopped, '.usabl-waivers.json');
     // The waiver is read at the starting commit, where it does not exist, so the barrier counts.
     expect(blockReason(stopped)).toContain('color-contrast');
@@ -484,7 +499,8 @@ describe('policy changed on the branch since the starting commit', { timeout: RE
     expect(git('show', '--name-only', '--format=', 'HEAD').trim()).toBe('.usabl-evidence.json');
 
     const stopped = await stop();
-    expect(stopped.scanned).toEqual(['home']);
+    expect(stopped.affected).toEqual(['home']);
+    expect(stopped.scanned).toEqual(['home', 'other']);
     expectApprovalBlock(stopped, '.usabl-evidence.json');
     expect(blockReason(stopped)).toContain('color-contrast');
     await expectApprovalCheck('.usabl-evidence.json');
@@ -499,7 +515,8 @@ describe('policy changed on the branch since the starting commit', { timeout: RE
 
     const stopped = await stop();
     // The scan plans from the config at the starting commit, so the changed screen is checked.
-    expect(stopped.scanned).toEqual(['home']);
+    expect(stopped.affected).toEqual(['home']);
+    expect(stopped.scanned).toEqual(['home', 'other']);
     expectApprovalBlock(stopped, 'usabl.config.json');
     expect(stopped.stderr).not.toContain('NO VERDICT: IDLE');
     await expectApprovalCheck('usabl.config.json');
@@ -514,7 +531,8 @@ describe('policy changed on the branch since the starting commit', { timeout: RE
     git('commit', '-q', '-m', 'change the app and the routes');
 
     const stopped = await stop();
-    expect(stopped.scanned).toEqual(['home']);
+    expect(stopped.affected).toEqual(['home']);
+    expect(stopped.scanned).toEqual(['home', 'other']);
     expectApprovalBlock(stopped, 'usabl.routes.json');
     await expectApprovalCheck('usabl.routes.json');
   });
@@ -530,7 +548,8 @@ describe('policy changed on the branch since the starting commit', { timeout: RE
     git('commit', '-q', '-am', 'change the app');
 
     const stopped = await stop();
-    expect(stopped.scanned).toEqual(['home']);
+    expect(stopped.affected).toEqual(['home']);
+    expect(stopped.scanned).toEqual(['home', 'other']);
     expect(blockReason(stopped)).toBeNull();
     expect(stopped.stderr.startsWith('VERIFIED')).toBe(true);
     const ran = await check('--branch-scope');
@@ -552,7 +571,8 @@ describe('policy changed on the branch since the starting commit', { timeout: RE
 
     const stopped = await stop(JSON.stringify({ session_id: 'session-one' }));
     expect(blockReason(stopped)).toBeNull();
-    expect(stopped.scanned).toEqual(['home']);
+    expect(stopped.affected).toEqual(['home']);
+    expect(stopped.scanned).toEqual(['home', 'other']);
     expect(stopped.stderr.startsWith('VERIFIED (exit 0, policy from this branch, not approved yet)')).toBe(true);
     expect(stopped.stderr).toContain('Note: this branch sets usabl up.');
   });
@@ -581,7 +601,8 @@ describe('policy changed on the branch since the starting commit', { timeout: RE
     await write('src/App.tsx', 'export const App = 2;\n');
 
     const stopped = await stop();
-    expect(stopped.scanned).toEqual(['home']);
+    expect(stopped.affected).toEqual(['home']);
+    expect(stopped.scanned).toEqual(['home', 'other']);
     expect(blockReason(stopped)).toBeNull();
     expect(stopped.stderr.startsWith('VERIFIED')).toBe(true);
     expect(stopped.stderr).toContain('Note: usabl found no trusted branch to compare this branch with');
@@ -598,7 +619,7 @@ describe('a check planned with another config leaves no receipt a stop can use',
   const elsewhere = {
     ...config,
     surfaces: [
-      { id: 'home', url: 'http://127.0.0.1:5173/', files: ['src/Other.tsx'] },
+      { id: 'home', url: 'http://127.0.0.1:5173/alternate-home', files: ['src/Other.tsx'] },
       { id: 'other', url: 'http://127.0.0.1:5173/other', files: ['src/App.tsx'] },
     ],
   };
@@ -613,7 +634,7 @@ describe('a check planned with another config leaves no receipt a stop can use',
     // git ignores the link, as a link a developer keeps out of the repository is. A link git lists
     // whose target is outside the repository makes every tree read differ, so no run would verify.
     await writeFile(join(repo, '.git', 'info', 'exclude'), '/x\n', { flag: 'a' });
-    state.drafts = { home: [homeBarrier] };
+    state.drafts = { 'http://127.0.0.1:5173/': [homeBarrier] };
   });
 
   afterEach(async () => {
@@ -622,7 +643,8 @@ describe('a check planned with another config leaves no receipt a stop can use',
 
   async function expectStopChecksHome(): Promise<void> {
     const next = await stop();
-    expect(next.scanned).toEqual(['home']);
+    expect(next.affected).toEqual(['home']);
+    expect(next.scanned).toEqual(['home', 'other']);
     expect(next.stderr).not.toContain('not re-scanned');
     expect(blockReason(next)).not.toBeNull();
   }
@@ -656,7 +678,8 @@ describe('a check planned with another config leaves no receipt a stop can use',
 
       const ran = await check('--config', path);
       expect(ran.code).toBe(0);
-      expect(ran.scanned).toEqual(['other']);
+      expect(ran.affected).toEqual(['other']);
+      expect(ran.scanned).toEqual(['other', 'home']);
       expect(ran.stderr).toContain('usabl: saved no receipt for this run');
       await expect(readFile(join(repo, '.usabl', 'receipt.json'), 'utf8')).rejects.toThrow();
       await expectStopChecksHome();
@@ -706,7 +729,8 @@ describe('a check planned with another config leaves no receipt a stop can use',
     state.listings = 0;
     const ran = await check();
     expect(ran.code).toBe(0);
-    expect(ran.scanned).toEqual(['home']);
+    expect(ran.affected).toEqual(['home']);
+    expect(ran.scanned).toEqual(['home', 'other']);
     expect(state.listings).toBe(1);
   });
 
@@ -751,7 +775,8 @@ describe('a check planned with another config leaves no receipt a stop can use',
       await rm(join(repo, '.usabl'), { recursive: true, force: true });
       const ran = await check(...args);
       expect(ran.code, args.join(' ')).toBe(0);
-      expect(ran.scanned).toEqual(['home']);
+      expect(ran.affected).toEqual(['home']);
+      expect(ran.scanned).toEqual(['home', 'other']);
       expect(ran.stderr).not.toContain('saved no receipt');
       const next = await stop();
       expect(next.scanned, args.join(' ')).toEqual([]);
@@ -771,7 +796,7 @@ describe('a config swapped while usabl checks leaves no receipt', { timeout: REA
       {
         ...config,
         surfaces: [
-          { id: 'home', url: 'http://127.0.0.1:5173/', files: ['src/Other.tsx'] },
+          { id: 'home', url: 'http://127.0.0.1:5173/alternate-home', files: ['src/Other.tsx'] },
           { id: 'other', url: 'http://127.0.0.1:5173/other', files: ['src/App.tsx'] },
         ],
       },
@@ -780,21 +805,23 @@ describe('a config swapped while usabl checks leaves no receipt', { timeout: REA
     ) + '\n';
 
   async function expectSwapLeavesNoReceipt(args: string[]): Promise<void> {
-    state.drafts = { home: [homeBarrier] };
+    state.drafts = { 'http://127.0.0.1:5173/': [homeBarrier] };
     await writeFile(join(repo, 'usabl.config.json'), weakText);
     state.onBuild = async () => {
       await writeFile(join(repo, 'usabl.config.json'), committedText);
     };
 
     const ran = await check(...args);
-    expect(ran.scanned).toEqual(['other']);
+    expect(ran.affected).toEqual(['other']);
+    expect(ran.scanned).toEqual(['other', 'home']);
     expect(ran.stderr).toContain('usabl: saved no receipt for this run');
     expect(ran.stderr).toContain('usabl.config.json at the repository root changed while usabl was checking');
     await expect(readFile(join(repo, '.usabl', 'receipt.json'), 'utf8')).rejects.toThrow();
     expect(git('status', '--porcelain', '--', 'usabl.config.json')).toBe('');
 
     const next = await stop();
-    expect(next.scanned).toEqual(['home']);
+    expect(next.affected).toEqual(['home']);
+    expect(next.scanned).toEqual(['home', 'other']);
     expect(next.stderr).not.toContain('not re-scanned');
     expect(blockReason(next)).not.toBeNull();
   }
@@ -844,7 +871,8 @@ describe('a config swapped while usabl checks leaves no receipt', { timeout: REA
 
     const ran = await check();
     expect(ran.code).toBe(0);
-    expect(ran.scanned).toEqual(['home']);
+    expect(ran.affected).toEqual(['home']);
+    expect(ran.scanned).toEqual(['home', 'other']);
     expect(ran.stderr).not.toContain('saved no receipt');
     await expect(readFile(join(repo, '.usabl', 'receipt.json'), 'utf8')).resolves.toContain('localFilesHash');
     const next = await stop();
@@ -860,7 +888,8 @@ describe('a config swapped while usabl checks leaves no receipt', { timeout: REA
     await write('src/App.tsx', 'export const App = 2;\n');
 
     const first = await stop();
-    expect(first.scanned).toEqual(['home']);
+    expect(first.affected).toEqual(['home']);
+    expect(first.scanned).toEqual(['home', 'other']);
     expect(first.stderr).not.toContain('saved no receipt');
     const next = await stop();
     expect(next.scanned).toEqual([]);
@@ -881,13 +910,15 @@ describe('a config swapped while usabl checks leaves no receipt', { timeout: REA
       },
     });
     expect(reads).toBe(2);
-    expect(first.scanned).toEqual(['home']);
+    expect(first.affected).toEqual(['home']);
+    expect(first.scanned).toEqual(['home', 'other']);
     expect(first.stderr).toContain('saved no receipt for this run');
     expect(first.stderr).toContain('usabl.config.json at the repository root changed while usabl was checking');
     await expect(readFile(join(repo, '.usabl', 'receipt.json'), 'utf8')).rejects.toThrow();
 
     const next = await stop();
-    expect(next.scanned).toEqual(['home']);
+    expect(next.affected).toEqual(['home']);
+    expect(next.scanned).toEqual(['home', 'other']);
     expect(next.stderr).not.toContain('not re-scanned');
   });
 });
@@ -965,7 +996,8 @@ describe('a branch that sets usabl up', { timeout: REAL_PROCESS_BUDGET_MS }, () 
 
     const stopped = await stop();
     expect(blockReason(stopped)).toBeNull();
-    expect(stopped.scanned).toEqual(['home']);
+    expect(stopped.affected).toEqual(['home']);
+    expect(stopped.scanned).toEqual(['home', 'other']);
     expect(stopped.stderr.startsWith(`VERIFIED (exit 0, ${SETUP_VERDICT}): the gate verified this change.`)).toBe(true);
     expect(stopped.stderr).toContain(SETUP_NOTE);
     expect(stopped.stderr).toContain('a code owner must approve it');
@@ -998,7 +1030,8 @@ describe('a branch that sets usabl up', { timeout: REAL_PROCESS_BUDGET_MS }, () 
 
     const ran = await check('--branch-scope');
     expect(ran.code).toBe(0);
-    expect(ran.scanned).toEqual(['home']);
+    expect(ran.affected).toEqual(['home']);
+    expect(ran.scanned).toEqual(['home', 'other']);
     expect(ran.stdout.split('\n')[0]).toContain(`VERIFIED (exit 0, ${SETUP_VERDICT})`);
     expect(ran.stderr).toContain(SETUP_NOTE);
     expect(await storedBase()).toBe(git('rev-parse', 'main').trim());
@@ -1082,7 +1115,8 @@ describe('a branch made before usabl was set up on the trusted branch', { timeou
 
     const stopped = await stop();
     expect(blockReason(stopped)).toBeNull();
-    expect(stopped.scanned).toEqual(['home']);
+    expect(stopped.affected).toEqual(['home']);
+    expect(stopped.scanned).toEqual(['home', 'other']);
     expect(stopped.stderr.startsWith('VERIFIED (exit 0): the gate verified this change.')).toBe(true);
   });
 
@@ -1217,10 +1251,11 @@ describe('a project folder outside any repository', { timeout: REAL_PROCESS_BUDG
     return folder;
   }
 
-  async function stopIn(folder: string, projectDir: string | null): Promise<{ stderr: string; stdout: string; scanned: string[] }> {
+  async function stopIn(folder: string, projectDir: string | null): Promise<{ stderr: string; stdout: string; scanned: string[]; affected: string[] }> {
     const out: string[] = [];
     const said: string[] = [];
     state.scanned = [];
+  state.affected.length = 0;
     const ports = {
       ...makeStopHookRunnerPorts({ startDir: folder, env: projectDir === null ? {} : { CLAUDE_PROJECT_DIR: projectDir } }),
       pins: memoryPinStore(),
@@ -1232,7 +1267,7 @@ describe('a project folder outside any repository', { timeout: REAL_PROCESS_BUDG
       },
     };
     await runStopHookFromStdin(stopInput({ session: 'session-one' }), ports);
-    return { stderr: out.join(''), stdout: said.join(''), scanned: [...state.scanned] };
+    return { stderr: out.join(''), stdout: said.join(''), scanned: [...state.scanned], affected: [...state.affected] };
   }
 
   function expectNamed(text: string, name: string): void {

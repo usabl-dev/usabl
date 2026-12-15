@@ -62,6 +62,12 @@ describe('doctor and scanner versions', () => {
     expect(report.nextStep).toContain(scannerVersionFix(['axe-core', 'Playwright']));
   });
 
+  it.each(['unknown', 'missing'] as const)('uses the scanner installer when Chromium is %s', async state => {
+    const report = await browserReport({ probePlaywrightChromium: async () => state });
+    expect(report.nextStep).toContain('usabl install --browser');
+    expect(report.nextStep).not.toContain('npx playwright');
+  });
+
   it('keeps a missing Chromium as missing, since installing it comes first', async () => {
     const report = await browserReport({
       probePlaywrightChromium: async () => 'missing',

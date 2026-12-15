@@ -116,8 +116,7 @@ function dependencyFields(raw: string | null): string | null {
 
 /**
  * Each changed file that is a dependency change of the configured app, sorted by path.
- * The files given are the ones the planner did not already count as UI. trusted reads the trusted
- * ref, which is what a package.json in the tree is compared against.
+ * A manifest can also be a UI file. The trusted reader supplies its earlier dependency fields.
  */
 export async function dependencyChanges(
   fs: FsGlob,
@@ -125,7 +124,10 @@ export async function dependencyChanges(
   files: readonly string[],
   trusted?: TrustedRead,
 ): Promise<DependencyChange[]> {
-  const candidates = [...new Set(files)].sort();
+  const candidates = [...new Set(files)].filter(file => {
+    const name = path.basename(file);
+    return name === 'package.json' || LOCKFILES.includes(name);
+  }).sort();
   if (candidates.length === 0) return [];
   const dirs = await appDirs(fs, config, trusted);
   const lockfiles = new Set<string>();

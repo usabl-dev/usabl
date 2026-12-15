@@ -60,6 +60,7 @@ export function makeFakePage(overrides: Partial<Page> = {}): Page {
   return {
     // No real wait. A declared probe is asked once, as if the page were settled at once, so a fake
     // reports held or timed-out the way the real wait would on a page that never changes.
+    hasAppScript: async () => false,
     gotoReady: async (readyWhen) => {
       if (readyWhen === undefined) return { signal: 'not-declared' };
       return { signal: (await readyWhen.holds()) ? 'held' : 'timed-out' };
@@ -111,6 +112,12 @@ export function makeFakePage(overrides: Partial<Page> = {}): Page {
     activeUnreadRegion: async () => null,
     // Nor any modal dialog, so no dialog holds focus.
     activeModalDialogs: async () => [],
+    // The stop facts read the modal dialogs through the page's own activeModalDialogs, so a test
+    // that scripts that one scripts both. A fake page has no DOM, so it has no element to read
+    // scroll facts from.
+    async activeStopFacts(this: Page) {
+      return { modals: await this.activeModalDialogs(), element: null };
+    },
     // A fake page has no DOM, so no element has a backend node id to report.
     focusedNodeId: async () => null,
     // Nor one for the control a click step names.
@@ -120,6 +127,8 @@ export function makeFakePage(overrides: Partial<Page> = {}): Page {
     fullAxTree: async () => ({ kind: 'tree', documentNodeId: null, nodes: [] }),
     designAxTree: async () => ({ kind: 'tree', nodes: [] }),
     axAt: async () => null,
+    // A fake page has no DOM, so no path names an element on it.
+    axAtTarget: async () => ({ kind: 'unreadable', reason: 'element-missing' }),
     // A fake page has no shadow roots and no markup, so neither read finds an element.
     axInShadowRoot: async () => null,
     hostMarkup: async () => null,
@@ -130,6 +139,8 @@ export function makeFakePage(overrides: Partial<Page> = {}): Page {
     // No DOM, so no element sits in a keyed table row, and drafts key as they did before row keys.
     rowContext: async () => ({ kind: 'none' }),
     focusedRowContext: async () => ({ kind: 'none' }),
+    // A fake page has no DOM nodes, so no element has a key a row could be read by.
+    rowContextAtKey: async () => ({ kind: 'unreadable', reason: 'element-missing' }),
     close: async () => {},
     setViewport: async () => {},
     setZoom: async () => {},

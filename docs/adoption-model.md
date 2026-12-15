@@ -4,7 +4,7 @@ How developers and teams discover, try, integrate, and expand usabl, and how
 contributors join the project. This is an open-source adoption funnel, not a sales
 pipeline.
 
-Every command named here is a command in v0.3.0. The
+Every command named here is a command in v0.3.0-rc.1. The
 adoption arc a person actually types is:
 
 ```
@@ -38,10 +38,9 @@ each stage matters; this section is what a team actually types, in order.
 
 ### Phase 1: scaffold the policy (human)
 
-1. (human) Start the app in a Git repository with Node.js 22 or later. In the app
-   directory, run `npm install --save-dev --save-exact usabl@0.3.0`, then
-   `npx playwright install chromium`. The generated CI workflow pins the engine to a
-   commit of `usabl-dev/usabl`.
+1. (human) Start the app in a Git repository with Node.js 22 or later. Follow the
+   [installation guide](../README.md#install) and run `npx usabl install --browser`
+   from the app root. The generated CI workflow pins the engine to a commit.
 2. (automatic, `usabl init`) Drafts `usabl.config.json` and `usabl.routes.json` from
    the working tree. It infers `appBaseUrl` from the Vite port and https setting, reads
    the app router for screens, and seeds the interface globs, the wide-impact globs, and
@@ -52,7 +51,8 @@ each stage matters; this section is what a team actually types, in order.
    when it derives no route it skips `usabl.routes.json` and says how to map screens by
    hand. If a `usabl.routes.json` already exists then, it refuses even with `--force`,
    writes nothing, and names the file to review or delete.
-3. (human) Review the two drafts; the routes and globs are drafts, not measured facts.
+3. (human) Check the routes and globs. For each app screen that runs scripts, set
+   `reachedWhen` to a control or message unique to the loaded screen.
    `init` reads JSX routes, data routers, route config arrays rendered through `map` (the
    PatternFly seed shape), lazy routes, and nested routes. Each route it cannot read, and
    each one it read on an assumption, is a `Review:` line with the file and line. Add
@@ -85,7 +85,18 @@ each stage matters; this section is what a team actually types, in order.
    intermittent, by screen and rule, and are not recorded; see
    [Screens that show live data](#screens-that-show-live-data). It refuses when other
    guarded paths are dirty, when either scan crashed or had coverage gaps, or when nothing
-   matched the interface globs.
+   matched the interface globs. It also refuses, with exit 2, to write a screen id or element
+   key with a URL parameter whose name looks like a credential, such as `token`, `session`, or
+   `api_key` (and, in a screen id, `code` or `key`), in the query, the fragment, or a path
+   parameter. The message names the field, the screen without its URL parameters, and the
+   word that matched, never the value, and says what to change. A floor that already holds
+   such an identity blocks every later baseline until that entry is removed or renamed. For a
+   screen id, rename it in `usabl.config.json` and replace the old id in
+   `.usabl-evidence.json` in the same change, so its debt is kept. For an element key carried
+   from the old floor, declare `reachedWhen` for its screen, or delete that one entry from
+   `.usabl-evidence.json` by hand, which only makes the gate stricter. The floor is a guarded
+   file, so a code owner reviews that change. See
+   [the ground truth](ground-truth.md#evidence-floor).
 9. (human) Review and merge the floor as an `approval_required` accept. After it lands,
    carried debt does not gate. New, unwaived barriers above the floor still do, and so do
     unconfirmed coverage and later edits to the guarded policy files. When barriers are fixed,
@@ -144,7 +155,12 @@ that, and what to do.
   identity across rows. usabl still compares it the old way, and on screens where it now finds
   barriers in keyed rows it reports a coverage gap until you run `usabl baseline` and merge the
   version 3 floor. `usabl baseline` itself does not refuse on that gap, or on the version 1 gap,
-  because it is the command that clears them. A waiver scoped to one element key of such a control names the old key; rewrite
+  because it is the command that clears them. It does refuse, with exit 3, when an entry of the
+  old floor would be carried because the run could not confirm its screen rendered: that entry
+  may count accessibility barriers in table rows, and a version 3 floor would read it as
+  accessibility barriers outside them.
+  Declare `reachedWhen` for that screen and run it again, or remove the entry on purpose with
+  `usabl floor prune --unconfirmed` first. A waiver scoped to one element key of such a control names the old key; rewrite
   it with the new key from `usabl check --json`.
 
 ### Phase 4: install the surfaces (human, one draft per run)
@@ -299,9 +315,8 @@ read as a useful open tool.
 
 **Friction risk:**
 
-- Playwright browser is missing or slow to install (document
-  `npx playwright install chromium` as a prerequisite; the engine drives Chromium
-  through Playwright)
+- Chromium is missing or slow to install. In 0.3.0, run `npx usabl install --browser`
+  before checking the app.
 - No config yet, so `check` has nothing to load (this is why `init` comes first)
 - Too many findings on a legacy app, which feels noisy before the floor is set
 
@@ -458,7 +473,7 @@ PatternFly team accepts the upstream rulepack proposal.
 
 | Channel | Purpose |
 |---|---|
-| **npm** (`usabl`) | Install usabl as a development dependency with `npm install --save-dev --save-exact usabl@0.3.0`. Run `npx playwright install chromium` before the first scan. |
+| **npm** (`usabl`) | Install usabl as a development dependency with `npm install --save-dev --save-exact usabl@0.3.0-rc.1`. Run `npx usabl install --browser` before the first scan. |
 | **GitHub** (`usabl-dev/usabl`) | Source, issues, contributions, releases (Apache-2.0) |
 | **GitHub Action draft** | `usabl install --ci` writes the workflow; you pin the engine SHA and require the `usabl-required` check |
 

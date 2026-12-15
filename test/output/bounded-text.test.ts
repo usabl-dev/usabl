@@ -161,6 +161,72 @@ describe('assembleBoundedMessage', () => {
     expect(withPiece).toContain('1 line(s) omitted');
   });
 
+  it('gives advisory groups only the room the blocking message leaves, at every budget', () => {
+    const groups = Array.from({ length: 6 }, (_, index) => ({
+      headline: `- accessibility barrier ${index + 1}: [new serious]`,
+      pieces: [`accessibility barrier ${index + 1}: axe/rule-${index}`, `fix (${index + 1}): ${'f'.repeat(40 + index * 7)}`],
+    }));
+    const advisoryGroups = Array.from({ length: 3 }, (_, index) => ({
+      headline: `- advisory ${index + 1} (preview): [new moderate]`,
+      pieces: [`advisory ${index + 1}: voicing/rule-${index}`, `advisory experience (${index + 1}): ${'e'.repeat(30)}`],
+    }));
+    const base = {
+      scaffold: ['REGRESSION (exit 1): meaning.', 'Next: fix them.'],
+      keep: 1,
+      pieces: ['engine summary: s'],
+      keepPieces: 1,
+      groups,
+      groupHeading: 'Accessibility barriers:',
+      groupFooter: () => null,
+      tailPieces: ['not evaluated: one gap'],
+      frame: frameUntrustedBlock,
+    };
+    const advisory = {
+      advisoryGroups,
+      advisoryHeading: 'Advisory (non-gating): usabl does not block on these.',
+      advisoryFooter: (shown: number) => (shown < advisoryGroups.length ? `${shown} of ${advisoryGroups.length} advisory groups shown` : null),
+    };
+    const isAdvisoryLine = (line: string): boolean =>
+      line.startsWith('Advisory (non-gating)') || line.includes('advisory') || line.startsWith('[shortened to fit');
+    const leftOut = (message: string): string | null => /(\d+) accessibility barrier\(s\)/.exec(message)?.[1] ?? null;
+    const whole = assembleBoundedMessage({ ...base, ...advisory, budget: 100_000 });
+
+    let sawEdge = false;
+    for (let budget = 200; budget <= whole.length + 10; budget += 1) {
+      const alone = assembleBoundedMessage({ ...base, budget });
+      const both = assembleBoundedMessage({ ...base, ...advisory, budget });
+      expect(both.split('\n').filter((line) => !isAdvisoryLine(line)), `budget ${budget}`).toEqual(
+        alone.split('\n').filter((line) => !isAdvisoryLine(line)),
+      );
+      expect(leftOut(both), `budget ${budget}`).toBe(leftOut(alone));
+      expect(both.length, `budget ${budget}`).toBeLessThanOrEqual(Math.max(budget, alone.length));
+      if (alone.length === budget && !alone.includes('[shortened')) {
+        sawEdge = true;
+      }
+    }
+    // The sweep passed the exact budget at which the blocking message just fits.
+    expect(sawEdge).toBe(true);
+  });
+
+  it('names the advisory groups it leaves out when there is room for the note', () => {
+    const groups = [{ headline: '- accessibility barrier 1: [new serious]', pieces: ['accessibility barrier 1: axe/a'] }];
+    const advisoryGroups = Array.from({ length: 3 }, (_, index) => ({
+      headline: `- advisory ${index + 1} (preview): [new moderate]`,
+      pieces: [`advisory ${index + 1}: voicing/rule-${index} ${'e'.repeat(200)}`],
+    }));
+    const base = { scaffold: ['REGRESSION (exit 1): meaning.'], keep: 1, pieces: [], groups, frame: frameUntrustedBlock };
+    const alone = assembleBoundedMessage({ ...base, budget: 100_000 });
+
+    const out = assembleBoundedMessage({ ...base, advisoryGroups, advisoryHeading: 'Advisory:', budget: alone.length + 500 });
+
+    expect(out.length).toBeLessThanOrEqual(alone.length + 500);
+    expect(out).toContain('- accessibility barrier 1: [new serious]');
+    expect(out).toContain('- advisory 1 (preview)');
+    expect(out).not.toContain('- advisory 3 (preview)');
+    expect(out).toMatch(/\(\d advisory finding group\(s\) left out\)/);
+    expect(out).not.toMatch(/accessibility barrier\(s\) left out/);
+  });
+
   it('keeps the production budgets where the caps were sized', () => {
     expect(AGENT_MESSAGE_BUDGET).toBe(16_500);
     expect(SELF_CHECK_MESSAGE_BUDGET).toBe(20_000);

@@ -11,7 +11,8 @@
  */
 import type { HistoryReader } from '../contracts/index.js';
 import { RefRefusedError } from '../deps/git.js';
-import { scrubOutboundData, scrubString } from '../surfaces/scrub.js';
+import { boundField } from '../output/bounded-text.js';
+import { HIDDEN_RULE_ID_REASON, printedRuleId, printedScreen, scrubOutboundData, scrubString, shownRuleId } from '../surfaces/scrub.js';
 import { buildLedger, LedgerInvariantError, type Ledger, type LedgerRow, type LedgerState, type LedgerStateTotals } from './ledger.js';
 import { LedgerLimitError, readLedgerSources, type LedgerGit, type LedgerReadOptions } from './ledger-git.js';
 
@@ -125,12 +126,16 @@ export function formatLedger(ledger: Ledger): string {
       stateCell(row),
       row.firstSeen.date.slice(0, 10),
       row.lastChange.date.slice(0, 10),
-      row.screenId,
-      row.rule,
+      // The ledger was scrubbed whole before it was formatted. A screen id and a rule id come from
+      // committed floors, which a hand edit can fill with anything, so they print the way baseline
+      // prints them: a credential parameter removed, a rule id checked, and both cut.
+      printedScreen(row.screenId),
+      printedRuleId(row.rule),
       notesCell(row),
-      row.elementKey ?? '(counted, no element)',
+      row.elementKey === null ? '(counted, no element)' : boundField(row.elementKey, 'elementKey'),
     ]);
     lines.push(...table([header, ...body]));
+    if (ledger.rows.some((row) => shownRuleId(row.rule) === null)) lines.push(HIDDEN_RULE_ID_REASON);
   }
   lines.push(
     '',
@@ -161,7 +166,7 @@ export function formatLedger(ledger: Ledger): string {
       const touched =
         rows.length === ledger.rows.length
           ? 'This touches every row.'
-          : `Rows: ${rows.map((row) => `${row.screenId}, ${row.rule}`).join('; ')}.`;
+          : `Rows: ${rows.map((row) => `${printedScreen(row.screenId)}, ${printedRuleId(row.rule)}`).join('; ')}.`;
       lines.push(`- ${detail} ${touched}`);
     }
   }

@@ -28,7 +28,7 @@ import { markUnseenScreens, walkStayedOnBody } from '../coverage/unseen.js';
 import { makeFsGlob } from '../deps/fs.js';
 import { adoptPage } from '../deps/real.js';
 import { readStorageStateEnv } from '../deps/session.js';
-import { parseUsablConfig } from '../intake/config.js';
+import { parseSelector, parseUsablConfig } from '../intake/config.js';
 import { assertIdField } from '../intake/input-refusal.js';
 import { parseWalkBudget, walkScreenConfig } from '../intake/keyboard-walk-config.js';
 import { loadRequirements } from '../intake/load.js';
@@ -43,6 +43,7 @@ import {
   measureReadiness,
   readApiResponses,
   readContentShown,
+  missingReadinessGap,
   readinessSignalOf,
   selectorHeldBeforeWalk,
   signalTimeoutMsFor,
@@ -62,7 +63,18 @@ import {
 import { attachRowScopeToDrafts } from '../providers/row-scope.js';
 import { firstLine } from '../primitives/first-line.js';
 import { neutralize } from '../primitives/neutralize.js';
+import { actionWatchFor, startActionWatch, watchSessionOf, type ActionWatch, type ActionWatchSession } from '../voicing/action-watch.js';
+import {
+  observedActions,
+  watchedActionsProvider,
+  watchSummaryLine,
+  type ObservedActions,
+  type WatchRecords,
+} from '../voicing/watched-actions.js';
 import { scrubOutboundData, scrubResult, scrubString } from './scrub.js';
+
+export type { ActionWatch } from '../voicing/action-watch.js';
+export type { ObservedActions } from '../voicing/watched-actions.js';
 
 // A single-page check outcome for a live Playwright page. It calls the same precedence function
 // as the gate, so the two can never rank a blocking failure and a coverage gap differently.
@@ -92,6 +104,10 @@ export interface PageCheckResult {
   // config at the default root adds no gap, because a project that does not use usabl config has
   // none, so this field is how a caller can tell "no requirements" from "read the wrong folder".
   project?: PageCheckProject;
+  // Set by checkPage, and only when a watch was passed: how many of the test's actions the watch
+  // observed, how many it judged, and how many it could not judge. Present on a page that was not
+  // confirmed as the screen too, where the watch's drafts were dropped with every other draft.
+  observed?: ObservedActions;
 }
 
 export interface PageCheckProject {
@@ -127,8 +143,25 @@ export function summarizePageCheck(drafts: Draft[], gaps: CoverageGap[]): PageCh
   if (advisory.length === 0) {
     return { verdict, failures, needsReview, gaps, drafts, summary: counts };
   }
-  const summary = `${counts}\nadvisory: ${advisory.length} preview finding(s), shown for review and never counted in the verdict`;
+  // A preview draft usabl could not judge is not a finding, so the line counts the two apart.
+  const findings = advisory.filter((d) => d.confidence === 'fail').length;
+  const unjudged = advisory.length - findings;
+  const listed = unjudged === 0 ? `${findings} preview finding(s)` : `${findings} preview finding(s) and ${unjudged} preview check(s) usabl could not judge`;
+  const summary = `${counts}\nadvisory: ${listed}, shown for review and never counted in the verdict`;
   return { verdict, failures, needsReview, gaps, drafts, summary, advisory };
+}
+
+/**
+ * Adds what a watch observed to a page check: the counts, and a line in the summary that gives them,
+ * so a test that observed no action reads "0 actions observed" rather than clean. When the drafts
+ * were dropped because the page was not confirmed as the screen, the line says the watch's went
+ * with them. Without a watch the result is unchanged.
+ */
+function withObserved(result: PageCheckResult, observed: ObservedActions | null, confirmed: boolean): PageCheckResult {
+  if (observed === null) {
+    return result;
+  }
+  return { ...result, summary: `${result.summary}\n${watchSummaryLine(observed, confirmed)}`, observed };
 }
 
 /**
@@ -154,6 +187,8 @@ export interface CheckPageOptions {
   // even in a project with a surface named page, so each design requirement is a gap until the
   // page is labeled.
   screenId?: string;
+  // A CSS selector for this screen's loaded content. A configured signal takes precedence.
+  reachedWhen?: string;
   profile?: ProfileName; // 'app' (default) or 'docs'; 'docs' switches axe to the WCAG 2.2 AA tag set
   keyboardWalk?: boolean; // run the Tab-order walk; defaults to true
   // The keyboard walk budget: the most Tab stops, from 1 to 2000, and the most whole milliseconds,
@@ -179,6 +214,78 @@ export interface CheckPageOptions {
   // assertion does. USABL_STORAGE_STATE turns them on too. Without either, a sign-in page served
   // at the screen's own path is not caught.
   signedIn?: boolean;
+  // A watch of this test's own actions, from watchActions on this same page. checkPage stops it
+  // first, after its open window finishes and before any provider runs, so the checks' own Tabs,
+  // clicks, and key presses are never read as the test's actions. Each action the silent change rule
+  // finds silent, and each it could not judge, is one preview draft in advisory, and the counts are
+  // in observed and in the summary. Its output never reaches the gate, a receipt, or CI. A watch
+  // goes to one call that returns a result; a retry after a call that threw reports it then.
+  watch?: ActionWatch;
+}
+
+/**
+ * Starts a watch of the actions a Playwright test performs on a page, for the silent change rule:
+ * an action that changes the page, is not announced, and does not move focus to a named control.
+ * Start it before page.goto, so the watch sees the page from the start. It observes a trusted click
+ * and a trusted Enter or Space on a focused control, as Playwright's click, press, and
+ * keyboard.press send them. A click dispatched from page script is not observed, and neither are
+ * fill, selectOption, and setInputFiles, which act through script events.
+ *
+ * Wait for the visible result of each action, then call watch.settled(), before the next action.
+ * An action the watch cannot judge, such as one that lands before the page is at rest, is a gap,
+ * never a finding and never a pass. Pass the watch to checkPage to read what it judged, or call
+ * watch.stop() to end it without a report.
+ */
+export async function watchActions(page: PwPage): Promise<ActionWatch> {
+  return actionWatchFor(await startActionWatch(page));
+}
+
+// The watches whose records a checkPage call returned. A second report of the same records would
+// count each action twice, so after a returned result a watch goes to no other call. A call that
+// threw returned nothing, so a retry with the same watch reports its records: stop() keeps them.
+const reportedWatches = new WeakSet<object>();
+// The watches a checkPage call is using and has not finished with, so two calls at once cannot
+// both report one.
+const watchesInUse = new WeakSet<object>();
+
+/**
+ * The watch checkPage was handed and its records, after stopping it, or null without one. A watch
+ * that watchActions did not return, one started on another page, one whose records an earlier
+ * checkPage call returned, or one another call is still using throws before anything reads the
+ * project or touches the page. The caller marks the watch reported once it returns a result, and
+ * lets it go either way.
+ */
+async function claimWatchForCheck(
+  pwPage: PwPage,
+  watch: ActionWatch | undefined,
+): Promise<{ session: ActionWatchSession; records: WatchRecords } | null> {
+  if (watch === undefined) {
+    return null;
+  }
+  const session = watchSessionOf(watch);
+  if (session === undefined) {
+    throw new TypeError('checkPage() options: watch is not a watch that watchActions returned. Pass the value watchActions gave you.');
+  }
+  if (session.page !== pwPage) {
+    throw new Error('checkPage() options: the watch was started on a different page. Pass the watch that watchActions started on this page.');
+  }
+  if (reportedWatches.has(session)) {
+    throw new Error(
+      'checkPage() options: this watch was already passed to an earlier checkPage call that returned a result, and reporting it again would count its actions twice. Start a new watch with watchActions for the next actions, or leave out watch.',
+    );
+  }
+  if (watchesInUse.has(session)) {
+    throw new Error(
+      'checkPage() options: this watch is in use by another checkPage call that has not finished, and two reports would count its actions twice. Wait for that call, or start a new watch with watchActions.',
+    );
+  }
+  watchesInUse.add(session);
+  try {
+    return { session, records: await session.stop() };
+  } catch (error) {
+    watchesInUse.delete(session);
+    throw error;
+  }
 }
 
 // A page a caller hands us has no config file behind it, so the providers run against a neutral
@@ -358,6 +465,9 @@ export function requirementGapsForPage(
  * cannot be matched to is a gap, so the helper cannot return verified for a requirement it never
  * checked.
  *
+ * A scripted app page needs a reachedWhen selector for loaded screen content or a
+ * screenId with a configured signal. A missing or unmet signal leaves a coverage gap.
+ *
  * Three things a caller should know:
  * - It reads usabl.config.json and the design requirements from the working tree at `projectRoot`,
  *   not from a trusted ref. Anyone who can edit those files can change what it checks.
@@ -376,8 +486,34 @@ export async function checkPage(pwPage: PwPage, options: CheckPageOptions = {}):
   if (options.screenId !== undefined) {
     assertIdField('checkPage() options', 'screenId', options.screenId);
   }
+  if (options.reachedWhen !== undefined) {
+    parseSelector(options.reachedWhen, 'checkPage() reachedWhen');
+  }
   // Checked with the bounds the config uses, before anything touches the page.
   const walkOptions = parseWalkBudget({ tabCap: options.tabCap, wallClockMs: options.wallClockMs }, 'checkPage() options');
+  // The watch stops before anything else touches the page, after its open window finishes, so no
+  // provider's Tab, click, or key press is read as the test's own action.
+  const claimed = await claimWatchForCheck(pwPage, options.watch);
+  if (claimed === null) {
+    return checkPageWith(pwPage, options, walkOptions, null);
+  }
+  try {
+    const result = await checkPageWith(pwPage, options, walkOptions, claimed.records);
+    reportedWatches.add(claimed.session);
+    return result;
+  } finally {
+    watchesInUse.delete(claimed.session);
+  }
+}
+
+// checkPage once its options are checked and the watch, if any, is stopped: watched holds its
+// records.
+async function checkPageWith(
+  pwPage: PwPage,
+  options: CheckPageOptions,
+  walkOptions: KeyboardWalkScreenConfig,
+  watched: WatchRecords | null,
+): Promise<PageCheckResult> {
   const profile: ProfileName = options.profile ?? 'app';
   // An unlabeled page is no surface, so no requirement is in scope and each one becomes a gap. Its
   // providers are not built either: the only one that could run is one for a surface literally
@@ -395,6 +531,12 @@ export async function checkPage(pwPage: PwPage, options: CheckPageOptions = {}):
     // An unlabeled page reads no config, so the walk's gaps name only the checkPage options.
     ...(labeledScreenId === null ? { unlabeledPage: true } : {}),
   });
+  // The watch's drafts come through the same seam as every provider's: a denied capability or a
+  // throw is a gap.
+  if (watched !== null) {
+    providers.push(watchedActionsProvider(watched));
+  }
+  const observed = watched === null ? null : observedActions(watched);
 
   const config = intake.config;
   // The walk budget of this page: each option passed wins, then the budget usabl.config.json sets
@@ -405,7 +547,14 @@ export async function checkPage(pwPage: PwPage, options: CheckPageOptions = {}):
   const perSurface: Record<string, KeyboardWalkScreenConfig> = Object.create(null);
   perSurface[screenId] = walkBudget;
   const providerConfig: UsablConfig = { ...PAGE_CHECK_CONFIG, keyboardWalk: { perSurface } };
-  const page = await adoptPage(pwPage, config?.readyTimeoutMs === undefined ? {} : { readyTimeoutMs: config.readyTimeoutMs });
+  // A caller can supply a missing selector. It cannot replace a configured signal.
+  const configuredSignal = labeledScreenId === null ? undefined : config?.surfaces.find((s) => s.id === labeledScreenId)?.reachedWhen;
+  const reachedWhen = configuredSignal ?? options.reachedWhen;
+  const signal = readinessSignalOf(reachedWhen);
+  const page = await adoptPage(pwPage, {
+    ...(config?.readyTimeoutMs === undefined ? {} : { readyTimeoutMs: config.readyTimeoutMs }),
+    inspectScripts: profile === 'app',
+  });
   try {
     const screen = { id: screenId, url: pwPage.url() };
     const requirementGaps =
@@ -415,12 +564,20 @@ export async function checkPage(pwPage: PwPage, options: CheckPageOptions = {}):
     // The projection leaves usabl here, so it is scrubbed here: page text, gap refs, and reasons.
     // The page address is a gap ref, and a query string or a fragment in it can hold a session
     // token.
-    const finish = (drafts: Draft[], gaps: CoverageGap[], notes: ProviderNote[] = []): PageCheckResult =>
-      scrubOutboundData({
-        ...withKnownLimits(summarizePageCheck(drafts, [...intake.gaps, ...requirementGaps, ...gaps]), notes),
-        notes,
-        project: intake.project,
-      });
+    // Every return drops the drafts, the watch's with them, except the one for a confirmed screen,
+    // which keeps them. The watch's counts are reported either way.
+    const finish = (drafts: Draft[], gaps: CoverageGap[], notes: ProviderNote[] = [], confirmed = false): PageCheckResult =>
+      scrubOutboundData(
+        withObserved(
+          {
+            ...withKnownLimits(summarizePageCheck(drafts, [...intake.gaps, ...requirementGaps, ...gaps]), notes),
+            notes,
+            project: intake.project,
+          },
+          observed,
+          confirmed,
+        ),
+      );
     // The providers, then the same row keys the CLI attaches, so a finding here carries the
     // identity it has in usabl check.
     // The walk record goes only to the blank-page check below.
@@ -434,16 +591,10 @@ export async function checkPage(pwPage: PwPage, options: CheckPageOptions = {}):
       return { drafts: rows.drafts, gaps: [...provided.gaps, ...rows.gaps], notes: provided.notes, walk: provided.walk };
     };
 
-    // A labeled screen that declares a readiness signal in usabl.config.json is held to it, the
-    // way the CLI holds it. Only a configured surface can declare one, as in the CLI.
-    const reachedWhen =
-      labeledScreenId === null || config === null
-        ? undefined
-        : config.surfaces.find((surface) => surface.id === labeledScreenId)?.reachedWhen;
-    const signal = config === null ? null : readinessSignalOf(reachedWhen);
+    const readinessConfig = config ?? PAGE_CHECK_CONFIG;
     let before: { measured: ReadinessMeasurement } | null = null;
-    if (signal !== null && config !== null) {
-      const waited = await readinessBeforeChecks(page, screenId, signal, config);
+    if (signal !== null) {
+      const waited = await readinessBeforeChecks(page, screenId, signal, readinessConfig);
       if ('gap' in waited) {
         // The screen is not known to be showing, so no provider runs on it.
         return finish([], [waited.gap]);
@@ -480,6 +631,8 @@ export async function checkPage(pwPage: PwPage, options: CheckPageOptions = {}):
       loadedUrl = landed.loadedUrl;
     }
 
+    const missing = await missingReadinessGap(page, screenId, profile, signal);
+    if (missing !== null) return finish([], [missing]);
     if (before !== null) {
       await page.markWalkStart();
     }
@@ -503,7 +656,7 @@ export async function checkPage(pwPage: PwPage, options: CheckPageOptions = {}):
     // so a move to another origin is leaving. A plain fragment change, such as a tab panel's #tab-2,
     // is left to the reachedWhen selector only when one is measured again below; see
     // leftScreenAfterChecks.
-    const selectorMeasuredAfter = before !== null && signal !== null && signal.selector !== null && config !== null;
+    const selectorMeasuredAfter = before !== null && signal !== null && signal.selector !== null;
     const moved =
       expected === null
         ? null
@@ -515,10 +668,12 @@ export async function checkPage(pwPage: PwPage, options: CheckPageOptions = {}):
     // if it held both times. The walk's stops go to the same blank-page detector the CLI runs on
     // its transcript. An unseen page loses its notes with its drafts: they describe a page that is
     // not the screen.
+    const lateMissing = await missingReadinessGap(page, screenId, profile, signal);
+    if (lateMissing !== null) return finish([], [lateMissing]);
     const readiness =
-      before === null || signal === null || config === null
+      before === null || signal === null
         ? null
-        : { signal, measured: heldThroughout(before.measured, await measureReadiness(page, signal, config.appBaseUrl)) };
+        : { signal, measured: heldThroughout(before.measured, await measureReadiness(page, signal, readinessConfig.appBaseUrl)) };
     // checkPage reports a blank page, and only a blank page: the walk ran to its confirmed end, every
     // stop stayed on the body, and the page shows no content. A page with nothing to Tab to that
     // shows text or an image is checked, as before. What the page shows is read once, here, after
@@ -526,7 +681,7 @@ export async function checkPage(pwPage: PwPage, options: CheckPageOptions = {}):
     const blank =
       walk?.complete === true && walkStayedOnBody(walk.stops) && !(await readContentShown(page)) ? walk : undefined;
     const unseen = unseenGap(screenId, readiness, blank);
-    return unseen === null ? finish(drafts, gaps, notes) : finish([], [...gaps, unseen]);
+    return unseen === null ? finish(drafts, gaps, notes, true) : finish([], [...gaps, unseen]);
   } finally {
     // Releases the CDP session and the listeners adoption added. The caller's page stays open.
     await page.close();

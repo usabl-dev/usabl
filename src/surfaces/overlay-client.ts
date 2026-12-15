@@ -3,8 +3,15 @@
  * This unit renders read-only status from server projections.
  * It must never influence gate outcomes or trust page text as HTML.
  */
-import { formatBlockingSplit, isBlockingBarrier } from '../output/disclosure.js';
-import { UNTRUSTED_FRAME_END, UNTRUSTED_FRAME_START } from './scrub.js';
+import {
+  ADVISORY_HEADING,
+  ADVISORY_NOTE,
+  ADVISORY_SOURCE,
+  formatBlockingSplit,
+  isAdvisoryFinding,
+  isBlockingBarrier,
+} from '../output/disclosure.js';
+import { REDACTED, UNTRUSTED_FRAME_END, UNTRUSTED_FRAME_START } from './scrub.js';
 
 /** The badge label before any result has arrived. Tests wait for the badge to leave it. */
 export const PENDING_BADGE_LABEL = 'usabl: no result yet. Open inspector.';
@@ -54,6 +61,16 @@ export const overlayClientSource = `(() => {
   // accessibility barrier found, and a finding usabl could not decide is a check that needs a
   // person to review. It closes over nothing.
   const formatBlockingSplit = ${formatBlockingSplit.toString()};
+
+  // Which findings are advisory, carried in the same way. A preview or model-judgment finding never
+  // blocks and was never recorded as debt, so it gets a group of its own. This only picks the group
+  // a finding is shown in; isBlockingBarrier above still decides what blocks. It closes over nothing.
+  const isAdvisoryFinding = ${isAdvisoryFinding.toString()};
+  // The heading and the note every surface uses for that group, and where its findings come from.
+  const ADVISORY_HEADING = ${JSON.stringify(ADVISORY_HEADING)};
+  const ADVISORY_NOTE = ${JSON.stringify(ADVISORY_NOTE)};
+  const ADVISORY_SOURCE = ${JSON.stringify(ADVISORY_SOURCE)};
+
   // True when the run left something unexamined: a coverage gap or a changed file it could not map.
   // A payload without the lists counts as failed, so a missing field never reads as checked.
   function coverageFailed(payload) {
@@ -136,6 +153,9 @@ export const overlayClientSource = `(() => {
   // Floored barriers the run did not see on a screen it cannot show rendered. The sentences come in
   // the payload, built from the text the terminal prints, so this file keeps no copy of them.
   const UNCONFIRMED_HEADING = 'Recorded accessibility barriers not seen';
+  // Overdue accessibility debt on a screen this run checked. The lines and the step come in the
+  // payload, built from the text the terminal prints, so this file keeps no copy of them.
+  const OVERDUE_HEADING = 'Overdue accessibility debt that blocks this run';
   // The same three lines the terminal prints, word for word, so the two surfaces cannot drift.
   // They state what was counted and offer both readings of it: usabl cannot tell a paid-down
   // barrier from a page rendering fewer rows today, so it names the command for one case and says
@@ -251,7 +271,7 @@ export const overlayClientSource = `(() => {
     return count + ' ' + (count === 1 ? noun : noun + 's');
   }
 
-  // Compare a scan-time url to the live pathname on PATHNAME only.
+  // Read the pathname used to place a screen when no full location identifies it.
   //
   // The scan runs against one host (for example 127.0.0.1:5173) and the developer may open the app
   // on a different host or port. Host and port would never match across those two, so matching there
@@ -308,19 +328,25 @@ export const overlayClientSource = `(() => {
   // Split findings into the screen the browser is on and every other scanned screen.
   //
   // The overlay is screen-aware: it guides the developer one screen at a time. It matches the live
-  // pathname to a scanned screen through coverage.affected, then partitions findings by screenId.
+  // pathname to a planned screen, then partitions findings by screenId.
   // "here" is a flat list of this screen's findings, each individually locatable. "elsewhere" is a
   // per-screen count plus a path to navigate to, and never the other screens' individual findings.
   //
   // Within a screen the findings are split again, by whether the gate is not verified because of
   // them. hereBlocking is work. hereRecorded is what the gate already accepted: carried floor debt,
-  // a waiver, a finding the run proved gone, and advisory evidence, none of which stops this run.
-  // The two are kept apart from here down so no surface can put recorded debt where a barrier
+  // a waiver, and a finding the run proved gone, none of which stops this run. hereAdvisory is
+  // evidence from a check not approved to block a run, which usabl never blocks on and never
+  // recorded.
+  // The three are kept apart from here down so no surface can put recorded debt where a barrier
   // belongs, and blocking findings always come first in "here" so the combined list can never lead
-  // with something that is not blocking.
+  // with something that is not blocking. On other screens advisory findings are counted on their
+  // own as well, so no count there calls them recorded.
   function partitionByScreen(payload, currentPath, currentLocation) {
     const affected = (payload && payload.coverage && Array.isArray(payload.coverage.affected))
       ? payload.coverage.affected
+      : [];
+    const additional = (payload && payload.coverage && Array.isArray(payload.coverage.additionalScreens))
+      ? payload.coverage.additionalScreens
       : [];
     const findings = (payload && Array.isArray(payload.findings)) ? payload.findings : [];
     const normalizedCurrent = normalizePath(currentPath);
@@ -329,10 +355,18 @@ export const overlayClientSource = `(() => {
     // exact scan-time locations are kept too, so a gap that names another screen's page can be told
     // apart from a gap that names no screen at all.
     let currentScreenId = null;
+    let bestPath = -1;
+    let bestLocation = -1;
+    let currentScreenPath = null;
+    let currentScreenLocation = null;
+    const otherScreenPaths = new Set();
     const screenPath = new Map();
     const screenIds = new Set();
+    const duplicateIds = new Set();
+    const bestMatches = new Set();
     const screenLocations = new Set();
-    for (const screen of affected) {
+    for (const screen of [...affected, ...additional]) {
+      if (screenIds.has(screen.screenId)) duplicateIds.add(screen.screenId);
       screenIds.add(screen.screenId);
       const location = locationKeyOf(screen.url);
       if (location !== null) {
@@ -342,20 +376,50 @@ export const overlayClientSource = `(() => {
       if (path === null) {
         continue;
       }
+      otherScreenPaths.add(path);
       if (!screenPath.has(screen.screenId)) {
         screenPath.set(screen.screenId, path);
       }
-      if (currentScreenId === null && path === normalizedCurrent) {
+      // The scrub can leave a mark in the path, as in "/agenda;jsessionid=[REDACTED]", while the
+      // live path still holds the value. matchesAcrossMarks reads each mark as that value.
+      const pathScore = locationMatchScore(path, normalizedCurrent);
+      if (pathScore < 0) continue;
+      // A declared query or fragment can distinguish screens that share a pathname.
+      // A page with an extra query still uses the best path if no scan-time location names it.
+      const locationScore = location !== path || location === currentLocation
+        ? locationMatchScore(location, currentLocation) : -1;
+      if (locationScore > bestLocation || (locationScore === bestLocation && pathScore > bestPath)) {
+        bestLocation = locationScore;
+        bestPath = pathScore;
         currentScreenId = screen.screenId;
+        currentScreenLocation = location;
+        currentScreenPath = path;
+        bestMatches.clear();
+        bestMatches.add(screen.screenId);
+      } else if (locationScore === bestLocation && pathScore === bestPath) {
+        bestMatches.add(screen.screenId);
       }
+    }
+    const ambiguous = bestMatches.size > 1 || duplicateIds.has(currentScreenId);
+    if (ambiguous) {
+      currentScreenId = null;
+      currentScreenLocation = null;
+      currentScreenPath = null;
     }
 
     const hereBlocking = [];
     const hereRecorded = [];
+    const hereAdvisory = [];
     const elsewhereCounts = new Map();
     for (const finding of findings) {
       if (currentScreenId !== null && finding.screenId === currentScreenId) {
-        (isBlockingBarrier(finding) ? hereBlocking : hereRecorded).push(finding);
+        if (isBlockingBarrier(finding)) {
+          hereBlocking.push(finding);
+        } else if (isAdvisoryFinding(finding)) {
+          hereAdvisory.push(finding);
+        } else {
+          hereRecorded.push(finding);
+        }
         continue;
       }
       const entry = elsewhereCounts.get(finding.screenId)
@@ -363,12 +427,15 @@ export const overlayClientSource = `(() => {
           screenId: finding.screenId,
           count: 0,
           blockingCount: 0,
+          advisoryCount: 0,
           worstRank: UNRATED_RANK,
           worstSeverity: 'unrated',
         };
       entry.count += 1;
       if (isBlockingBarrier(finding)) {
         entry.blockingCount += 1;
+      } else if (isAdvisoryFinding(finding)) {
+        entry.advisoryCount += 1;
       }
       const rank = severityRank(finding.severity);
       if (rank < entry.worstRank) {
@@ -383,22 +450,27 @@ export const overlayClientSource = `(() => {
     const bySeverity = (a, b) => severityRank(a.severity) - severityRank(b.severity);
     hereBlocking.sort(bySeverity);
     hereRecorded.sort(bySeverity);
-    const here = hereBlocking.concat(hereRecorded);
+    hereAdvisory.sort(bySeverity);
+    const here = hereBlocking.concat(hereRecorded, hereAdvisory);
 
     const elsewhere = [];
     let elsewhereTotal = 0;
     let elsewhereBlockingTotal = 0;
+    let elsewhereAdvisoryTotal = 0;
     for (const entry of elsewhereCounts.values()) {
       // Prefer the scan-time pathname for this screen when we have one, so the navigating link is a
       // real route. When a finding names a screen that is not in coverage.affected, we have no path
       // and omit the link rather than guess a route that may not exist.
-      const path = screenPath.get(entry.screenId) || null;
+      const path = duplicateIds.has(entry.screenId) || (ambiguous && bestMatches.has(entry.screenId))
+        ? null : screenPath.get(entry.screenId) || null;
       elsewhereTotal += entry.count;
       elsewhereBlockingTotal += entry.blockingCount;
+      elsewhereAdvisoryTotal += entry.advisoryCount;
       elsewhere.push({
         screenId: entry.screenId,
         count: entry.count,
         blockingCount: entry.blockingCount,
+        advisoryCount: entry.advisoryCount,
         worstRank: entry.worstRank,
         worstSeverity: entry.worstSeverity,
         path,
@@ -408,21 +480,95 @@ export const overlayClientSource = `(() => {
       (a, b) => a.worstRank - b.worstRank || b.count - a.count || a.screenId.localeCompare(b.screenId),
     );
 
-    const gaps = gapsForScreen(payload, currentScreenId, currentLocation, screenIds, screenLocations);
+    otherScreenPaths.delete(currentScreenPath);
+    const gaps = gapsForScreen(payload, currentScreenId, currentLocation, {
+      screenIds, screenLocations, otherScreenPaths, currentScreenLocation,
+    });
 
     return {
       matched: currentScreenId !== null,
+      ambiguous,
       currentScreenId,
       currentPath: normalizedCurrent,
       here,
       hereBlocking,
       hereRecorded,
+      hereAdvisory,
       elsewhere,
       elsewhereTotal,
       elsewhereBlockingTotal,
-      gap: gaps.here,
+      elsewhereAdvisoryTotal,
+      gap: ambiguous ? null : gaps.here,
       unattributedGaps: gaps.unattributed,
     };
+  }
+
+  // True when a scanned location (or path) names the same page as another location (or path).
+  //
+  // The host scrubs a screen url and a gap ref before this client sees them, so a credential-like
+  // value in the url, as in "/agenda?session=demo", arrives as "/agenda?session=[REDACTED]". The live
+  // location still holds the value, so an exact compare never matched, and the panel hid the gap of
+  // a screen usabl did not see. So each mark here stands for any run of characters other than "&"
+  // and "#": the one value it replaced, never another parameter or the hash. Every other character
+  // must match exactly, from the first to the last. A scanned location with no mark is compared
+  // exactly, as before. This needs no secret on the client. At worst it shows a gap on a page that
+  // differs only in a removed value: a gap shown where it may not belong, never one hidden.
+  //
+  // The search takes each piece between marks at its first place after the last one. That is
+  // enough: if a later place could match, the first one leaves a run with no "&" or "#" before the
+  // next piece too. So the search only moves forward and never backtracks.
+  function matchesAcrossMarks(scanned, live) {
+    if (typeof scanned !== 'string' || typeof live !== 'string') {
+      return false;
+    }
+    const pieces = scanned.split(${JSON.stringify(REDACTED)});
+    if (pieces.length === 1) {
+      return scanned === live;
+    }
+    const valueOnly = (from, to) => {
+      for (let i = from; i < to; i += 1) {
+        const char = live.charAt(i);
+        if (char === '&' || char === '#') {
+          return false;
+        }
+      }
+      return true;
+    };
+    const first = pieces[0];
+    const last = pieces[pieces.length - 1];
+    const lastStart = live.length - last.length;
+    if (lastStart < first.length || !live.startsWith(first) || !live.endsWith(last)) {
+      return false;
+    }
+    let at = first.length;
+    for (let p = 1; p < pieces.length - 1; p += 1) {
+      const found = live.indexOf(pieces[p], at);
+      if (found < 0 || found + pieces[p].length > lastStart || !valueOnly(at, found)) {
+        return false;
+      }
+      at = found + pieces[p].length;
+    }
+    return valueOnly(at, lastStart);
+  }
+
+  // Prefer an exact match. Among paths with hidden values, prefer the most literal characters.
+  function locationMatchScore(scanned, live) {
+    if (scanned === live) return Infinity;
+    if (!matchesAcrossMarks(scanned, live)) return -1;
+    return scanned.split(${JSON.stringify(REDACTED)}).join('').length;
+  }
+
+  // True when a url-shaped gap location names one of the affected screens.
+  function namesAScreen(location, screenLocations) {
+    if (screenLocations.has(location)) {
+      return true;
+    }
+    for (const screenLocation of screenLocations) {
+      if (matchesAcrossMarks(location, screenLocation)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // The coverage gap that concerns the screen the browser is on, and the number of gaps that this
@@ -435,13 +581,16 @@ export const overlayClientSource = `(() => {
   // url-shaped ref must equal the whole live location (path, query, and hash), and a bare ref must
   // equal the current screen id. A bare ref is never read as a route, a path segment is never read
   // as an id, and a query or hash is never dropped, because each of those would attribute a gap to
-  // a page it does not name. A gap that matches neither this screen nor any other affected screen
-  // is counted, so the panel can say that it does not know where the gap belongs.
-  function gapsForScreen(payload, currentScreenId, currentLocation, screenIds, screenLocations) {
+  // a page it does not name. The one allowance is the redaction mark: in a url-shaped ref, each mark
+  // stands for the one value the scrub removed (see matchesAcrossMarks). A gap that matches neither
+  // this screen nor any other affected screen is counted, so the panel can say that it does not
+  // know where the gap belongs.
+  function gapsForScreen(payload, currentScreenId, currentLocation, { screenIds, screenLocations, otherScreenPaths, currentScreenLocation }) {
     const gaps = (payload && payload.coverage && Array.isArray(payload.coverage.gaps))
       ? payload.coverage.gaps
       : [];
     let here = null;
+    let bestGap = -1;
     let unattributed = 0;
     for (const gap of gaps) {
       if (!gap || typeof gap.ref !== 'string') {
@@ -450,15 +599,27 @@ export const overlayClientSource = `(() => {
       const urlShaped = /^(https?:\\/\\/|\\/)/.test(gap.ref);
       const location = urlShaped ? locationKeyOf(gap.ref) : null;
       if (urlShaped) {
-        if (location !== null && location === currentLocation) {
-          if (here === null) here = gap;
-        } else if (location === null || !screenLocations.has(location)) {
+        const score = location === null ? -1 : locationMatchScore(location, currentLocation);
+        if (score >= 0) {
+          // A masked path can match the live page even when it names another affected screen.
+          const namesOtherLocation = screenLocations.has(location) && location !== currentScreenLocation;
+          if (currentScreenId !== null && (namesOtherLocation || otherScreenPaths.has(pathnameOf(gap.ref)))) {
+            continue;
+          }
+          if (score > bestGap) {
+            bestGap = score;
+            here = gap;
+          }
+        } else if (location === null || !namesAScreen(location, screenLocations)) {
           unattributed += 1;
         }
         continue;
       }
       if (currentScreenId !== null && gap.ref === currentScreenId) {
-        if (here === null) here = gap;
+        if (bestGap < Infinity) {
+          bestGap = Infinity;
+          here = gap;
+        }
       } else if (!screenIds.has(gap.ref)) {
         unattributed += 1;
       }
@@ -493,14 +654,17 @@ export const overlayClientSource = `(() => {
   function emptySplit(currentPath) {
     return {
       matched: false,
+      ambiguous: false,
       currentScreenId: null,
       currentPath: normalizePath(currentPath),
       here: [],
       hereBlocking: [],
       hereRecorded: [],
+      hereAdvisory: [],
       elsewhere: [],
       elsewhereTotal: 0,
       elsewhereBlockingTotal: 0,
+      elsewhereAdvisoryTotal: 0,
       gap: null,
       unattributedGaps: 0,
     };
@@ -518,26 +682,30 @@ export const overlayClientSource = `(() => {
     ]);
   }
 
-  // Keys are minted across both groups at once, so a finding in the recorded list can never take a
-  // key that a barrier already holds and steal its highlight.
-  function keyedFindings(blocking, recorded) {
+  // Keys are minted across every group at once, so a finding in the recorded or advisory list can
+  // never take a key that a barrier already holds and steal its highlight.
+  function keyedFindings(blocking, recorded, advisory) {
     const seen = new Map();
     const rows = [];
-    const add = (finding, isBlocking) => {
+    const add = (finding, isBlocking, isAdvisory) => {
       const base = rowKeyFor(finding);
       const seenCount = seen.get(base) || 0;
       seen.set(base, seenCount + 1);
       rows.push({
         finding,
         blocking: isBlocking,
+        advisory: isAdvisory,
         key: seenCount === 0 ? base : base + '#' + seenCount,
       });
     };
     for (const finding of blocking) {
-      add(finding, true);
+      add(finding, true, false);
     }
     for (const finding of recorded) {
-      add(finding, false);
+      add(finding, false, false);
+    }
+    for (const finding of advisory) {
+      add(finding, false, true);
     }
     return rows;
   }
@@ -749,6 +917,10 @@ export const overlayClientSource = `(() => {
       return 'usabl has not loaded a result yet.';
     }
     const verdict = verdictFor(payload, error, scanning);
+    if (split.ambiguous) {
+      const detail = 'This page matches more than one screen in the scan. The findings below are grouped by their reported screen.';
+      return verdict.key === 'approval' ? [...approvalLines(payload, split), detail] : detail;
+    }
     if (verdict.key === 'not-covered') {
       // not_covered has two causes. When coverage failed, part of the change was not checked, and
       // the sentence says so. When the only cause is a check usabl could not decide, the screens
@@ -802,10 +974,11 @@ export const overlayClientSource = `(() => {
           ? nothingFound + ' The receipt below records what that covered.'
           : nothingFound;
       }
-      if (split.hereRecorded.length === 0) {
+      const notes = nonBlockingNotes(split);
+      if (notes.length === 0) {
         return [lead, 'usabl listed findings on other screens. None of them block this run.'];
       }
-      return [lead, recordedNote(split)];
+      return [lead].concat(notes);
     }
     // Blocking verdict from here down.
     if (split.hereBlocking.length > 0) {
@@ -820,16 +993,17 @@ export const overlayClientSource = `(() => {
             ? 'Fix the accessibility barrier' + (parts.found === 1 ? '' : 's') + ' and review the '
               + (parts.undecided === 1 ? 'check' : 'checks') + ' first.'
             : 'Review ' + (parts.undecided === 1 ? 'it' : 'them') + ' first.');
-      return split.hereRecorded.length > 0 ? [found, recordedNote(split)] : found;
+      const notes = nonBlockingNotes(split);
+      return notes.length > 0 ? [found].concat(notes) : found;
     }
-    if (split.hereRecorded.length > 0) {
+    if (split.hereRecorded.length > 0 || split.hereAdvisory.length > 0) {
       // Findings are listed here, but not one of them is why the run is blocked. Calling them
       // barriers would send the developer to fix accepted debt, which is the thing the evidence
-      // floor exists to stop.
+      // floor exists to stop, or to fix what a check not approved to block only suggests.
       const lead = split.elsewhereBlockingTotal > 0
         ? 'No accessibility barriers on this screen. Other screens have findings that block this run.'
         : 'No accessibility barriers on this screen, and usabl still reports ' + verdict.word.toLowerCase() + '.';
-      return [lead, recordedNote(split)];
+      return [lead].concat(nonBlockingNotes(split));
     }
     return split.elsewhereTotal > 0
       ? 'No findings on this screen, but other screens have findings and the gate is blocked.'
@@ -845,6 +1019,42 @@ export const overlayClientSource = `(() => {
       + (one ? 'is' : 'are') + ' recorded already and ' + (one ? 'does' : 'do')
       + ' not block this run. ' + (one ? 'It is' : 'They are') + ' listed under '
       + RECORDED_HEADING + '.';
+  }
+
+  // The same sentence for the advisory findings on this screen. They were never recorded, so they
+  // get their own sentence and their own heading, never the recorded one.
+  function advisoryNote(split) {
+    const one = split.hereAdvisory.length === 1;
+    return countLabel(split.hereAdvisory.length, 'finding') + ' on this screen '
+      + (one ? 'comes' : 'come') + ' from ' + ADVISORY_SOURCE + '. usabl does not block on '
+      + (one ? 'it' : 'them') + '. ' + (one ? 'It is' : 'They are') + ' listed under '
+      + ADVISORY_HEADING + '.';
+  }
+
+  // The sentences for the findings on this screen that do not block: recorded first, then advisory,
+  // each only when there is one. Empty when there are none.
+  function nonBlockingNotes(split) {
+    const notes = [];
+    if (split.hereRecorded.length > 0) {
+      notes.push(recordedNote(split));
+    }
+    if (split.hereAdvisory.length > 0) {
+      notes.push(advisoryNote(split));
+    }
+    return notes;
+  }
+
+  // The badge's count of findings that do not block: recorded ones, then advisory ones, each named
+  // only when there is one.
+  function nonBlockingCounts(recorded, advisory) {
+    const parts = [];
+    if (recorded > 0) {
+      parts.push(countLabel(recorded, 'recorded finding'));
+    }
+    if (advisory > 0) {
+      parts.push(countLabel(advisory, 'advisory finding'));
+    }
+    return parts.join(', ');
   }
 
   // What the collapsed badge says.
@@ -866,6 +1076,9 @@ export const overlayClientSource = `(() => {
     }
 
     const word = verdict.word.toLowerCase();
+    if (split.ambiguous) {
+      return { key: verdict.key, symbol: '?', count: null, label: 'usabl: ' + word + '. usabl cannot identify this screen. Open inspector.' };
+    }
     if (!isSettledClean(verdict.key)) {
       if (split.matched && split.hereBlocking.length > 0) {
         return {
@@ -879,13 +1092,13 @@ export const overlayClientSource = `(() => {
       // Findings are listed on this screen, but none of them is why the run is blocked. The count
       // is left off the badge on purpose: a number beside the blocked glyph reads as work waiting,
       // and this is not work waiting. The label says both facts instead.
-      if (split.matched && !split.gap && split.hereRecorded.length > 0) {
+      if (split.matched && !split.gap && (split.hereRecorded.length > 0 || split.hereAdvisory.length > 0)) {
         return {
           key: verdict.key,
           symbol: '!',
           count: null,
           label: 'usabl: ' + word + ' elsewhere. No accessibility barriers on this screen, '
-            + countLabel(split.hereRecorded.length, 'recorded finding') + '. Open inspector.',
+            + nonBlockingCounts(split.hereRecorded.length, split.hereAdvisory.length) + '. Open inspector.',
         };
       }
       if (split.matched && split.gap) {
@@ -925,11 +1138,13 @@ export const overlayClientSource = `(() => {
     if (split.here.length > 0) {
       // Verified with carried, waived, or already-fixed findings on this screen. They are listed, so
       // the count has to appear, but calling them issues would contradict the verdict beside them.
+      // Advisory findings are counted under their own name, never as recorded.
       return {
         key: 'clear',
         symbol: '✓',
         count: split.here.length,
-        label: 'usabl: ' + word + ', ' + countLabel(split.here.length, 'recorded finding')
+        label: 'usabl: ' + word + ', '
+          + nonBlockingCounts(split.here.length - split.hereAdvisory.length, split.hereAdvisory.length)
           + ' on this screen, none blocking. Open inspector.',
       };
     }
@@ -1635,8 +1850,10 @@ export const overlayClientSource = `(() => {
       }
 
       /* Neutral, because this counts barriers and recorded debt together. Only the blocking chip
-         beside it carries the alarm, and it says the number in words as well. */
-      .elsewhere-count {
+         beside it carries the alarm, and it says the number in words as well. The advisory chip is
+         neutral too: usabl never blocks on those findings. */
+      .elsewhere-count,
+      .elsewhere-advisory {
         display: inline-flex;
         padding: 1px 7px;
         border-radius: 999px;
@@ -2563,10 +2780,11 @@ export const overlayClientSource = `(() => {
 
     appendDetailBlock(detail, 'Why this matters', finding.why);
     // The fix is kept for a recorded finding, because a developer may choose to pay the debt down,
-    // and it is not phrased as an instruction, because nothing here is asking them to.
+    // and it is not phrased as an instruction, because nothing here is asking them to. An advisory
+    // finding was never confirmed, so its fix is offered as a possible one.
     appendDetailBlock(
       detail,
-      row.blocking ? 'How to fix it' : 'How to fix it when you choose to',
+      row.blocking ? 'How to fix it' : row.advisory ? 'A possible fix' : 'How to fix it when you choose to',
       finding.fix,
     );
 
@@ -2665,6 +2883,7 @@ export const overlayClientSource = `(() => {
       key: entry.key,
       finding,
       blocking: entry.blocking,
+      advisory: entry.advisory,
       workspaceRoot,
       filled: false,
     };
@@ -2756,15 +2975,22 @@ export const overlayClientSource = `(() => {
   // The current-screen section: every finding on this screen, one row each. This is where the
   // developer works, so nothing is grouped away and nothing is hidden behind a budget.
   //
-  // Two lists, never one. A barrier is a reason this run is not verified, and a recorded finding is
-  // one the gate already accepted: carried floor debt, a waiver, something proved gone, advisory
-  // evidence. Listing them together under one heading that said "Issues" told a developer to go and
-  // fix debt that blocks nothing, which is the opposite of what the evidence floor promises. The
-  // barriers come first, always, so the work is never below the debt.
+  // Separate lists, never one. A barrier is a reason this run is not verified, and a recorded
+  // finding is one the gate already accepted: carried floor debt, a waiver, something proved gone.
+  // Listing them together under one heading that said "Issues" told a developer to go and fix debt
+  // that blocks nothing, which is the opposite of what the evidence floor promises. The barriers
+  // come first, always, so the work is never below the debt. An advisory finding is neither: it
+  // comes from a check not approved to block a run, so it has a third list with its own heading
+  // and note.
   function renderCurrentScreen(payload, split) {
     const section = make('section', 'section current-screen');
     const heading = make('div', 'section-heading');
     heading.appendChild(make('h3', '', 'Findings on this screen'));
+    if (split.ambiguous) {
+      section.appendChild(heading);
+      section.appendChild(make('p', 'empty', 'This page matches more than one screen. Read the findings by screen below.'));
+      return section;
+    }
 
     if (split.gap) {
       // In scope but not checked. An empty list here must not read as a clean screen.
@@ -2816,11 +3042,12 @@ export const overlayClientSource = `(() => {
     }
 
     const scroll = make('div', 'finding-scroll');
-    const entries = keyedFindings(split.hereBlocking, split.hereRecorded);
+    const entries = keyedFindings(split.hereBlocking, split.hereRecorded, split.hereAdvisory);
     // Each group is built whenever it has findings, and its heading always carries the true count
     // for that group, whether or not the paging below has built its rows yet.
     let blockingList = null;
     let recordedList = null;
+    let advisoryList = null;
     if (split.hereBlocking.length > 0) {
       const built = renderFindingGroup(BLOCKING_HEADING, blockingSplitOf(split.hereBlocking).text, '');
       blockingList = built.list;
@@ -2843,6 +3070,14 @@ export const overlayClientSource = `(() => {
     if (unconfirmed) {
       scroll.appendChild(unconfirmed);
     }
+    // The advisory group comes last, after the floor groups, so those stay beside the recorded
+    // findings they are about. Its rows are also last in the list, so the order a screen reader
+    // counts them in is the order they are shown in.
+    if (split.hereAdvisory.length > 0) {
+      const built = renderFindingGroup(ADVISORY_HEADING, countLabel(split.hereAdvisory.length, 'finding'), ADVISORY_NOTE);
+      advisoryList = built.list;
+      scroll.appendChild(built.group);
+    }
     // Rows are built a page at a time.
     //
     // Not a scrolling window that recycles rows: recycling removes the row a keyboard user is
@@ -2862,8 +3097,9 @@ export const overlayClientSource = `(() => {
         const row = renderFindingRow(entry, index, payload.workspaceRoot, entries.length);
         state.rows.push(row);
         // Blocking entries come first in the list, so a page that spans the boundary fills the end
-        // of the barrier list and then the start of the recorded one, in that order.
-        (entry.blocking ? blockingList : recordedList).appendChild(row.item);
+        // of the barrier list and then the start of the recorded one, in that order. Advisory
+        // entries come after both.
+        (entry.blocking ? blockingList : entry.advisory ? advisoryList : recordedList).appendChild(row.item);
       }
       const left = entries.length - state.rows.length;
       if (left <= 0) {
@@ -2913,8 +3149,12 @@ export const overlayClientSource = `(() => {
   // screens are debt the gate has already accepted. Telling a developer to go and work on a run
   // that holds nothing against them is the same defect one screen over.
   function elsewhereLead(payload, split) {
+    if (split.ambiguous) return 'Findings are grouped by the screen labels recorded during the scan.';
     if (isSettledClean(verdictFor(payload, false, false).key)) {
-      return 'These screens also have findings usabl recorded. None of them block this run.';
+      // Advisory findings were never recorded, so the sentence names them only as findings.
+      return split.elsewhereAdvisoryTotal > 0
+        ? 'These screens also have findings. None of them block this run.'
+        : 'These screens also have findings usabl recorded. None of them block this run.';
     }
     if (split.hereBlocking.length > 0) {
       return 'Fix this screen first, then move on. These screens also have findings.';
@@ -2922,7 +3162,7 @@ export const overlayClientSource = `(() => {
     if (!split.matched || split.gap) {
       return 'usabl did not check this screen. Start with the screen that has the worst findings.';
     }
-    if (split.hereRecorded.length > 0) {
+    if (split.hereRecorded.length > 0 || split.hereAdvisory.length > 0) {
       return 'Nothing on this screen blocks this run. Start with the screen that has the worst findings.';
     }
     return 'Nothing was found on this screen. Start with the screen that has the worst findings.';
@@ -2937,7 +3177,7 @@ export const overlayClientSource = `(() => {
     }
     const section = make('section', 'section elsewhere');
     const heading = make('div', 'section-heading');
-    heading.appendChild(make('h3', '', 'On other screens'));
+    heading.appendChild(make('h3', '', split.ambiguous ? 'Findings by screen' : 'On other screens'));
     // "finding", not "issue": this count holds barriers and recorded debt together, and only the
     // per-screen rows below can say which is which.
     heading.appendChild(make('span', 'section-count', countLabel(split.elsewhereTotal, 'finding')));
@@ -2960,6 +3200,10 @@ export const overlayClientSource = `(() => {
       // The colour repeats what the words already say. It never carries the meaning on its own.
       blockingChip.dataset.blocking = entry.blockingCount > 0 ? 'yes' : 'no';
       info.appendChild(blockingChip);
+      // How many of that screen's findings are advisory, so none of them reads as recorded debt.
+      if (entry.advisoryCount > 0) {
+        info.appendChild(make('span', 'elsewhere-advisory', entry.advisoryCount + ' advisory'));
+      }
       // Naming the worst severity explains the order of this list rather than leaving it a mystery.
       info.appendChild(make('span', 'elsewhere-worst', 'worst: ' + entry.worstSeverity));
       if (entry.path) {
@@ -3007,7 +3251,7 @@ export const overlayClientSource = `(() => {
       appendTokenList(
         definition,
         value,
-        term === 'Affected screens' || term === 'Checked screens' ? 'screen-token' : 'path-token',
+        term === 'Affected screens' || term === 'Additional screens' || term === 'Checked screens' ? 'screen-token' : 'path-token',
       );
     } else {
       definition.textContent = displayText(value);
@@ -3026,6 +3270,9 @@ export const overlayClientSource = `(() => {
 
     const list = make('dl', 'coverage-list');
     appendDefinition(list, 'Affected screens', payload.coverage.affected.map((screen) => screen.screenId));
+    if (payload.coverage.additionalScreens && payload.coverage.additionalScreens.length > 0) {
+      appendDefinition(list, 'Additional screens', payload.coverage.additionalScreens.map((screen) => screen.screenId));
+    }
     appendDefinition(list, 'Unresolved files', payload.coverage.unresolvedFiles);
     list.appendChild(make('dt', '', 'Coverage gaps'));
     const gaps = make('dd');
@@ -3071,6 +3318,24 @@ export const overlayClientSource = `(() => {
     appendDefinition(grid, 'Not covered', receipt.notCovered);
     appendDefinition(grid, 'Active waivers', String(receipt.activeWaivers));
     section.appendChild(grid);
+    return section;
+  }
+
+  // The overdue debt policy blocks a run that touches a screen with overdue debt. Such a run can
+  // have no finding that blocks, so the debt is listed here, right after the current screen's
+  // findings, with what to do. Text only. Absent in the payload renders nothing.
+  function renderOverdueDebt(overdue) {
+    if (!overdue || !Array.isArray(overdue.lines) || overdue.lines.length === 0) {
+      return null;
+    }
+    const section = make('section', 'section');
+    section.appendChild(make('h3', '', OVERDUE_HEADING));
+    const list = make('ul', 'finding-list');
+    for (const line of overdue.lines) {
+      list.appendChild(make('li', '', String(line)));
+    }
+    section.appendChild(list);
+    section.appendChild(make('p', 'group-note', String(overdue.nextStep)));
     return section;
   }
 
@@ -3211,7 +3476,8 @@ export const overlayClientSource = `(() => {
         make(
           'span',
           'screen-counts',
-          split.here.length + ' here · ' + split.elsewhereTotal + ' on other screens',
+          split.ambiguous ? countLabel(split.elsewhereTotal, 'finding') + ' across the scan'
+            : split.here.length + ' here · ' + split.elsewhereTotal + ' on other screens',
         ),
       );
     }
@@ -3345,6 +3611,8 @@ export const overlayClientSource = `(() => {
     // be read.
     const children = tamper ? [tamper] : [];
     children.push(renderCurrentScreen(payload, split));
+    const overdue = renderOverdueDebt(payload.overdueDebt);
+    if (overdue) children.push(overdue);
     const elsewhere = renderElsewhere(payload, split);
     if (elsewhere) children.push(elsewhere);
     const receipt = renderReceipt(payload.receipt);
@@ -3531,7 +3799,8 @@ export const overlayClientSource = `(() => {
     }
     const url = options.fresh ? RESULT_ENDPOINT + '?fresh=1' : RESULT_ENDPOINT;
     try {
-      const response = await nativeFetch(url, { cache: 'no-store' });
+      // The dev server starts no run without this header. Another site cannot send it without an Origin.
+      const response = await nativeFetch(url, { cache: 'no-store', headers: { 'x-usabl-overlay': '1' } });
       if (!isCurrent()) {
         return;
       }

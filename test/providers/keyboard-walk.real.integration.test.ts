@@ -5,6 +5,7 @@ import { makeRealBrowserDriver } from '../../src/deps/real.js';
 import { makeKeyboardWalkProvider } from '../../src/providers/keyboard-walk/index.js';
 import { makeStepRunner } from '../../src/providers/keyboard-walk/steps.js';
 import { draftsOf, gapsOf, testConfig } from '../helpers.js';
+import { BROWSER_HOOK_LIMIT_MS } from '../support/timing.js';
 
 // A custom element whose open shadow root holds the given markup.
 function openElement(tag: string, shadowHtml: string): string {
@@ -229,6 +230,14 @@ function pages(crossOrigin: string): Record<string, string> {
         '<button type="button" id="dup">Two</button><button type="button" id="dup">Three</button></div>' +
         '<form><label>Name <input type="text" /></label></form>',
     ),
+    // Controls whose states Chromium gives as text: invalid, and the checked state of a switch.
+    '/states': page(
+      '<input type="email" aria-label="Email" value="ed@" aria-invalid="true">' +
+        '<input aria-label="Notes" aria-invalid="spelling">' +
+        '<button type="button" role="switch" aria-checked="true">Wi-Fi</button>' +
+        '<input type="checkbox" role="switch" aria-label="Bluetooth">' +
+        '<input type="checkbox" aria-label="Subscribe">',
+    ),
   };
 }
 
@@ -302,7 +311,8 @@ function cutReason(walked: Walked): string {
 }
 
 // Each test opens a real page and walks it in Chromium, a few seconds when the machine is idle. The
-// budget is set well above that, so machine load cannot decide the outcome.
+// budget is set well above that, so machine load cannot decide the outcome. The hooks follow the
+// rule in test/support/timing.ts.
 const WALK_BUDGET_MS = 30_000;
 
 describe.skipIf(process.env.USABL_INTEGRATION !== '1')('keyboard walk through shadow roots and frames, in Chromium', { timeout: WALK_BUDGET_MS }, () => {
@@ -311,12 +321,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('keyboard walk through sh
 
   beforeAll(async () => {
     fixture = await serve();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await driver.close();
     await fixture.close();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   async function open(path: string): Promise<Page> {
     const opened = await driver.open(fixture.url(path));
@@ -880,6 +890,27 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('keyboard walk through sh
     try {
       expect(summary(await walk(opened))).toEqual([]);
       expect(await opened.drainAnnouncements()).toEqual([]);
+    } finally {
+      await opened.close();
+    }
+  });
+
+  // Chromium gives invalid as the text "true" and a switch the checked state of a checkbox. Read
+  // as booleans, invalid was never said, and a switch said "checked" where a reader says "on".
+  it('says invalid, and on or off for a switch, from the states Chromium gives', async () => {
+    const opened = await open('/states');
+    try {
+      await opened.focusBody();
+      const stops = await makeStepRunner().run(opened, Array.from({ length: 5 }, () => ({ do: 'tab' })));
+      const words = stops.map((stop) => stop.announcement.filter((token) => token.kind !== 'live').map((token) => token.text));
+      expect(words[0]).toEqual(expect.arrayContaining(['Email', 'textbox', 'invalid']));
+      expect(words[1]).toEqual(expect.arrayContaining(['Notes', 'textbox', 'invalid']));
+      expect(words[2]).toEqual(expect.arrayContaining(['Wi-Fi', 'switch', 'on']));
+      expect(words[2]).not.toContain('checked');
+      expect(words[3]).toEqual(expect.arrayContaining(['Bluetooth', 'switch', 'off']));
+      expect(words[3]).not.toContain('not checked');
+      expect(words[4]).toEqual(expect.arrayContaining(['Subscribe', 'checkbox', 'not checked']));
+      expect(words[4]).not.toContain('invalid');
     } finally {
       await opened.close();
     }

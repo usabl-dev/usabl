@@ -55,12 +55,12 @@ function files(filler: string): Record<string, string> {
 describe.each(Object.entries(FILLERS))('a screen whose closure holds a file past the %s cap', (_mode, filler) => {
   const fs = makeFakeDeps({ files: files(filler) }).fs;
 
-  it('is planned for a changed file another screen imports, with the unread file in the chain', async () => {
+  it('is planned for a changed file another screen imports, with a reason naming the unread file', async () => {
     const coverage = await computeCoverage(fs, config, ['src/Button.tsx']);
 
-    expect(coverage.affected.map((screen) => screen.screenId).sort()).toEqual(['x', 'y']);
-    const y = coverage.affected.find((screen) => screen.screenId === 'y');
-    expect(y?.importChain).toEqual(['src/YPage.tsx', 'src/Big.tsx', 'src/Button.tsx']);
+    expect(coverage.affected.map((screen) => screen.screenId)).toEqual(['x']);
+    const y = coverage.additionalScreens?.find((screen) => screen.screenId === 'y');
+    expect(y).not.toHaveProperty('importChain');
     expect(y?.reason).toContain('src/Big.tsx was not read for imports');
     expect(coverage.gaps).toEqual([]);
   });
@@ -70,7 +70,8 @@ describe.each(Object.entries(FILLERS))('a screen whose closure holds a file past
   it('is planned for a changed file only the unread file imports, and the file stays a gap naming it', async () => {
     const coverage = await computeCoverage(fs, config, ['src/OnlyY.tsx']);
 
-    expect(coverage.affected.map((screen) => screen.screenId)).toEqual(['y']);
+    expect(coverage.affected).toEqual([]);
+    expect(coverage.additionalScreens?.find(screen => screen.screenId === 'y')?.reason).toContain('src/Big.tsx');
     expect(coverage.unresolvedFiles).toEqual(['src/OnlyY.tsx']);
     expect(coverage.gaps).toHaveLength(1);
     expect(coverage.gaps[0]).toMatchObject({ ref: 'src/OnlyY.tsx', state: 'unresolved' });
@@ -80,7 +81,8 @@ describe.each(Object.entries(FILLERS))('a screen whose closure holds a file past
   it('is planned for a changed file that no import usabl read reaches, and the file stays a gap', async () => {
     const coverage = await computeCoverage(fs, config, ['src/Orphan.tsx']);
 
-    expect(coverage.affected.map((screen) => screen.screenId)).toEqual(['y']);
+    expect(coverage.affected).toEqual([]);
+    expect(coverage.additionalScreens?.find(screen => screen.screenId === 'y')?.reason).toContain('src/Big.tsx');
     expect(coverage.unresolvedFiles).toEqual(['src/Orphan.tsx']);
     expect(coverage.gaps).toHaveLength(1);
     expect(coverage.gaps[0]?.reason).toContain('src/Big.tsx was not read for imports');
@@ -104,7 +106,8 @@ describe.each(Object.entries(FILLERS))('a screen whose closure holds a file past
 
     const coverage = await computeCoverage(withW, config, ['src/Orphan.tsx']);
 
-    expect(coverage.affected.map((screen) => screen.screenId)).toEqual(['y']);
+    expect(coverage.affected).toEqual([]);
+    expect(coverage.additionalScreens?.find(screen => screen.screenId === 'y')?.reason).toContain('src/Big.tsx');
     expect(coverage.unresolvedFiles).toEqual(['src/Orphan.tsx']);
     expect(coverage.gaps).toHaveLength(1);
   });
@@ -114,7 +117,8 @@ describe.each(Object.entries(FILLERS))('a screen whose closure holds a file past
 
     const coverage = await computeCoverage(fs, listed, ['src/Orphan.tsx']);
 
-    expect(coverage.affected.map((screen) => screen.screenId).sort()).toEqual(['orphan', 'y']);
+    expect(coverage.affected.map((screen) => screen.screenId)).toEqual(['orphan']);
+    expect(coverage.additionalScreens?.find(screen => screen.screenId === 'y')?.reason).toContain('src/Big.tsx');
     expect(coverage.gaps).toEqual([]);
   });
 });

@@ -9,7 +9,7 @@ import { formatSummary } from '../output/summary.js';
 import { scrubPublishedResult } from './scrub.js';
 
 // The one integration each install run wires. Exactly one per invocation.
-export type InstallTarget = 'overlay' | 'claude' | 'claude-skill' | 'cursor' | 'ci' | 'docs-ci' | 'branch-rule';
+export type InstallTarget = 'browser' | 'overlay' | 'claude' | 'claude-skill' | 'cursor' | 'ci' | 'docs-ci' | 'branch-rule';
 
 // The flags that name an install target, in the order the refusal message lists them.
 // --ci is dual-purpose: it keeps its CI-mode meaning on check and only names a target
@@ -18,7 +18,7 @@ export type InstallTarget = 'overlay' | 'claude' | 'claude-skill' | 'cursor' | '
 // documentation rather than the app dev server. --claude-skill is a distinct target from
 // --claude: --claude wires the Stop hook that gates continuation, while --claude-skill writes
 // the on-demand /usabl-check skill the assistant runs during implementation.
-export const INSTALL_TARGET_FLAGS = ['--overlay', '--claude', '--claude-skill', '--cursor', '--ci', '--docs-ci', '--branch-rule'] as const;
+export const INSTALL_TARGET_FLAGS = ['--browser', '--overlay', '--claude', '--claude-skill', '--cursor', '--ci', '--docs-ci', '--branch-rule'] as const;
 
 export interface CliOptions {
   // The command name as typed. CLI_COMMANDS in ./cli-commands.ts lists every command usabl knows;
@@ -47,7 +47,7 @@ export interface CliOptions {
   // Init-only: the app folder to draft, relative to the repository root, from `--app <dir>`.
   // Absent unless the flag was given.
   app?: string;
-  enforceCheck: 'accessibility' | 'policy' | null;
+  enforceCheck: 'accessibility' | 'policy' | 'policy-refs' | null;
   floorSubcommand: 'prune' | null;
   // Baseline-only: write a partial floor from only the cleanly scanned screens instead of
   // refusing when coverage is incomplete. Every other command ignores this.
@@ -61,8 +61,15 @@ export interface CliOptions {
   historySubcommand: 'record' | 'append' | null;
   historyFile: string | null;
   outPath: string | null;
-  // `usabl debt ledger`: how long accessibility barriers stay open. Null for plain `usabl debt`.
-  debtSubcommand: 'ledger' | null;
+  // `usabl debt ledger`: how long accessibility barriers stay open. `usabl debt overdue`: the
+  // overdue debt report the scheduled main-branch check prints. `usabl debt policy [on|off]`: show or
+  // set the overdue debt policy. Null for plain `usabl debt`.
+  debtSubcommand: 'ledger' | 'overdue' | 'policy' | null;
+  // `usabl debt policy on|off`. Absent when no word followed policy, which shows the policy.
+  debtPolicyAction?: 'on' | 'off';
+  // Baseline-only: `--due <date>`, as typed. When the accepted debt must be fixed. Absent unless
+  // the flag was given.
+  due?: string;
   // The single install target for `usabl install`, or null when this is not an install
   // run or when zero or several target flags were given (installRefusal handles those).
   installTarget: InstallTarget | null;
@@ -85,6 +92,9 @@ export interface CliOptions {
   verifyApp: boolean;
   // verify-only: the surface ids from `--screen <id> [<id> ...]`. Null when the flag was not given.
   screens: string[] | null;
+  // verify-calibration-only: recorded capture files from `--transcripts <file> [<file> ...]`. Null
+  // when the flag was not given.
+  transcripts: string[] | null;
 }
 
 // The value flags of serve-build, extract-build, and import. Those commands parse their own
@@ -110,12 +120,13 @@ function isFlag(value: string): boolean {
 // rather than half-wiring an integration.
 function resolveInstallTarget(
   command: string,
-  seen: { overlay: boolean; claude: boolean; claudeSkill: boolean; cursor: boolean; ci: boolean; docsCi: boolean; branchRule: boolean },
+  seen: { browser: boolean; overlay: boolean; claude: boolean; claudeSkill: boolean; cursor: boolean; ci: boolean; docsCi: boolean; branchRule: boolean },
 ): InstallTarget | null {
   if (command !== 'install') {
     return null;
   }
   const selected: InstallTarget[] = [];
+  if (seen.browser) selected.push('browser');
   if (seen.overlay) {
     selected.push('overlay');
   }
@@ -153,7 +164,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
   let selfCheck = false;
   let force = false;
   let app: string | undefined;
-  let enforceCheck: 'accessibility' | 'policy' | null = null;
+  let enforceCheck: CliOptions['enforceCheck'] = null;
   let floorSubcommand: 'prune' | null = null;
   let partial = false;
   let unconfirmed = false;
@@ -161,7 +172,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
   let historySubcommand: 'record' | 'append' | null = null;
   let historyFile: string | null = null;
   let outPath: string | null = null;
-  let debtSubcommand: 'ledger' | null = null;
+  let debtSubcommand: 'ledger' | 'overdue' | 'policy' | null = null;
+  let debtPolicyAction: 'on' | 'off' | undefined;
+  let due: string | undefined;
   // Install target flags are tracked separately from the command so the exactly-one rule
   // can be enforced after parsing. --ci reuses the existing `ci` boolean below.
   let overlay = false;
@@ -170,12 +183,14 @@ export function parseCliArgs(argv: string[]): CliOptions {
   let cursor = false;
   let docsCi = false;
   let branchRule = false;
+  let browser = false;
   let isolatedBrowser = false;
   let branchScope = false;
   let files: string[] | null = null;
   let verifySubcommand: string | null = null;
   let verifyApp = false;
   let screens: string[] | null = null;
+  let transcripts: string[] | null = null;
   let commandIndex: number | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -184,8 +199,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
       continue;
     }
     if (!isFlag(token)) {
-      // `usabl enforce accessibility|policy` is a projection, not a second gate.
-      if (command === 'enforce' && (token === 'accessibility' || token === 'policy')) {
+      if (command === 'enforce' && (token === 'accessibility' || token === 'policy' || token === 'policy-refs')) {
         enforceCheck = token;
         continue;
       }
@@ -210,8 +224,12 @@ export function parseCliArgs(argv: string[]): CliOptions {
         historyFile = token;
         continue;
       }
-      if (command === 'debt' && debtSubcommand === null && token === 'ledger') {
-        debtSubcommand = 'ledger';
+      if (command === 'debt' && debtSubcommand === null && (token === 'ledger' || token === 'overdue' || token === 'policy')) {
+        debtSubcommand = token;
+        continue;
+      }
+      if (command === 'debt' && debtSubcommand === 'policy' && debtPolicyAction === undefined && (token === 'on' || token === 'off')) {
+        debtPolicyAction = token;
         continue;
       }
       if (command === 'verify' && verifySubcommand === null) {
@@ -236,6 +254,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
       }
       if (command !== 'debt') {
         debtSubcommand = null;
+        debtPolicyAction = undefined;
       }
       if (command !== 'verify') {
         verifySubcommand = null;
@@ -314,6 +333,10 @@ export function parseCliArgs(argv: string[]): CliOptions {
       cursor = true;
       continue;
     }
+    if (token === '--browser') {
+      browser = true;
+      continue;
+    }
     if (token === '--branch-rule') {
       branchRule = true;
       continue;
@@ -343,6 +366,23 @@ export function parseCliArgs(argv: string[]): CliOptions {
         throw new Error('--screen requires at least one surface id, such as --screen settings');
       }
       screens = [...(screens ?? []), ...values];
+      continue;
+    }
+    if (token === '--transcripts') {
+      // verify-calibration-only: every path up to the next flag is a recorded capture file.
+      const values: string[] = [];
+      while (index + 1 < argv.length) {
+        const value = argv[index + 1];
+        if (value === undefined || isFlag(value)) {
+          break;
+        }
+        values.push(value);
+        index += 1;
+      }
+      if (values.length === 0) {
+        throw new Error('--transcripts requires at least one file, such as --transcripts orca-run-1.json');
+      }
+      transcripts = [...(transcripts ?? []), ...values];
       continue;
     }
     if (token === '--app') {
@@ -382,6 +422,16 @@ export function parseCliArgs(argv: string[]): CliOptions {
       files = [...(files ?? []), ...values];
       continue;
     }
+    if (token === '--due') {
+      // baseline-only: when the debt this baseline accepts must be fixed. Checked by the command.
+      const value = argv[index + 1];
+      if (value === undefined || isFlag(value)) {
+        throw new Error('--due requires a value: a date such as 2027-03-01');
+      }
+      due = value;
+      index += 1;
+      continue;
+    }
     if (token === '--out') {
       const value = argv[index + 1];
       if (value === undefined || isFlag(value)) {
@@ -410,7 +460,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     }
   }
 
-  const installTarget = resolveInstallTarget(command, { overlay, claude, claudeSkill, cursor, ci, docsCi, branchRule });
+  const installTarget = resolveInstallTarget(command, { browser, overlay, claude, claudeSkill, cursor, ci, docsCi, branchRule });
   // --cursor on stop-hook switches the output protocol. On install, it is consumed as a
   // target flag and cursorStopHook stays false so the two uses never collide.
   const cursorStopHook = command === 'stop-hook' && cursor;
@@ -438,6 +488,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
     historyFile,
     outPath,
     debtSubcommand,
+    ...(debtPolicyAction === undefined ? {} : { debtPolicyAction }),
+    ...(due === undefined ? {} : { due }),
     installTarget,
     cursorStopHook,
     isolatedBrowser,
@@ -446,6 +498,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     verifySubcommand,
     verifyApp,
     screens,
+    transcripts,
   };
 }
 

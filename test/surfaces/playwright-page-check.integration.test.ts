@@ -8,6 +8,11 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import type { UsablConfig } from '../../src/contracts/index.js';
 import { buildDeps } from '../../src/deps/build.js';
 import { checkPage } from '../../src/surfaces/playwright-helper.js';
+import { BROWSER_HOOK_LIMIT_MS, ONE_SCAN_LIMIT_MS, SCAN_WITH_WAIT_LIMIT_MS } from '../support/timing.js';
+
+// Time limits follow the rule in test/support/timing.ts. A test that runs one checkPage has the
+// one scan limit. A test that also runs the CLI scan, or waits on a readiness signal or a settle,
+// has the limit for a scan that also waits.
 
 // A minimal accessible page: titled, one landmark, one h1, one named control, high contrast.
 // axe finds no violations and no incompletes here, so a full page check should be verified.
@@ -75,16 +80,16 @@ const TEXT_ONLY_HTML = `<!doctype html>
   </body>
 </html>`;
 
-describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage on a live Playwright page', () => {
+describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage on a live Playwright page', { timeout: ONE_SCAN_LIMIT_MS }, () => {
   let browser: Browser;
 
   beforeAll(async () => {
     browser = await chromium.launch({ headless: true });
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await browser.close();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   // Real Playwright suites hand checkPage a page from the @playwright/test `page` fixture, which is
   // created from a per-test browser.newContext(). Mirror that here (not the browser.newPage()
@@ -111,7 +116,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage on a live Play
   it('discloses RHDS markup it did not read in a note, with no gap and no change to the verdict', async () => {
     const { context, page } = await openPage(RHDS_IN_SHADOW_HTML);
     try {
-      const result = await checkPage(page, { tabCap: 10 });
+      const result = await checkPage(page, { reachedWhen: 'x-shell', tabCap: 10 });
 
       expect(result.verdict).toBe('verified');
       expect(result.gaps).toEqual([]);
@@ -121,6 +126,92 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage on a live Play
           reason: '1 RHDS element(s) sit inside frames or shadow roots, which the RHDS rulepack does not read, so the RHDS rules did not check them.',
         },
       ]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it('reports a readiness gap before a delayed booking control appears', async () => {
+    const html = `<!doctype html><html lang="en"><title>Bookings</title>
+      <main><h1>Bookings</h1><a href="#seats">Booking guide</a><div id="seats"></div></main>
+      <script>setTimeout(() => {
+        document.getElementById('seats').append(document.createElement('button'));
+      }, 120000)</script></html>`;
+    const { context, page } = await openPage(html);
+    try {
+      const result = await checkPage(page, { tabCap: 10 });
+      expect(await page.locator('button').count()).toBe(0);
+      expect(result.verdict).toBe('not_covered');
+      expect(result.gaps.some(gap => gap.ref === 'readiness:page')).toBe(true);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it.each([
+    ['an empty mount point', '<div id="ready"></div>'],
+    ['an empty reserved area', '<section id="ready" style="min-height:4rem">  </section>'],
+    ['a navigation link', '<div role="NAVIGATION"><a id="ready" href="/">Home</a></div>'],
+    ['a fallback navigation role', '<div role="custom Navigation"><a id="ready" href="/">Home</a></div>'],
+  ])('rejects %s while the booking controls are still missing', async (_, marker) => {
+    const html = `<!doctype html><html lang="en"><title>Bookings</title>
+      <main><h1>Bookings</h1><a href="#guide">Booking guide</a>${marker}</main>
+      <script>setTimeout(() => document.querySelector('main').append(document.createElement('button')), 120000)</script></html>`;
+    const { context, page } = await openPage(html);
+    try {
+      const result = await checkPage(page, { reachedWhen: '#ready', tabCap: 10 });
+      expect(await page.locator('button').count()).toBe(0);
+      expect(result.verdict).toBe('not_covered');
+      expect(result.gaps.map((gap) => gap.ref)).toContain('readiness:page');
+      expect(result.drafts).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it('remembers a bootstrap that removed itself before checkPage adopted the page', async () => {
+    const { context, page } = await openPage(CLEAN_HTML + `<script>
+      setTimeout(() => document.body.append(document.createElement('button')), 120000);
+      document.currentScript.remove();
+    </script>`);
+    try {
+      expect(await page.locator('script').count()).toBe(0);
+      const result = await checkPage(page);
+      expect(result.gaps.map((gap) => gap.ref)).toContain('readiness:page');
+    } finally {
+      await context.close();
+    }
+  });
+
+  it('requires a signal when a load handler schedules the booking control', async () => {
+    const { context, page } = await openPage(CLEAN_HTML.replace('<body>', `<body onload="setTimeout(() => document.body.append(document.createElement('button')), 120000)">`));
+    try {
+      const result = await checkPage(page, { keyboardWalk: false });
+      expect(result.verdict).toBe('not_covered');
+      expect(result.gaps.map((gap) => gap.ref)).toContain('readiness:page');
+    } finally {
+      await context.close();
+    }
+  });
+
+  it('checks an unnamed button once the caller signals that the booking screen mounted', async () => {
+    const { context, page } = await openPage(CLEAN_HTML + '<script>setTimeout(() => { const b = document.createElement("button"); b.id = "book"; document.body.append(b) }, 350)</script>');
+    try {
+      const result = await checkPage(page, { reachedWhen: '#book', tabCap: 10 });
+      expect(result.verdict).toBe('regression');
+      expect(result.failures.map((failure) => failure.rule)).toContain('button-name');
+    } finally {
+      await context.close();
+    }
+  });
+
+  it.each([
+    ['app', '<script type="application/ld+json">{}</script>'],
+    ['docs', '<script type="module">void 0</script>'],
+  ] as const)('keeps the %s check available without an app signal', async (profile, script) => {
+    const { context, page } = await openPage(CLEAN_HTML + script);
+    try {
+      expect((await checkPage(page, { profile, tabCap: 10 })).verdict).toBe('verified');
     } finally {
       await context.close();
     }
@@ -362,7 +453,7 @@ requirements:
     approved: true
 `;
 
-describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage runs the design requirements the CLI runs', { timeout: 60_000 }, () => {
+describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage runs the design requirements the CLI runs', { timeout: SCAN_WITH_WAIT_LIMIT_MS }, () => {
   let browser: Browser;
   let server: Server;
   let baseUrl: string;
@@ -380,12 +471,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage runs the desig
       throw new Error('test server has no port');
     }
     baseUrl = `http://127.0.0.1:${address.port}`;
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await browser.close();
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   // A project directory the way a consumer has one: usabl.config.json at the root and a
   // requirements directory beside it. Surfaces are clusters and reports.
@@ -398,7 +489,10 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage runs the desig
       appBaseUrl: baseUrl,
       uiFileGlobs: ['src/**'],
       discovery: { routerFile: 'src/App.tsx', wideBlastGlobs: [] },
-      surfaces: surfaceIds.map((id) => ({ id, url: `${baseUrl}/${id}`, files: [`src/${id}.tsx`] })),
+      surfaces: surfaceIds.map((id) => ({
+        id, url: `${baseUrl}/${id}`, files: [`src/${id}.tsx`],
+        ...(id === 'clusters' && html.includes('id="save"') ? { reachedWhen: '#save' } : {}),
+      })),
       requirements: 'requirements',
       guardedPaths: [],
     };
@@ -778,16 +872,16 @@ requirements:
 // data response that must have been answered, before usabl will check it. The CLI waits for it and
 // gaps the screen when it does not hold. checkPage used to ignore it and check whatever the page
 // showed, so a sign-in page or a half-mounted shell handed to it as the clusters screen could pass.
-describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage applies a declared readiness signal', { timeout: 60_000 }, () => {
+describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage applies a declared readiness signal', { timeout: SCAN_WITH_WAIT_LIMIT_MS }, () => {
   let browser: Browser;
 
   beforeAll(async () => {
     browser = await chromium.launch({ headless: true });
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await browser.close();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   // The page has an image with no alt text, so a check that ran its providers reports a failure.
   function ordersPage(mountScript: string): string {
@@ -828,7 +922,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage applies a decl
     return dir;
   }
 
-  async function check(html: string, reachedWhen: unknown) {
+  async function check(html: string, reachedWhen: unknown, fallback?: string) {
     const dir = await makeSignalProject(reachedWhen);
     const context = await browser.newContext();
     try {
@@ -839,7 +933,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage applies a decl
         route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: html }),
       );
       await page.goto('http://127.0.0.1:5173/clusters', { waitUntil: 'domcontentloaded' });
-      return await checkPage(page, { screenId: 'clusters', projectRoot: dir, tabCap: 5 });
+      return await checkPage(page, { screenId: 'clusters', projectRoot: dir, tabCap: 5, ...(fallback ? { reachedWhen: fallback } : {}) });
     } finally {
       await context.close();
       await rm(dir, { recursive: true, force: true });
@@ -847,7 +941,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage applies a decl
   }
 
   it('is not_covered, names the selector, and runs no checks when the selector never matches', async () => {
-    const result = await check(ordersPage(''), '#orders');
+    const result = await check(ordersPage(''), '#orders', 'body');
 
     expect(result.verdict).toBe('not_covered');
     expect(result.drafts).toEqual([]);
@@ -855,6 +949,27 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage applies a decl
     expect(result.gaps).toHaveLength(1);
     expect(result.gaps[0]?.state).toBe('not-covered');
     expect(result.gaps[0]?.reason).toContain('#orders');
+  });
+
+  it.each(['body', '#shared-link', '#orders-hidden'])('does not count %s as loaded screen content', async (selector) => {
+    const shell = ordersPage('').replace('<body>', `<body>
+      <nav><a id="shared-link" href="/">Home</a></nav>
+      <section hidden><button id="orders-hidden">Orders</button></section>`);
+    const result = await check(shell, selector);
+    expect(result.verdict).toBe('not_covered');
+    expect(result.drafts).toEqual([]);
+    expect(result.gaps[0]?.ref).toBe('readiness:clusters');
+  });
+
+  it('rejects a hidden marker when the bootstrap removed itself before adoption', async () => {
+    const shell = ordersPage(`
+      setTimeout(() => document.getElementById('orders').hidden = false, 120000);
+      document.currentScript.remove();
+    `).replace('<main id="main">', '<main id="main"><section id="orders" hidden>Orders</section>');
+    const result = await check(shell, '#orders');
+    expect(result.verdict).toBe('not_covered');
+    expect(result.drafts).toEqual([]);
+    expect(result.gaps[0]?.ref).toBe('readiness:clusters');
   });
 
   it('checks the page when the declared selector matches', async () => {
@@ -915,7 +1030,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage applies a decl
   });
 });
 
-describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage holds a labeled page to its screen address', { timeout: 60_000 }, () => {
+describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage holds a labeled page to its screen address', { timeout: SCAN_WITH_WAIT_LIMIT_MS }, () => {
   let browser: Browser;
   let server: Server;
   let port: number;
@@ -952,13 +1067,13 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage holds a labele
       guardedPaths: [],
     };
     await writeFile(join(dir, 'usabl.config.json'), JSON.stringify(config, null, 2));
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await browser.close();
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
     await rm(dir, { recursive: true, force: true });
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   async function checkAt(url: string, options: Parameters<typeof checkPage>[1]) {
     const context = await browser.newContext();
@@ -1030,7 +1145,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage holds a labele
   });
 
   it('reads the address again after the checks, so a page that left its screen while they ran is not_covered', async () => {
-    const result = await checkAt(`http://127.0.0.1:${port}/moves-on-focus`, { screenId: 'moving', expectedUrl: '/moves-on-focus' });
+    const result = await checkAt(`http://127.0.0.1:${port}/moves-on-focus`, { screenId: 'moving', reachedWhen: 'main button', expectedUrl: '/moves-on-focus' });
     expect(result.verdict).toBe('not_covered');
     expect(result.drafts).toEqual([]);
     expect(result.gaps.map((gap) => gap.ref)).toEqual(['landing:moving']);
@@ -1041,7 +1156,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage holds a labele
   // that routes with plain fragments moved, so a tab panel hash is a gap. A screen whose selector is
   // measured again stays covered: the selector tells a route apart.
   it('is not_covered when a tab panel sets a plain fragment on a screen with no selector', async () => {
-    const result = await checkAt(`http://127.0.0.1:${port}/sets-tab-hash-on-focus`, { screenId: 'moving', expectedUrl: '/sets-tab-hash-on-focus' });
+    const result = await checkAt(`http://127.0.0.1:${port}/sets-tab-hash-on-focus`, { screenId: 'moving', profile: 'docs', expectedUrl: '/sets-tab-hash-on-focus' });
     expect(result.verdict).toBe('not_covered');
     expect(result.gaps.map((gap) => gap.ref)).toEqual(['landing:moving']);
   });
@@ -1053,7 +1168,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage holds a labele
   });
 
   it('is not_covered when the page moved to the same path on another host while the checks ran', async () => {
-    const result = await checkAt(`http://127.0.0.1:${port}/moves-host-on-focus`, { screenId: 'moving', expectedUrl: '/moves-host-on-focus' });
+    const result = await checkAt(`http://127.0.0.1:${port}/moves-host-on-focus`, { screenId: 'moving', reachedWhen: 'main button', expectedUrl: '/moves-host-on-focus' });
     expect(result.verdict).toBe('not_covered');
     expect(result.drafts).toEqual([]);
     expect(result.gaps.map((gap) => gap.ref)).toContain('landing:moving');

@@ -32,6 +32,7 @@ import { FOCUS_UNREADABLE_FIX, focusUnreadableCause } from '../primitives/focus-
 import { ProviderRunFailed } from '../providers/index.js';
 import { makeStepRunner } from '../providers/keyboard-walk/steps.js';
 import { isActionStep, makeSilentChangeWatch, type SilentChangeWatch } from '../voicing/silent-change.js';
+import { readingStopRows, type StopRow } from '../voicing/stop-rows.js';
 import { makeVirtualSrProvider } from '../voicing/virtual-sr-provider.js';
 import { shownUntilApproved } from './requirement-approval.js';
 import { designCheckProvider } from './structure-providers.js';
@@ -719,7 +720,10 @@ export function mapRequirementsToProviders(bundle: RequirementBundle): Provider[
         // not part of the contract.
         async run(ctx) {
           const watch = makeSilentChangeWatch();
-          const provider = makeVirtualSrProvider([contract], makeStepRunner({ settleAfterEachStep: true, observer: watch }), options);
+          // The row at each stop is read at the stop, because a later step can move the rows.
+          const stopRows = new Map<number, StopRow>();
+          const observer = readingStopRows(stopRows, watch);
+          const provider = makeVirtualSrProvider([contract], makeStepRunner({ settleAfterEachStep: true, observer }), { ...options, stopRows });
           let output: Draft[] | ProviderOutput;
           try {
             output = await provider.run(ctx);

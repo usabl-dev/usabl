@@ -1,7 +1,7 @@
 # Personas
 
 Who usabl is for, who it is not for, and what each person needs to trust the project.
-These teams install the Apache-2.0 package from npm and report issues on GitHub.
+These teams can build usabl from source and report issues on GitHub. The candidate adds an npm installation path.
 
 Journey detail: [journeys.md](./journeys.md). Adoption funnel:
 [adoption-model.md](./adoption-model.md). The two core personas, Priya and James, are

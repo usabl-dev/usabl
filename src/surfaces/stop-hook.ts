@@ -3,12 +3,15 @@
  * This unit maps an existing Result into block or allow messages only.
  * It must never mint verdicts or bypass gate ownership of verdict authority.
  */
-import type { Result, UsablConfig } from '../contracts/index.js';
+import type { OverdueDebtEntry, Result, UsablConfig } from '../contracts/index.js';
 import { assembleBoundedMessage, boundField } from '../output/bounded-text.js';
-import { isBlockingBarrier } from '../output/disclosure.js';
+import { wholeNumberText } from '../output/carried.js';
+import { overdueAcceptAgain, overdueFacts, overdueLabels } from '../output/debt.js';
+import { ADVISORY_HEADING, ADVISORY_SOURCE, isAdvisoryFinding, isBlockingBarrier } from '../output/disclosure.js';
 import { applyNoiseBudget, resolveNoiseBudgetDefault } from '../output/noise-budget.js';
 import { blockingCauses, describeVerdict, formatVerdictWord } from '../output/verdict-line.js';
 import {
+  advisoryLines,
   barrierLines,
   excludedFilePieces,
   guardedFileLines,
@@ -179,7 +182,7 @@ const BLOCK_GAP_WORK =
   'resolve every reason under Not evaluated below: make each unreachable screen reachable, map each unmapped file to a screen, grant each denied capability, and fix each failed provider (both are gaps named provider:<id>).';
 
 const BLOCK_STEPS: NextSteps = {
-  regression: 'Next: fix each barrier below, then stop again so usabl can re-check the change.',
+  regression: 'Next: fix each accessibility barrier below, then stop again so usabl can re-check the change.',
   regressionWithChecks:
     'Next: fix each accessibility barrier below, then stop again so usabl can re-check the change.',
   regressionWithGaps: `Next: fix each accessibility barrier below, and ${BLOCK_GAP_WORK} Then stop again.`,
@@ -193,10 +196,44 @@ const BLOCK_STEPS: NextSteps = {
   approvalOnly:
     'Next: tell the user that guarded policy files changed and need approval on the pull request. Do not edit those files to clear this block.',
   approvalWithRegression:
-    'Next: fix each barrier below, then tell the user that guarded policy files changed and need approval on the pull request. Do not edit those files to clear this block.',
+    'Next: fix each accessibility barrier below, then tell the user that guarded policy files changed and need approval on the pull request. Do not edit those files to clear this block.',
   approvalWithGaps:
     'Next: resolve every reason under Not evaluated below, then tell the user that guarded policy files changed and need approval on the pull request. Do not edit those files to clear this block.',
 };
+
+// The label of each framed piece that names overdue debt, and how many such pieces are listed.
+const OVERDUE_LABEL = 'overdue debt';
+const MAX_OVERDUE_LISTED = 10;
+
+/**
+ * The overdue debt that blocks this run, from the overdue debt policy. A change blocked only by it
+ * has no barrier finding, so without these lines the step "fix each accessibility barrier below"
+ * would point at an empty list. The scaffold line, outside the frame, holds a checked count and
+ * usabl's own words on how the debt is accepted again. The screen ids, rules, and dates are values
+ * the Result carried, so they go inside the frame, each field bounded, at most ten lines.
+ */
+function overdueBlockLines(result: Result): { scaffold: string[]; pieces: string[] } {
+  const blocking: unknown = result.overdueDebt?.blocking;
+  if (!Array.isArray(blocking) || blocking.length === 0) return { scaffold: [], pieces: [] };
+  const entries = blocking as OverdueDebtEntry[];
+  const count = entries.reduce((sum, entry) => sum + (Number.isInteger(entry.barriers) ? entry.barriers : 0), 0);
+  const shown = entries.slice(0, MAX_OVERDUE_LISTED);
+  const pieces = shown.map((entry) => {
+    const { screen, rule } = overdueLabels(entry);
+    return `${OVERDUE_LABEL}: ${boundField(screen, 'screenId')}, ${boundField(rule, 'rule')}: ${overdueFacts(entry)}`;
+  });
+  if (entries.length > shown.length) {
+    pieces.push(`${wholeNumberText(entries.length - shown.length)} more overdue lines not shown. Run usabl debt to see them all.`);
+  }
+  const barriers = `${wholeNumberText(count)} accessibility barrier${count === 1 ? '' : 's'}`;
+  return {
+    scaffold: [
+      `Overdue accessibility debt on screens this change touches: ${barriers}, named under "${OVERDUE_LABEL}" in the ` +
+        `untrusted text below. ${overdueAcceptAgain(entries)}`,
+    ],
+    pieces,
+  };
+}
 
 // What the model should do when usabl does not recognize the run's state. A fix to the change
 // cannot clear it, because nothing was checked, so the step is to run the check again.
@@ -349,8 +386,13 @@ function buildBlockMessage(result: Result, ctx: HookContext, config?: UsablConfi
       pieces.push(guarded.piece);
     }
   }
-  // The verdict line, the next step, and the guarded-file lines always survive the message
-  // bound, as do the summary piece that opens the frame and the guarded-file piece after it.
+  // Overdue debt that blocks, next to the blocking list. Kept like the guarded-file lines, because
+  // the step points at it, and bounded to ten lines so it always fits.
+  const overdue = overdueBlockLines(result);
+  scaffold.push(...overdue.scaffold);
+  pieces.push(...overdue.pieces);
+  // The verdict line, the next step, the guarded-file lines, and the overdue debt lines always
+  // survive the message bound, as do the summary piece that opens the frame and the pieces after it.
   const keep = scaffold.length;
   const keepPieces = pieces.length;
 
@@ -358,6 +400,11 @@ function buildBlockMessage(result: Result, ctx: HookContext, config?: UsablConfi
   // string shortens with a visible note and the counts around it stay whole. See barrierLines for
   // what a barrier prints outside the frame and what inside it.
   const barriers = barrierLines(view);
+  // The advisory findings follow the blocking list under their own heading, bounded by the same
+  // noise budget. The blocking message is fitted first, and the advisory findings get only the
+  // room that is left (see assembleBoundedMessage). They never change the decision, which the
+  // caller made from the verdict before this message was built.
+  const advisory = advisoryLines(applyNoiseBudget(result.findings.filter(isAdvisoryFinding), budget, 'advisory findings'));
 
   const gapPieces = notEvaluatedPieces(result);
   // The floor notices close the frame. Like gap lines they limit what the run can claim, so they
@@ -380,9 +427,33 @@ function buildBlockMessage(result: Result, ctx: HookContext, config?: UsablConfi
     pieces,
     keepPieces,
     ...barriers,
+    ...advisory,
     tailPieces,
     frame: frameUntrustedBlock,
   });
+}
+
+/**
+ * The line an allow carries when the run found advisory findings: how many, that usabl does not
+ * block on them, and the command that lists them. Empty when there are none, so every other allow
+ * reads as it always did.
+ *
+ * It is one line and never a list. An allow lets the assistant stop, and listing findings there
+ * would read as work left to do. The line holds a count and usabl's own words only, so it needs no
+ * frame. The runner adds it to an allow's notices, which Claude Code shows to the person in a
+ * systemMessage and Cursor writes to its hook output log. Neither reaches the agent, and neither
+ * asks it to keep working.
+ */
+export function advisoryAllowNotice(result: Result, check: CheckCommand): string[] {
+  const findings: unknown = result.findings;
+  const count = Array.isArray(findings) ? (findings as Result['findings']).filter(isAdvisoryFinding).length : 0;
+  if (count === 0) {
+    return [];
+  }
+  return [
+    `${ADVISORY_HEADING}: usabl also reported ${count} finding${count === 1 ? '' : 's'} from ${ADVISORY_SOURCE}. ` +
+      `usabl does not block on these. Run ${check} to see them.`,
+  ];
 }
 
 /** What the stop hook did with session pins before it took the receipt fast path. */

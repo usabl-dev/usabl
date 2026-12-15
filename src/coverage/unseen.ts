@@ -109,7 +109,7 @@ export function markUnseenScreens(screens: ScreenScan[]): UnseenPass {
       sentences.push(
         `Nothing matched reachedWhen selector ${selector} before the keyboard walk, after readiness ` +
           `waited for it for up to ${scan.signalWaitMs} ms (signalTimeoutMs) from the moment the page ` +
-          'first settled, so usabl did not walk or check the screen. If this screen needs longer to ' +
+          'first settled, so usabl did not walk or check the screen. Choose visible screen content outside navigation. If this screen needs longer to ' +
           'show that element, raise signalTimeoutMs in usabl.config.json.',
       );
     } else if (scan.reachedSelectorPresent === false) {

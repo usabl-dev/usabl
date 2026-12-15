@@ -45,7 +45,7 @@ const PINNED: Record<string, Pinned> = {
     rules: [],
     reason: 'nothing new gated; the checks never pressed Enter on the changed element; no shipped rule claims this defect',
   },
-  'dialog-focus-not-moved-in': caught('pf-focus-into-dialog', 'pf-modal-focus-return'),
+  'dialog-focus-not-moved-in': caught('pf-focus-into-dialog'),
   'dialog-focus-not-returned': caught('pf-modal-focus-return'),
   'toast-not-live': caught('pf-toast-live-region'),
   'table-header-scope-removed': caught('pf-table-header-assoc'),

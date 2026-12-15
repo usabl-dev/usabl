@@ -13,7 +13,7 @@ import { playwrightPageOf } from '../../../src/providers/engines/shared.js';
 import { locateInPage, type AppliedEdit } from '../../../src/measure/sensitivity/edits.js';
 import { makeRealMutationEditor } from '../../../src/measure/sensitivity/real-editor.js';
 import { findTargets } from '../../../src/measure/sensitivity/targets.js';
-import { REAL_PROCESS_BUDGET_MS } from '../../support/timing.js';
+import { BROWSER_HOOK_LIMIT_MS, REAL_PROCESS_BUDGET_MS } from '../../support/timing.js';
 
 const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Edits</title></head><body><main id="main">
 <h1>Edits</h1>
@@ -76,12 +76,12 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('sensitivity edits in Chr
     if (address === null || typeof address === 'string') throw new Error('test server has no port');
     url = `http://127.0.0.1:${address.port}/`;
     driver = makeRealBrowserDriver();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await driver.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   async function withEdit(finder: TargetFinder, edit: Edit, check: (page: Page, applied: AppliedEdit, paths: string[]) => Promise<void>): Promise<void> {
     const page = await driver.open(url);

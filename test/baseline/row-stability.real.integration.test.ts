@@ -27,6 +27,7 @@ import { makeCheckRunner } from '../../src/providers/check-runner.js';
 import { makeCoreProviders } from '../../src/providers/core-stack.js';
 import { makeStepRunner } from '../../src/providers/keyboard-walk/steps.js';
 import { run } from '../../src/run.js';
+import { BROWSER_HOOK_LIMIT_MS } from '../support/timing.js';
 
 interface Row {
   name: string;
@@ -159,14 +160,15 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('row keys and the baselin
   let fixture: Fixture;
   const driver = makeRealBrowserDriver({ readyTimeoutMs: 20_000 });
 
+  // Hook limits follow the rule in test/support/timing.ts. The tests keep their own larger limits.
   beforeAll(async () => {
     fixture = await makeServer();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   afterAll(async () => {
     await driver.close();
     await fixture.close();
-  });
+  }, BROWSER_HOOK_LIMIT_MS);
 
   function configFor(url: string): UsablConfig {
     return {

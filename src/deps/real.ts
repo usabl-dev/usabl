@@ -6,7 +6,7 @@
  */
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page as PwPage } from 'playwright';
 import { readDesignAxTree, readFullAxTree } from './ax-tree.js';
-import type { ActionSettle, AncestorAttributesRead, AnnouncementDrain, AnnouncementSource, AnnouncementSourcesDrain, AnnouncementUndecidable, ApiResponse, AxNode, AxTreeRead, BoxLimit, DesignAxTreeRead, BrowserDriver, ElementBox, ElementTarget, FocusUnreadable, HostMarkup, Page, ReadinessOutcome, ReadinessProbe, RowContextRead, UnreadRegionName } from '../contracts/index.js';
+import type { ActionSettle, AncestorAttributesRead, AnnouncementDrain, AnnouncementSource, AnnouncementSourcesDrain, AnnouncementUndecidable, ApiResponse, AxNode, AxTreeRead, BoxLimit, DesignAxTreeRead, BrowserDriver, ElementBox, ElementTarget, FocusUnreadable, HostMarkup, Page, ReadinessOutcome, ReadinessProbe, RowContextRead, RowUnreadable, StopElementFacts, StopFacts, TargetAxRead, UnreadRegionName } from '../contracts/index.js';
 import { BOX_LIMITS } from '../primitives/box-limits.js';
 import { firstLine } from '../primitives/first-line.js';
 import { neutralize } from '../primitives/neutralize.js';
@@ -144,7 +144,7 @@ const PATH_FOR_IMPL = `
 // guessed. A closed shadow root cannot be seen from here at all, nor can a frame owner other than
 // an iframe or a frame; see readFocus. Keep this the only implementation: the row read uses it
 // too, so row keys and walk paths always name the same element.
-const DEEP_FOCUS_IMPL = `
+export const DEEP_FOCUS_IMPL = `
   ${PATH_FOR_IMPL}
   const FOCUS_DEPTH_LIMIT = 1024;
   const SHADOW_STEP = ' >> ';
@@ -301,7 +301,7 @@ const MODAL_RULE_IMPL = `
   const isOpenModal = (element) => isOpenModalOn(element, flatParent);
 `;
 
-const LIVE_CAPTURE_IMPL = `
+export const LIVE_CAPTURE_IMPL = `
   ${MODAL_RULE_IMPL}
   // The element whose region the change belongs to: the nearest one that sets a live value, when
   // that value is polite or assertive. Null when the change is not live, and null when anything on
@@ -449,6 +449,37 @@ const LIVE_CAPTURE_IMPL = `
     }
     return { texts, undecidable, sources };
   };
+  // An app can schedule work and remove its script before the page settles. Keep the
+  // observation in this document's isolated world. JSON data blocks cannot run code.
+  const executable = (node) => {
+    if (node.localName !== 'script') return false;
+    const type = (node.getAttribute('type') || '').split(';')[0].trim().toLowerCase();
+    return type === '' || type === 'module' || node.namespaceURI === 'http://www.w3.org/2000/svg' ||
+      /^(?:application|text)[/](?:x-)?(?:java|ecma)script(?:1[.][0-5])?$/.test(type) ||
+      type === 'text/jscript' || type === 'text/livescript';
+  };
+  // A native event such as toggle can fire as the page loads. Use the browser's
+  // event properties so a handler on any element counts without a list of events.
+  const handler = (node, name) => name && name.startsWith('on') && name in node;
+  const canSchedule = (node) => node.nodeType === 1 && (executable(node) ||
+    Element.prototype.getAttributeNames.call(node).some(name => handler(node, name)));
+  const hasScript = (node) => canSchedule(node) ||
+    (node.querySelectorAll && Array.from(node.querySelectorAll('*')).some(canSchedule));
+  let scripted = hasScript(document);
+  if (!scripted) {
+    const scripts = new MutationObserver(changes => {
+      scripted ||= changes.some(change => change.type === 'attributes'
+        ? handler(change.target, change.attributeName) || executable(change.target)
+        : Array.from(change.addedNodes).some(canSchedule) || Array.from(change.removedNodes).some(hasScript));
+      if (scripted) scripts.disconnect();
+    });
+    scripts.observe(document, { subtree: true, childList: true, attributes: true });
+  }
+  window.__usablHasAppScript = (observed = false) => {
+    scripted ||= observed || hasScript(document) ||
+      performance.getEntriesByType('resource').some(entry => entry.initiatorType === 'script');
+    return scripted;
+  };
   const observer = new MutationObserver((mutations) => {
     // Text the parser is still writing is the page being built, not an announcement, and the
     // capture has never counted it. The check reads the document's own state, so page script
@@ -546,6 +577,10 @@ async function liveRecordQuiet(cdp: CDPSession): Promise<boolean> {
   return (await callInWorld(cdp, LIVE_WORLD, 'read announcements', LIVE_QUIET_FUNCTION, [NETWORK_QUIET_WINDOW_MS])) === true;
 }
 
+// How long the network, the element count, and the live record must hold before an action's window
+// ends. The watch of a test's own actions ends its windows by the same numbers.
+export const ACTION_QUIET_WINDOW_MS = NETWORK_QUIET_WINDOW_MS;
+
 const UNDECIDABLE_REASONS: ReadonlySet<string> = new Set<AnnouncementUndecidable>(['closed-shadow-modal', 'changed-element-removed']);
 
 // The sources the capture returned, or null when any entry is not well formed, so a malformed
@@ -566,8 +601,13 @@ function readSources(value: unknown, count: number): AnnouncementSource[] | null
   return sources;
 }
 
-async function drainCapture(cdp: CDPSession): Promise<AnnouncementSourcesDrain> {
-  const drained = await callInWorld(cdp, LIVE_WORLD, 'read announcements', DRAIN_FUNCTION);
+/**
+ * Drains the capture that runs in the named world of the main frame's document. The live world is
+ * the one a check reads. The watch of a test's own actions runs a second copy of the capture in a
+ * world of its own, so the two drains never read each other's records.
+ */
+export async function drainCapture(cdp: CDPSession, world: string = LIVE_WORLD): Promise<AnnouncementSourcesDrain> {
+  const drained = await callInWorld(cdp, world, 'read announcements', DRAIN_FUNCTION);
   const texts = getProp(drained, 'texts');
   const undecidable = getProp(drained, 'undecidable');
   if (undecidable !== null && (typeof undecidable !== 'string' || !UNDECIDABLE_REASONS.has(undecidable))) {
@@ -601,10 +641,11 @@ function hasAttribute(node: unknown, name: string): boolean {
 // Whether a modal dialog inside a closed shadow root is open now. The capture cannot see into a
 // closed shadow root, so it cannot tell which regions such a modal hides from assistive
 // technology. Only the browser's own DOM read over CDP reaches it. Each dialog element and each
-// element with aria-modal there is asked whether it is an open modal (see isOpenModal) in the live
-// world, so page script cannot answer for it. Anything but a clear "no" counts as open. A frame's
-// document is not searched: a modal there blocks only its frame, and frames are not drained.
-async function closedShadowModalOpen(cdp: CDPSession): Promise<boolean> {
+// element with aria-modal there is asked whether it is an open modal (see isOpenModal) in the named
+// world, the live world unless a caller names its own, so page script cannot answer for it. Anything
+// but a clear "no" counts as open. A frame's document is not searched: a modal there blocks only its
+// frame, and frames are not drained.
+export async function closedShadowModalOpen(cdp: CDPSession, world: string = LIVE_WORLD): Promise<boolean> {
   const documentTree: unknown = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
   const candidates: unknown[] = [];
   const stack: Array<{ node: unknown; closed: boolean }> = [{ node: getProp(documentTree, 'root'), closed: false }];
@@ -625,7 +666,7 @@ async function closedShadowModalOpen(cdp: CDPSession): Promise<boolean> {
   if (candidates.length === 0) {
     return false;
   }
-  const contextId = await isolatedWorldContextId(cdp, LIVE_WORLD, 'check modal dialogs');
+  const contextId = await isolatedWorldContextId(cdp, world, 'check modal dialogs');
   for (const candidate of candidates) {
     const backendNodeId = readNumber(candidate);
     if (backendNodeId === null) {
@@ -676,9 +717,21 @@ const PATH_WORLD = 'usabl-paths';
  * The paths of every element a selector matches, as a function declaration to call in the path
  * world. Exported so the path rules can be tested on their own.
  */
-export const PATHS_FOR_SELECTOR_FUNCTION = `function (query) {
+export const PATHS_FOR_SELECTOR_FUNCTION = `function (query, readiness) {
   ${PATH_FOR_IMPL}
-  return Array.from(document.querySelectorAll(query), (element) => pathFor(element));
+  const matches = Array.from(document.querySelectorAll(query));
+  if (!readiness || !window.__usablHasAppScript()) return matches.map(element => pathFor(element));
+  const visible = element => !element.closest('nav, [role~="navigation" i], [hidden]') &&
+    element.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  return matches.filter(element => {
+    if (element === document.documentElement || element === document.body || !visible(element)) return false;
+    // A container can reserve space before the app fills it. A control or image can be ready
+    // without text, including when the missing name is the defect we need to report.
+    if (!element.matches('div, span, main, section, article, aside, header, footer, p, h1, h2, h3, h4, h5, h6, form, ul, ol') ||
+        element.shadowRoot || element.innerText.trim()) return true;
+    return Array.from(element.querySelectorAll('button, input, select, textarea, img, svg, canvas, video, iframe'))
+      .some(visible);
+  }).map(element => pathFor(element));
 }`;
 
 // The path of the focused element, followed into open shadow roots and same-origin frames, or the
@@ -707,8 +760,7 @@ const DEEP_FOCUS_EXPRESSION = `(function () {
 // holds the light content slotted into it, and it climbs out of a same-origin frame to the frame
 // element. Node types are compared by number, because an element in a frame has that frame's own
 // constructors.
-const ACTIVE_MODAL_DIALOGS_FUNCTION = `function () {
-  ${DEEP_FOCUS_IMPL}
+const MODAL_PATHS_IMPL = `
   ${MODAL_RULE_IMPL}
   const frameOf = (node) => {
     try {
@@ -739,14 +791,75 @@ const ACTIVE_MODAL_DIALOGS_FUNCTION = `function () {
     const frame = frameOf(element);
     return frame ? deepPath(frame) + FRAME_STEP + pathIn(element, root) : pathIn(element, root);
   };
-  const focus = deepFocus();
-  const paths = [];
-  for (let current = focus.element; current; current = up(current)) {
-    if (isOpenModalOn(current, up)) {
-      paths.push(deepPath(current));
+  const modalPaths = (focus) => {
+    const paths = [];
+    for (let current = focus.element; current; current = up(current)) {
+      if (isOpenModalOn(current, up)) {
+        paths.push(deepPath(current));
+      }
     }
+    return paths;
+  };
+`;
+
+const ACTIVE_MODAL_DIALOGS_FUNCTION = `function () {
+  ${DEEP_FOCUS_IMPL}
+  ${MODAL_PATHS_IMPL}
+  return modalPaths(deepFocus());
+}`;
+
+// The scroll and frame facts of the focused element, for the keyboard walk's role check. Each axis
+// is read on its own: it is set up to scroll when its computed overflow is auto or scroll, and it
+// scrolls when it is also larger inside than its box. The style is read through the element's own
+// window, so an element in a same-origin frame is read with that frame's styles. A read that
+// throws gives null, and the walk then reports a gap, never a pass.
+const STOP_ELEMENT_FACTS_IMPL = `
+  const SCROLL_STYLES = new Set(['auto', 'scroll']);
+  const stopElementFacts = (focus) => {
+    const element = focus.element;
+    if (!element || focus.unreadable !== null) {
+      return null;
+    }
+    try {
+      const tag = element.localName;
+      const view = element.ownerDocument && element.ownerDocument.defaultView ? element.ownerDocument.defaultView : window;
+      const style = view.getComputedStyle(element);
+      const setUpX = SCROLL_STYLES.has(style.overflowX);
+      const setUpY = SCROLL_STYLES.has(style.overflowY);
+      const scrollsX = setUpX && element.scrollWidth > element.clientWidth;
+      const scrollsY = setUpY && element.scrollHeight > element.clientHeight;
+      return {
+        frame: tag === 'iframe' || tag === 'frame',
+        scrolls: scrollsX || scrollsY,
+        scrollSetUp: setUpX || setUpY,
+      };
+    } catch (_error) {
+      return null;
+    }
+  };
+`;
+
+// The element facts as the browser returned them, or null when they are missing or not in the shape
+// STOP_ELEMENT_FACTS_IMPL gives. Null is a read that failed, which the walk reports as a gap.
+function stopElementFactsOf(value: unknown): StopElementFacts | null {
+  const frame = getProp(value, 'frame');
+  const scrolls = getProp(value, 'scrolls');
+  const scrollSetUp = getProp(value, 'scrollSetUp');
+  if (typeof frame !== 'boolean' || typeof scrolls !== 'boolean' || typeof scrollSetUp !== 'boolean') {
+    return null;
   }
-  return paths;
+  return { frame, scrolls, scrollSetUp };
+}
+
+// One read per keyboard walk stop: the modal dialogs that hold focus, as ACTIVE_MODAL_DIALOGS_FUNCTION
+// gives them, and the facts of the focused element. Both come from one focus read, so they describe
+// the same element.
+const ACTIVE_STOP_FACTS_FUNCTION = `function () {
+  ${DEEP_FOCUS_IMPL}
+  ${MODAL_PATHS_IMPL}
+  ${STOP_ELEMENT_FACTS_IMPL}
+  const focus = deepFocus();
+  return { modals: modalPaths(focus), element: stopElementFacts(focus) };
 }`;
 
 // The world the focus and style reads run in, for the same reason as the path world. A page that
@@ -1199,8 +1312,20 @@ function readNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-async function backendNodeIdForSelector(cdp: CDPSession, selector: string): Promise<number | null> {
-  const documentTree: unknown = await cdp.send('DOM.getDocument', { depth: -1 });
+/**
+ * The backend node of the first element selector matches in the top document, or null when none
+ * does. An invalid selector throws. Exported for its tests.
+ *
+ * The query runs from the document node, so it reaches what document.querySelector reaches: the
+ * light DOM of the top document, never inside a shadow root or a frame. The query needs only the
+ * root's node id, so the root is fetched with its direct children only (depth 1) and not with the
+ * whole tree below it. The protocol documents -1 or a depth above 0, so 1 is the smallest
+ * documented depth. On a large page the whole tree is megabytes per lookup. The root is fetched
+ * again on every lookup and no node id is kept, because the browser discards node ids when the
+ * document is replaced.
+ */
+export async function backendNodeIdForSelector(cdp: CDPSession, selector: string): Promise<number | null> {
+  const documentTree: unknown = await cdp.send('DOM.getDocument', { depth: 1 });
   const rootNodeId = readNumber(getProp(getProp(documentTree, 'root'), 'nodeId'));
   if (rootNodeId === null) {
     return null;
@@ -1218,7 +1343,7 @@ async function backendNodeIdForSelector(cdp: CDPSession, selector: string): Prom
 
 // What a focus read found: the element that has focus, nothing focused, or a reason the element
 // cannot be read.
-type FocusRead =
+export type FocusRead =
   | { kind: 'element'; backendNodeId: number }
   | { kind: 'none' }
   | { kind: 'unreadable'; reason: FocusUnreadable };
@@ -1274,7 +1399,7 @@ const ENTERED_FRAME_TAGS: ReadonlySet<string> = new Set(['iframe', 'frame']);
 // second control as a completed cycle. Any frame owner counts, whatever its tag: the browser gives
 // it a frame id or a content document. The root element of a document also carries a frame id,
 // and it owns no frame. A fencedframe counts by its tag, since its inner page may not show here.
-function ownsFrameNotEntered(node: unknown): boolean {
+export function ownsFrameNotEntered(node: unknown): boolean {
   const tag = readString(getProp(node, 'localName'))?.toLowerCase() ?? '';
   if (tag === 'fencedframe') {
     return true;
@@ -1291,7 +1416,7 @@ function ownsFrameNotEntered(node: unknown): boolean {
  * so a page that redefines the activeElement or shadowRoot getters cannot point the read at an
  * element that does not hold focus.
  */
-async function readFocus(cdp: CDPSession): Promise<FocusRead> {
+export async function readFocus(cdp: CDPSession): Promise<FocusRead> {
   const contextId = await isolatedWorldContextId(cdp, READ_WORLD, 'read the focused element');
   const evaluated: unknown = await cdp.send('Runtime.evaluate', {
     expression: DEEP_FOCUS_EXPRESSION,
@@ -1523,6 +1648,101 @@ async function backendNodeIdForControl(cdp: CDPSession, selector: string): Promi
   } finally {
     await cdp.send('Runtime.releaseObjectGroup', { objectGroup: CONTROL_NODE_GROUP }).catch(() => undefined);
   }
+}
+
+// The one element a target names (see ElementTarget), found part by part the way the row read finds
+// one: each document's selectors from the document down through each open shadow root, and each
+// document after the first inside the frame the one before it named. Each selector must match
+// exactly one element in its scope. Returns the element, or the reason as a string: the same words
+// as RowUnreadable. Node types are not compared with instanceof, because an element in a frame has
+// that frame's own constructors.
+const TARGET_ELEMENT_FUNCTION = `function (levels) {
+  const frameDocument = (element) => {
+    const tag = element.tagName.toLowerCase();
+    if (tag !== 'iframe' && tag !== 'frame') return null;
+    try {
+      return element.contentDocument;
+    } catch (_error) {
+      return null;
+    }
+  };
+  if (!Array.isArray(levels) || levels.length === 0) return 'selector-invalid';
+  let found = null;
+  for (let level = 0; level < levels.length; level += 1) {
+    const selectors = levels[level];
+    if (!Array.isArray(selectors) || selectors.length === 0) return 'selector-invalid';
+    let scope = document;
+    if (level > 0) {
+      const inner = found === null ? null : frameDocument(found);
+      if (!inner) return 'frame-unreadable';
+      scope = inner;
+    }
+    for (let step = 0; step < selectors.length; step += 1) {
+      if (step > 0) {
+        const root = found === null ? null : found.shadowRoot;
+        if (!root) return 'element-missing';
+        scope = root;
+      }
+      let matches;
+      try {
+        matches = scope.querySelectorAll(selectors[step]);
+      } catch (_error) {
+        return 'selector-invalid';
+      }
+      if (matches.length === 0) return 'element-missing';
+      if (matches.length > 1) return 'element-multiple';
+      found = matches[0];
+    }
+  }
+  return found === null ? 'element-missing' : found;
+}`;
+
+const TARGET_NODE_GROUP = 'usabl-target-node';
+
+const TARGET_UNREADABLE: ReadonlySet<string> = new Set<RowUnreadable>(['selector-invalid', 'element-missing', 'element-multiple', 'frame-unreadable']);
+
+/**
+ * The accessibility node of the one element a target names, found in the read world so page script
+ * cannot answer for it. See Page.axAtTarget.
+ */
+async function axAtTarget(cdp: CDPSession, target: ElementTarget): Promise<TargetAxRead> {
+  const levels = typeof target === 'string' ? [[target]] : target;
+  const contextId = await isolatedWorldContextId(cdp, READ_WORLD, 'read an element by its path');
+  let backendNodeId: number | null;
+  try {
+    const evaluated: unknown = await cdp.send('Runtime.evaluate', {
+      expression: `(${TARGET_ELEMENT_FUNCTION})(${JSON.stringify(levels)})`,
+      contextId,
+      objectGroup: TARGET_NODE_GROUP,
+      includeCommandLineAPI: false,
+    });
+    const exception = getProp(evaluated, 'exceptionDetails');
+    if (exception !== undefined) {
+      const description = readString(getProp(getProp(exception, 'exception'), 'description'))?.split('\n')[0];
+      throw new Error(`the browser could not read an element by its path: ${description ?? readString(getProp(exception, 'text')) ?? 'unknown error'}`);
+    }
+    const result = getProp(evaluated, 'result');
+    const reason = getProp(result, 'value');
+    if (typeof reason === 'string') {
+      if (!TARGET_UNREADABLE.has(reason)) {
+        throw new Error('the browser could not read an element by its path: the read returned an unknown reason');
+      }
+      return { kind: 'unreadable', reason: reason as RowUnreadable };
+    }
+    const objectId = readString(getProp(result, 'objectId'));
+    if (objectId === null) {
+      throw new Error('the browser could not read an element by its path: the read returned no element');
+    }
+    const described: unknown = await cdp.send('DOM.describeNode', { objectId });
+    backendNodeId = readNumber(getProp(getProp(described, 'node'), 'backendNodeId'));
+  } finally {
+    await cdp.send('Runtime.releaseObjectGroup', { objectGroup: TARGET_NODE_GROUP }).catch(() => undefined);
+  }
+  if (backendNodeId === null) {
+    throw new Error('the browser could not read an element by its path: the element has no node id');
+  }
+  // The key has the form activeElementKey gives, so it matches the key read when the element had focus.
+  return { kind: 'node', key: `node-${backendNodeId}`, node: await axFromBackendId(cdp, backendNodeId) };
 }
 
 // Reads a HostMarkup the read world returned, keeping only well-formed fields.
@@ -2214,8 +2434,66 @@ async function rowContextFor(cdp: CDPSession, target: ElementTarget | null): Pro
   return (await callInWorld(cdp, ROW_WORLD, 'read the table row', READ_ROW_FUNCTION, [args])) as RowContextRead;
 }
 
-async function stablePathsForSelector(cdp: CDPSession, selector: string): Promise<string[]> {
-  const paths = await callInWorld(cdp, PATH_WORLD, 'read element paths', PATHS_FOR_SELECTOR_FUNCTION, [selector]);
+// The row read of the element it is called on. The focus read the row read takes is replaced by that
+// element, so the row is read from it and no selector is matched a second time.
+const READ_ROW_OF_ELEMENT_FUNCTION = `function (args) {
+  const element = this;
+  return (${READ_ROW_CONTEXT.toString()})(args, () => ({ element, unreadable: null }));
+}`;
+
+const ROW_NODE_GROUP = 'usabl-row-node';
+
+/**
+ * The table row of the one element a target names, when that element has the given key. See
+ * Page.rowContextAtKey. The element is found and its row read in the row world, so page script
+ * cannot answer for either.
+ */
+async function rowContextAtKey(cdp: CDPSession, target: ElementTarget, key: string): Promise<RowContextRead> {
+  const levels = typeof target === 'string' ? [[target]] : target.map((level) => [...level]);
+  const contextId = await isolatedWorldContextId(cdp, ROW_WORLD, 'read the table row of an element');
+  const failed = (detail: unknown, fallback: string): Error => {
+    const description = readString(getProp(getProp(detail, 'exception'), 'description'))?.split('\n')[0];
+    return new Error(`the browser could not read the table row of an element: ${description ?? readString(getProp(detail, 'text')) ?? fallback}`);
+  };
+  try {
+    const evaluated: unknown = await cdp.send('Runtime.evaluate', {
+      expression: `(${TARGET_ELEMENT_FUNCTION})(${JSON.stringify(levels)})`,
+      contextId,
+      objectGroup: ROW_NODE_GROUP,
+      includeCommandLineAPI: false,
+    });
+    const exception = getProp(evaluated, 'exceptionDetails');
+    if (exception !== undefined) throw failed(exception, 'unknown error');
+    const result = getProp(evaluated, 'result');
+    const reason = getProp(result, 'value');
+    if (typeof reason === 'string') {
+      if (!TARGET_UNREADABLE.has(reason)) throw failed(undefined, 'the read returned an unknown reason');
+      return { kind: 'unreadable', reason: reason as RowUnreadable };
+    }
+    const objectId = readString(getProp(result, 'objectId'));
+    if (objectId === null) throw failed(undefined, 'the read returned no element');
+    const described: unknown = await cdp.send('DOM.describeNode', { objectId });
+    const backendNodeId = readNumber(getProp(getProp(described, 'node'), 'backendNodeId'));
+    // Another element at the target is not the element the caller means, so its row is not read.
+    if (backendNodeId === null || `node-${backendNodeId}` !== key) return { kind: 'unreadable', reason: 'element-missing' };
+    const args: RowReadArgs = { target: null, limit: ROW_KEY_LIMIT, textLimit: ROW_CONTEXT_TEXT_LIMIT, nestingLimit: TABLE_NESTING_LIMIT };
+    const called: unknown = await cdp.send('Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: READ_ROW_OF_ELEMENT_FUNCTION,
+      arguments: [{ value: args }],
+      returnByValue: true,
+    });
+    const thrown = getProp(called, 'exceptionDetails');
+    if (thrown !== undefined) throw failed(thrown, 'unknown error');
+    return getProp(getProp(called, 'result'), 'value') as RowContextRead;
+  } finally {
+    await cdp.send('Runtime.releaseObjectGroup', { objectGroup: ROW_NODE_GROUP }).catch(() => undefined);
+  }
+}
+
+async function stablePathsForSelector(cdp: CDPSession, selector: string, readiness: boolean): Promise<string[]> {
+  const world = readiness ? LIVE_WORLD : PATH_WORLD;
+  const paths = await callInWorld(cdp, world, 'read element paths', PATHS_FOR_SELECTOR_FUNCTION, [selector, readiness]);
   if (!Array.isArray(paths)) {
     throw new Error('the browser returned no list of element paths');
   }
@@ -2796,6 +3074,11 @@ function wrapPage(
     return drained;
   };
   const page: Page = {
+    async hasAppScript(): Promise<boolean> {
+      const value = await callInWorld(cdp, LIVE_WORLD, 'check for app scripts', 'function () { return window.__usablHasAppScript(); }');
+      if (typeof value !== 'boolean') throw new Error('Cannot determine whether the page runs scripts.');
+      return value;
+    },
     async gotoReady(readyWhen?: ReadinessProbe): Promise<ReadinessOutcome> {
       return waitForRendered(readiness, readyTimeoutMs, readyWhen);
     },
@@ -2907,6 +3190,14 @@ function wrapPage(
     async designAxTree(): Promise<DesignAxTreeRead> {
       return readDesignAxTree((method, params) => cdp.send(method as never, params as never));
     },
+    async activeStopFacts(): Promise<StopFacts> {
+      const read = await callInWorld(cdp, READ_WORLD, 'read the facts of the focused element', ACTIVE_STOP_FACTS_FUNCTION);
+      const modals = getProp(read, 'modals');
+      if (!Array.isArray(modals) || !modals.every((path): path is string => typeof path === 'string')) {
+        throw new Error('the browser could not read the modal dialogs that hold focus: the read returned something other than a list of paths');
+      }
+      return { modals, element: stopElementFactsOf(getProp(read, 'element')) };
+    },
     async activeModalDialogs(): Promise<string[]> {
       const paths = await callInWorld(cdp, READ_WORLD, 'read the modal dialogs that hold focus', ACTIVE_MODAL_DIALOGS_FUNCTION);
       if (!Array.isArray(paths) || !paths.every((path): path is string => typeof path === 'string')) {
@@ -2920,6 +3211,9 @@ function wrapPage(
         return null;
       }
       return axFromBackendId(cdp, backendNodeId);
+    },
+    async axAtTarget(target: ElementTarget): Promise<TargetAxRead> {
+      return axAtTarget(cdp, target);
     },
     async axInShadowRoot(hostSelector: string, innerSelector: string): Promise<AxNode | null> {
       const backendNodeId = await backendNodeIdInShadowRoot(cdp, hostSelector, innerSelector);
@@ -2949,8 +3243,8 @@ function wrapPage(
     async ancestorAttributes(selector: string, names: readonly string[]): Promise<AncestorAttributesRead> {
       return readAncestorAttributes(cdp, selector, names);
     },
-    async queryAll(selector: string): Promise<Array<{ selector: string }>> {
-      const paths = await stablePathsForSelector(cdp, selector);
+    async queryAll(selector: string, purpose?: 'readiness'): Promise<Array<{ selector: string }>> {
+      const paths = await stablePathsForSelector(cdp, selector, purpose === 'readiness');
       return paths.map((path) => ({ selector: path }));
     },
     async rowContext(target: ElementTarget): Promise<RowContextRead> {
@@ -2958,6 +3252,9 @@ function wrapPage(
     },
     async focusedRowContext(): Promise<RowContextRead> {
       return rowContextFor(cdp, null);
+    },
+    async rowContextAtKey(target: ElementTarget, key: string): Promise<RowContextRead> {
+      return rowContextAtKey(cdp, target, key);
     },
     async close(): Promise<void> {
       await context.close();
@@ -3009,7 +3306,7 @@ function wrapPage(
  * declares a readiness signal, and the signal is what tells it the screen rendered. The response
  * record starts at adoption too, so a response the page received before it was adopted is not in it.
  */
-export async function adoptPage(pw: PwPage, options: { readyTimeoutMs?: number } = {}): Promise<Page> {
+export async function adoptPage(pw: PwPage, options: { readyTimeoutMs?: number; inspectScripts?: boolean } = {}): Promise<Page> {
   const context = pw.context();
   const cdp = await context.newCDPSession(pw);
   await cdp.send('Accessibility.enable');
@@ -3023,12 +3320,26 @@ export async function adoptPage(pw: PwPage, options: { readyTimeoutMs?: number }
   const network = makeNetworkActivityTracker(pw);
   // A caller that read the operator config passes its readiness budget; any other gets the default.
   const page = wrapPage(pw, context, cdp, readyTimeoutMsFor(options), network);
+  // A bootstrap may have removed itself before adoption. Keep its evidence in the
+  // same world as the selector check, including when the caller supplied a selector.
+  let historyUnknown = false;
+  if (options.inspectScripts && !(await page.hasAppScript().catch(() => false))) {
+    const prior = await parsedPageScript(cdp).catch(() => null);
+    historyUnknown = prior === null;
+    if (prior !== false) {
+      await callInWorld(cdp, LIVE_WORLD, 'remember scripts before adoption', 'function () { return window.__usablHasAppScript(true); }');
+    }
+  }
   // close() never closes the caller's page or context. It ends usabl's own hold on the page: the
   // network listeners come off, and the CDP session is detached, which also drops the live-region
   // capture script and the accessibility domain that session set up. A session the page already
   // lost, because the caller closed it, has nothing left to detach.
   return carryPlaywrightPage(page, {
     ...page,
+    async hasAppScript() {
+      if (historyUnknown) throw new Error('Cannot read scripts from before adoption.');
+      return page.hasAppScript();
+    },
     close: async (): Promise<void> => {
       network.stop();
       try {
@@ -3038,6 +3349,39 @@ export async function adoptPage(pw: PwPage, options: { readyTimeoutMs?: number }
       }
     },
   });
+}
+
+// An inline script can remove itself after scheduling work. Chromium reports scripts
+// still held by the page when the debugger attaches. Ignore isolated worlds and read
+// only context ids. Take this snapshot before any checks can evaluate code in the page.
+async function parsedPageScript(cdp: CDPSession): Promise<boolean> {
+  const { frameTree } = await cdp.send('Page.getFrameTree');
+  const contexts = new Set<number>();
+  let found = false;
+  const created = (event: unknown) => {
+    const context = getProp(event, 'context');
+    const aux = getProp(context, 'auxData');
+    const id = readNumber(getProp(context, 'id'));
+    if (id !== null && getProp(aux, 'frameId') === frameTree.frame.id && getProp(aux, 'isDefault') === true) {
+      contexts.add(id);
+    }
+  };
+  const parsed = (event: unknown) => {
+    const id = readNumber(getProp(event, 'executionContextId'));
+    if (id !== null && contexts.has(id)) found = true;
+  };
+  cdp.on('Runtime.executionContextCreated', created);
+  cdp.on('Debugger.scriptParsed', parsed);
+  try {
+    await cdp.send('Runtime.enable');
+    if (!contexts.size) throw new Error('Cannot identify the page context.');
+    await cdp.send('Debugger.enable');
+    return found;
+  } finally {
+    cdp.off('Debugger.scriptParsed', parsed);
+    cdp.off('Runtime.executionContextCreated', created);
+    await Promise.all([cdp.send('Debugger.disable'), cdp.send('Runtime.disable')]);
+  }
 }
 
 /**

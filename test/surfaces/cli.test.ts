@@ -78,6 +78,7 @@ describe('parseCliArgs', () => {
       verifySubcommand: null,
       verifyApp: false,
       screens: null,
+      transcripts: null,
     });
   });
 
@@ -123,6 +124,7 @@ describe('parseCliArgs', () => {
       verifySubcommand: null,
       verifyApp: false,
       screens: null,
+      transcripts: null,
     });
   });
 
@@ -217,6 +219,7 @@ describe('parseCliArgs', () => {
       verifySubcommand: null,
       verifyApp: false,
       screens: null,
+      transcripts: null,
     });
   });
 
@@ -235,6 +238,7 @@ describe('parseCliArgs', () => {
   it('accepts enforce accessibility and policy subcommands', () => {
     expect(parseCliArgs(['enforce', 'accessibility']).command).toBe('enforce');
     expect(parseCliArgs(['enforce', 'accessibility']).enforceCheck).toBe('accessibility');
+    expect(parseCliArgs(['enforce', 'policy-refs']).enforceCheck).toBe('policy-refs');
     expect(parseCliArgs(['enforce', 'policy', '--trusted-ref', 'origin/main']).enforceCheck).toBe(
       'policy',
     );
