@@ -217,6 +217,17 @@ describe('projectPrComment', () => {
     expect(markdown).not.toContain('Create cluster 21');
   });
 
+  it('distinguishes a fallback path from text observed at a keyboard stop', () => {
+    const empty = { ...makeStop(0, ''), announcement: [], elementPath: 'section > a' };
+    const result = baseResult({
+      screens: [{ screenId: 'help', url: 'https://app.local/help', stops: [empty, makeStop(1, 'Back')], drafts: [], gaps: [], applicability: [], reachedSelectorPresent: null }],
+    });
+    const markdown = projectPrComment(result);
+    expect(markdown).toContain('element path: `section > a`');
+    expect(markdown).not.toContain('observed: `section > a`');
+    expect(markdown).toContain('observed: `Back, button, [live region] Saved`');
+  });
+
   it('prints coverage gaps with state as the label and ref and reason sealed as untrusted', () => {
     // The ref can be a page URL and the reason can carry a browser exception, so both sit inside
     // the finding-style frame; only the engine state stays as the plain label.
