@@ -474,8 +474,11 @@ If you edit a `timeout-minutes:` line in the file instead, the file is yours to 
 
 - `USABL_APP_BUILD_COMMAND` and `USABL_APP_BUILD_DIR`, repository variables, when your app
   does not build with `npm run build` into `dist`.
-- The history workflow's `history-append` job needs `contents: write`. If you cannot grant
-  it, leave `usabl-history.yml` out; every run then says tracking is off. The `overdue-debt`
+- The history workflow's `history-append` job needs `contents: write` for the repository.
+  The generated job pushes only to `usabl/history`. Block force pushes and deletion on that
+  branch. Protect the default branch, other sensitive branches and release tags separately.
+  If you cannot grant write access, leave `usabl-history.yml` out. Each run then reports that
+  tracking is off. The `overdue-debt`
   job needs only `contents: read` and `actions: read`. A workflow from an earlier usabl that has
   no `overdue-debt` job is still recognised: `usabl install --ci` adds the job, keeps the
   engine pin, and says it added the job. The job runs `usabl debt overdue`, which needs an engine

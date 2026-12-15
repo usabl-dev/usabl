@@ -2879,6 +2879,12 @@ file resets the baseline with no message, as for every pin. In a blobless partia
 local and usabl never fetches, so a local run there fails until they are fetched. CI fetches the
 ref and checks every object it fetches, so it is not affected by any of these.
 
+The `history-append` job has repository write access. Its checkout removes Git credentials
+before the artifact steps. The append step uses a temporary credential helper for its fetch
+and push. It removes the token from the environment inherited by the engine command.
+Actions in the job still have access to the job token. A rule for `usabl/history` only protects
+that branch. Protect the default branch, other sensitive branches and release tags separately.
+
 A forged history can also still lower counts and block pull requests (denial of service, not a
 false green). A ruleset on `usabl/history` that blocks force pushes and deletion and
 allows updates only from the default-branch job closes most of that, and signing records with the

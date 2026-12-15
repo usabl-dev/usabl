@@ -7591,9 +7591,11 @@ not an http loopback origin with an explicit port fails the job before the appli
 the scan, runs only the checked engine and no npm, appends the record with
 `usabl history append`, and pushes `usabl/history` without force, fetching and trying again when
 a push loses a race. It is the one job that holds `contents: write`, the one permission tracking
-needs. GitHub cannot narrow that permission to one branch; a ruleset on `usabl/history` can. A
-team that cannot grant it leaves the file out and keeps the floor-only behavior, and every run
-says tracking is off. This repository's own workflows do not run it.
+needs. This permission applies to the repository. Checkout removes its credentials before the
+artifact steps. The append step passes its token to Git for fetch and push. The engine command
+does not inherit that variable. Block force pushes and deletion on `usabl/history`. Protect other
+branches and tags separately. A team that cannot grant write access leaves the file out. Each run
+then uses the committed floor and reports that tracking is off. This repository's own workflows do not run it.
 
 **Other CI systems.** `ci/usabl-gate.sh` is the gate for a CI other than GitHub Actions: a POSIX
 shell script a team runs from the engine checkout at the commit it pins, so the script matches

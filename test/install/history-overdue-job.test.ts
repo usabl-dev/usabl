@@ -11,6 +11,7 @@ import type { InstallFs } from '../../src/install/index.js';
 import { earlierForm, pinEngineRef, PREVIOUS_DOWNLOAD_TEXT, TIMEOUT_TEXT } from '../../src/install/ci.js';
 import {
   classifyHistoryWorkflow,
+  EARLIER_WRITER,
   historyWorkflow,
   installCi,
   LATEST_HISTORY_TEXT,
@@ -91,10 +92,28 @@ describe('the overdue-debt job', () => {
 
   it('is the only change from the draft before it, for any branch and either submodule form', () => {
     for (const [branch, submodules] of [['main', false], ['trunk', true]] as const) {
-      const draft = historyWorkflow(branch, submodules);
+      const draft = earlierForm(historyWorkflow(branch, submodules), EARLIER_WRITER);
       expect(draft.split(OVERDUE_DEBT_JOB)).toHaveLength(2);
       expect(earlierForm(draft, LATEST_HISTORY_TEXT)).toBe(draft.replace(OVERDUE_DEBT_JOB, ''));
       expect(job(draft)).toBe(OVERDUE_DEBT_JOB);
+    }
+  });
+
+  it('upgrades the exact previous history writer and keeps the pin on either checkout form', async () => {
+    for (const submodules of [false, true]) {
+      const current = historyWorkflow('trunk', submodules);
+      const previous = earlierForm(current, EARLIER_WRITER);
+      expect(sha256(previous)).toBe(submodules
+        ? '4fe2eae6cdddce23d11ab70e5b0e05734a6810aeac111d772b97b6c44289301a'
+        : '1ea837f9298b6309c9fdbe3fa84a379c64f5a913bd75629c042898fe5307c0f9');
+      const before = pinEngineRef(previous, SHA);
+      expect(classifyHistoryWorkflow(before)).toBe('wired');
+      const fs = memoryFs({ ...APP, ...(submodules ? { '.gitmodules': '[submodule "x"]\n\tpath = x\n\turl = ../x.git\n' } : {}), [USABL_HISTORY_WORKFLOW_PATH]: before });
+      const result = await installCi(fs, FILLED, NO_GIT);
+      expect(fs.store[USABL_HISTORY_WORKFLOW_PATH]).toBe(pinEngineRef(current, SHA));
+      expect(result.message).toContain('removes checkout credentials');
+      expect(result.message).not.toContain('This draft adds the overdue-debt job');
+      expect(classifyHistoryWorkflow(before.replace('if git push', 'if history_git push'))).toBe('drifted');
     }
   });
 
