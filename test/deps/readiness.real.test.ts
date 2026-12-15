@@ -91,6 +91,12 @@ interface Fixture {
 
 function makeServer(): Promise<Fixture> {
   const server: Server = createServer((req, res) => {
+    if (req.url === '/toggle') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<main><details open ontoggle="this.id='started'; setTimeout(() => document.body.append(document.createElement('button')), 120000)">
+        <summary>Bookings</summary></details></main>`);
+      return;
+    }
     if (req.url === '/removed') {
       res.writeHead(200, { 'content-type': 'text/html' });
       res.end('<main><a href="/">Guide</a><script>setTimeout(() => document.body.append(document.createElement("button")), 120000); document.currentScript.remove()</script></main>');
@@ -153,6 +159,18 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('waitForRendered against 
     await driver.close();
     await fixture.close();
   }, BROWSER_HOOK_LIMIT_MS);
+
+  it('detects an inline handler that schedules content when a details element opens', async () => {
+    const page = await driver.open(fixture.singleUrl + 'toggle');
+    try {
+      await page.gotoReady();
+      expect(await page.queryAll('#started')).toHaveLength(1);
+      expect(await page.queryAll('button')).toHaveLength(0);
+      expect(await page.hasAppScript()).toBe(true);
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
 
   it('remembers a script that removed itself while parsing', async () => {
     const page = await driver.open(fixture.singleUrl + 'removed');

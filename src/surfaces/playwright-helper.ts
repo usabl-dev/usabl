@@ -553,7 +553,7 @@ async function checkPageWith(
   const signal = readinessSignalOf(reachedWhen);
   const page = await adoptPage(pwPage, {
     ...(config?.readyTimeoutMs === undefined ? {} : { readyTimeoutMs: config.readyTimeoutMs }),
-    inspectScripts: profile === 'app' && signal === null,
+    inspectScripts: profile === 'app',
   });
   try {
     const screen = { id: screenId, url: pwPage.url() };

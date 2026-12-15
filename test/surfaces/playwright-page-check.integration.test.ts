@@ -940,6 +940,17 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage applies a decl
     expect(result.gaps[0]?.ref).toBe('readiness:clusters');
   });
 
+  it('rejects a hidden marker when the bootstrap removed itself before adoption', async () => {
+    const shell = ordersPage(`
+      setTimeout(() => document.getElementById('orders').hidden = false, 120000);
+      document.currentScript.remove();
+    `).replace('<main id="main">', '<main id="main"><section id="orders" hidden>Orders</section>');
+    const result = await check(shell, '#orders');
+    expect(result.verdict).toBe('not_covered');
+    expect(result.drafts).toEqual([]);
+    expect(result.gaps[0]?.ref).toBe('readiness:clusters');
+  });
+
   it('checks the page when the declared selector matches', async () => {
     const result = await check(ordersPage(MOUNT_NOW), '#orders');
 

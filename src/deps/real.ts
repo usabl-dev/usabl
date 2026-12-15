@@ -458,21 +458,29 @@ export const LIVE_CAPTURE_IMPL = `
       /^(?:application|text)[/](?:x-)?(?:java|ecma)script(?:1[.][0-5])?$/.test(type) ||
       type === 'text/jscript' || type === 'text/livescript';
   };
-  const canSchedule = (node) => executable(node) ||
-    (node.nodeType === 1 && (node.hasAttribute('onload') || node.hasAttribute('onerror') || node.hasAttribute('onpageshow')));
+  // A native event such as toggle can fire as the page loads. Use the browser's
+  // event properties so a handler on any element counts without a list of events.
+  const handler = (node, name) => name && name.startsWith('on') && name in node;
+  const canSchedule = (node) => node.nodeType === 1 && (executable(node) ||
+    Element.prototype.getAttributeNames.call(node).some(name => handler(node, name)));
   const hasScript = (node) => canSchedule(node) ||
-    (node.querySelectorAll && Array.from(node.querySelectorAll('script,[onload],[onerror],[onpageshow]')).some(canSchedule));
+    (node.querySelectorAll && Array.from(node.querySelectorAll('*')).some(canSchedule));
   let scripted = hasScript(document);
-  window.__usablHasAppScript = () => {
-    scripted ||= hasScript(document) ||
+  if (!scripted) {
+    const scripts = new MutationObserver(changes => {
+      scripted ||= changes.some(change => change.type === 'attributes'
+        ? handler(change.target, change.attributeName) || executable(change.target)
+        : Array.from(change.addedNodes).some(canSchedule) || Array.from(change.removedNodes).some(hasScript));
+      if (scripted) scripts.disconnect();
+    });
+    scripts.observe(document, { subtree: true, childList: true, attributes: true });
+  }
+  window.__usablHasAppScript = (observed = false) => {
+    scripted ||= observed || hasScript(document) ||
       performance.getEntriesByType('resource').some(entry => entry.initiatorType === 'script');
     return scripted;
   };
   const observer = new MutationObserver((mutations) => {
-    if (!scripted) {
-      scripted = mutations.some(change => change.type === 'childList' &&
-        (Array.from(change.addedNodes).some(hasScript) || Array.from(change.removedNodes).some(hasScript)));
-    }
     // Text the parser is still writing is the page being built, not an announcement, and the
     // capture has never counted it. The check reads the document's own state, so page script
     // cannot change it.
@@ -3302,12 +3310,21 @@ export async function adoptPage(pw: PwPage, options: { readyTimeoutMs?: number; 
   // only changes made after adoption, which is when a caller's checks start, and it also starts in
   // any document the page navigates to afterwards.
   await installLiveCapture(cdp, true);
-  const priorScripts = options.inspectScripts ? await parsedPageScript(cdp).catch(() => null) : false;
   // The caller already navigated, so this tracker starts counting from adoption forward. A caller
   // that then uses gotoReady gets readiness measured against requests fired after adoption.
   const network = makeNetworkActivityTracker(pw);
   // A caller that read the operator config passes its readiness budget; any other gets the default.
   const page = wrapPage(pw, context, cdp, readyTimeoutMsFor(options), network);
+  // A bootstrap may have removed itself before adoption. Keep its evidence in the
+  // same world as the selector check, including when the caller supplied a selector.
+  let historyUnknown = false;
+  if (options.inspectScripts && !(await page.hasAppScript().catch(() => false))) {
+    const prior = await parsedPageScript(cdp).catch(() => null);
+    historyUnknown = prior === null;
+    if (prior !== false) {
+      await callInWorld(cdp, LIVE_WORLD, 'remember scripts before adoption', 'function () { return window.__usablHasAppScript(true); }');
+    }
+  }
   // close() never closes the caller's page or context. It ends usabl's own hold on the page: the
   // network listeners come off, and the CDP session is detached, which also drops the live-region
   // capture script and the accessibility domain that session set up. A session the page already
@@ -3315,8 +3332,8 @@ export async function adoptPage(pw: PwPage, options: { readyTimeoutMs?: number; 
   return carryPlaywrightPage(page, {
     ...page,
     async hasAppScript() {
-      if (priorScripts === null) throw new Error('Cannot read scripts from before adoption.');
-      return priorScripts || page.hasAppScript();
+      if (historyUnknown) throw new Error('Cannot read scripts from before adoption.');
+      return page.hasAppScript();
     },
     close: async (): Promise<void> => {
       network.stop();

@@ -1563,7 +1563,7 @@ the tool errored, not because the page is accessible.
   runs, or by a timer while it runs, on a screen with no selector. A `reachedWhen` selector that the
   other page lacks, measured at the same read points and at the end, can catch each of these. See
   ground-truth section 8. Scripted app screens need a signal. The browser looks
-  for executable script elements, load handlers and script requests in the main
+  for executable script elements, inline event handlers and script requests in the main
   document. It remembers script elements removed after observation began. On an
   adopted Playwright page, Chromium also reports scripts it still holds from
   before adoption. Code a test ran in the page can count as script too. Code

@@ -258,6 +258,7 @@ export function level1Config(baseUrl: string): UsablConfig {
     uiFileGlobs: [],
     discovery: { routerFile: '', wideBlastGlobs: [] },
     surfaces: [
+      { id: 'sensitivity-basic', reachedWhen: '#profile' },
       { id: 'sensitivity-pf', reachedWhen: '#open-dialog' },
       { id: 'sensitivity-rhds', reachedWhen: '#tour' },
       { id: 'sensitivity-flow', reachedWhen: '#save' },
