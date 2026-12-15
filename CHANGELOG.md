@@ -9,8 +9,13 @@
   engine and a change cannot edit it. It takes the base commit, the head commit, the trusted ref,
   the engine folder, the build archive, and a new folder for the result, as plain environment
   variables or arguments. It runs the judge's steps in the judge's order and exits 0 on a pass, 1
-  on a regression, 2 when accessibility passes but a guarded file changed, 3 when not covered, and
-  4 when it could not run. The base must be the commit the trusted ref names, never the merge
+  on a regression, 2 when accessibility passes but a guarded file changed, 3 for incomplete
+  coverage or changed requirements that do not load, and 4 when it could not run.
+  An approval cannot clear broken requirements introduced by the change. An idle change
+  that leaves guarded files alone can pass if the base requirements were already broken.
+  Use the script and engine from the same commit. A missing or inconsistent answer from
+  `usabl enforce policy-refs` stops the script with exit 4.
+  The base must be the commit the trusted ref names, never the merge
   base, and a trusted ref name must be a ref of exactly that name, so a tag cannot stand in for
   it. Its first command runs it again under `env -i` with only its inputs, `PATH`, `HOME`,
   `TMPDIR`, `PLAYWRIGHT_BROWSERS_PATH`, and the locale, so no `LD_LIBRARY_PATH`, `NODE_OPTIONS`,
