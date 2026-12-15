@@ -196,6 +196,7 @@ describe('the PatternFly probes read each control row before they act on it', ()
     const rowsAtRead: number[] = [];
     const page = makeFakePage({
       queryAll: async (selector: string) => (selector.includes('aria-haspopup') ? [{ selector: '#first' }, { selector: '#second' }] : []),
+      axAt: async () => ({ name: 'Open', role: 'button', states: {} }),
       getAttribute: async (_selector: string, name: string) => (name === 'aria-haspopup' ? 'dialog' : null),
       click: async () => {
         clicks += 1;
@@ -234,6 +235,7 @@ describe('the PatternFly probes read each control row before they act on it', ()
       click: async (selector: string) => {
         opened = rows[at(selector) - 1] ?? null;
       },
+      axAt: async selector => ({ name: 'Edit', role: selector === '#popup' ? 'dialog' : 'button', states: {} }),
       activeElementWithin: async () => opened !== 'gamma',
       activeElementIs: async () => true,
       press: async () => {
@@ -258,7 +260,7 @@ describe('the PatternFly probes read each control row before they act on it', ()
   it('keys a dialog probe draft by the row of the trigger it clicked, when closing the dialog moves that row', async () => {
     const { page, reads } = rowsMoveOnClose(SEL.dialog);
     const drafts = await probeDialogs({ page, screen: SCREEN, config: testConfig() });
-    expect(drafts.map((d) => d.rule)).toEqual(['pf-focus-into-dialog', 'pf-modal-focus-return']);
+    expect(drafts.map((d) => d.rule)).toEqual(['pf-focus-into-dialog']);
     const out = await attachRowScopeToDrafts(page, SCREEN, drafts);
     expect(out.gaps).toEqual([]);
     for (const d of out.drafts) expect(rowScopeOf(d)).toEqual(await rowScopeIn('gamma', d));

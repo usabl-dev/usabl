@@ -899,17 +899,23 @@ one, because that would submit forms and delete records.
 
 Cut line (dropped first if time runs short): 8, then 7 and 6. Protect 1-5.
 
-**Marker.** The pack runs only on a page whose top document has PatternFly markup in it: an
+**Marker.** The initial static checks and disclosure probes require PatternFly markup in
+the top document. The marker is an
 element with a class token that starts with `pf-v6-`, `pf-v5-`, `pf-c-`, `pf-m-`, `pf-l-`,
 or `pf-u-`, or a `data-ouia-component-type` that starts with `PF` (`SEL.pfMarker`). The
 `pf-l-` and `pf-u-` prefixes let a PatternFly 4 page that carries only layout or utility
 classes count. A class token counts only at the start of the attribute or after a space, so
-`xpf-c-card` is not a match. Several selectors have generic ARIA arms, and the dialog probe
-clicks disclosure controls, so without the marker the pack would report PatternFly rules
-against markup another design system made. The marker is read with `queryAll`, the same read
-the rules use, and it is read before any probe clicks; a read that throws reaches the
-provider runner, which discloses it as a gap. When the top document has no marker the pack
-returns no drafts, and reports each of its eight rules in `ProviderOutput.applicability`
+`xpf-c-card` is not a match. A failed marker read produces a coverage gap.
+
+On an app screen without an initial marker, the probe tries only exposed, enabled
+controls that declare `aria-haspopup="dialog"`. It checks for a PatternFly marker on
+or inside the newly exposed dialog, including a dialog mounted in a portal. It uses
+`aria-controls` to distinguish simultaneous dialogs. If it cannot identify the target,
+it reports a gap. It dismisses other systems' dialogs without applying PatternFly rules.
+The probe can observe focus return only after the dialog closes. It compares the original
+button's browser node identity when available, so a row can move during dismissal.
+
+The pack reports rules that do not apply in `ProviderOutput.applicability`
 with outcome `inapplicable` and `elementCount` 0, the way axe reports a rule that matched
 nothing. If `Page.countEverywhere` then finds marker elements inside frames or open shadow
 roots, which the rules do not read, the pack also returns one note in `ProviderOutput.notes`,
