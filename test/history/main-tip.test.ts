@@ -114,16 +114,20 @@ describe('reading the history at the tip of the trusted branch', { timeout: REAL
     }
   });
 
-  it('reads the same way in a clone whose .git/shallow file cuts main at C', async () => {
+  it('turns tracking off in a clone whose .git/shallow file cuts main at C, and says why', async () => {
+    // The cut drops the records on A, B, S1, and M while the status would still say on. Without
+    // them two absences can release debt an older record would have marked intermittent.
     const ids = await history();
     await writeFile(join(repo, '.git/shallow'), `${ids.c}\n`);
-    const both = await readHistory(makeHistoryGit({ cwd: repo }), ids.c, ids.d);
-    const alone = await readHistory(makeHistoryGit({ cwd: repo }), ids.c);
-    const atTip = await readHistory(makeHistoryGit({ cwd: repo }), ids.d);
-    if (both.kind !== 'on' || alone.kind !== 'on' || atTip.kind !== 'on') throw new Error('history off');
-    expect(commitsOf(both.records)).toEqual(commitsOf(alone.records));
-    expect(commitsOf(both.records)).toEqual([ids.c]);
-    expect(both.tip).toEqual({ kind: 'judged', commit: ids.d, records: atTip.records });
+    expect(await makeHistoryGit({ cwd: repo }).isShallow!()).toBe(true);
+    for (const read of [
+      await readHistory(makeHistoryGit({ cwd: repo }), ids.c, ids.d),
+      await readHistory(makeHistoryGit({ cwd: repo }), ids.c),
+      await readHistory(makeHistoryGit({ cwd: repo }), ids.d),
+    ]) {
+      expect(read).toMatchObject({ kind: 'off', cause: 'shallow' });
+      expect(read.kind === 'off' ? read.detail : null).toContain('shallow');
+    }
   });
 
   it('judges a tip that is not a descendant of the base on its own, and leaves the base as a read without it', async () => {

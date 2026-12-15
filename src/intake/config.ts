@@ -5,6 +5,7 @@
  */
 import type {
   BrowserSandboxPolicy,
+  DebtPolicyConfig,
   DequeEngineConfig,
   EnginesConfig,
   EvincedEngineConfig,
@@ -637,6 +638,8 @@ export function parseUsablConfig(raw: string): UsablConfig {
   const engines = parseEngines(Reflect.get(root, 'engines'));
   const keyboardWalk = parseKeyboardWalkConfig(Reflect.get(root, 'keyboardWalk'));
   const localFiles = parseLocalFiles(Reflect.get(root, 'localFiles'));
+  const debtPolicyRaw = Reflect.get(root, 'debtPolicy');
+  const debtPolicy = debtPolicyRaw === undefined ? undefined : parseDebtPolicy(debtPolicyRaw);
 
   return {
     appBaseUrl: parseConfiguredUrl(Reflect.get(root, 'appBaseUrl'), 'appBaseUrl'),
@@ -660,5 +663,32 @@ export function parseUsablConfig(raw: string): UsablConfig {
     ...(engines === undefined ? {} : { engines }),
     ...(keyboardWalk === undefined ? {} : { keyboardWalk }),
     ...(localFiles === undefined ? {} : { localFiles }),
+    ...(debtPolicy === undefined ? {} : { debtPolicy }),
   };
+}
+
+/** The longest maxAgeDays usabl accepts, one hundred years. A larger value is almost always a typo. */
+export const MAX_DEBT_AGE_DAYS = 36_500;
+
+/**
+ * The overdue debt policy block. Every key is checked and an unknown one is refused, because a
+ * misspelled key would read as a policy that is off or a deadline that is not set.
+ */
+function parseDebtPolicy(raw: unknown): DebtPolicyConfig {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw configError`debtPolicy must be an object, such as {"enforce": true, "maxAgeDays": 90}`;
+  }
+  rejectUnknownEngineKeys(raw, ['enforce', 'maxAgeDays'], 'debtPolicy');
+  const enforce = expectBoolean(Reflect.get(raw, 'enforce'), 'debtPolicy.enforce');
+  const maxAgeDaysRaw = Reflect.get(raw, 'maxAgeDays');
+  if (maxAgeDaysRaw === undefined) return { enforce };
+  if (
+    typeof maxAgeDaysRaw !== 'number' ||
+    !Number.isSafeInteger(maxAgeDaysRaw) ||
+    maxAgeDaysRaw < 1 ||
+    maxAgeDaysRaw > MAX_DEBT_AGE_DAYS
+  ) {
+    throw configError`debtPolicy.maxAgeDays must be a whole number of days from 1 to ${MAX_DEBT_AGE_DAYS}`;
+  }
+  return { enforce, maxAgeDays: maxAgeDaysRaw };
 }

@@ -12,6 +12,7 @@ import { buildDeps } from '../deps/build.js';
 import { makeSharedBrowser, type RealBrowserOptions, type SharedBrowser } from '../deps/real.js';
 import { run } from '../run.js';
 import { unconfirmedNotice } from '../output/floor-notice.js';
+import { overdueLine, overdueNextStep } from '../output/debt.js';
 import { hasKnownLimits, screenNotes } from '../output/notes.js';
 import { frameUntrusted, scrubResult } from './scrub.js';
 import { neutralize } from '../primitives/neutralize.js';
@@ -28,6 +29,7 @@ export interface OverlayProjection {
   summary: string;
   coverage: {
     affected: Result['coverage']['affected'];
+    additionalScreens?: NonNullable<Result['coverage']['additionalScreens']>;
     unresolvedFiles: Result['coverage']['unresolvedFiles'];
     gaps: Result['coverage']['gaps'];
     // Carried through because a null verdict means two different things. With nothingToCheck true
@@ -77,6 +79,10 @@ export interface OverlayProjection {
   // overlay prints. The sentence is built here from the shared text, so the overlay prints the
   // same words as the terminal and does not keep a copy of its own.
   floorUnconfirmed: (Result['floorUnconfirmed'][number] & { notice: string })[];
+  // Overdue accessibility debt on a screen this run checked, which blocks it: one line per screen
+  // and rule, then what to do, built here from the shared text as the terminal prints it. Present
+  // only when such debt blocks, so a projection without the overdue debt policy keeps its shape.
+  overdueDebt?: { lines: string[]; nextStep: string };
   // The notes providers disclosed about each screen, with each reason framed like a gap's reason.
   // Disclosure only: the overlay lists them under a heading that says they do not block.
   notes: Array<{ screenId: string; ref: string; reason: string }>;
@@ -382,10 +388,12 @@ export function projectOverlay(
     // The summary and a gap's reason are framed by carrier, as the pull request comment frames
     // them: a reason can quote an error the page threw during the scan, and the summary can carry
     // a reason. Nothing matches on either, and the client unwraps the frame before it shows them.
-    // A gap's ref stays as written, because the client matches it with the screen url exactly.
+    // A gap's ref keeps its query and hash, because the client matches it with the screen url and
+    // the live location: exactly, apart from each redaction mark, which stands for one value.
     summary: frameUntrusted(safe.summary),
     coverage: {
       affected: safe.coverage.affected,
+      ...(safe.coverage.additionalScreens === undefined ? {} : { additionalScreens: safe.coverage.additionalScreens }),
       unresolvedFiles: safe.coverage.unresolvedFiles,
       gaps: safe.coverage.gaps.map((gap) => ({ ref: gap.ref, state: gap.state, reason: frameUntrusted(gap.reason) })),
       nothingToCheck: safe.coverage.nothingToCheck,
@@ -447,6 +455,15 @@ export function projectOverlay(
       barriers: entry.barriers,
       notice: unconfirmedNotice(entry),
     })),
+    // Screen ids and rule names, scrubbed with the rest of the Result, and usabl's own words.
+    ...(safe.overdueDebt === undefined || safe.overdueDebt.blocking.length === 0
+      ? {}
+      : {
+          overdueDebt: {
+            lines: safe.overdueDebt.blocking.map((entry) => overdueLine(entry)),
+            nextStep: overdueNextStep(safe.overdueDebt.blocking),
+          },
+        }),
     notes: screenNotes(safe).map((note) => ({ screenId: note.screenId, ref: note.ref, reason: frameUntrusted(note.reason) })),
     knownLimits: hasKnownLimits(safe),
     accessibilityVerdict: safe.accessibilityVerdict ?? null,

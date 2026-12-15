@@ -136,6 +136,7 @@ describe('a dialog probe draft, when closing the dialog moves its row', () => {
         const key = rowAt(state.rows, selector);
         state.opened = key.kind === 'keyed' ? key.key : null;
       },
+      axAt: async selector => ({ name: 'Edit', role: selector === '#edit-dialog' ? 'dialog' : 'button', states: {} }),
       activeElementWithin: async () => state.opened !== 'gamma',
       // Focus returns to each trigger when its dialog closes. The body never holds focus.
       activeElementIs: async (selector) => selector !== 'body',
@@ -157,7 +158,7 @@ describe('a dialog probe draft, when closing the dialog moves its row', () => {
     ]);
     const result = await run(depsFor(config(), [probe], page, floor), config());
     expect(statusOf(result, 'pf-focus-into-dialog')).toEqual(['new']);
-    expect(statusOf(result, 'pf-modal-focus-return')).toEqual(['new']);
+    expect(statusOf(result, 'pf-modal-focus-return')).toEqual([]);
     expect(result.verdict).toBe('regression');
   }, 60_000);
 });

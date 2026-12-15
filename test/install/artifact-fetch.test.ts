@@ -365,7 +365,8 @@ describe('every generated fetch step', () => {
         });
       }
     }
-    // Gate: the engine in three jobs, the build, and the Result twice. History: the engine twice and the record.
-    expect(fetches).toBe(9);
+    // Gate: the engine in three jobs, the build, and the Result twice. History: the engine in three
+    // jobs and the record.
+    expect(fetches).toBe(10);
   });
 });

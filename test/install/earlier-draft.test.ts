@@ -23,7 +23,7 @@ import {
   USABL_DOCS_GATE_WORKFLOW_PATH,
   USABL_GATE_WORKFLOW_PATH,
 } from '../../src/install/ci.js';
-import { earlierHistoryWorkflow, historyWorkflow, installCi, USABL_HISTORY_WORKFLOW_PATH } from '../../src/install/history-ci.js';
+import { earlierHistoryWorkflow, historyWorkflow, installCi, LATEST_HISTORY_TEXT, USABL_HISTORY_WORKFLOW_PATH } from '../../src/install/history-ci.js';
 import { installDocsCi } from '../../src/install/docs-ci.js';
 import { NO_GIT } from '../../src/install/repo-git.js';
 import { collectDoctorReport } from '../../src/doctor/index.js';
@@ -81,6 +81,7 @@ describe('install rewrites an unedited earlier draft and keeps its pin', () => {
     expect(result.message).toContain(
       `Rewrote ${USABL_GATE_WORKFLOW_PATH}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise. ` +
         'This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours. ' +
+        'This draft fetches a missing base commit with its full history, so the judge never reads a cut debt history. ' +
         'Its trigger moved from main to trunk, the default branch git records for origin. If main is still your default branch, put main back in place of trunk on line 8. ' +
         `The engine pin ${OTHER_SHA} is kept. Review the file and commit it: the change is only on disk until you do.`,
     );
@@ -90,8 +91,9 @@ describe('install rewrites an unedited earlier draft and keeps its pin', () => {
 
   it('updates the history trust note and preserves the installed engine pin', async () => {
     const draft = historyWorkflow('trunk', true);
-    // The earlier draft set no time limit, so it is built from this draft with the limits taken out.
-    const old = earlierForm(draft, TIMEOUT_TEXT).replaceAll('await out.writeFile(chunk);', 'await out.write(chunk);').replace(
+    // The earlier draft had no overdue-debt job and set no time limit, so it is built from this
+    // draft with the job taken out first and then the limits.
+    const old = earlierForm(earlierForm(draft, LATEST_HISTORY_TEXT), TIMEOUT_TEXT).replaceAll('await out.writeFile(chunk);', 'await out.write(chunk);').replace(
       /The default-branch application shares the runner[^$]+?up to the committed floor\./,
       'The record itself came from a job that ran application code; a forged record can only\n' +
       '    # make later runs stricter, never greener, because the history can only lower the debt a run\n' +

@@ -4,7 +4,7 @@
  * It must never mint a verdict, never edit the floor inside `run()`, and never treat an unscanned screen as fixed.
  */
 import type { Deps, FloorEntry, UsablConfig } from '../contracts/index.js';
-import { EVIDENCE_FLOOR_PATH, everyScannableFile } from '../baseline/index.js';
+import { EVIDENCE_FLOOR_PATH } from '../baseline/index.js';
 import { parseEvidenceFloor } from '../evidence/floor.js';
 import { identityKey, identitySchemeFor } from '../primitives/identity.js';
 import { sortBy } from '../primitives/sortKey.js';
@@ -20,6 +20,8 @@ import {
 } from './unconfirmed.js';
 import { checkGuard } from '../trust/guard.js';
 import { neutralize } from '../primitives/neutralize.js';
+import { boundField } from '../output/bounded-text.js';
+import { scrubOutboundData } from '../surfaces/scrub.js';
 
 export interface FloorPruneFs {
   readFile?(path: string): Promise<string | null>;
@@ -134,18 +136,19 @@ export async function runFloorPrune(
     // scanned, its entries are always kept as unscanned, and even --unconfirmed cannot remove a
     // docs barrier that was fixed. Reaching this point means no guarded file other than the floor
     // is dirty, so the manifest read here matches the trusted one.
-    const changedFiles = await everyScannableFile(deps, config);
     const result = await run(deps, config, {
       ...(opts.trustedRef === undefined ? {} : { trustedRef: opts.trustedRef }),
-      changedFiles,
+      fullScan: true,
     });
     // Exit 4 covers a crash and a run that never saw the application. Either way there is no
-    // observation to prune against, and the run's own summary says which one happened.
+    // observation to prune against, and the run's own summary says which one happened. A crash
+    // summary carries an error message, which can quote a URL or page text, so it is scrubbed and
+    // cut the way baseline prints the same summary.
     if (result.exitCode === 4) {
       return {
         exitCode: 4,
         wrote: false,
-        message: `refused: ${result.summary}. No floor entries were pruned.`,
+        message: `refused: ${boundField(scrubOutboundData(result.summary), 'summary')}. No floor entries were pruned.`,
         ...NOTHING,
       };
     }
@@ -270,9 +273,9 @@ export async function runFloorPrune(
       removedUnconfirmedCount,
     };
   } catch (err) {
-    // The error can carry page-derived text with control bytes. Neutralize it before
-    // it reaches stderr, matching every other output path in this unit.
-    const message = neutralize(err instanceof Error ? err.message : String(err));
+    // The error can carry page-derived text, a URL with a credential, or control bytes. It is
+    // scrubbed, which also neutralizes it, and cut, as the run summary above is.
+    const message = boundField(scrubOutboundData(err instanceof Error ? err.message : String(err)), 'summary');
     return {
       exitCode: 4,
       wrote: false,

@@ -75,6 +75,9 @@ function globWhich(entry: Extract<UnresolvableImport, { kind: 'glob-import' }>):
  * describes.
  */
 export function describeLoad(entry: UnresolvableImport): string | null {
+  if (entry.kind === 'missing-alias-config') {
+    return `${entry.importer} imports '${entry.specifier}'. An unavailable path alias configuration could map that import to any app file`;
+  }
   if (entry.kind === 'glob-import') {
     return `${entry.importer} loads files with ${entry.specifier}, ${globWhich(entry)}`;
   }

@@ -174,7 +174,7 @@ export async function openSessionBrowser(url: string, options: { headless?: bool
     browser = await chromium.launch({ headless: options.headless ?? false });
   } catch {
     throw new Error(
-      'usabl session could not open a browser window. It needs a desktop session and the Playwright Chromium build (npx playwright install chromium). On a machine with no display, save a Playwright storage state another way and point USABL_STORAGE_STATE at it.',
+      'usabl session could not open a browser window. It needs a desktop session and the Chromium build installed by "npx usabl install --browser". On a machine with no display, save a Playwright storage state another way and point USABL_STORAGE_STATE at it.',
     );
   }
   const context = await browser.newContext();

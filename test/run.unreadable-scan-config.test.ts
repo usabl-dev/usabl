@@ -307,6 +307,29 @@ describe('a trusted configuration git cannot read at all', () => {
 });
 
 describe('an unreadable app configuration next to a changed docs page', () => {
+  it('plans only the docs page when the same change names a route entry and a global app file', async () => {
+    const routeFile = 'pages/Account.tsx';
+    const globalFile = 'styles/base.css';
+    const app = { ...config, discovery: { ...config.discovery, wideBlastGlobs: [globalFile] } };
+    const manifests = {
+      'usabl.docs.json': docsManifestBytes,
+      'usabl.routes.json': JSON.stringify({ routes: [{ screenId: 'account', url: '/account', entryFile: routeFile }] }),
+    };
+    const committed = { ...manifests, [CONFIG_PATH]: UNPARSEABLE_CONFIG };
+    const deps = makeFakeDeps({
+      files: { ...manifests, [CONFIG_PATH]: JSON.stringify(app), [routeFile]: 'export default function Account() {}' },
+      headContents: committed,
+      refContents: { [TRUSTED_REF]: committed },
+      changed: [CONFIG_PATH, routeFile, globalFile, 'modules/getting-started.adoc'].map(path => ({ code: 'M', path })),
+    });
+    const scanned = vi.spyOn(deps.checkRunner, 'scan');
+    const result = await run(deps, app, { trustedRef: TRUSTED_REF });
+    expect(scanned.mock.calls.map(([screen]) => screen.id)).toEqual(['getting-started']);
+    expect(result.coverage.affected.map(screen => screen.screenId)).toEqual(['getting-started']);
+    expect(result.coverage.gaps.map(gap => gap.ref)).toContain(CONFIG_PATH);
+    expect(result.accessibilityExitCode).toBe(3);
+  });
+
   it(
     'still checks the docs page, discloses the app half as not covered, and says so in the gap',
     async () => {

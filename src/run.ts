@@ -47,13 +47,16 @@ import { loadRequirements } from './intake/load.js';
 import { overlayRequirementsFs } from './intake/overlay-fs.js';
 import { unknownSurfaceGapsForRun } from './intake/requirement-surfaces.js';
 import { checkGuard } from './trust/guard.js';
-import { debtStatusOf, loadDebtTracking } from './history/tracking.js';
+import { debtStatusOf, historyUnappliedReason, loadDebtTracking } from './history/tracking.js';
+import { debtAgeUnknown, debtDeadlines } from './history/policy.js';
 
 // Declared here rather than imported from baseline/, which imports run() and would cycle.
 const CONFIG_PATH = 'usabl.config.json';
 
 export interface RunOptions {
   changedFiles?: string[];
+  /** Baseline, debt history and floor pruning check the full registered inventory. */
+  fullScan?: boolean;
   trustedRef?: string;
   // The commit the changed list was taken from, when the caller listed every change since it. The
   // receipt records it, so the receipt does not stand for a check of a different set of changes.
@@ -127,7 +130,7 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
     // the second tree read, and the receipt binds this first value. Null when the run binds no
     // local files, as a --ci run does.
     const localFilesBeforePlanning = await readLocalFilesHash(deps, config);
-    const changed = opts.changedFiles ?? (await deps.git.statusZ()).map((c) => c.path);
+    const inputs = opts.fullScan ? 'all' : opts.changedFiles ?? (await deps.git.statusZ()).map((c) => c.path);
     const guardDivergedPaths = await checkGuard(deps, opts.trustedRef ?? 'HEAD');
     const scanConfigResolution = await scanConfigForCoverage(deps, config, guardDivergedPaths, opts.trustedRef);
     const scanConfig = scanConfigResolution.config;
@@ -137,11 +140,13 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
     const docsManifest = await parseDocsManifest(coverageFs);
     // The workspace manifests are read at the same trusted ref the guard compares against.
     const trustedRef = opts.trustedRef ?? 'HEAD';
-    const discoveredCoverage = await computeCoverage(coverageFs, scanConfig, changed, docsManifest, (file) =>
-      deps.git.show(trustedRef, file),
-    );
-    const docsCoverage = computeDocsCoverage(docsManifest, changed);
+    // App scan targets require a readable app configuration at the trusted ref.
+    const discoveredCoverage: Coverage = scanConfigResolution.unreadable === null
+      ? await computeCoverage(coverageFs, scanConfig, inputs, docsManifest, file => deps.git.show(trustedRef, file))
+      : { changedFiles: inputs === 'all' ? [] : inputs, affected: [], unresolvedFiles: [], gaps: [], nothingToCheck: false };
+    const docsCoverage = computeDocsCoverage(docsManifest, discoveredCoverage.changedFiles, undefined, opts.fullScan);
     const affected = [...discoveredCoverage.affected, ...docsCoverage.affected];
+    const planned = [...affected, ...(discoveredCoverage.additionalScreens ?? [])];
     // Idle means nothing UI-touching changed. A run whose scan configuration could not be read
     // cannot tell whether anything UI-touching changed, because the globs that decide it are the
     // ones it failed to read. Both states plan zero screens, so without this the two arrive at the
@@ -183,17 +188,29 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
     // there is no usable history. See src/history/.
     const debt = await loadDebtTracking(deps.history, floor, opts.trustedRef ?? 'HEAD', { mainTip: opts.mainTip });
     opts.onEffectiveFloor?.({ floor, effectiveFloor: debt.effectiveFloor });
+    // The overdue debt policy's deadlines, from the configuration this run planned with, the floor as
+    // committed, and when main first saw each barrier. Undefined when the policy is off, and then the
+    // gate is handed nothing new. See src/history/policy.ts and src/gate/overdue.ts.
+    const debtDeadlinesForGate = debtDeadlines(scanConfig.debtPolicy, floor, debt.identities);
+    // With maxAgeDays set, the accepted identities whose age the history cannot give, and why. The
+    // gate makes one on a checked screen a gap, so an unknown age never reads as "not overdue".
+    // Undefined when the policy is off or sets no maxAgeDays.
+    const debtAgeUnknownForGate = debtAgeUnknown(scanConfig.debtPolicy, floor, debt);
+    // A history that exists and could not be applied, as in a shallow clone, is a gap reason for the
+    // gate, never a quiet fall back to the committed floor. Null when the history was read or there
+    // is none, and then the gate is handed nothing new.
+    const historyUnapplied = historyUnappliedReason(debt.read);
 
     // Malformed intake cannot self-grade. The harness stays closed until policy is valid.
     // Guarded-file edits still scan affected UI so mixed PRs keep accessibility findings.
     const scanned: ScreenScan[] = [];
     const canScan = loadedRequirements.ok && !nothingToCheck;
     if (canScan) {
-      for (const s of affected) {
+      for (const s of planned) {
         scanned.push(await deps.checkRunner.scan({
           id: s.screenId,
           url: s.url,
-          ...(s.profile !== undefined ? { profile: s.profile } : {}),
+          ...('profile' in s && s.profile !== undefined ? { profile: s.profile } : {}),
         }));
       }
     }
@@ -258,7 +275,7 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
       return {
         schemaVersion: 'usabl.result.v1',
         verdict: null,
-        summary: unseenRunSummary(unseenScreenIds),
+        summary: unseenRunSummary(unseenScreenIds, (discoveredCoverage.additionalScreens?.length ?? 0) > 0),
         screens,
         coverage,
         findings: [],
@@ -298,6 +315,9 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
       // What each screen showed of itself, so the gate can tell a fixed floored barrier from one in
       // content that never mounted. See GateInput.renderEvidence.
       renderEvidence: renderEvidenceOf(screens),
+      ...(debtDeadlinesForGate === undefined ? {} : { debtDeadlines: debtDeadlinesForGate }),
+      ...(debtAgeUnknownForGate === undefined ? {} : { debtAgeUnknown: debtAgeUnknownForGate }),
+      ...(historyUnapplied === null ? {} : { debtHistoryUnapplied: historyUnapplied }),
     });
 
     // The gate is the only unit that counts the evidence floor, so it is the only one that can see
@@ -323,7 +343,7 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
       gated.verdict === 'verified'
         ? await mintReceipt(deps, config, {
             surfaces: ['cli'],
-            checked: coverageWithFloorGaps.affected.map((a) => a.screenId),
+            checked: screens.map((screen) => screen.screenId),
             notCovered: coverageWithFloorGaps.unresolvedFiles,
             applicability: summarizeApplicability(screens),
             findingsSummary: summarize(gated.findings),
@@ -339,6 +359,9 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
             localFilesHash: localFilesBeforePlanning,
             baseRevision: opts.changedFiles === undefined ? null : (opts.baseRevision ?? null),
             historyHead: debt.read.head,
+            // With the overdue debt policy on, the first deadline still ahead on a checked screen.
+            // Once the clock reaches it, a run would block, so the receipt stops standing then.
+            ...(gated.overdueDebt === undefined ? {} : { debtDueAt: gated.overdueDebt.nextDue }),
           })
         : null;
 
@@ -366,6 +389,7 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
       floorHeadroom: gated.floorHeadroom,
       floorUnconfirmed: gated.floorUnconfirmed,
       debt: debtStatusOf(debt, gated.floorHeadroom, now),
+      ...(gated.overdueDebt === undefined ? {} : { overdueDebt: gated.overdueDebt }),
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -392,10 +416,10 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
 
 // Read by the CLI, by `usabl enforce`, and by the baseline and prune refusals, so it has to say
 // what happened on its own. Per-screen detail is already on coverage.gaps.
-function unseenRunSummary(unseenScreenIds: string[]): string {
+function unseenRunSummary(unseenScreenIds: string[], includesAdditional: boolean): string {
   const count = unseenScreenIds.length;
   return (
-    `usabl never saw the application: all ${count} affected screen${count === 1 ? '' : 's'} ` +
+    `usabl never saw the application: all ${count} ${includesAdditional ? 'planned' : 'affected'} screen${count === 1 ? '' : 's'} ` +
     `(${unseenScreenIds.join(', ')}) scanned without rendering, so nothing was measured and no ` +
     'accessibility verdict would be honest. See coverage gaps for what each screen returned.'
   );

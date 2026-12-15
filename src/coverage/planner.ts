@@ -5,10 +5,13 @@
  * Unmapped UI becomes a written gap so the gate can return not_covered.
  */
 import { posix as path } from 'node:path';
-import type { AffectedScreen, Coverage, CoverageGap, DiscoveryNote, ExcludedFile, FsGlob, UsablConfig } from '../contracts/index.js';
-import { type AliasConfig, type ConfigPart, loadAppAliasConfig } from './alias-config.js';
+import type { AdditionalScreen, AffectedScreen, Coverage, CoverageGap, DiscoveryNote, ExcludedFile, FsGlob, UsablConfig } from '../contracts/index.js';
+import { type AliasConfig, type ConfigPart, loadAppAliasConfig, loadBaseUrlDirs } from './alias-config.js';
 import { aliasConfigConflictReason, buildUnresolvedReason, describeLoad } from './discovery-diagnostics.js';
-import { buildImportGraph, inspectDirectImports, type PackageFolder, readPackageFolders } from './import-graph.js';
+import {
+  buildImportGraph, importMayLoad, inspectDirectImports, LoadIndex,
+  type PackageFolder, readPackageFolders, testedForEachFile,
+} from './import-graph.js';
 import {
   excludedTestFileReason,
   isTestFile,
@@ -96,6 +99,7 @@ function globFolderCouldSitUnder(glob: string, folder: string): boolean {
 // path gets that far.
 async function folderCouldCount(
   config: UsablConfig,
+  declaredFiles: ReadonlySet<string>,
   docs: DocsManifest | null,
   workspace: () => Promise<string[] | null>,
   folder: string,
@@ -103,15 +107,17 @@ async function folderCouldCount(
   if (docs !== null) return true;
   const globs = [...config.uiFileGlobs, ...config.discovery.wideBlastGlobs];
   if (globs.some((glob) => globCouldMatchUnder(glob, folder) || globFolderCouldSitUnder(glob, folder))) return true;
-  const named = [config.discovery.routerFile, ...config.surfaces.flatMap((surface) => surface.files)];
-  if (named.some((file) => pathCouldSitUnder(file, folder))) return true;
+  if (pathCouldSitUnder(config.discovery.routerFile, folder)) return true;
+  for (const file of declaredFiles) {
+    if (pathCouldSitUnder(file, folder)) return true;
+  }
   return workspaceCouldReach(await workspace(), folder);
 }
 
 const UNREACHED_FOLDER_REASON =
   'usabl could not list which files in this folder changed, such as a submodule whose recorded commit this clone ' +
-  'cannot read. No uiFileGlobs or discovery.wideBlastGlobs pattern, workspace package, router file, or surface ' +
-  'file can be in it, so no file in it maps to a screen.';
+  'cannot read. No uiFileGlobs or discovery.wideBlastGlobs pattern, workspace package, router file, route entry, ' +
+  'or surface file can be in it, so no file in it maps to a screen.';
 
 const FOLDER_PATH_START =
   'This changed path ends with a slash, so it names a folder, not a file. usabl cannot tell which files in ' +
@@ -166,18 +172,11 @@ function openedUrls(config: UsablConfig, manifest: RouteManifest, docs: DocsMani
 }
 
 function addAffected(target: Map<string, AffectedScreen>, candidate: AffectedScreen): void {
-  if (!target.has(candidate.screenId)) {
+  const existing = target.get(candidate.screenId);
+  // A resolved import supplies a source path for a screen that also has a manual mapping.
+  if (existing === undefined || (candidate.provenance === 'route-graph' && existing.provenance === 'manual')) {
     target.set(candidate.screenId, candidate);
   }
-}
-
-function manualUrlOverride(config: UsablConfig, file: string, screenId: string): string | null {
-  for (const surface of config.surfaces) {
-    if (surface.id === screenId && surface.files.includes(file)) {
-      return surface.url;
-    }
-  }
-  return null;
 }
 
 /**
@@ -246,20 +245,62 @@ function assertScreenIdsAreUnambiguous(
   }
 }
 
-function importClosure(graph: { get(file: string): string[] }, entryFile: string): Set<string> {
+function importClosure(graph: { get(file: string): string[] }, entries: string | Iterable<string>): Set<string> {
   const seen = new Set<string>();
-  const queue = [entryFile];
-  while (queue.length > 0) {
-    const current = queue.shift();
-    if (typeof current !== 'string' || seen.has(current)) {
-      continue;
-    }
+  const queue = typeof entries === 'string' ? [entries] : [...entries];
+  for (const current of queue) {
+    if (seen.has(current)) continue;
     seen.add(current);
     for (const next of graph.get(current)) {
       queue.push(next);
     }
   }
   return seen;
+}
+
+// A route owns its resolved imports. An app entry can also render a header outside
+// the route tree. In that case scan every screen without charging unrelated debt.
+async function runtimeDependencies(
+  fs: FsGlob,
+  config: UsablConfig,
+  routes: readonly { screenId: string; entryFile: string }[],
+  candidates: readonly string[],
+  aliases: AliasConfig,
+  budgets: RunGlobBudgets,
+  isTest: (file: string) => boolean,
+) {
+  const { routerFile, wideBlastGlobs } = config.discovery;
+  const components = await fs.glob([...config.uiFileGlobs, ...wideBlastGlobs]);
+  const roots = new Set([
+    ...routes.map(route => route.entryFile),
+    ...config.surfaces.flatMap(surface => surface.files),
+    ...components.filter(file => !isTest(file)),
+  ]);
+  if (routerFile) roots.add(routerFile);
+  const appFolders = [...new Set(config.uiFileGlobs.map(patternFolder))].sort();
+  const graph = await buildImportGraph(fs, [...roots].sort(), aliases, {
+    runtime: { candidates: new Set(candidates), folders: appFolders, steps: budgets.steps },
+    baseUrlDirs: await loadBaseUrlDirs(fs, routerFile),
+    globImports: budgets.globImports,
+  });
+  const resolved = { get: graph.resolved };
+  const reached = importClosure(resolved, roots);
+  const consumers = new Map(routes.map(route => [route.screenId, importClosure(resolved, route.entryFile)]));
+  const uncertain = graph.unresolvable.filter(entry =>
+    entry.kind === 'glob-import' || entry.kind === 'dynamic-import' ||
+    (entry.kind === 'file-not-found' && !entry.specifier.startsWith('.')) ||
+    entry.kind === 'alias-unmapped' || entry.kind === 'alias-unconfigured' || entry.kind === 'unread-source',
+  );
+  const indexed = new LoadIndex(uncertain, new Map(), budgets.steps);
+  const patterns = uncertain.filter(testedForEachFile);
+  const files = new Set(candidates.filter(file => {
+    if (graph.visited.has(file) || indexed.matches(file).length > 0) return true;
+    if (patterns.some(entry => importMayLoad(entry, file, undefined, budgets.steps))) return true;
+    // A loader with no fixed prefix gives no evidence about unrelated projects.
+    return indexed.everyFile.length > 0 && !isTest(file) &&
+      appFolders.some(folder => folder === '' || file.startsWith(folder + '/'));
+  }));
+  return { files, reached, consumers };
 }
 
 // One note per alias import that resolved more than one way to more than one file and reaches a
@@ -391,6 +432,7 @@ interface RouteGraph {
   aliasConfig: AliasConfig;
   // The import closure of each route entry file, keyed by screen id.
   closures: Map<string, Set<string>>;
+  knownConsumers: Map<string, Set<string>>;
   // For each screen whose closure holds a file usabl did not read for imports, the first such
   // file by name and why it was not read. That file may load any file, so the screen reaches
   // every changed UI file.
@@ -400,18 +442,21 @@ interface RouteGraph {
 async function buildRouteGraph(
   fs: FsGlob,
   attributedRoutes: ReadonlyArray<{ screenId: string; entryFile: string }>,
-  routerFile: string,
+  aliasConfig: AliasConfig,
   budgets: RunGlobBudgets,
 ): Promise<RouteGraph> {
   const routeEntries = [...new Set(attributedRoutes.map((route) => route.entryFile))];
   // The aliases come from the nearest tsconfig and the nearest Vite config at or above the router
   // file, and from the repository root configs too. An import the two sets map to different places
   // is followed both ways and disclosed. See loadAppAliasConfig.
-  const aliasConfig = await loadAppAliasConfig(fs, routerFile);
   const graph = await buildImportGraph(fs, routeEntries, aliasConfig, { globImports: budgets.globImports });
   const closures = new Map<string, Set<string>>();
+  const knownConsumers = new Map<string, Set<string>>();
+  const hasChoices = graph.unresolvable.some(entry => entry.kind === 'alias-conflict' || entry.kind === 'ambiguous-candidates');
   for (const route of attributedRoutes) {
-    closures.set(route.screenId, importClosure(graph, route.entryFile));
+    const possible = importClosure(graph, route.entryFile);
+    closures.set(route.screenId, possible);
+    knownConsumers.set(route.screenId, hasChoices ? importClosure({ get: graph.resolved }, route.entryFile) : possible);
   }
   const unread = new Map<string, string>();
   for (const entry of graph.unresolvable) {
@@ -423,7 +468,7 @@ async function buildRouteGraph(
     const file = unreadFiles.find((name) => closure.has(name));
     if (file !== undefined) unreadOnPath.set(screenId, { file, reason: unread.get(file) ?? '' });
   }
-  return { graph, aliasConfig, closures, unreadOnPath };
+  return { graph, aliasConfig, closures, knownConsumers, unreadOnPath };
 }
 
 /**
@@ -434,7 +479,7 @@ async function buildRouteGraph(
 export async function computeCoverage(
   fs: FsGlob,
   config: UsablConfig,
-  changedFiles: string[],
+  inputs: string[] | 'all',
   docsManifest?: DocsManifest | null,
   // Reads a file at the trusted ref. The workspace manifests are read from it as well as from the
   // tree, so a change cannot unlink the app from a workspace package it also edits.
@@ -453,8 +498,23 @@ export async function computeCoverage(
   // still scan docs pages, and a floor entry keyed by an id shared with an app screen absorbs a
   // docs finding whether or not this planner found anything to do.
   const manifest = await parseRouteManifest(fs, config.discovery);
+  const declaredFiles = new Set(config.surfaces.flatMap(surface => surface.files));
+  for (const route of manifest.routes) {
+    if (route.entryFile !== null) declaredFiles.add(route.entryFile);
+  }
   const docs = docsManifest === undefined ? await parseDocsManifest(fs) : docsManifest;
   assertScreenIdsAreUnambiguous(config, manifest, (docs?.pages ?? []).map((page) => page.pageId));
+  const fullInventory = inputs === 'all' && (
+    config.surfaces.length > 0 || manifest.routes.length > 0 ||
+    (manifest.unusable?.length ?? 0) > 0 || (manifest.unreadable?.length ?? 0) > 0
+  );
+  const changedFiles = inputs === 'all'
+    ? [...new Set([
+        ...await fs.glob([...config.uiFileGlobs, ...config.discovery.wideBlastGlobs]),
+        ...declaredFiles,
+        ...(docs?.pages.flatMap(page => page.sources) ?? []),
+      ])].sort()
+    : inputs;
 
   // A story tool loads stories, setup files, mocks, and helpers through its own config, which usabl
   // does not read. So when the config scans a story tool page, the test file set is only the base
@@ -469,7 +529,7 @@ export async function computeCoverage(
   let workspacePatterns: Promise<string[] | null> | undefined;
   const workspace = (): Promise<string[] | null> => (workspacePatterns ??= workspaceReachPatterns(fs, trustedRead));
   for (const file of changedFiles.filter((candidate) => !looksQuoted(candidate) && namesFolder(candidate))) {
-    if (await folderCouldCount(config, docs, workspace, file)) folderFiles.push(file);
+    if (await folderCouldCount(config, declaredFiles, docs, workspace, file)) folderFiles.push(file);
     else unreachedFolders.push(file);
   }
   const unread = (file: string): boolean => looksQuoted(file) || namesFolder(file);
@@ -498,7 +558,7 @@ export async function computeCoverage(
   const unquoted = changedFiles.filter((candidate) => !unread(candidate));
   const untestedFiles = unquoted.filter((file) => untested.has(file));
   const listedFiles = unquoted.filter((file) => !untested.has(file));
-  const globbedFiles = listedFiles.filter((file) => inUiGlobs.has(file));
+  const globbedFiles = listedFiles.filter((file) => inUiGlobs.has(file) || wideBlastFiles.has(file) || declaredFiles.has(file));
   const isWideBlastFile = (file: string): boolean => wideBlastFiles.has(file);
 
   const attributedRoutes = manifest.routes.filter(
@@ -508,9 +568,11 @@ export async function computeCoverage(
   );
   // The graph is built once, and only when something needs it: a changed test file asks whether a
   // screen reaches it, and the screen mapping below asks which screens do.
+  let aliases: Promise<AliasConfig> | undefined;
+  const loadAliases = () => aliases ??= loadAppAliasConfig(fs, config.discovery.routerFile);
   let routeGraph: Promise<RouteGraph> | null = null;
   const loadRouteGraph = (): Promise<RouteGraph> => {
-    routeGraph ??= buildRouteGraph(fs, attributedRoutes, config.discovery.routerFile, budgets);
+    routeGraph ??= loadAliases().then(aliasConfig => buildRouteGraph(fs, attributedRoutes, aliasConfig, budgets));
     return routeGraph;
   };
 
@@ -614,8 +676,15 @@ export async function computeCoverage(
   // A bump of the UI component library touches the app's package.json and the lockfile, and
   // neither matches uiFileGlobs, while the new version can change every screen. Such a change is
   // wide blast, with a reason that names each file. See dependency-changes.ts.
-  const dependencies = await dependencyChanges(fs, config, otherFiles, trustedRead);
+  const dependencies = await dependencyChanges(fs, config, listedFiles, trustedRead);
   const dependencyReason = dependencies.length === 0 ? null : [...dependencies.map((change) => change.why), EVERY_SCREEN].join(' ');
+  // Workspace imports have their own gap. Broadening coverage must preserve it.
+  const workspaceFiles = new Set([...workspaceGaps.map(gap => gap.ref), ...workspaceTests.map(entry => entry.gap.ref)]);
+  const candidates = [...otherFiles, ...outsideTestFiles].filter(file => !workspaceFiles.has(file));
+  const runtime = candidates.length > 0 && inputs !== 'all'
+    ? await runtimeDependencies(fs, config, attributedRoutes, candidates, await loadAliases(), budgets, isTest)
+    : undefined;
+  if (runtime) for (const file of runtime.files) uiFiles.push(file);
   // No UI-touching files means idle. That is not the same claim as "covered".
   if (
     uiFiles.length === 0 &&
@@ -624,7 +693,7 @@ export async function computeCoverage(
     untestedFiles.length === 0 &&
     testFileGaps.length === 0 &&
     workspaceGaps.length === 0 &&
-    dependencyReason === null
+    dependencyReason === null && !fullInventory
   ) {
     return { changedFiles, affected: [], unresolvedFiles: [], gaps: [], nothingToCheck: true, ...excluded };
   }
@@ -645,117 +714,123 @@ export async function computeCoverage(
     ...workspaceGaps.map((gap) => gap.ref),
   ];
   const gaps: CoverageGap[] = [...quotedGaps, ...folderGaps, ...untestedGaps, ...testFileGaps, ...workspaceGaps];
-  if (uiFiles.length === 0 && dependencyReason === null) {
-    return { changedFiles, affected: [], unresolvedFiles, gaps, nothingToCheck: false, ...excluded };
-  }
   const affectedByScreen = new Map<string, AffectedScreen>();
-  // The route graph is read before the plan, because its alias config can decide that every screen
-  // is checked.
-  const { graph, aliasConfig, closures: routeClosures, unreadOnPath } = await loadRouteGraph();
+  const overrides = new Map(config.surfaces.filter(surface => surface.overridesDiscoveredRoute).map(surface => [surface.id, surface.url]));
+  const scanUrl = (route: RouteEntry): string => {
+    const url = routeUrl(config.appBaseUrl, route.url);
+    return overrides.get(route.screenId) ?? url;
+  };
+  const inventory = new Map<string, string>();
+  for (const route of manifest.routes) inventory.set(route.screenId, scanUrl(route));
+  for (const surface of config.surfaces) inventory.set(surface.id, surface.url);
+  const scanReasons = new Map<string, string>();
+  function additionalScans(defaultReason: string): Pick<Coverage, 'additionalScreens'> {
+    const additionalScreens: AdditionalScreen[] = [];
+    for (const [screenId, url] of inventory) {
+      if (!affectedByScreen.has(screenId)) {
+        additionalScreens.push({ screenId, url, reason: scanReasons.get(screenId) ?? defaultReason });
+      }
+    }
+    return additionalScreens.length > 0 ? { additionalScreens } : {};
+  }
+  const sharedCodeReason = 'Shared app code may render on this screen. The known file mappings do not cover every consumer.';
+  for (const route of manifest.unusable ?? []) {
+    gaps.push({
+      ref: route.url,
+      state: 'skipped',
+      reason: `${route.reason} Name this route in usabl.routes.json with a visible screen id of its own, or change the route path.`,
+    });
+  }
+  for (const route of manifest.unreadable ?? []) {
+    gaps.push({
+      ref: route.line === null || route.wholeFile === true ? route.file : `${route.file}:${route.line}`,
+      state: 'skipped',
+      reason: `${route.reason} Write the routes into usabl.routes.json, which usabl reads instead of the router file.`,
+    });
+  }
+  if (uiFiles.length === 0 && dependencyReason === null && !fullInventory) {
+    return { changedFiles, affected: [], ...additionalScans(sharedCodeReason), unresolvedFiles, gaps, nothingToCheck: false, ...excluded };
+  }
+  const { graph, aliasConfig, closures: routeClosures, knownConsumers, unreadOnPath } = await loadRouteGraph();
   // usabl could not follow a tsconfig extends or references entry for a reason no committed file can
   // fix, such as a config a framework writes when it sets up, which the CI check never runs. It does
   // not know every path alias then, and a screen that reaches a changed UI file only through one
   // would drop out of a narrow plan. It does not guess and it does not block: it checks every
   // screen, and a discovery note says why. See notFollowedAliasConfigNotes.
   const aliasEveryScreen = uiFiles.length > 0 && (aliasConfig.notFollowed?.length ?? 0) > 0;
-  const everyScreenReason = dependencyReason ?? (aliasEveryScreen ? UNFOLLOWED_ALIAS_CONFIG_REASON : null);
+  const everyScreenReason = fullInventory ? 'This command checks every registered app screen.'
+    : dependencyReason;
   const wideBlastReason = everyScreenReason === null ? {} : { reason: everyScreenReason };
 
-  const hasWideBlast = everyScreenReason !== null || uiFiles.some((file) => isWideBlastFile(file));
-  let wideBlastAttributedAnyScreen = false;
+  const globalUiFiles = new Set(uiFiles.filter(isWideBlastFile));
+  const hasWideBlast = everyScreenReason !== null || globalUiFiles.size > 0;
   if (hasWideBlast) {
     // A shell or global file can influence any route, so queue every discovered
     // route instead of pretending we can prove a single-screen blast radius.
-    const affectedCountBeforeWideBlast = affectedByScreen.size;
     for (const route of manifest.routes) {
       addAffected(affectedByScreen, {
         screenId: route.screenId,
-        url: routeUrl(config.appBaseUrl, route.url),
+        url: scanUrl(route),
         provenance: 'wide-blast',
         ...wideBlastReason,
       });
     }
-    wideBlastAttributedAnyScreen = affectedByScreen.size > affectedCountBeforeWideBlast;
-    // The router fallback can find a route whose path yields no valid screen id. Wide blast would
-    // have queued that route, so leaving it out in silence would report the blast as covered
-    // while one discovered screen was never opened. It is written down as a gap instead, with
-    // the position and code point of the refused character and never the id itself, and the
-    // gate reads it as not covered. The route url is the ref, as a file path is for other gaps.
-    for (const route of manifest.unusable ?? []) {
-      gaps.push({
-        ref: route.url,
-        state: 'skipped',
-        reason: `${route.reason} Name this route in usabl.routes.json with a visible screen id of its own, or change the route path.`,
-      });
-    }
-    // The same holds for a route the router fallback could not read, and for a router file that
-    // does not parse: wide blast would have queued those routes, so the blast is not covered. The
-    // ref names the router file and the line, which is where the operator looks.
-    for (const route of manifest.unreadable ?? []) {
-      gaps.push({
-        ref: route.line === null || route.wholeFile === true ? route.file : `${route.file}:${route.line}`,
-        state: 'skipped',
-        reason: `${route.reason} Write the routes into usabl.routes.json, which usabl reads instead of the router file.`,
-      });
-    }
-  }
-
-  if (everyScreenReason !== null) {
-    // A dependency change reaches every screen, and so may an alias usabl could not read, so every
-    // configured surface is queued too, not only the ones that list a changed file. Each is queued
-    // by its screen id, never skipped for a url a route or another surface already has: a surface
-    // carries its own readiness signal and requirements, and a url does not determine which screen
-    // renders. A surface that overrides a discovered route has that route's id, so addAffected
-    // keeps one entry for the two.
     for (const surface of config.surfaces) {
-      addAffected(affectedByScreen, { screenId: surface.id, url: surface.url, provenance: 'wide-blast', reason: everyScreenReason });
-    }
-    // With no route and no surface there is no screen to check, which is not the same as nothing
-    // to check. Each dependency file is written down as a gap. A changed UI file with no screen is
-    // a gap below.
-    if (dependencyReason !== null && affectedByScreen.size === 0) {
-      for (const change of dependencies) {
-        unresolvedFiles.push(change.file);
-        gaps.push({
-          ref: change.file,
-          state: 'unresolved',
-          reason:
-            `${change.why} A dependency change can change every screen, but usabl found no screen to check: no route was discovered and no surface is configured. ` +
-            'Add the routes of the app to usabl.routes.json, or list its screens as surfaces in usabl.config.json.',
-        });
-      }
+      const direct = everyScreenReason === null && surface.files.some(file => globalUiFiles.has(file));
+      addAffected(affectedByScreen, {
+        screenId: surface.id,
+        url: surface.url,
+        provenance: direct ? 'manual' : 'wide-blast',
+        ...wideBlastReason,
+      });
     }
   }
 
-  // Graph unresolvable entries are diagnostics about discovery fidelity.
-  // They are not coverage gaps unless a changed UI file maps to no screen. A file usabl did not
-  // read for imports is the one exception: it may load any file, so the screen whose closure holds
-  // it reaches every changed UI file. See unreadOnPath.
+  if (dependencyReason !== null && affectedByScreen.size === 0) {
+    for (const change of dependencies) {
+      unresolvedFiles.push(change.file);
+      gaps.push({
+        ref: change.file,
+        state: 'unresolved',
+        reason:
+          `${change.why} A dependency change can change every screen, but usabl found no screen to check: no route was discovered and no surface is configured. ` +
+          'Add the routes of the app to usabl.routes.json, or list its screens as surfaces in usabl.config.json.',
+      });
+    }
+  }
+
+  // A file with unread imports can hide consumers. Its route gets an additional scan
+  // reason. A changed file still needs an observed mapping to resolve its coverage gap.
   // A tsconfig usabl could not read may hide a screen from the plan for any changed UI file. See
   // unreadableAliasConfigGaps.
   if (uiFiles.length > 0) gaps.push(...unreadableAliasConfigGaps(aliasConfig));
   // What each folder's package.json says, read once for every unresolved file's discovery detail.
   const packageFolderReads = new Map<string, PackageFolder | null>();
 
-  for (const file of uiFiles) {
-    const isWideBlastMatch = isWideBlastFile(file);
-    // Wide-blast already covered discovered routes for this file, so per-file
-    // route-graph matching adds no new evidence.
-    // Manual surfaces are still additive because operators can declare URLs that
-    // discovery did not find and those URLs still need scans.
-    // An empty route list is not coverage evidence, so this branch only applies
-    // when wide-blast actually attributed at least one discovered route.
-    // A surface that lists the file is queued by its screen id, never skipped for a url a route or
-    // another surface already has: it carries its own readiness signal and requirements.
-    if (isWideBlastMatch && wideBlastAttributedAnyScreen) {
-      for (const surface of config.surfaces) {
-        if (!surface.files.includes(file)) {
-          continue;
+  for (const file of [...uiFiles].sort()) {
+    // A global change scans every registered state. Without a discovered route, it still needs
+    // an explicit surface mapping below to close the coverage gap for this file.
+    if (isWideBlastFile(file) && manifest.routes.length > 0) continue;
+
+    if (runtime?.files.has(file)) {
+      for (const route of attributedRoutes) {
+        if (runtime.consumers.get(route.screenId)?.has(file)) {
+          addAffected(affectedByScreen, {
+            screenId: route.screenId,
+            url: scanUrl(route),
+            provenance: 'route-graph',
+            importChain: [route.entryFile, file],
+          });
         }
-        addAffected(affectedByScreen, {
-          screenId: surface.id,
-          url: surface.url,
-          provenance: 'manual',
+      }
+      if (!runtime.reached.has(file) || inventory.size === 0) {
+        unresolvedFiles.push(file);
+        gaps.push({
+          ref: file,
+          state: 'unresolved',
+          reason: inventory.size === 0
+            ? 'An app import reaches this file, but no screen is registered. Add an app route or surface.'
+            : 'An app import may load this file. Resolve the import or list the file on the screens that use it.',
         });
       }
       continue;
@@ -771,42 +846,33 @@ export async function computeCoverage(
       if (closure !== undefined && !closure.has(file) && unread !== undefined) {
         // The screen may reach the file through a file whose imports usabl did not read.
         if (!unreadGuesses.includes(unread.reason)) unreadGuesses.push(unread.reason);
-        addAffected(affectedByScreen, {
-          screenId: route.screenId,
-          url: manualUrlOverride(config, file, route.screenId) ?? routeUrl(config.appBaseUrl, route.url),
-          provenance: 'route-graph',
-          importChain: [route.entryFile, unread.file, file],
-          reason: `${unread.reason}, including ${file}.`,
-        });
+        if (!scanReasons.has(route.screenId)) scanReasons.set(route.screenId, `${unread.reason}, including ${file}.`);
         continue;
       }
       if (closure === undefined || !closure.has(file)) {
         continue;
       }
+      if (!knownConsumers.get(route.screenId)?.has(file)) {
+        scanReasons.set(route.screenId, `An import on this route could resolve more than one way. One possible path reaches ${file}.`);
+        continue;
+      }
       mapped = true;
       // Route graph decides affected screen identity. Manual surfaces may still
       // override that screen's scan URL so query variants remain operator-controlled.
-      const url = manualUrlOverride(config, file, route.screenId) ?? routeUrl(config.appBaseUrl, route.url);
       addAffected(affectedByScreen, {
         screenId: route.screenId,
-        url,
+        url: scanUrl(route),
         provenance: 'route-graph',
         importChain: [route.entryFile, file],
       });
     }
 
-    if (mapped) {
-      continue;
-    }
-
-    let manualMatch = false;
-    // Manual surfaces are additive fallback after discovery. They can rescue
-    // known files, but they never replace route discovery or hide unmapped UI.
+    // A direct import on one screen leaves every other declared consumer in scope.
     for (const surface of config.surfaces) {
       if (!surface.files.includes(file)) {
         continue;
       }
-      manualMatch = true;
+      mapped = true;
       addAffected(affectedByScreen, {
         screenId: surface.id,
         url: surface.url,
@@ -814,10 +880,19 @@ export async function computeCoverage(
       });
     }
 
-    if (!manualMatch) {
+    if (!mapped) {
       // A changed UI file with no route-graph, wide-blast, or manual mapping is a
       // real coverage gap. Silent empties would let the gate misread this as safe.
       unresolvedFiles.push(file);
+      if (isWideBlastFile(file)) {
+        gaps.push({
+          ref: file,
+          state: 'unresolved',
+          reason: 'This file matches wideBlastGlobs. No routes were discovered and no surface lists the file. ' +
+            'Add the app routes to usabl.routes.json or list this path in surfaces[].files for the screens that use it.',
+        });
+        continue;
+      }
       const directDiagnostics = await inspectDirectImports(fs, file, aliasConfig);
       const combinedUnresolvable = [...graph.unresolvable, ...directDiagnostics];
       const onPaths = combinedUnresolvable.filter((entry) => entry.importer !== file && graph.visited.has(entry.importer));
@@ -850,6 +925,7 @@ export async function computeCoverage(
   return {
     changedFiles,
     affected: [...affectedByScreen.values()],
+    ...additionalScans(aliasEveryScreen ? UNFOLLOWED_ALIAS_CONFIG_REASON : sharedCodeReason),
     unresolvedFiles,
     gaps,
     nothingToCheck: false,

@@ -93,7 +93,7 @@ function urlFix(screen: { id: string; url: string }, config: UsablConfig): strin
 function openFailureReason(screen: { id: string; url: string }, config: UsablConfig, message: string): string {
   if (message.startsWith('browserType.launch:')) {
     if (message.includes("Executable doesn't exist")) {
-      return 'screen failed to open: Playwright Chromium is missing. Run "npx playwright install chromium" from your app root, then run "usabl doctor".';
+      return 'screen failed to open: Playwright Chromium is missing. Run "npx usabl install --browser" from your app root, then run "usabl doctor".';
     }
     return `screen failed to open: Chromium could not start. Run "usabl doctor" to check the browser installation. ${message}`;
   }

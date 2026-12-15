@@ -7,12 +7,12 @@
  * Then update the agreement test's reference if the output was meant to change, and this list.
  */
 import { describe, expect, it } from 'vitest';
-import { searchesThatSkipMisses } from '../../src/surfaces/scrub.js';
+import { matchesSkippingMisses, searchesThatSkipMisses } from '../../src/surfaces/scrub.js';
 
 // Joined at run time so no token-shaped string sits in the source.
 const JWT_OPEN = 'ey' + 'J';
 const JWT_THREE = String.raw`\b(${JWT_OPEN}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b`;
-const JWT_TWO = String.raw`\b${JWT_OPEN}[A-Za-z0-9_-]{6,}\.${JWT_OPEN}[A-Za-z0-9_-]*`;
+const JWT_TWO = String.raw`\b${JWT_OPEN}[A-Za-z0-9_-]{6}[A-Za-z0-9_-]*\.${JWT_OPEN}[A-Za-z0-9_-]*`;
 const URL_IN_TEXT = String.raw`\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>${'`'}]+`;
 
 /** The source and the flags, in sorted order, of a regular expression written as text. */
@@ -58,5 +58,24 @@ describe('searches that skip a run after a miss', () => {
       expect(parts(search.start).flags, search.pattern).toBe(sorted(`${own}g`));
       expect(parts(search.run).flags, search.pattern).toBe(sorted(`${own}y`));
     }
+  });
+});
+
+describe('a search that skips a run after a miss always moves forward', () => {
+  // A start that takes a character its run does not take, and a run that takes nothing, left the
+  // search where it was after a miss, so it tried the same start forever.
+  it('ends when the start takes a character the run does not', () => {
+    expect(matchesSkippingMisses('_x _y', /[a-z]+:/g, String.raw`\b[a-z_]`, '[a-z]*')).toEqual([]);
+  });
+
+  it('ends when the pattern can match nothing, and records no empty match', () => {
+    expect(matchesSkippingMisses('aaa', /b*/g, '(?=a)', 'a*')).toEqual([]);
+  });
+
+  it('still finds every match the pattern finds', () => {
+    expect(matchesSkippingMisses('_x a:b c:', /[a-z]+:/g, String.raw`\b[a-z_]`, '[a-z]*')).toEqual([
+      [3, 'a:'],
+      [7, 'c:'],
+    ]);
   });
 });

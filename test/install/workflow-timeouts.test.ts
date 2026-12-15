@@ -29,11 +29,14 @@ import {
   docsGateWorkflowFor,
   earlierForm,
   gateWorkflowFor,
+  LATEST_GATE_CHANGE,
+  LATEST_GATE_TEXT,
   pinEngineRef,
   REQUIRED_GATE_JOB,
   TIMEOUT_TEXT,
   USABL_DOCS_GATE_WORKFLOW_PATH,
   USABL_GATE_WORKFLOW_PATH,
+  type EarlierText,
   type GateWorkflowState,
 } from '../../src/install/ci.js';
 import {
@@ -41,6 +44,7 @@ import {
   HISTORY_BRANCHED,
   historyWorkflow,
   installCi,
+  LATEST_HISTORY_TEXT,
   USABL_HISTORY_WORKFLOW_PATH,
 } from '../../src/install/history-ci.js';
 import { installDocsCi } from '../../src/install/docs-ci.js';
@@ -76,6 +80,7 @@ const HISTORY_LIMITS = {
   // scans, where the gate splits that work across build-app and usabl-scan.
   'history-scan': { variable: 'USABL_HISTORY_SCAN_TIMEOUT_MINUTES', minutes: 90 },
   'history-append': { variable: 'USABL_HISTORY_APPEND_TIMEOUT_MINUTES', minutes: 10 },
+  'overdue-debt': { variable: 'USABL_OVERDUE_DEBT_TIMEOUT_MINUTES', minutes: 10 },
 };
 
 const DIGITS_1_TO_9 = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
@@ -235,12 +240,20 @@ interface Generated {
   classify: (raw: string | null) => GateWorkflowState;
   install: Install;
   limits: Record<string, { variable: string; minutes: number }>;
+  // The parts the newest change to this draft added, which no draft before the limits had.
+  latest: EarlierText;
+  // What install says that newest change adds, after every other sentence about an older draft.
+  latestSaid: string;
 }
 
 const WORKFLOWS: Generated[] = [
-  { kind: 'gate', path: USABL_GATE_WORKFLOW_PATH, draftFor: gateWorkflowFor, classify: classifyGateWorkflow, install: installCi, limits: GATE_LIMITS },
-  { kind: 'docs', path: USABL_DOCS_GATE_WORKFLOW_PATH, draftFor: docsGateWorkflowFor, classify: classifyDocsGateWorkflow, install: installDocsCi, limits: GATE_LIMITS },
-  { kind: 'history', path: USABL_HISTORY_WORKFLOW_PATH, draftFor: historyWorkflow, classify: classifyHistoryWorkflow, install: installCi, limits: HISTORY_LIMITS },
+  { kind: 'gate', path: USABL_GATE_WORKFLOW_PATH, draftFor: gateWorkflowFor, classify: classifyGateWorkflow, install: installCi, limits: GATE_LIMITS,
+    latest: LATEST_GATE_TEXT, latestSaid: LATEST_GATE_CHANGE },
+  { kind: 'docs', path: USABL_DOCS_GATE_WORKFLOW_PATH, draftFor: docsGateWorkflowFor, classify: classifyDocsGateWorkflow, install: installDocsCi, limits: GATE_LIMITS,
+    latest: LATEST_GATE_TEXT, latestSaid: LATEST_GATE_CHANGE },
+  { kind: 'history', path: USABL_HISTORY_WORKFLOW_PATH, draftFor: historyWorkflow, classify: classifyHistoryWorkflow, install: installCi, limits: HISTORY_LIMITS,
+    latest: LATEST_HISTORY_TEXT,
+    latestSaid: ' This draft adds the overdue-debt job, which reports overdue accessibility debt on the default branch as its own check. It reads only and needs no new permission.' },
 ];
 
 // Every form of every workflow: main and another branch, without and with the submodule setting.
@@ -462,28 +475,29 @@ describe('a job that hits its limit never reads as a pass', () => {
 });
 
 describe('the draft from before the time limits', () => {
-  const beforeLimits = (draft: string): string => earlierForm(draft, TIMEOUT_TEXT);
+  // The newest change is taken out first, because no draft before the limits had it.
+  const beforeLimitsOf = (workflow: Generated, draft: string): string => earlierForm(earlierForm(draft, workflow.latest), TIMEOUT_TEXT);
 
   it.each(FORMS)('$name: is byte for byte what main wrote before, and holds no limit', ({ workflow, branch, submodules, name }) => {
-    const before = beforeLimits(workflow.draftFor(branch, submodules));
+    const before = beforeLimitsOf(workflow, workflow.draftFor(branch, submodules));
     expect(before).not.toContain('timeout-minutes');
     expect(sha256(before)).toBe(BEFORE_LIMITS_DIGESTS[name]);
   });
 
   it.each(FORMS)('$name: doctor reads it as this draft', ({ workflow, branch, submodules }) => {
-    const before = beforeLimits(workflow.draftFor(branch, submodules));
+    const before = beforeLimitsOf(workflow, workflow.draftFor(branch, submodules));
     expect(workflow.classify(before)).toBe('unpinned');
     expect(workflow.classify(pinEngineRef(before, OTHER_SHA))).toBe('wired');
   });
 
   it.each(FORMS)('$name: install rewrites it to this draft, keeps its pin, and says why', async ({ workflow, branch, submodules }) => {
-    const before = pinEngineRef(beforeLimits(workflow.draftFor(branch, submodules)), OTHER_SHA);
+    const before = pinEngineRef(beforeLimitsOf(workflow, workflow.draftFor(branch, submodules)), OTHER_SHA);
     const fs = memoryFs({ ...APP, ...(submodules ? { '.gitmodules': GITMODULES } : {}), [workflow.path]: before });
     const result = await workflow.install(fs, FILLED, NO_GIT);
     expect(result.exitCode).toBe(0);
     expect(fs.store[workflow.path]).toBe(pinEngineRef(workflow.draftFor(branch, submodules), OTHER_SHA));
     expect(result.message).toContain(
-      `Rewrote ${workflow.path}. It held the unedited draft an earlier 0.3.0 build wrote. This draft sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours. The engine pin ${OTHER_SHA} is kept.`,
+      `Rewrote ${workflow.path}. It held the unedited draft an earlier 0.3.0 build wrote. This draft sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.${workflow.latestSaid} The engine pin ${OTHER_SHA} is kept.`,
     );
   });
 
@@ -578,12 +592,18 @@ describe('the forms that were never released', () => {
 });
 
 // Every draft older than the one just before the limits gets the limits too when install rewrites
-// it, so its message says so after the sentence it always had.
+// it, so its message says so after the sentence it always had. Each one predates the newest change
+// too, so the message then says what that change adds: the full base fetch for the gates, and the
+// overdue-debt job for the history workflow.
 describe('every rewrite of an older draft says it now sets a time limit', () => {
   const LIMITS =
     'This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.';
+  const latestSaid = (path: string): string => WORKFLOWS.find((workflow) => workflow.path === path)!.latestSaid;
   const fixture = (name: string): string => readFileSync(new URL(`../../fixtures/install/earlier-0.3.0/${name}`, import.meta.url), 'utf8');
-  const beforeLimits = (draft: string): string => earlierForm(draft, TIMEOUT_TEXT);
+  // The newest change to each draft is taken out before the limits, because no draft before the
+  // limits had it: the overdue-debt job for the history workflow, the full base fetch for the gates.
+  // Each one is absent from the other drafts, so it changes nothing there.
+  const beforeLimits = (draft: string): string => earlierForm(earlierForm(draft, [...LATEST_GATE_TEXT, ...LATEST_HISTORY_TEXT]), TIMEOUT_TEXT);
   const oldDownload = (draft: string): string => beforeLimits(draft).replaceAll('await out.writeFile(chunk);', 'await out.write(chunk);');
   const cases = [
     { name: 'the earlier gate', path: USABL_GATE_WORKFLOW_PATH, install: installCi, raw: fixture('usabl-gate.yml'), now: gateWorkflowFor('main'),
@@ -612,7 +632,7 @@ describe('every rewrite of an older draft says it now sets a time limit', () => 
     const result = await install(fs, FILLED, NO_GIT);
     expect(result.exitCode).toBe(0);
     expect(fs.store[path]).toBe(pinEngineRef(now, OTHER_SHA));
-    expect(result.message).toContain(`${said} ${LIMITS}`);
+    expect(result.message).toContain(`${said} ${LIMITS}${latestSaid(path)}`);
     expect(result.message).toContain(`The engine pin ${OTHER_SHA} is kept.`);
   });
 });

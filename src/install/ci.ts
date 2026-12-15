@@ -17,7 +17,7 @@
  */
 import type { InstallFs, InstallResult } from './index.js';
 import { NO_BUILD_RECORD, type EnginePin } from './build-info.js';
-import { appOriginReport, readAppOrigin, type AppOrigin } from './app-origin.js';
+import { appOriginReport, CONFIG_PATH, readAppOrigin, type AppOrigin } from './app-origin.js';
 import {
   ARTIFACT_MAX_BYTES,
   ENGINE_CHECK,
@@ -260,6 +260,7 @@ export const JOB_TIMEOUT_MINUTES = {
   // an app near it in the gate would never get a history record.
   historyScan: { variable: 'USABL_HISTORY_SCAN_TIMEOUT_MINUTES', minutes: 90 },
   historyAppend: { variable: 'USABL_HISTORY_APPEND_TIMEOUT_MINUTES', minutes: 10 },
+  overdueDebt: { variable: 'USABL_OVERDUE_DEBT_TIMEOUT_MINUTES', minutes: 10 },
 } as const;
 
 /** One job's time limit: the repository variable that sets it, and the default in minutes. */
@@ -794,7 +795,9 @@ ${ENGINE_CHECK}
             exit 1
           fi
           if ! git cat-file -e "\${BASE_SHA}^{commit}" 2> /dev/null; then
-            git fetch --no-tags --depth=1 origin "\${BASE_SHA}"
+            # No depth: a fetch with a depth would make this full clone shallow, and the check
+            # would then stop at a coverage gap that no change to the workflow can clear.
+            git fetch --no-tags origin "\${BASE_SHA}"
           fi
 
       - name: Allow the Chromium sandbox
@@ -1185,9 +1188,26 @@ export const PREVIOUS_GATE_TEXT: EarlierText = [
   [ENFORCE_STEP, PREVIOUS_ENFORCE_STEP],
 ];
 
+// The newest change to the gates: the judge fetches a missing base commit with no depth. The draft
+// before it fetched that commit with depth 1, which made the full clone shallow.
+export const LATEST_GATE_TEXT: EarlierText = [
+  [
+    '            # No depth: a fetch with a depth would make this full clone shallow, and the check\n' +
+      '            # would then stop at a coverage gap that no change to the workflow can clear.\n' +
+      '            git fetch --no-tags origin "${BASE_SHA}"\n',
+    '            git fetch --no-tags --depth=1 origin "${BASE_SHA}"\n',
+  ],
+];
+
+/** What install says the newest change to the gates adds, after the rest; see applyWorkflowPlan. */
+export const LATEST_GATE_CHANGE =
+  ' This draft fetches a missing base commit with its full history, so the judge never reads a cut debt history.';
+
 const EARLIER_GATE_TEXT: EarlierText = [
-  // The earlier build set no time limit and also wrote the previous verdict hint, so those are put
-  // back first, and the entries below change that text further.
+  // The earlier build fetched the base commit with depth 1, set no time limit, and wrote the
+  // previous verdict hint, so those are put back first, and the entries below change that text
+  // further.
+  ...LATEST_GATE_TEXT,
   ...TIMEOUT_TEXT,
   ...PREVIOUS_GATE_TEXT,
   ['  pull_request:\n    branches: ["main"]\n', '  pull_request:\n    branches: [main]\n'],
@@ -1213,18 +1233,29 @@ export function earlierForm(draft: string, text: EarlierText): string {
 
 /**
  * Which change separates this draft from an earlier one usabl still recognizes, newest first:
- * timeouts is the draft before every job had a time limit, download the one before each download
- * chunk was written whole, and previous the one before the latest change to the draft's own text.
+ * latest is the draft before the newest change to this draft alone (see `latest` below), timeouts
+ * the one before every job had a time limit, download the one before each download chunk was
+ * written whole, and previous the one before the latest change to the draft's own text.
  */
-export type PreviousChange = 'timeouts' | 'download' | 'previous';
+export type PreviousChange = 'latest' | 'timeouts' | 'download' | 'previous';
 
-// The earlier drafts of one draft, newest first. None of them set a time limit, so each older one
-// is built from the draft with the limits taken out. Whole drafts are compared, so a file with only
-// some of its limits or download steps edited stays untouched.
-function earlierRevisions(draft: string, previous: EarlierText): Array<{ draft: string; change: PreviousChange }> {
-  const beforeTimeouts = earlierForm(draft, TIMEOUT_TEXT);
+// The earlier drafts of one draft, newest first. `latest` holds the parts the newest change added,
+// as [this draft, the draft before it], and is taken out first. A job it adds carries its own time
+// limit, so taking the limits out first would change that job's text, `latest` would then match
+// nothing, and no earlier draft would be recognized. None of the older drafts set a time limit,
+// so each one is built from the draft before `latest` with the limits taken out.
+// Whole drafts are compared, so a file with only some of a change taken back is someone's edit and
+// stays untouched.
+function earlierRevisions(
+  draft: string,
+  previous: EarlierText,
+  latest: EarlierText = [],
+): Array<{ draft: string; change: PreviousChange }> {
+  const beforeLatest = earlierForm(draft, latest);
   const revisions: Array<{ draft: string; change: PreviousChange }> =
-    beforeTimeouts === draft ? [] : [{ draft: beforeTimeouts, change: 'timeouts' }];
+    beforeLatest === draft ? [] : [{ draft: beforeLatest, change: 'latest' }];
+  const beforeTimeouts = earlierForm(beforeLatest, TIMEOUT_TEXT);
+  if (beforeTimeouts !== beforeLatest) revisions.push({ draft: beforeTimeouts, change: 'timeouts' });
   const oldDownload = earlierForm(beforeTimeouts, PREVIOUS_DOWNLOAD_TEXT);
   if (oldDownload !== beforeTimeouts) revisions.push({ draft: oldDownload, change: 'download' });
   if (previous.length > 0) revisions.push({ draft: earlierForm(beforeTimeouts, previous), change: 'previous' });
@@ -1317,6 +1348,7 @@ export async function planWorkflow(
   earlierDraft: string | null = null,
   otherForm: string | null = null,
   previous: EarlierText = [],
+  latest: EarlierText = [],
 ): Promise<CiPlan> {
   const draft = engineRef === null ? placeholderDraft : pinEngineRef(placeholderDraft, engineRef);
   const raw = await fs.readFile(path);
@@ -1350,7 +1382,7 @@ export async function planWorkflow(
   }
   const forms = otherForm === null ? [placeholderDraft] : [placeholderDraft, otherForm];
   for (const form of forms) {
-    for (const revision of earlierRevisions(form, previous)) {
+    for (const revision of earlierRevisions(form, previous, latest)) {
       const match = matchWorkflow(raw, revision.draft);
       if (match.state === 'wired' || match.state === 'unpinned') {
         const keptPin = match.state === 'wired' ? match.ref : null;
@@ -1392,11 +1424,11 @@ export async function planWorkflow(
 }
 
 export async function planCi(fs: InstallFs, engineRef: string | null = null, branch = 'main'): Promise<CiPlan> {
-  return planWorkflow(fs, USABL_GATE_WORKFLOW_PATH, gateWorkflowFor(branch), engineRef, null, null, PREVIOUS_GATE_TEXT);
+  return planWorkflow(fs, USABL_GATE_WORKFLOW_PATH, gateWorkflowFor(branch), engineRef, null, null, PREVIOUS_GATE_TEXT, LATEST_GATE_TEXT);
 }
 
 export async function planDocsCi(fs: InstallFs, engineRef: string | null = null, branch = 'main'): Promise<CiPlan> {
-  return planWorkflow(fs, USABL_DOCS_GATE_WORKFLOW_PATH, docsGateWorkflowFor(branch), engineRef, null, null, PREVIOUS_GATE_TEXT);
+  return planWorkflow(fs, USABL_DOCS_GATE_WORKFLOW_PATH, docsGateWorkflowFor(branch), engineRef, null, null, PREVIOUS_GATE_TEXT, LATEST_GATE_TEXT);
 }
 
 /** The commit to pin for this build, or null to keep the placeholder. */
@@ -1404,9 +1436,74 @@ export function engineRefFor(pin: EnginePin): string | null {
   return pin.kind === 'filled' ? pin.sha : null;
 }
 
-/** The fact the report states when the engine is pinned to this build's commit. */
-function pinNote(pin: EnginePin & { kind: 'filled' }): string {
-  return `The engine is pinned to usabl-dev/usabl commit ${pin.sha}, the commit this usabl ${pin.version} was built from. If that commit cannot be fetched from usabl-dev/usabl, the usabl-engine job fails and the gate blocks.`;
+/**
+ * The fact the report states when the engine is pinned to this build's commit. holding is the files
+ * that hold it. nameFiles is true when some other file was refused or kept a different pin, so the
+ * note names the files that hold the commit. A gate whose engine job fails blocks. The history scan
+ * needs the engine job, so it does not run, and it holds no merge.
+ */
+function pinNote(pin: EnginePin & { kind: 'filled' }, holding: ReadonlyArray<{ path: string; kind: WorkflowKind }>, nameFiles: boolean): string {
+  const engine = nameFiles ? `The engine in ${holding.map((file) => file.path).join(' and ')} is` : 'The engine is';
+  const effect = holding.some((file) => file.kind === 'gate') ? 'and the gate blocks' : 'and the history scan does not run';
+  return `${engine} pinned to usabl-dev/usabl commit ${pin.sha}, the commit this usabl ${pin.version} was built from. If that commit cannot be fetched from usabl-dev/usabl, the usabl-engine job fails ${effect}.`;
+}
+
+// What the report says of a rewritten file that kept a pin other than this build's commit.
+function keptPinNote(path: string, keptPin: string, pin: EnginePin & { kind: 'filled' }, draft: string): string {
+  return `${path} keeps the engine pin ${keptPin}, which is not ${pin.sha}, the commit this usabl ${pin.version} was built from. To move it, edit line ${engineRefLineNumber(draft)}.`;
+}
+
+// An engine from before the overdue debt policy has two gaps, and each one shows in one file. Its
+// judge reads a config that sets debtPolicy without an error and drops it, so a gate with that
+// engine passes a change the local CLI and the Stop hook block; that matters only when the policy is
+// on. It has no "usabl debt overdue", so the history workflow's overdue-debt job fails after every
+// scan, with the policy on or off. A kept pin may be newer than this build, so each line says to
+// move the pin only if it is older.
+function movePin(path: string, pin: EnginePin, built: string): string {
+  return pin.kind === 'filled'
+    ? `If the pin in ${path} is older, move it to ${pin.sha}${built} or a later commit.`
+    : `If the pin in ${path} is older, move it to a usabl-dev/usabl commit from this version or later.`;
+}
+
+// What the report says of a gate or docs gate that kept a pin when the policy is on.
+function keptGatePinNote(path: string, pin: EnginePin): string {
+  const needs =
+    pin.kind === 'filled'
+      ? `an engine at ${pin.sha}, the commit this usabl ${pin.version} was built from, or a later commit`
+      : 'an engine from this version of usabl or later';
+  return (
+    `The overdue debt policy in ${CONFIG_PATH} is on, and the judge in ${path} applies it only with ${needs}. ` +
+    'An older engine drops debtPolicy without an error, so that gate does not apply the policy while the local CLI and the Stop hook do. ' +
+    movePin(path, pin, '')
+  );
+}
+
+// What the report says of a history workflow that kept a pin, whatever the policy.
+function keptHistoryPinNote(path: string, pin: EnginePin): string {
+  return (
+    `The overdue-debt job in ${path} runs usabl debt overdue, which an engine from before this version of usabl does not have. ` +
+    'With an older pin, that job fails after each scan of the default branch, whether the overdue debt policy is on or off. ' +
+    movePin(path, pin, pin.kind === 'filled' ? `, the commit this usabl ${pin.version} was built from,` : '')
+  );
+}
+
+/**
+ * Whether usabl.config.json turns the overdue debt policy on: debtPolicy.enforce is true. After
+ * "usabl debt policy off" the key stays with enforce false, which turns nothing on. A file that is
+ * absent or not JSON turns nothing on.
+ */
+export async function configTurnsDebtPolicyOn(fs: InstallFs): Promise<boolean> {
+  const raw = await fs.readFile(CONFIG_PATH);
+  if (raw === null) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
+  const policy: unknown = Reflect.get(parsed, 'debtPolicy');
+  return typeof policy === 'object' && policy !== null && !Array.isArray(policy) && Reflect.get(policy, 'enforce') === true;
 }
 
 /** The step the report lists when files still hold the placeholder: why, and the line in each. */
@@ -1444,6 +1541,10 @@ export interface AppliedWorkflow {
   result: InstallResult;
   draft: string;
   holdsPlaceholder: boolean;
+  // The engine commit the file kept from before this run, when it is not the commit this usabl was
+  // built from, or null. Every file this run wrote without a kept pin, or that already held this
+  // build's commit, holds the build's commit or the placeholder.
+  keptPin: string | null;
 }
 
 /**
@@ -1457,7 +1558,13 @@ export async function applyWorkflowPlan(
   draft: string,
   label: string,
   previousChange = ', whose Enforce accessibility step said to look for accessibility barriers on every result that is not a pass. This draft names what holds the merge.',
+  // What the newest change to this draft added, as a sentence that starts with a space, or empty.
+  // It is said for every earlier draft, because each one predates that change too.
+  latestChange = '',
 ): Promise<AppliedWorkflow> {
+  // A kept pin that is this build's commit holds the same engine as a fresh write.
+  const buildCommit = engineRefFor(pin);
+  const otherThanBuild = (kept: string | null | undefined): string | null => (kept == null || kept === buildCommit ? null : kept);
   if (plan.action === 'write') {
     await fs.writeFile(plan.path, plan.contents);
     const earlier = plan.replacesEarlier;
@@ -1470,15 +1577,20 @@ export async function applyWorkflowPlan(
     const other = plan.replacesOtherForm;
     const previous = plan.replacesPrevious;
     // Every draft older than the one just before the limits set no limit either, so its message
-    // says this draft adds them, after the sentence that names its own change.
+    // says this draft adds them, after the sentence that names its own change. latestChange starts
+    // with a space, so it follows a sentence that ends with a period; every earlier draft predates
+    // that change too, so it comes last among the sentences on what the draft changes, before the
+    // sentence on a moved trigger.
     const limits =
       ' This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.';
     const change =
-      previous?.change === 'timeouts'
-        ? '. This draft sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.'
-        : previous?.change === 'download'
-          ? `. This draft writes each complete download chunk to disk.${limits}`
-          : `${previousChange}${limits}`;
+      previous?.change === 'latest'
+        ? `.${latestChange}`
+        : previous?.change === 'timeouts'
+          ? `. This draft sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.${latestChange}`
+          : previous?.change === 'download'
+            ? `. This draft writes each complete download chunk to disk.${limits}${latestChange}`
+            : `${previousChange}${limits}${latestChange}`;
     const kept = (pin: string | null): string => (pin === null ? '' : ` The engine pin ${pin} is kept.`);
     const review = ' Review the file and commit it: the change is only on disk until you do.';
     // The previous draft in the other submodule form also changes the checkout steps.
@@ -1490,7 +1602,7 @@ export async function applyWorkflowPlan(
           : ` This repository has no ${GITMODULES_PATH} file, so it is now the draft that sets up no submodule.`;
     const message =
       earlier !== undefined
-        ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise.${limits}${moved}${kept(earlier.keptPin)}${review}`
+        ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise.${limits}${latestChange}${moved}${kept(earlier.keptPin)}${review}`
         : previous !== undefined
           ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote${change}${previousForm}${kept(previous.keptPin)}${review}`
           : other !== undefined
@@ -1504,6 +1616,7 @@ export async function applyWorkflowPlan(
       result: { exitCode: 0, action: 'written', path: plan.path, message },
       draft,
       holdsPlaceholder: plan.contents.split('\n').includes(ENGINE_REF_LINE),
+      keptPin: otherThanBuild(earlier?.keptPin ?? previous?.keptPin ?? other?.keptPin),
     };
   }
   if (plan.action === 'already-wired') {
@@ -1520,6 +1633,7 @@ export async function applyWorkflowPlan(
       draft,
       // Identical to the draft this run planned, which holds the placeholder only without a commit.
       holdsPlaceholder: plan.pinnedTo === undefined && pin.kind === 'placeholder',
+      keptPin: otherThanBuild(plan.pinnedTo),
     };
   }
   return {
@@ -1531,8 +1645,15 @@ export async function applyWorkflowPlan(
     },
     draft,
     holdsPlaceholder: false,
+    keptPin: null,
   };
 }
+
+/**
+ * What a workflow file does with the engine: a gate (the app gate or the docs gate) judges pull
+ * requests, and the history workflow scans the default branch and runs the overdue-debt job.
+ */
+export type WorkflowKind = 'gate' | 'history';
 
 /**
  * The report for one install run. It states each file's outcome, then the facts that matter for
@@ -1541,10 +1662,13 @@ export async function applyWorkflowPlan(
  * pull request. The result exits 2 when any file was refused.
  */
 export function composeCiReport(input: {
-  applied: readonly AppliedWorkflow[];
+  applied: ReadonlyArray<AppliedWorkflow & { kind: WorkflowKind }>;
   pin: EnginePin;
   notes: readonly string[];
   setupSteps: readonly string[];
+  // Whether usabl.config.json turns the overdue debt policy on, which a gate applies only with an
+  // engine from this version or later.
+  debtPolicyOn: boolean;
 }): InstallResult {
   const results = input.applied.map((entry) => entry.result);
   const written = results.filter((result) => result.action === 'written');
@@ -1561,7 +1685,39 @@ export function composeCiReport(input: {
     steps.push(`Review and commit ${written.map((result) => result.path).join(' and ')}.`, BRANCH_RULE_STEP, OPEN_PR_STEP);
   }
 
-  const notes = written.length > 0 ? [...(input.pin.kind === 'filled' ? [pinNote(input.pin)] : []), ...input.notes] : [];
+  // A file that was refused or kept another pin does not hold the build's commit, so the pin note
+  // names the build's commit only for the files that do. The short form, with no file named, is for
+  // a run where every file holds it. A rewritten file says which pin it kept here; a file left alone
+  // already says so in its own line.
+  const kept = input.applied.filter((entry) => entry.keptPin !== null);
+  const pinNotes: string[] = [];
+  if (written.length > 0 && input.pin.kind === 'filled') {
+    const filled = input.pin;
+    const holding = input.applied
+      .filter((entry) => entry.result.action !== 'refused' && entry.keptPin === null)
+      .map((entry) => ({ path: entry.result.path, kind: entry.kind }));
+    if (holding.length === input.applied.length) {
+      pinNotes.push(pinNote(filled, holding, false));
+    } else {
+      if (holding.length > 0) pinNotes.push(pinNote(filled, holding, true));
+      for (const entry of kept) {
+        if (entry.result.action === 'written' && entry.keptPin !== null) {
+          pinNotes.push(keptPinNote(entry.result.path, entry.keptPin, filled, entry.draft));
+        }
+      }
+    }
+  }
+  // Each kept pin gets the line for what its own file does with an older engine: a gate does not
+  // apply the policy, which matters only when the policy is on, and the history workflow's
+  // overdue-debt job fails whatever the policy.
+  const olderEngineNotes = kept.flatMap((entry) =>
+    entry.kind === 'history'
+      ? [keptHistoryPinNote(entry.result.path, input.pin)]
+      : input.debtPolicyOn
+        ? [keptGatePinNote(entry.result.path, input.pin)]
+        : [],
+  );
+  const notes = [...pinNotes, ...olderEngineNotes, ...(written.length > 0 ? input.notes : [])];
   const sections = [results.map((result) => result.message).join('\n')];
   if (notes.length > 0) sections.push(notes.join('\n'));
   if (steps.length > 0) sections.push(['Next steps:', ...steps.map((step, index) => `${index + 1}. ${step}`)].join('\n'));
@@ -1617,10 +1773,11 @@ export function appGateSetupSteps(app: AppOrigin): string[] {
 export async function writeCi(fs: InstallFs, plan: CiPlan, pin: EnginePin = NO_BUILD_RECORD): Promise<InstallResult> {
   const app = await readAppOrigin(fs);
   return composeCiReport({
-    applied: [await applyWorkflowPlan(fs, plan, pin, USABL_GATE_WORKFLOW, 'gate workflow')],
+    applied: [{ ...(await applyWorkflowPlan(fs, plan, pin, USABL_GATE_WORKFLOW, 'gate workflow', undefined, LATEST_GATE_CHANGE)), kind: 'gate' }],
     pin,
     notes: appGateNotes(app),
     setupSteps: appGateSetupSteps(app),
+    debtPolicyOn: await configTurnsDebtPolicyOn(fs),
   });
 }
 
@@ -1642,10 +1799,11 @@ export const DOCS_GATE_SETUP_STEPS: readonly string[] = [
 // takes the default branch from git and adds the steps that depend on it.
 export async function writeDocsCi(fs: InstallFs, plan: CiPlan, pin: EnginePin = NO_BUILD_RECORD): Promise<InstallResult> {
   return composeCiReport({
-    applied: [await applyWorkflowPlan(fs, plan, pin, USABL_DOCS_GATE_WORKFLOW, 'docs gate workflow')],
+    applied: [{ ...(await applyWorkflowPlan(fs, plan, pin, USABL_DOCS_GATE_WORKFLOW, 'docs gate workflow', undefined, LATEST_GATE_CHANGE)), kind: 'gate' }],
     pin,
     notes: DOCS_GATE_NOTES,
     setupSteps: DOCS_GATE_SETUP_STEPS,
+    debtPolicyOn: await configTurnsDebtPolicyOn(fs),
   });
 }
 
@@ -1775,12 +1933,13 @@ export function classifyBranchedWorkflow(
   event: 'pull_request' | 'push',
   draftFor: (branch: string, submodules?: boolean) => string,
   previous: EarlierText = [],
+  latest: EarlierText = [],
 ): GateWorkflowState {
   if (raw === null) return 'missing';
   const branch = workflowTriggerBranch(raw, event);
   if (branch === null) return 'drifted';
   const drafts = [draftFor(branch, false), draftFor(branch, true)];
-  const forms = [...drafts, ...drafts.flatMap((draft) => earlierRevisions(draft, previous).map((revision) => revision.draft))];
+  const forms = [...drafts, ...drafts.flatMap((draft) => earlierRevisions(draft, previous, latest).map((revision) => revision.draft))];
   for (const form of forms) {
     const state = classifyWorkflow(raw, form);
     if (state !== 'drifted') return state;
@@ -1789,9 +1948,9 @@ export function classifyBranchedWorkflow(
 }
 
 export function classifyGateWorkflow(raw: string | null): GateWorkflowState {
-  return classifyBranchedWorkflow(raw, 'pull_request', gateWorkflowFor, PREVIOUS_GATE_TEXT);
+  return classifyBranchedWorkflow(raw, 'pull_request', gateWorkflowFor, PREVIOUS_GATE_TEXT, LATEST_GATE_TEXT);
 }
 
 export function classifyDocsGateWorkflow(raw: string | null): GateWorkflowState {
-  return classifyBranchedWorkflow(raw, 'pull_request', docsGateWorkflowFor, PREVIOUS_GATE_TEXT);
+  return classifyBranchedWorkflow(raw, 'pull_request', docsGateWorkflowFor, PREVIOUS_GATE_TEXT, LATEST_GATE_TEXT);
 }

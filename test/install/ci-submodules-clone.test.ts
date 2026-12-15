@@ -29,7 +29,13 @@ import type { InstallFs } from '../../src/install/index.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 import { fakeGit } from './fake-git.js';
 
-const state = vi.hoisted(() => ({ scanned: [] as string[] }));
+const state = vi.hoisted(() => ({ affected: [] as string[], scanned: [] as string[] }));
+
+vi.mock('../../src/run.js', async (importOriginal) => {
+  const engine = await importOriginal<typeof import('../../src/run.js')>();
+  const { recordAffected } = await import('../support/record-affected.js');
+  return { ...engine, run: recordAffected(engine.run, state.affected) };
+});
 
 vi.mock('../../src/deps/build.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../src/deps/build.js')>();
@@ -227,15 +233,18 @@ function checkoutAsActionsDoes(inputs: Record<string, unknown>, url: string, sha
   }
 }
 
-/** The judge's check in a clone made by the judge checkout of `workflow`: its exit code and what it scanned. */
-async function judge(workflow: string, base: string): Promise<{ code: number; scanned: string[] }> {
+/** Run the judge in the clone and record both the file mappings and the actual scans. */
+async function judge(workflow: string, base: string): Promise<{ code: number; affected: string[]; scanned: string[] }> {
   const ci = join(home, 'ci');
   checkoutAsActionsDoes(judgeCheckout(workflow), `file://${repo}`, git('rev-parse', 'HEAD').trim(), ci);
   process.chdir(ci);
   state.scanned = [];
+  state.affected.length = 0;
   const code = await main(['check', '--ci', '--trusted-ref', base]);
-  return { code, scanned: [...state.scanned].sort() };
+  return { code, affected: [...state.affected].sort(), scanned: [...state.scanned].sort() };
 }
+
+const allScreens = ['home', 'lib', 'nested', 'other'];
 
 /** A pull request that bumps lib to a commit that edits its screen file. */
 async function bumpLibScreen(gitmodulesShallow = false): Promise<string> {
@@ -286,7 +295,7 @@ afterEach(async () => {
 describe('the judge checkout the generated gate writes, in a repository with submodules', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
   it('plans the screen a bump of a submodule a glob reaches changes, and passes', async () => {
     const base = await bumpLibScreen();
-    expect(await judge(await generatedGate(), base)).toEqual({ code: 0, scanned: ['lib', 'other'] });
+    expect(await judge(await generatedGate(), base)).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
   });
 
   it('plans the screen of a nested submodule a bump moves, and passes', async () => {
@@ -305,7 +314,7 @@ describe('the judge checkout the generated gate writes, in a repository with sub
     gitIn(join(repo, 'lib'), 'pull', '-q', 'origin', 'main');
     git('add', 'lib');
     git('commit', '-q', '-m', 'bump the library');
-    expect(await judge(await generatedGate(), base)).toEqual({ code: 0, scanned: ['nested', 'other'] });
+    expect(await judge(await generatedGate(), base)).toEqual({ code: 0, affected: ['nested', 'other'], scanned: allScreens });
   });
 
   it('plans the screen of a submodule a pull request adds, and passes', async () => {
@@ -313,7 +322,7 @@ describe('the judge checkout the generated gate writes, in a repository with sub
     const lib = await libSource();
     git('submodule', 'add', '-q', `file://${lib}`, 'lib');
     git('commit', '-q', '-m', 'add the library');
-    expect(await judge(await generatedGate(), base)).toEqual({ code: 0, scanned: ['lib', 'other'] });
+    expect(await judge(await generatedGate(), base)).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
   });
 
   it('keeps fetch-depth 0, the full history a submodule clone needs for the base commit', async () => {
@@ -326,7 +335,7 @@ describe('the judge checkout the generated gate writes, in a repository with sub
     // then holds the head's commit and not the base's, so usabl cannot say what the bump changed.
     // It checks the files of the commit it can read and keeps the folder a gap: NOT COVERED.
     const base = await bumpLibScreen(true);
-    expect(await judge(await generatedGate(), base)).toEqual({ code: 3, scanned: ['lib', 'other'] });
+    expect(await judge(await generatedGate(), base)).toEqual({ code: 3, affected: ['lib', 'other'], scanned: allScreens });
     expect(gitIn(join(home, 'ci', 'lib'), 'rev-parse', '--is-shallow-repository').trim()).toBe('true');
   });
 
@@ -334,7 +343,7 @@ describe('the judge checkout the generated gate writes, in a repository with sub
     const base = await bumpLibScreen();
     const workflow = await generatedGate();
     expect(await readFile(join(buildTree(workflow), 'lib/ui/Lib.tsx'), 'utf8')).toBe('export const Changed = 2;\n');
-    expect(await judge(workflow, base)).toEqual({ code: 0, scanned: ['lib', 'other'] });
+    expect(await judge(workflow, base)).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
   });
 
   it('builds from a checkout that holds a nested submodule file', async () => {
@@ -361,6 +370,6 @@ describe('the judge checkout the generated gate writes, in a repository with sub
 
   it('is a coverage gap in a judge checkout without the submodule setting, as before', async () => {
     const base = await bumpLibScreen();
-    expect(await judge(gateWorkflowFor('main'), base)).toEqual({ code: 3, scanned: ['other'] });
+    expect(await judge(gateWorkflowFor('main'), base)).toEqual({ code: 3, affected: ['other'], scanned: allScreens });
   });
 });

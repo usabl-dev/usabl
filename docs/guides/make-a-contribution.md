@@ -113,6 +113,19 @@ and `fixtures/`. Results show up in the repository's Security tab under Code sca
 pull request, new alerts show up as a CodeQL check and on the changed lines. It is not a
 required check.
 
+### Check the demo before release
+
+Run the break and repair test against a clean checkout of the demo app with its
+dependencies installed. Record the engine and demo commits with the result.
+
+```bash
+USABL_FIXTURE_APP_CWD=/path/to/usabl-app npm run test:demo-integration -- test/integration/hero-bug-flip.test.ts
+```
+
+Hold the release if the test fails or skips. Check the exact rules and screens
+on the broken app. The repaired app must verify with a valid receipt and no
+coverage gaps. The total number of findings alone can hide a missed rule.
+
 ## 5. Trust-critical paths
 
 These paths are listed in `.github/CODEOWNERS`. A change to any of them can weaken the
@@ -124,6 +137,9 @@ gate, so it gets extra care:
 - `src/run.ts`: the sequencer that connects the guard, coverage, scan, and gate.
 - `src/coverage/completeness.ts` and `src/surfaces/policy-enforce.ts`: the verdict
   precedence and exit codes, and the CI approval decision for guarded paths.
+- `ci/usabl-gate.sh`: the gate for a CI other than GitHub Actions. It turns usabl's results
+  into the exit code that passes or blocks a change for every team that runs it. It is in
+  `guardedPaths` too.
 - `.github/workflows/` and `.github/CODEOWNERS`: CI and the list of approvers.
 - `usabl.config.json`, `usabl.routes.json`, `usabl.docs.json`, `.usabl-evidence.json`,
   and `.usabl-waivers.json`: policy and accepted debt.

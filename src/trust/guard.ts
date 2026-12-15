@@ -14,6 +14,8 @@ import { checkoutDrift, startReadingMatchesGit } from './checkout-drift.js';
 import { globStates, stateAt, type GlobState } from './glob-states.js';
 import { HISTORY_HEAD_NAME, historyKept, readHistoryHead } from './history-pin.js';
 
+type GuardReaders = Pick<Deps, 'fs' | 'git'>;
+
 const CONFIG_PATH = 'usabl.config.json';
 const ALWAYS_GUARDED = [
   CONFIG_PATH,
@@ -939,7 +941,7 @@ async function globEntryParts(fs: FsGlob, entry: GuardedEntry, walk: FolderWalkO
 // What fs.glob finds for one entry. A literal entry is listed by its name. Any other entry gets the
 // plain listing as found, as before, joined with the dot listing less git's own data, and the
 // lookup of its literal part. Listing more can only report more.
-async function workingTreeFiles(deps: Deps, entry: GuardedEntry): Promise<string[]> {
+async function workingTreeFiles(deps: GuardReaders, entry: GuardedEntry): Promise<string[]> {
   const walk = walkFor(deps.git, entry);
   if (!entry.glob && entry.path !== '') {
     const byName = await literalEntryFiles(deps.fs, entry.path, walk);
@@ -984,14 +986,14 @@ export async function expandGuardedSet(
  * debt history, and the local guard all expand through this, so each reads every entry the same way.
  */
 export async function expandConfigGuardedSet(
-  deps: Deps,
+  deps: GuardReaders,
   config: GuardConfigSource,
   trustedRef = 'HEAD',
 ): Promise<string[]> {
   return expandEntries(deps, readGuardedEntries(config), trustedRef);
 }
 
-async function expandEntries(deps: Deps, entries: GuardedEntry[], trustedRef: string): Promise<string[]> {
+async function expandEntries(deps: GuardReaders, entries: GuardedEntry[], trustedRef: string): Promise<string[]> {
   const prefixes = listingPrefixes(entries);
   const refs = trustedRef === 'HEAD' ? ['HEAD'] : [trustedRef, 'HEAD'];
   const [refListings, workingByEntry] = await Promise.all([
@@ -1006,7 +1008,7 @@ async function expandEntries(deps: Deps, entries: GuardedEntry[], trustedRef: st
  * listing per ref gives both the guarded paths and what each ref stores at them.
  */
 async function expandWithListings(
-  deps: Deps,
+  deps: GuardReaders,
   entries: GuardedEntry[],
   refs: readonly string[],
 ): Promise<{ paths: string[]; listings: Map<string, Map<string, TreeEntry>>; pass: PassScope }> {
@@ -1754,7 +1756,7 @@ interface PassScope {
 
 // The working tree side, when the file reader can list a folder by name, look a path up, and read a
 // link's text. A reader without them lists no link inside the glob part.
-function workingPassSide(deps: Deps): WorkingPassSide | null {
+function workingPassSide(deps: GuardReaders): WorkingPassSide | null {
   const fs = deps.fs;
   const folderNames = fs.folderNames;
   const kindOf = kindReader(fs);
@@ -1921,7 +1923,7 @@ function scopeConfigFrom(configDiverged: boolean, scopeRaw: string | null): Guar
  * Every diverged guarded path is returned. The gate needs the full list so
  * CODEOWNERS approval cannot be satisfied by the config owner alone.
  */
-export async function checkGuard(deps: Deps, trustedRef = 'HEAD'): Promise<string[]> {
+export async function checkGuard(deps: GuardReaders, trustedRef = 'HEAD'): Promise<string[]> {
   const fs = deps.fs;
   const readBytes = fs.readBytes;
   if (readBytes === undefined) {
@@ -2017,7 +2019,7 @@ async function readPolicyTextAtRef(
 // itself builds has the byte read. It stays optional in the file reader type because the run also
 // builds a file reader of that type with readFile and glob only, for coverage, which never reaches
 // the guard.
-async function checkGuardAsText(deps: Deps, trustedRef: string): Promise<string[]> {
+async function checkGuardAsText(deps: GuardReaders, trustedRef: string): Promise<string[]> {
   const [workingConfig, trustedConfig] = await Promise.all([
     deps.fs.readFile(CONFIG_PATH),
     deps.git.show(trustedRef, CONFIG_PATH),

@@ -79,9 +79,8 @@ export function mapFindingToAppSource(
     if (candidates.length > 0) {
       return {
         tier: "coverage",
-        // One changed file is a confident attribution. Several means ownership is ambiguous,
-        // so file stays null and candidates carries the list without minting a false primary.
-        file: candidates.length === 1 ? candidates[0]! : null,
+        // A global scan tells us where to look. The finding can have a different source.
+        file: screen.provenance !== "wide-blast" && candidates.length === 1 ? candidates[0]! : null,
         line: null,
         candidates,
       };

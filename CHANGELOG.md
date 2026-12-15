@@ -4,6 +4,104 @@
 
 ### Added
 
+- `ci/usabl-gate.sh`, a POSIX shell script that runs the gate in a CI other than GitHub
+  Actions. A team runs it from the engine checkout at the commit it pins, so it matches the
+  engine and a change cannot edit it. It takes the base commit, the head commit, the trusted ref,
+  the engine folder, the build archive, and a new folder for the result, as plain environment
+  variables or arguments. It runs the judge's steps in the judge's order and exits 0 on a pass, 1
+  on a regression, 2 when accessibility passes but a guarded file changed, 3 for incomplete
+  coverage or changed requirements that do not load, and 4 when it could not run.
+  An approval cannot clear broken requirements introduced by the change. An idle change
+  that leaves guarded files alone can pass if the base requirements were already broken.
+  Use the script and engine from the same commit. A missing or inconsistent answer from
+  `usabl enforce policy-refs` stops the script with exit 4.
+  The base must be the commit the trusted ref names, never the merge
+  base, and a trusted ref name must be a ref of exactly that name, so a tag cannot stand in for
+  it. Its first command runs it again under `env -i` with only its inputs, `PATH`, `HOME`,
+  `TMPDIR`, `PLAYWRIGHT_BROWSERS_PATH`, and the locale, so no `LD_LIBRARY_PATH`, `NODE_OPTIONS`,
+  `GIT_` variable, shell setting, or exported function from the job makes a program load code the
+  change commits. Before it runs any program, it checks that every `PATH` entry, and `HOME`,
+  `TMPDIR`, and `PLAYWRIGHT_BROWSERS_PATH` when set, is absolute, not empty, and outside the
+  checkout and the result folder; an empty `HOME` would make Playwright look for Chromium in the
+  checkout. It then checks the real path of every program it runs, so a link into the checkout is
+  refused, and its own git calls exclude home filters and replace refs. Before
+  the judge runs, git reads every tracked file again into a new index made from the head commit,
+  and a file whose bytes are not the head commit's exits 4 and is named, so a replace ref the
+  clone fetched or a file changed after checkout cannot hide a guarded edit. This took 0.8 to 2
+  seconds on this repository. The gate verifies Git LFS files against the committed size and SHA-256 and
+  accepts the checkout's line-ending settings. A custom filter must come from the runner's system
+  configuration. Guarded files still require the committed bytes. On exit 2 it prints each guarded path usabl decided from. A
+  missing base commit or trusted ref, a shallow or sparse clone, a file marked skip-worktree or
+  assume-unchanged, a short trusted ref name, a checkout not at the head or with changes or
+  ignored files, an engine or result folder inside the checkout, and a run from standard input all
+  exit 4, never 0. It cannot read approvals, post a comment, check the branch rule, or sign the
+  judge in. It cannot undo settings bash reads before the first line: `SHELLOPTS` with `onecmd`
+  or `noexec`, tracing with an exported `PS4` that runs a command, and under `bash`, `BASH_ENV`
+  and a function named `exec`. It compares paths by their letters as written, so a file system
+  that ignores letter case is not covered. A locale value containing a slash stops the check. The CI gate
+  guide lists each protection the generic recipe loses, the variables that pass, when a team may
+  let exit 2 through, and says the judge job needs a fresh machine.
+  `.github/CODEOWNERS` names an owner for the script, and this repository's `usabl.config.json`
+  guards it. The GitHub workflows keep their existing gate.
+
+- An overdue debt policy. `"debtPolicy": { "enforce": true }` in `usabl.config.json`, set with
+  `usabl debt policy on` or `off`, gives accepted accessibility debt a deadline: first seen on
+  main plus `debtPolicy.maxAgeDays`, or a `due` date that `usabl baseline --due <date>` writes on
+  each floor entry, whichever is earlier. Gate effect: a change that touches a screen with overdue
+  debt is a regression, and every other change gets one warning line. Debt the change fixes, or
+  that a live waiver covers, does not block. With the policy on and no deadline set, nothing is
+  overdue, and `usabl debt` and `usabl doctor` say so. With `maxAgeDays` set, accepted debt
+  whose age usabl cannot tell (no history, a shallow clone, or a screen main never fully
+  scanned) is a named coverage gap on a screen the change touches, never a pass. The deadlines
+  and the clock are gate inputs; the receipt binds the next deadline, or the end of a waiver
+  that covers such debt, as `debtDueAt` and stops verifying when it passes. With the policy
+  absent or off, every output is unchanged. The Stop hook and the overlay list the overdue debt
+  that blocks a change and say how a person accepts it again. `usabl baseline --due` refuses a
+  date that has already passed. It compares dates in UTC, and the refusal says so.
+  `usabl debt overdue` lists overdue debt on main. With `maxAgeDays` set, it also says how many accessibility
+  barriers it could not check against `maxAgeDays`, because no full scan of main has seen them
+  yet. The generated history workflow runs it in a new read-only `overdue-debt` job as its own
+  check; do not make that check required. The job has a time limit like every other generated
+  job: 10 minutes, set with the repository variable `USABL_OVERDUE_DEBT_TIMEOUT_MINUTES`. `usabl install --ci` still recognises every earlier history
+  draft and adds the job, keeping the engine pin, and its message says it added the job, for the
+  oldest drafts too. Tracking issues for overdue debt are not built. The policy and the
+  `overdue-debt` job need an engine pin from this version or later. An older pin in a gate drops
+  `debtPolicy` without an error, so that gate does not apply the policy while the local CLI and the
+  Stop hook do. An older pin in the history workflow fails the `overdue-debt` job after each scan
+  of the default branch, with the policy on or off.
+- `usabl doctor` warns when another workflow file in `.github/workflows/` defines a job named
+  `usabl-required` beside the gate, such as an old gate left there under another name after an
+  upgrade. A job named `usabl-policy` counts too: it was the required job of a 0.2.0 gate, and the
+  new gate has a job of that name. GitHub runs every workflow file there, and branch protection
+  matches the required check by name, so the old job can stand in for the new one. Doctor names each
+  file and says to remove the old gate. The app gate and the docs gate usabl writes count as one gate
+  each, since a repository may run both. A file at the docs gate path that is not a docs gate this
+  version recognises, such as an old gate saved there, counts as a second gate.
+
+- The Playwright helper can watch the actions a test performs, an additional step source for the
+  silent change rule. Call `watchActions(page)` before `page.goto`, wait for a visible result and
+  `watch.settled()` between actions, and pass the watch to `checkPage` as `watch`. Each trusted
+  click, and each Enter or Space on a focused control, is judged by the same rule: an action that
+  changes the page, is not announced, and does not move focus to a named control is a preview
+  finding, and an action the watch cannot judge is a preview gap that names why, such as
+  `stale baseline`, `overlapping actions`, `navigated`, or `unobserved change`. The result reports
+  `observed: { actions, judged, gaps }` and a summary line, so a test that performed no trusted
+  action reads "0 actions observed", never clean. The watch reads the page at rest once it has had
+  no change and no input for 250 ms, and, after a key or typed text, none of those for 1000 ms, so
+  a filter's 300 or 500 ms debounce lands before the read; `watch.settled()` waits for that read. A
+  debounce longer than 1000 ms can still be credited to the next action, because `watch.settled()`
+  cannot see timers. Speech between a hover and its press is never credited to the click. When the press moves
+  focus to the control, the watch checks its described nodes from the click event. Otherwise it
+  checks from the press. This keeps a toolbar error visible when focus stays in the editor. A hint that
+  the control the pointer just left names is not counted when it closes in the next click's
+  window, but only if it opened while the pointer was on that control: a message shown all along
+  that the next control hides is a finding. A shadow root attached late inside another open root
+  is observed. A watch is reported once: after a `checkPage` call with it returns a result, another
+  call with the same watch throws, while a retry after a call that threw reports its records.
+  Evidence holds counts by role and the control's path, and no names or values. `checkPage`
+  without a watch returns what it returned before. Gate effect: none. The watch's drafts are
+  listed as advisory, are never counted in the page verdict, and never reach the gate, a receipt,
+  or CI.
 - `usabl verify calibration [--transcripts <file> ...] [--json]`: compares usabl's voice
   transcript of a fixed corpus of 22 pages with screen reader captures and writes
   `.usabl/calibration.json`, with agreement per obligation class and reader in both directions,
@@ -542,6 +640,62 @@
 
 ### Fixed
 
+- Screen selection checks every declared use of a changed file, including uses outside
+  `uiFileGlobs`. Global files also check configured screen states. Each route with a
+  declared URL override uses that URL on every scan. Baseline, history and floor pruning
+  check every registered screen, including states with no source file. An unreadable trusted app
+  configuration leaves an app coverage gap while eligible docs pages can still run.
+
+- A pull request that changes the design requirements so they do not load can no longer merge.
+  The judge reads requirements only at the base, so it judged such a head against the base copy,
+  and a code owner's approval passed it. Once merged, every later pull request that changed a UI
+  file was blocked as not covered. `usabl enforce policy` now loads the requirements at the head,
+  from git objects, with the judge's loader and size limit, when the pull request changes the
+  `requirements` entry in `usabl.config.json` or a requirement file. When they do not load it exits
+  3 before it reads any review, and names each file and its error. A pull request that repairs
+  requirements that do not load at the base passes with a code owner's approval, because its head
+  loads. One that leaves the requirements alone is decided as before. Gate effect: a pull request
+  that breaks a requirements file is now blocked, and an approval does not clear it.
+- The pull request comment on a run whose requirements did not load at the base now says what is
+  true. It said "Policy changed", that the merge needed a CODEOWNERS user approval, and "blocked:
+  yes", while the gate passed a pull request that changed no UI file and no guarded file. The
+  headline now adds that the requirements at the base do not load. The line under it says what this
+  run checked and that every pull request that changes a UI file is blocked until the base is
+  repaired. The approval line stays when a guarded path changed too. Gate effect: none.
+
+- Debt tracking counts a history record that was appended twice with the same content once. Gate
+  effect: two copies of one clean scan no longer read as two scans that confirm a fix, so they do
+  not release the slot early, which could pass a regression at that identity.
+- In a shallow clone with a debt history branch, debt tracking is now off for the run with its
+  own cause, because git cannot list every commit of main there. Gate effect: a change that shows
+  an accessibility barrier the committed floor accepts is a coverage gap that says to fetch the
+  full history (`git fetch --unshallow`, or `fetch-depth: 0` in CI), because main may have
+  confirmed a fix there. Before, a shallow clone read part of the history, and a `.git/shallow`
+  file could cut it. This holds on every path that reads the history: a plain `usabl check`, the
+  CI judge (`usabl check --trusted-ref`), and the Stop hook. A history reader that cannot say
+  whether the clone is shallow is read as shallow, and the gap says so, as does the reason in
+  `debt.mainTip.detail` when the tip of the trusted branch was not judged. A custom `HistoryReader`
+  passed to `run()` must now answer `isShallow`; one that does not is read as shallow, even in a
+  full clone. Newly blocked until the full history is
+  fetched: the Stop hook in a shallow clone, and a hand-written CI workflow that checks out with
+  a short depth (`actions/checkout` defaults to depth 1) and fetches `usabl/history`. The
+  generated workflows check out with `fetch-depth: 0`. With no history branch, nothing changes.
+- The generated judge fetches a base commit its clone lacks, as after a base branch is
+  force-pushed, with its full history. It fetched that commit with depth 1, which made the full
+  clone shallow. `usabl doctor` does not flag the old fetch, so run `usabl install --ci` (or
+  `--docs-ci`) again to get the change; it keeps your engine pin and says the fetch changed, for
+  the oldest gate drafts too. A 0.2.x gate is refused as before: move it out of
+  `.github/workflows/` or delete it, and run the installer, as the CI gate guide says.
+- `usabl install --ci` (and `--docs-ci`) said a file that kept its engine pin, or a gate it
+  refused, was pinned to the commit this usabl was built from, and it said the gate blocks when the
+  only file it named was the history workflow. The report now names the build commit only for the
+  files that hold it, says the gate blocks only when one of them is a gate, and says which pin each
+  rewritten file kept. A file that holds another pin also gets a line for what its own file does
+  with an older engine. A gate gets it only when `debtPolicy.enforce` in `usabl.config.json` is
+  true: that gate does not apply the policy. The history workflow gets it with the policy on or off:
+  its `overdue-debt` job fails after each scan of the default branch. Each line says to move an
+  older pin.
+
 - Voice requirements match `requiredTokens` as whole words. A substring match took "unchecked"
   for "checked", "undeleted" for "deleted", and "unsaved" for "saved", so a page that said the
   opposite passed. A phrase can still run across two announcements. Write each required word
@@ -646,7 +800,8 @@
 - `usabl baseline` refuses, with exit 3, to carry an entry of a version 1 or 2 floor into a
   version 3 floor when the run could not confirm the entry's screen rendered. Such an entry may
   count accessibility barriers in table rows, and version 3 read it as accepting the same number
-  outside table rows. The message names the screens and rules and the two ways forward. It and
+  outside table rows. The message names the screens, the rules (a rule id with URL characters or a
+  credential-like word is replaced by a fixed phrase and counted), and the two ways forward. It and
   the version 1 placeholder refusal print each screen without its URL parameters, so a token in
   a screen id is not printed. Gate effect: an accessibility barrier outside table rows that an old
   carried entry used to accept is now never written as accepted.
@@ -664,6 +819,48 @@
   like `a.a.a` with no `://`, no longer stalls a scan: scrubbing it took time that grew with the
   square of its length, and now grows in proportion to it. Redaction and URL stripping output are
   unchanged.
+
+- Egress redaction now reads a quoted password or secret past a quote with a backslash before it,
+  so `password="a\" b\" <value>"` loses all of `a\" b\" <value>`, where before the scrub printed
+  `password="[REDACTED]" <value>"`. A quoted value with no closing quote on its line is now removed
+  to the end of the line; before, only its first word was. The next line is kept. The cost: a
+  Windows path that ends in a backslash inside quotes, or a hint with an open quote, loses the rest
+  of its line. Gate effect: none; only printed text changes.
+
+- Egress redaction now removes the value of a URL parameter whose name holds `token`, `session`,
+  `secret`, `password`, `passwd`, `apikey`, `signature`, or `credential`, with the name read the way
+  `usabl baseline` reads it: after `?`, `&`, `#`, or `;`, after percent decoding, and before `=`,
+  `\=`, or `/`. So `orders?token%3D<value>`, `app;jsessionid=<value>`, and `orders?api_key/<value>`
+  no longer print the value. An ordinary parameter with such a word anywhere in its name, such as
+  `?session=keynote` or `?secretary=bob`, loses its value too. Only the first 1,024 characters after
+  a parameter mark are read for the name, so a megabyte run of escapes is not decoded whole; the
+  slowest shape measured, credential-like parameters back to back, takes 1.5 to 1.9 s for 1 MB.
+  Gate effect: none; the gate matches floor keys before the scrub.
+
+- The overlay shows the coverage gap of a screen whose URL held a credential-like value, such as
+  `?session=demo` or `;jsessionid=...`. The URL reaches the overlay with the value redacted while
+  the live page still holds it, so the overlay hid the gap and said there were no findings on a
+  screen usabl did not see. It now reads each redaction mark as the one value it replaced and
+  matches the rest of the address exactly. An exact path takes priority over a path with a hidden
+  value, so the current screen keeps its findings and coverage gaps. The overlay is advisory.
+
+- The scrub no longer throws `Maximum call stack size exceeded` on a run of millions of
+  characters, such as 5.6 million characters of `eyJa-`, an open `secret="` before 8.4 million
+  characters, or 16 million characters after `http://`. The throw stopped the command that called
+  the scrub. A text the patterns still cannot finish is replaced by one fixed note and never printed
+  in part. Gate effect: none.
+
+- `usabl baseline` now scrubs the screens its partial report lists, which it printed as written.
+  Baseline, `usabl floor prune`, `usabl debt`, and the debt ledger table print a screen id without
+  its URL parameters when one of them has a credential-like name under the screen id rule, such as
+  `?code=`, and hide a rule id when a credential-like part names a value after it, as in
+  `api_key/<value>`. They also hide an id longer than 120 characters. A requirement name such as
+  `intake:auth-login` stays visible. They cut a printed
+  screen id to 80 characters, and the ledger table cuts an element key to 400, each marked
+  `[shortened, N characters omitted]`. The floor and the JSON keep them whole. Gate effect: none.
+
+- `usabl floor prune` scrubs and cuts the run summary it prints when the run ends with exit 4, and
+  the message of its own crash. Both were printed as written. Gate effect: none.
 
 - usabl reads a `tsconfig.json`, `tsconfig.app.json`, or `jsconfig.json`, and each config of a
   relative `extends` chain, the way TypeScript reads it: with comments and trailing commas, a line

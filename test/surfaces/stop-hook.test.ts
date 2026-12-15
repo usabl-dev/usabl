@@ -604,7 +604,7 @@ describe('evaluateStopDecision', () => {
       });
       const next = message.split('\n')[1]!;
 
-      expect(next.startsWith('Next: fix each barrier below')).toBe(true);
+      expect(next.startsWith('Next: fix each accessibility barrier below')).toBe(true);
       expect(next).toContain('tell the user that guarded policy files changed');
       expect(next).toContain('Do not edit those files to clear this block.');
       expect(message).toContain('accessibility barrier: axe/button-name');
@@ -614,7 +614,7 @@ describe('evaluateStopDecision', () => {
       const next = guarded({}).split('\n')[1]!;
 
       expect(next.startsWith('Next: tell the user that guarded policy files changed')).toBe(true);
-      expect(next).not.toContain('fix each barrier');
+      expect(next).not.toContain('fix each accessibility barrier');
     });
 
     describe('the combined step follows the gate, not the presence of a finding', () => {
@@ -650,7 +650,7 @@ describe('evaluateStopDecision', () => {
         });
         const next = message.split('\n')[1]!;
 
-        expect(next.startsWith('Next: fix each barrier below')).toBe(true);
+        expect(next.startsWith('Next: fix each accessibility barrier below')).toBe(true);
         expect(next).toContain('tell the user that guarded policy files changed');
         expect(message).toContain('accessibility barrier: axe/button-name');
       });
@@ -664,7 +664,7 @@ describe('evaluateStopDecision', () => {
         const next = message.split('\n')[1]!;
 
         expect(next.startsWith('Next: tell the user that guarded policy files changed')).toBe(true);
-        expect(next).not.toContain('fix each barrier');
+        expect(next).not.toContain('fix each accessibility barrier');
         // A waived finding is not a barrier, so it is not presented as one.
         expect(message).not.toContain('barrier: axe/button-name');
         expect(message).not.toContain('Accessibility barrier: [');
@@ -679,7 +679,7 @@ describe('evaluateStopDecision', () => {
         const next = message.split('\n')[1]!;
 
         expect(next.startsWith('Next: tell the user that guarded policy files changed')).toBe(true);
-        expect(next).not.toContain('fix each barrier');
+        expect(next).not.toContain('fix each accessibility barrier');
         expect(message).not.toContain('barrier: axe/button-name');
       });
 
@@ -748,7 +748,7 @@ describe('evaluateStopDecision', () => {
       expect(lines[1]).toBe(
         'Next: resolve every reason usabl reported under Not evaluated, then run usabl check before you tell the user this change is accessible.',
       );
-      expect(lines[1]).not.toContain('fix each barrier');
+      expect(lines[1]).not.toContain('fix each accessibility barrier');
     });
 
     it('asks only for the user to be told when guarded files are the only thing standing', () => {
@@ -763,7 +763,7 @@ describe('evaluateStopDecision', () => {
       expect(lines[1]).toBe(
         'Next: tell the user that guarded policy files changed and need approval on the pull request. Do not edit those files to make a later stop pass.',
       );
-      expect(lines[1]).not.toContain('fix each barrier');
+      expect(lines[1]).not.toContain('fix each accessibility barrier');
       // The step tells the model to raise the files, so the files are named here too.
       expect(lines[2]).toBe('Guarded file changed: 1, named under "guarded files" in the untrusted text below');
       expect(lines[3]).toContain('a code owner other than the author approves it on the pull request');
@@ -1245,7 +1245,7 @@ describe('evaluateStopDecision gives undecided checks the review step', () => {
     it('keeps the old step when no check is undecided', () => {
       const next = step({ verdict: 'regression', exitCode: 1, findings: [failing] }, false);
 
-      expect(next).toBe('Next: fix each barrier below, then stop again so usabl can re-check the change.');
+      expect(next).toBe('Next: fix each accessibility barrier below, then stop again so usabl can re-check the change.');
     });
   });
 
@@ -1341,7 +1341,7 @@ describe('evaluateStopDecision gives undecided checks the review step', () => {
 
     it('keeps the plain regression step when there is no gap', () => {
       expect(step({ verdict: 'regression', exitCode: 1, findings: [failing] }, false)).toBe(
-        'Next: fix each barrier below, then stop again so usabl can re-check the change.',
+        'Next: fix each accessibility barrier below, then stop again so usabl can re-check the change.',
       );
     });
   });

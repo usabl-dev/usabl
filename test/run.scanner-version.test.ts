@@ -52,7 +52,8 @@ describe('a scanner version usabl cannot read', () => {
     const gap = result.coverage.gaps.find((g) => g.ref === 'scanner versions');
     expect(gap?.state).toBe('not-covered');
     expect(gap?.reason).toContain('could not read the version of Chromium');
-    expect(gap?.reason).toContain('npx playwright install chromium');
+    expect(gap?.reason).toContain('usabl install --browser');
+    expect(gap?.reason).not.toContain('npx playwright');
     expect(gap?.reason).toContain('PLAYWRIGHT_BROWSERS_PATH');
     expect(gap?.reason).toContain('usabl doctor');
   });
@@ -65,7 +66,7 @@ describe('a scanner version usabl cannot read', () => {
     const gap = result.coverage.gaps.find((g) => g.ref === 'scanner versions');
     expect(gap?.reason).toContain('axe-core and Playwright');
     expect(gap?.reason).toContain('npm ci');
-    expect(gap?.reason).not.toContain('npx playwright install chromium');
+    expect(gap?.reason).not.toContain('usabl install --browser');
   });
 
   it('leaves an idle run idle', async () => {

@@ -291,7 +291,7 @@ export const SENSITIVITY_CATALOG: readonly CatalogEntry[] = [
     id: 'dialog-focus-not-moved-in',
     description: 'A dialog opens and focus stays behind it, because the move into the dialog does nothing.',
     criterion: { id: '2.4.3', name: 'Focus Order' },
-    expectedRules: ['pf-focus-into-dialog', 'pf-modal-focus-return'],
+    expectedRules: ['pf-focus-into-dialog'],
     expectedClass: 'deterministic',
     reportedOn: 'screen',
     level1Screen: 'sensitivity-pf',

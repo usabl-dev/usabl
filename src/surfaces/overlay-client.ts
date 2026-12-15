@@ -11,7 +11,7 @@ import {
   isAdvisoryFinding,
   isBlockingBarrier,
 } from '../output/disclosure.js';
-import { UNTRUSTED_FRAME_END, UNTRUSTED_FRAME_START } from './scrub.js';
+import { REDACTED, UNTRUSTED_FRAME_END, UNTRUSTED_FRAME_START } from './scrub.js';
 
 /** The badge label before any result has arrived. Tests wait for the badge to leave it. */
 export const PENDING_BADGE_LABEL = 'usabl: no result yet. Open inspector.';
@@ -153,6 +153,9 @@ export const overlayClientSource = `(() => {
   // Floored barriers the run did not see on a screen it cannot show rendered. The sentences come in
   // the payload, built from the text the terminal prints, so this file keeps no copy of them.
   const UNCONFIRMED_HEADING = 'Recorded accessibility barriers not seen';
+  // Overdue accessibility debt on a screen this run checked. The lines and the step come in the
+  // payload, built from the text the terminal prints, so this file keeps no copy of them.
+  const OVERDUE_HEADING = 'Overdue accessibility debt that blocks this run';
   // The same three lines the terminal prints, word for word, so the two surfaces cannot drift.
   // They state what was counted and offer both readings of it: usabl cannot tell a paid-down
   // barrier from a page rendering fewer rows today, so it names the command for one case and says
@@ -268,7 +271,7 @@ export const overlayClientSource = `(() => {
     return count + ' ' + (count === 1 ? noun : noun + 's');
   }
 
-  // Compare a scan-time url to the live pathname on PATHNAME only.
+  // Read the pathname used to place a screen when no full location identifies it.
   //
   // The scan runs against one host (for example 127.0.0.1:5173) and the developer may open the app
   // on a different host or port. Host and port would never match across those two, so matching there
@@ -325,7 +328,7 @@ export const overlayClientSource = `(() => {
   // Split findings into the screen the browser is on and every other scanned screen.
   //
   // The overlay is screen-aware: it guides the developer one screen at a time. It matches the live
-  // pathname to a scanned screen through coverage.affected, then partitions findings by screenId.
+  // pathname to a planned screen, then partitions findings by screenId.
   // "here" is a flat list of this screen's findings, each individually locatable. "elsewhere" is a
   // per-screen count plus a path to navigate to, and never the other screens' individual findings.
   //
@@ -342,6 +345,9 @@ export const overlayClientSource = `(() => {
     const affected = (payload && payload.coverage && Array.isArray(payload.coverage.affected))
       ? payload.coverage.affected
       : [];
+    const additional = (payload && payload.coverage && Array.isArray(payload.coverage.additionalScreens))
+      ? payload.coverage.additionalScreens
+      : [];
     const findings = (payload && Array.isArray(payload.findings)) ? payload.findings : [];
     const normalizedCurrent = normalizePath(currentPath);
 
@@ -349,10 +355,18 @@ export const overlayClientSource = `(() => {
     // exact scan-time locations are kept too, so a gap that names another screen's page can be told
     // apart from a gap that names no screen at all.
     let currentScreenId = null;
+    let bestPath = -1;
+    let bestLocation = -1;
+    let currentScreenPath = null;
+    let currentScreenLocation = null;
+    const otherScreenPaths = new Set();
     const screenPath = new Map();
     const screenIds = new Set();
+    const duplicateIds = new Set();
+    const bestMatches = new Set();
     const screenLocations = new Set();
-    for (const screen of affected) {
+    for (const screen of [...affected, ...additional]) {
+      if (screenIds.has(screen.screenId)) duplicateIds.add(screen.screenId);
       screenIds.add(screen.screenId);
       const location = locationKeyOf(screen.url);
       if (location !== null) {
@@ -362,12 +376,35 @@ export const overlayClientSource = `(() => {
       if (path === null) {
         continue;
       }
+      otherScreenPaths.add(path);
       if (!screenPath.has(screen.screenId)) {
         screenPath.set(screen.screenId, path);
       }
-      if (currentScreenId === null && path === normalizedCurrent) {
+      // The scrub can leave a mark in the path, as in "/agenda;jsessionid=[REDACTED]", while the
+      // live path still holds the value. matchesAcrossMarks reads each mark as that value.
+      const pathScore = locationMatchScore(path, normalizedCurrent);
+      if (pathScore < 0) continue;
+      // A declared query or fragment can distinguish screens that share a pathname.
+      // A page with an extra query still uses the best path if no scan-time location names it.
+      const locationScore = location !== path || location === currentLocation
+        ? locationMatchScore(location, currentLocation) : -1;
+      if (locationScore > bestLocation || (locationScore === bestLocation && pathScore > bestPath)) {
+        bestLocation = locationScore;
+        bestPath = pathScore;
         currentScreenId = screen.screenId;
+        currentScreenLocation = location;
+        currentScreenPath = path;
+        bestMatches.clear();
+        bestMatches.add(screen.screenId);
+      } else if (locationScore === bestLocation && pathScore === bestPath) {
+        bestMatches.add(screen.screenId);
       }
+    }
+    const ambiguous = bestMatches.size > 1 || duplicateIds.has(currentScreenId);
+    if (ambiguous) {
+      currentScreenId = null;
+      currentScreenLocation = null;
+      currentScreenPath = null;
     }
 
     const hereBlocking = [];
@@ -424,7 +461,8 @@ export const overlayClientSource = `(() => {
       // Prefer the scan-time pathname for this screen when we have one, so the navigating link is a
       // real route. When a finding names a screen that is not in coverage.affected, we have no path
       // and omit the link rather than guess a route that may not exist.
-      const path = screenPath.get(entry.screenId) || null;
+      const path = duplicateIds.has(entry.screenId) || (ambiguous && bestMatches.has(entry.screenId))
+        ? null : screenPath.get(entry.screenId) || null;
       elsewhereTotal += entry.count;
       elsewhereBlockingTotal += entry.blockingCount;
       elsewhereAdvisoryTotal += entry.advisoryCount;
@@ -442,10 +480,14 @@ export const overlayClientSource = `(() => {
       (a, b) => a.worstRank - b.worstRank || b.count - a.count || a.screenId.localeCompare(b.screenId),
     );
 
-    const gaps = gapsForScreen(payload, currentScreenId, currentLocation, screenIds, screenLocations);
+    otherScreenPaths.delete(currentScreenPath);
+    const gaps = gapsForScreen(payload, currentScreenId, currentLocation, {
+      screenIds, screenLocations, otherScreenPaths, currentScreenLocation,
+    });
 
     return {
       matched: currentScreenId !== null,
+      ambiguous,
       currentScreenId,
       currentPath: normalizedCurrent,
       here,
@@ -456,9 +498,77 @@ export const overlayClientSource = `(() => {
       elsewhereTotal,
       elsewhereBlockingTotal,
       elsewhereAdvisoryTotal,
-      gap: gaps.here,
+      gap: ambiguous ? null : gaps.here,
       unattributedGaps: gaps.unattributed,
     };
+  }
+
+  // True when a scanned location (or path) names the same page as another location (or path).
+  //
+  // The host scrubs a screen url and a gap ref before this client sees them, so a credential-like
+  // value in the url, as in "/agenda?session=demo", arrives as "/agenda?session=[REDACTED]". The live
+  // location still holds the value, so an exact compare never matched, and the panel hid the gap of
+  // a screen usabl did not see. So each mark here stands for any run of characters other than "&"
+  // and "#": the one value it replaced, never another parameter or the hash. Every other character
+  // must match exactly, from the first to the last. A scanned location with no mark is compared
+  // exactly, as before. This needs no secret on the client. At worst it shows a gap on a page that
+  // differs only in a removed value: a gap shown where it may not belong, never one hidden.
+  //
+  // The search takes each piece between marks at its first place after the last one. That is
+  // enough: if a later place could match, the first one leaves a run with no "&" or "#" before the
+  // next piece too. So the search only moves forward and never backtracks.
+  function matchesAcrossMarks(scanned, live) {
+    if (typeof scanned !== 'string' || typeof live !== 'string') {
+      return false;
+    }
+    const pieces = scanned.split(${JSON.stringify(REDACTED)});
+    if (pieces.length === 1) {
+      return scanned === live;
+    }
+    const valueOnly = (from, to) => {
+      for (let i = from; i < to; i += 1) {
+        const char = live.charAt(i);
+        if (char === '&' || char === '#') {
+          return false;
+        }
+      }
+      return true;
+    };
+    const first = pieces[0];
+    const last = pieces[pieces.length - 1];
+    const lastStart = live.length - last.length;
+    if (lastStart < first.length || !live.startsWith(first) || !live.endsWith(last)) {
+      return false;
+    }
+    let at = first.length;
+    for (let p = 1; p < pieces.length - 1; p += 1) {
+      const found = live.indexOf(pieces[p], at);
+      if (found < 0 || found + pieces[p].length > lastStart || !valueOnly(at, found)) {
+        return false;
+      }
+      at = found + pieces[p].length;
+    }
+    return valueOnly(at, lastStart);
+  }
+
+  // Prefer an exact match. Among paths with hidden values, prefer the most literal characters.
+  function locationMatchScore(scanned, live) {
+    if (scanned === live) return Infinity;
+    if (!matchesAcrossMarks(scanned, live)) return -1;
+    return scanned.split(${JSON.stringify(REDACTED)}).join('').length;
+  }
+
+  // True when a url-shaped gap location names one of the affected screens.
+  function namesAScreen(location, screenLocations) {
+    if (screenLocations.has(location)) {
+      return true;
+    }
+    for (const screenLocation of screenLocations) {
+      if (matchesAcrossMarks(location, screenLocation)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // The coverage gap that concerns the screen the browser is on, and the number of gaps that this
@@ -471,13 +581,16 @@ export const overlayClientSource = `(() => {
   // url-shaped ref must equal the whole live location (path, query, and hash), and a bare ref must
   // equal the current screen id. A bare ref is never read as a route, a path segment is never read
   // as an id, and a query or hash is never dropped, because each of those would attribute a gap to
-  // a page it does not name. A gap that matches neither this screen nor any other affected screen
-  // is counted, so the panel can say that it does not know where the gap belongs.
-  function gapsForScreen(payload, currentScreenId, currentLocation, screenIds, screenLocations) {
+  // a page it does not name. The one allowance is the redaction mark: in a url-shaped ref, each mark
+  // stands for the one value the scrub removed (see matchesAcrossMarks). A gap that matches neither
+  // this screen nor any other affected screen is counted, so the panel can say that it does not
+  // know where the gap belongs.
+  function gapsForScreen(payload, currentScreenId, currentLocation, { screenIds, screenLocations, otherScreenPaths, currentScreenLocation }) {
     const gaps = (payload && payload.coverage && Array.isArray(payload.coverage.gaps))
       ? payload.coverage.gaps
       : [];
     let here = null;
+    let bestGap = -1;
     let unattributed = 0;
     for (const gap of gaps) {
       if (!gap || typeof gap.ref !== 'string') {
@@ -486,15 +599,27 @@ export const overlayClientSource = `(() => {
       const urlShaped = /^(https?:\\/\\/|\\/)/.test(gap.ref);
       const location = urlShaped ? locationKeyOf(gap.ref) : null;
       if (urlShaped) {
-        if (location !== null && location === currentLocation) {
-          if (here === null) here = gap;
-        } else if (location === null || !screenLocations.has(location)) {
+        const score = location === null ? -1 : locationMatchScore(location, currentLocation);
+        if (score >= 0) {
+          // A masked path can match the live page even when it names another affected screen.
+          const namesOtherLocation = screenLocations.has(location) && location !== currentScreenLocation;
+          if (currentScreenId !== null && (namesOtherLocation || otherScreenPaths.has(pathnameOf(gap.ref)))) {
+            continue;
+          }
+          if (score > bestGap) {
+            bestGap = score;
+            here = gap;
+          }
+        } else if (location === null || !namesAScreen(location, screenLocations)) {
           unattributed += 1;
         }
         continue;
       }
       if (currentScreenId !== null && gap.ref === currentScreenId) {
-        if (here === null) here = gap;
+        if (bestGap < Infinity) {
+          bestGap = Infinity;
+          here = gap;
+        }
       } else if (!screenIds.has(gap.ref)) {
         unattributed += 1;
       }
@@ -529,6 +654,7 @@ export const overlayClientSource = `(() => {
   function emptySplit(currentPath) {
     return {
       matched: false,
+      ambiguous: false,
       currentScreenId: null,
       currentPath: normalizePath(currentPath),
       here: [],
@@ -791,6 +917,10 @@ export const overlayClientSource = `(() => {
       return 'usabl has not loaded a result yet.';
     }
     const verdict = verdictFor(payload, error, scanning);
+    if (split.ambiguous) {
+      const detail = 'This page matches more than one screen in the scan. The findings below are grouped by their reported screen.';
+      return verdict.key === 'approval' ? [...approvalLines(payload, split), detail] : detail;
+    }
     if (verdict.key === 'not-covered') {
       // not_covered has two causes. When coverage failed, part of the change was not checked, and
       // the sentence says so. When the only cause is a check usabl could not decide, the screens
@@ -946,6 +1076,9 @@ export const overlayClientSource = `(() => {
     }
 
     const word = verdict.word.toLowerCase();
+    if (split.ambiguous) {
+      return { key: verdict.key, symbol: '?', count: null, label: 'usabl: ' + word + '. usabl cannot identify this screen. Open inspector.' };
+    }
     if (!isSettledClean(verdict.key)) {
       if (split.matched && split.hereBlocking.length > 0) {
         return {
@@ -2853,6 +2986,11 @@ export const overlayClientSource = `(() => {
     const section = make('section', 'section current-screen');
     const heading = make('div', 'section-heading');
     heading.appendChild(make('h3', '', 'Findings on this screen'));
+    if (split.ambiguous) {
+      section.appendChild(heading);
+      section.appendChild(make('p', 'empty', 'This page matches more than one screen. Read the findings by screen below.'));
+      return section;
+    }
 
     if (split.gap) {
       // In scope but not checked. An empty list here must not read as a clean screen.
@@ -3011,6 +3149,7 @@ export const overlayClientSource = `(() => {
   // screens are debt the gate has already accepted. Telling a developer to go and work on a run
   // that holds nothing against them is the same defect one screen over.
   function elsewhereLead(payload, split) {
+    if (split.ambiguous) return 'Findings are grouped by the screen labels recorded during the scan.';
     if (isSettledClean(verdictFor(payload, false, false).key)) {
       // Advisory findings were never recorded, so the sentence names them only as findings.
       return split.elsewhereAdvisoryTotal > 0
@@ -3038,7 +3177,7 @@ export const overlayClientSource = `(() => {
     }
     const section = make('section', 'section elsewhere');
     const heading = make('div', 'section-heading');
-    heading.appendChild(make('h3', '', 'On other screens'));
+    heading.appendChild(make('h3', '', split.ambiguous ? 'Findings by screen' : 'On other screens'));
     // "finding", not "issue": this count holds barriers and recorded debt together, and only the
     // per-screen rows below can say which is which.
     heading.appendChild(make('span', 'section-count', countLabel(split.elsewhereTotal, 'finding')));
@@ -3112,7 +3251,7 @@ export const overlayClientSource = `(() => {
       appendTokenList(
         definition,
         value,
-        term === 'Affected screens' || term === 'Checked screens' ? 'screen-token' : 'path-token',
+        term === 'Affected screens' || term === 'Additional screens' || term === 'Checked screens' ? 'screen-token' : 'path-token',
       );
     } else {
       definition.textContent = displayText(value);
@@ -3131,6 +3270,9 @@ export const overlayClientSource = `(() => {
 
     const list = make('dl', 'coverage-list');
     appendDefinition(list, 'Affected screens', payload.coverage.affected.map((screen) => screen.screenId));
+    if (payload.coverage.additionalScreens && payload.coverage.additionalScreens.length > 0) {
+      appendDefinition(list, 'Additional screens', payload.coverage.additionalScreens.map((screen) => screen.screenId));
+    }
     appendDefinition(list, 'Unresolved files', payload.coverage.unresolvedFiles);
     list.appendChild(make('dt', '', 'Coverage gaps'));
     const gaps = make('dd');
@@ -3176,6 +3318,24 @@ export const overlayClientSource = `(() => {
     appendDefinition(grid, 'Not covered', receipt.notCovered);
     appendDefinition(grid, 'Active waivers', String(receipt.activeWaivers));
     section.appendChild(grid);
+    return section;
+  }
+
+  // The overdue debt policy blocks a run that touches a screen with overdue debt. Such a run can
+  // have no finding that blocks, so the debt is listed here, right after the current screen's
+  // findings, with what to do. Text only. Absent in the payload renders nothing.
+  function renderOverdueDebt(overdue) {
+    if (!overdue || !Array.isArray(overdue.lines) || overdue.lines.length === 0) {
+      return null;
+    }
+    const section = make('section', 'section');
+    section.appendChild(make('h3', '', OVERDUE_HEADING));
+    const list = make('ul', 'finding-list');
+    for (const line of overdue.lines) {
+      list.appendChild(make('li', '', String(line)));
+    }
+    section.appendChild(list);
+    section.appendChild(make('p', 'group-note', String(overdue.nextStep)));
     return section;
   }
 
@@ -3316,7 +3476,8 @@ export const overlayClientSource = `(() => {
         make(
           'span',
           'screen-counts',
-          split.here.length + ' here · ' + split.elsewhereTotal + ' on other screens',
+          split.ambiguous ? countLabel(split.elsewhereTotal, 'finding') + ' across the scan'
+            : split.here.length + ' here · ' + split.elsewhereTotal + ' on other screens',
         ),
       );
     }
@@ -3450,6 +3611,8 @@ export const overlayClientSource = `(() => {
     // be read.
     const children = tamper ? [tamper] : [];
     children.push(renderCurrentScreen(payload, split));
+    const overdue = renderOverdueDebt(payload.overdueDebt);
+    if (overdue) children.push(overdue);
     const elsewhere = renderElsewhere(payload, split);
     if (elsewhere) children.push(elsewhere);
     const receipt = renderReceipt(payload.receipt);

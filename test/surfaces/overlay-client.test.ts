@@ -1434,6 +1434,26 @@ describe('the panel tells a developer what to do next', { timeout: 40_000 }, () 
       await same.context().close();
     });
 
+    it('shows the findings for an exact route even when a masked route also matches', async () => {
+      const current = result({
+        coverage: {
+          changedFiles: ['src/reset.tsx'],
+          affected: [
+            { screenId: 'reset', url: '/reset/[REDACTED]', provenance: 'route-graph' },
+            { screenId: 'done', url: '/reset/done', provenance: 'route-graph' },
+          ],
+          unresolvedFiles: [],
+          gaps: [{ ref: '/reset/[REDACTED]', state: 'not-covered', reason: 'Reset page did not load.' }],
+          nothingToCheck: false,
+        },
+        findings: [finding({ screenId: 'done', whatUserExperiences: 'Focus leaves the confirmation dialog.' })],
+      });
+      const page = await mount(projectOverlay(current), { path: '/reset/done' });
+      const panel = await openPanel(page);
+      expect(await panel.getByText('Focus leaves the confirmation dialog.', { exact: true }).count()).toBe(1);
+      await page.context().close();
+    });
+
     it('never reads a bare ref as a route, even when it equals a path segment', async () => {
       const bare = result({
         summary: 'regression: 1 gating finding',
@@ -1464,6 +1484,68 @@ describe('the panel tells a developer what to do next', { timeout: 40_000 }, () 
 
       await page.context().close();
     });
+
+    it.each(['same URL', 'same displayed id'])('keeps findings unassigned when two app states have the %s', async (collision) => {
+      const first = collision === 'same URL' ? 'first' : 'state?session=test-one';
+      const second = collision === 'same URL' ? 'second' : 'state?session=test-two';
+      const secondPath = collision === 'same URL' ? '/first' : '/second';
+      const payload = projectOverlay(result({
+        coverage: {
+          changedFiles: ['src/Help.tsx'],
+          affected: [{ screenId: first, url: '/first', provenance: 'manual' }],
+          additionalScreens: [{ screenId: second, url: secondPath, reason: 'Shared code' }],
+          gaps: [], unresolvedFiles: [], nothingToCheck: false,
+        },
+        findings: [finding({ screenId: first }), finding({ screenId: second })],
+      }));
+      for (const path of new Set(['/first', secondPath])) {
+        const page = await mount(payload, { path });
+        expect(await badgeLabel(page)).toContain('cannot identify this screen');
+        const panel = await openPanel(page);
+        expect(await panel.locator('.current-screen').innerText()).toContain('matches more than one screen');
+        expect(await panel.locator('.elsewhere-link').count()).toBe(0);
+        await page.context().close();
+      }
+    });
+
+    // The host scrubs the screen url and the gap ref, so both reach the panel with the value
+    // replaced by the redaction mark, while the live page still holds the value. The panel reads
+    // the mark as that one value. Before, it hid the gap and said there were no findings here.
+    it.each(['?session=demo', ';jsessionid=demo'])(
+      'shows the gap of a screen whose url ended in %s, which the scrub redacts',
+      async (suffix) => {
+        const url = 'http://127.0.0.1:5173/agenda' + suffix;
+        const redacted = result({
+          summary: 'regression: 1 gating finding',
+          coverage: {
+            changedFiles: ['src/agenda.tsx'],
+            affected: [
+              { screenId: 'agenda', url, provenance: 'route-graph' },
+              { screenId: 'jobs', url: 'http://127.0.0.1:5173/jobs', provenance: 'route-graph' },
+            ],
+            unresolvedFiles: [],
+            gaps: [{ ref: url, state: 'not-covered', reason: 'route did not load' }],
+            nothingToCheck: false,
+          },
+          findings: [finding({ screenId: 'jobs', whatUserExperiences: 'Jobs barrier.' })],
+        });
+        const payload = projectOverlay(redacted);
+        expect(payload.coverage.gaps[0]?.ref).toContain('[REDACTED]');
+        expect(payload.coverage.gaps[0]?.ref).not.toContain('demo');
+
+        const page = await mount(payload, { path: '/agenda' + suffix });
+        expect(await badgeLabel(page)).toBe(
+          'usabl: regression. usabl could not check this screen. Open inspector.',
+        );
+        const panel = await openPanel(page);
+        expect(await panel.locator('.banner-note').allTextContents()).toEqual([
+          'usabl could not check this screen: route did not load. Nothing here is proven. See the coverage gaps below.',
+        ]);
+        expect(await panel.getByText('could not attribute', { exact: false }).count()).toBe(0);
+
+        await page.context().close();
+      },
+    );
   });
 
   it('shows the engine reason as the one section when there is no verdict', async () => {

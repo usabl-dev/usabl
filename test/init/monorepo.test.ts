@@ -4,7 +4,7 @@
  * or to write a config that can never produce a verdict.
  */
 import { describe, expect, it } from 'vitest';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseCliArgs } from '../../src/surfaces/cli.js';
@@ -32,10 +32,12 @@ function fixtureTree(name: string): Record<string, string> {
   const root = fileURLToPath(new URL(`../../fixtures/init/${name}`, import.meta.url));
   const files: Record<string, string> = {};
   const visit = (dir: string): void => {
-    for (const entry of readdirSync(dir).sort()) {
-      const full = join(dir, entry);
-      if (statSync(full).isDirectory()) visit(full);
-      else files[relative(root, full).split('\\').join('/')] = readFileSync(full, 'utf8');
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (['node_modules', 'dist', '.usabl', '.git'].includes(entry.name)) continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) visit(full);
+      if (entry.isFile()) files[relative(root, full).split('\\').join('/')] = readFileSync(full, 'utf8');
     }
   };
   visit(root);
@@ -57,8 +59,19 @@ describe('parseCliArgs init --app', () => {
 });
 
 describe('usabl init --app on a monorepo', () => {
-  it('drafts the admin app with paths relative to the repository root', async () => {
+  it('uses the running admin fixture origin for both routes', async () => {
     const draft = await inferInit(memoryFs(monorepo()), { appDir: 'packages/admin' });
+    expect(draft.config.appBaseUrl).toBe('http://127.0.0.1:4100');
+    expect(draft.config.surfaces.map((surface) => surface.url)).toEqual([
+      'http://127.0.0.1:4100/users',
+      'http://127.0.0.1:4100/audit',
+    ]);
+  });
+
+  it('drafts an HTTPS admin app with paths relative to the repository root', async () => {
+    const files = monorepo();
+    files['packages/admin/vite.config.ts'] = 'export default { server: { port: 4100, https: true } }';
+    const draft = await inferInit(memoryFs(files), { appDir: 'packages/admin' });
     expect(draft.config.appBaseUrl).toBe('https://127.0.0.1:4100');
     expect(draft.config.uiFileGlobs).toEqual(['packages/admin/src/**/*.tsx']);
     expect(draft.config.discovery.routerFile).toBe('packages/admin/src/App.tsx');

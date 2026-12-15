@@ -488,6 +488,7 @@ export interface Receipt {
   findingsSummary: { new: number; carried: number; fixed: number; unverified: number };
   activeWaivers: number;
   waiverExpiresAt?: string | null; // earliest end of the waivers applied; absent on older receipts
+  debtDueAt?: string | null;      // next overdue debt deadline on a checked screen; only with the policy on
   signature?: string;             // reserved for later signed attestation; unused today
   mintedAt: string;
 }
@@ -898,17 +899,23 @@ one, because that would submit forms and delete records.
 
 Cut line (dropped first if time runs short): 8, then 7 and 6. Protect 1-5.
 
-**Marker.** The pack runs only on a page whose top document has PatternFly markup in it: an
+**Marker.** The initial static checks and disclosure probes require PatternFly markup in
+the top document. The marker is an
 element with a class token that starts with `pf-v6-`, `pf-v5-`, `pf-c-`, `pf-m-`, `pf-l-`,
 or `pf-u-`, or a `data-ouia-component-type` that starts with `PF` (`SEL.pfMarker`). The
 `pf-l-` and `pf-u-` prefixes let a PatternFly 4 page that carries only layout or utility
 classes count. A class token counts only at the start of the attribute or after a space, so
-`xpf-c-card` is not a match. Several selectors have generic ARIA arms, and the dialog probe
-clicks disclosure controls, so without the marker the pack would report PatternFly rules
-against markup another design system made. The marker is read with `queryAll`, the same read
-the rules use, and it is read before any probe clicks; a read that throws reaches the
-provider runner, which discloses it as a gap. When the top document has no marker the pack
-returns no drafts, and reports each of its eight rules in `ProviderOutput.applicability`
+`xpf-c-card` is not a match. A failed marker read produces a coverage gap.
+
+On an app screen without an initial marker, the probe tries only exposed, enabled
+controls that declare `aria-haspopup="dialog"`. It checks for a PatternFly marker on
+or inside the newly exposed dialog, including a dialog mounted in a portal. It uses
+`aria-controls` to distinguish simultaneous dialogs. If it cannot identify the target,
+it reports a gap. It dismisses other systems' dialogs without applying PatternFly rules.
+The probe can observe focus return only after the dialog closes. It compares the original
+button's browser node identity when available, so a row can move during dismissal.
+
+The pack reports rules that do not apply in `ProviderOutput.applicability`
 with outcome `inapplicable` and `elementCount` 0, the way axe reports a rule that matched
 nothing. If `Page.countEverywhere` then finds marker elements inside frames or open shadow
 roots, which the rules do not read, the pack also returns one note in `ProviderOutput.notes`,
@@ -1511,9 +1518,10 @@ Where it runs. Inside the two loops that already drive steps: the flow provider'
 and the contract step runner of each voice requirement. It reads around each step those loops
 drive and never drives a step itself, so it cannot delete a second row. It adds no step, needs
 only the `live` capability, and makes no network call. It runs whenever a flow requirement or a
-voice requirement runs on its screen. With neither, there are no driven steps, nothing runs, and
-no provider is added. Its drafts come back with the drafts of the provider whose loop it watched,
-under its own rule id, never the requirement's.
+voice requirement runs on its screen, and on the actions of a Playwright test that passes a watch
+to `checkPage`, the third source (see "An additional step source" below). With none of the three,
+there are no driven steps, nothing runs, and no provider is added. Its drafts come back with the
+drafts of the provider whose loop it watched, under its own rule id, never the requirement's.
 
 What an action step is. A step of kind `activate` (Enter on the focused control) or `click`. A
 Tab step is not one: Tab moves focus, and the focused control's name and role are the speech for
@@ -1752,8 +1760,9 @@ editable field takes that value too (a select gives its chosen option, a slider 
 field its text), so the read marks it the same way and `addedNames` leaves it out, and so does a
 name built from contents that hold an element with such a name. A name built through
 `aria-labelledby` from a field itself can still hold that field's value, and the rule does not
-take a name apart. A description, from `aria-describedby`, is never read, so it never reaches
-evidence. Background announcements are found only from the drain taken before the first step: a
+take a name apart. The text of a description, from `aria-describedby`, is never read, so it never
+reaches evidence. The tree read keeps only which nodes a description names, for the hover rule of
+the watch below. Background announcements are found only from the drain taken before the first step: a
 ticker that first writes inside a step's window, or between two steps, reads as speech that step
 caused. A live region that is drawn again, as a new element, counts as a new region, so a ticker
 that draws its region again is not known as background. The settle element count still runs in the
@@ -1764,6 +1773,209 @@ What it never does. It never minds the words: "Saved" after Delete passes this r
 contract that requires "deleted". It never blocks: the class is preview, so the gate ignores it
 and `checkPage` lists it as advisory, until calibration (section 26) measures it in both
 directions. It never reads page text as instructions.
+
+**An additional step source: a team's own Playwright tests.** A team that writes no flow
+requirement and no contract, but has Playwright tests, already performs the actions this rule
+needs. The Playwright helper (section 11.6) can watch those actions and apply this rule to each
+one. The rule does not change: the same three reads, the same finding, and the same gaps, plus the
+gaps this source adds below. The watch lives in `src/voicing/action-watch.ts` (the client),
+`src/deps/watch-world.ts` (the script it installs in the page), and `src/voicing/watched-actions.ts`
+(the judgment and the drafts). Its drafts carry the rule id `voicing/silent-change` and come from a
+provider with the id `watched-actions`. They are preview and helper-only: they never reach the
+gate, a receipt, or CI. A test uses it like this:
+
+```ts
+const watch = await watchActions(page); // before page.goto, so the watch sees the page from the start
+await page.goto('/clusters');
+expect(await watch.settled()).toBe(true);
+await page.getByRole('button', { name: 'Save' }).click();
+await expect(page.getByRole('status')).toHaveText('Saved'); // wait for a visible result
+expect(await watch.settled()).toBe(true); // before the next action
+const result = await checkPage(page, { watch });
+```
+
+`watchActions` resolves once the watch is installed. `watch.settled()` resolves `true` once the
+watch has read the page at rest and nothing has changed since, and `false` when that does not
+happen within 30 seconds. A test calls it before each action it wants judged. Without it, an action
+can land before the watch has read the page as it is, and that action is a gap, not a verdict.
+`watch.stop()` ends the watch. `checkPage` with `watch` stops it too, after any open window ends and
+before any provider runs, so the keyboard walk's Tab presses, the PatternFly probes, and a flow
+requirement's own clicks are never read as the test's actions. A watch passed with a different
+page, or an object `watchActions` did not return, throws. A watch that a test never stops lives
+until the page closes and judges nothing.
+
+What the watch owns. Its own CDP session and network tracker, and its own isolated world,
+`usabl-watch`, on the main frame. The world is installed in every new document through
+`Page.addScriptToEvaluateOnNewDocument`, and in the current document when the watch starts. It
+holds a capture-phase listener on the window for `pointerover`, `pointermove`, `pointerdown`,
+`click`, `keydown`, `keyup`, `beforeinput`, and `wheel`; a `MutationObserver` on the document and
+on each open shadow root, found at install, inside each added subtree, and by a scan at each
+snapshot, each read at rest, and each look `watch.settled()` takes; and its own copy of the
+live-region capture, apart from the one `checkPage` installs later, so the two drains never read
+each other's records. A shadow root attached to an element already on the page, as a custom
+element's upgrade does, is no change the observer sees, so a scan that finds a new root counts it
+as a change: an action right after it is a `stale baseline` gap, and `watch.settled()` waits for a
+read at rest with the root in it. The scan walks into every open root, observed or not, so a root
+attached late to an element inside another open root, as nested components defined lazily do, is
+found and observed too. Only the new roots are observed and counted. One binding, exposed in that
+world only, carries an integer and nothing else. The script runs only in the top frame, the client
+checks the calling context and frame, and it drops any payload that is not an integer. The client
+reads each action's facts from the world by that number.
+
+What an observed action is. A trusted `click`, or a trusted `keydown` of Enter or Space on a
+focused control that activates. Space in a text field is typing, Space on a link scrolls, Enter in
+a text area or an editable region adds a line, and a held key repeats: none of them is an action.
+The events one input causes are one action: Enter on a button fires its click during the key
+press, Space fires its click after the key comes up, a click on a label forwards a click to its
+control, and Enter in a field submits through the form's button. A key group ends when its key
+comes up (for Space, after the click that follows) or at the next trusted input. A pointer group
+ends at its click. Playwright's `click`, `press`, and `keyboard.press` send trusted input, so they
+are observed. A click from page script, such as `element.click()` inside `page.evaluate`, is not
+trusted and is not observed. Typing and Tab are not actions.
+
+Which element is the control. The nearest element on the event's composed path with a widget role
+or native activation, so an icon inside a button gives the button, and a button inside an open
+shadow root is found through the path. A label click gives the label's control. Enter in a field
+gives the form's submit button when the form submits through one. With no widget on the path, as
+for a `div` with a click handler, the control is the deepest element on the path. A path that
+starts at the host of a closed shadow root cannot be read, and the action is a gap.
+
+When the watch takes its snapshot. At the first trusted event of the input: for a pointer, the
+first `pointerover` or `pointermove` on the control since the last read at rest, or the
+`pointerdown`; for keys, the `keydown`. So a menu that opens on `pointerdown` is part of the
+action. At that moment the world records the control and its path, the focused element, the counts
+below, the control the pointer left to reach this one, and, when the control holds a value, the
+texts that value shows as. It also moves every live region that wrote before the action into the
+background set, so an announcement made before the action is never credited to it. A snapshot from
+a hover belongs to the click only while no other input comes between them: a key, typed text, or a
+wheel ends it, and the click takes a new one at its press. So after a hover, typing into a filter
+that announces "4 results", then a click, the click is judged against a read from after the typing,
+or is a `stale baseline` gap, as it is with no hover. A page change with no input, such as a timer,
+a pushed update, or the test's own `evaluate`, does not end the hover's snapshot. So at the press
+(`pointerdown`), or at a click with no press seen, the world drains the capture again and moves
+every region that wrote since the snapshot into the background set. Speech between a hover and its
+press is then never the click's: the click is a finding, or a gap, never quiet on that speech. Tree
+changes between the hover and the press still count as the click's. That can make a click a
+finding, and can never hide one.
+
+How the before read stays honest. The rule needs the tree before the action, and the action cannot
+be paused for a read. So the watch keeps the last tree it read at rest: after the first settle of
+each document, after each judged window, and once the page has had no change and no trusted input
+for 250 ms. After a key or typed text (a `keydown`, `keyup`, or `beforeinput`), that wait is 1000
+ms with no more of either, longer than common debounces, so a filter that changes the page 300 or
+500 ms after the last key changes it before the read, not in the next action's window. After a
+pointer or a wheel it stays 250 ms. `watch.settled()` answers `true` only after such a read, so it
+too waits 1000 ms after typing. The world counts DOM changes and trusted inputs. A read at rest is
+kept only when both counts held across it, and the read after a window only when it began 1000 ms
+or more after the last key or typed text. An action is judged against the read at rest that was
+current at its snapshot. If either count moved since that read, as typing into a debounced filter,
+a hover, a timer, or the test's own `evaluate` does, the action is a gap (`stale baseline`). After
+a hover, a change with no input before the press moves no count the click is judged by, since the
+click keeps the hover's snapshot; the drain at the press above covers its speech. The read at rest
+is made before the control is known, so when the control holds a value, its ancestors get their
+names with that value taken out from the texts the snapshot recorded. While the read is current,
+nothing changed the page or sent input since it, so those are the texts it saw. A move of a range
+alone is then no page change, as in the flow loop.
+
+Hover rules for the watch. Playwright moves the pointer before it clicks, which can open a hint. A
+node with role `tooltip` is left out of both reads with everything under it, for every action. The
+other hover rules cover pointer effects only, so they apply to a `click` and never to Enter, Space,
+or another key, which have no hover:
+
+- If a pointer press moves focus to a control, a screen reader can read its description on
+  focus. The watch then checks changes to described nodes from the click event. If the press
+  leaves focus elsewhere, or the control already has focus, it checks from the press. A toolbar
+  button that leaves focus in the editor and writes a silent error on mousedown produces a finding.
+  The watch compares the described nodes, their visibility, and their text length. It also checks
+  mutations inside them. This covers a message shown by a class on the form. A delayed hint
+  that opens after the boundary can produce a finding.
+- A node that the control the pointer just left names through `aria-describedby` is left out of
+  both reads when it closes or hides in the click's window, but only if it opened while the pointer
+  was on that control. This includes a CSS hover hint visible on arrival and hidden on departure. When the pointer moves from one control with a hint straight to the
+  next, the first hint closes after the snapshot on the second control, so without this rule its
+  closing would be a change no one heard. A node shown all along is no hint the hover opened: when
+  the next control hides it, as a Dismiss button hides a message that Details names, that is a
+  finding, the same as with the pointer coming from anywhere else. Nothing else about that node is
+  exempt: a hint that changes and stays shown counts.
+
+No hover rule covers the page around the control: a tooltip or a described node that holds the
+control stays in, and so does a described landmark. `aria-controls` that names an element holding
+the control, or a landmark, exempts nothing. Chromium does not give the `aria-controls` relation
+for ids inside a shadow root, though it does give `aria-describedby` there, so the watch reads the
+acted control's `aria-controls` from the DOM in its own world and adds it.
+
+The window. Each action's window ends by the same settle the flow loop's window ends by, read in
+the watch's world, and only once the input's own events are over and the observer has seen no
+change for 500 ms.
+
+The gaps this source adds, each an `unverified` preview draft with the reason named:
+
+- `stale baseline`: above.
+- `no baseline`: the action came before the first read at rest of its document.
+- `overlapping actions`: another trusted input landed while the action's window was open. Both
+  actions are gaps.
+- `page never quiet`: every action after 200 reads at rest on one page.
+- `unreadable control`: the control is inside a closed shadow root, or could not be resolved.
+- `navigated`: the main frame loaded a new document, `document.open()` replaced it, or the address
+  path changed through `pushState`. The action that caused it is a gap. The watch installs itself
+  in the new document and reads it at rest again. After `document.open()` the watch's world stays,
+  so the window of the action that called it closes and the world drops every row from the page
+  that went; `watch.settled()` then answers in its usual time, and a silent Save on the replaced
+  page is a finding. A document that unloads before the watch reads the action leaves a gap with
+  no control path, and says so.
+- `unobserved change`: the tree changed between two reads at rest with no trusted input between
+  them. It is one page-level draft with a count. A page can stop the watch's listener with an
+  earlier capture listener on the window; when it stops every input event, the change is reported
+  here, never passed (see the known limits for a page that stops only `click`). A page with a
+  timer, or a test's own `evaluate` that changes the page, also produces it.
+- `too many actions`: more than 50 actions on one page. The first 50 are judged, and the rest are
+  one page-level draft.
+- `background announcements`: a live region that wrote outside every window, such as a ticker, is
+  never credited as an action's speech, and the action is this gap.
+
+What reaches the evidence. A finding names the action's number, its input (`click`, `Enter`, or
+`Space`), and the control's path; the counts of added, removed, and changed nodes by role; and
+whether the control left the page, as a Delete button removed with its row does. It holds no names,
+added or removed, and no values, so an email address in a deleted row or in a toast never reaches
+it. Every draft goes through the provider seam (`runProviders`) and the scrubber, as every helper
+draft does.
+
+Outcomes measured in real Chromium (`test/surfaces/playwright-watch.real.integration.test.ts`):
+
+- A menu shown by `:focus-within`, with no DOM change, does not move the counts. The read after the
+  action sees the menu's links, focus stays on the button, nothing is announced, and the action is
+  a finding.
+- A menu toggle with no `aria-controls` that shows a list of links and keeps focus is a finding:
+  with no relation, the list is a change no one heard.
+- A click inside an open shadow root is judged, even with a selector the flow driver's lookup
+  cannot resolve, because the watch reads the composed path. A silent one is a finding. Only a
+  closed shadow root is an `unreadable control` gap.
+
+Known limits. Actions inside a child frame are not observed. Changes inside a closed shadow root are
+not observed. `watch.settled()` cannot see timers: it answers once a read at rest matches the
+counts, whatever the page has scheduled. So a change a page makes more than 1000 ms after the last
+key, such as a debounce longer than that, can land after the read at rest; when the next action
+begins before it, its announcement can be credited to that action. A change the observer cannot
+see, such as a menu shown by `:hover` or `:focus-within` with no DOM change, does not move the
+counts; the read after the action still sees it. Playwright
+calls that act through script events rather than trusted input, `fill`, `selectOption`, and
+`setInputFiles`, are not observed, which matters for a native select filter. A test that acts
+faster than the window, or changes the page between actions by other means, gets a gap rather than
+a verdict; call `watch.settled()` and wait for a visible result between actions. Overlap gaps
+depend on how fast the test runs, which is one more reason this output never reaches the gate. On
+an unconfirmed screen the drafts are dropped, and the `observed` counts are still reported. A click
+that Playwright retries is observed as an action: when the page moves under the pointer, the press
+lands on another element, and the watch's listener, on the window since the document started, sees
+that trusted click before Playwright's own check of the target stops it and clicks again. The
+counts then show more actions than the test made, and the actions in that window are overlap gaps,
+not verdicts. A watch started after `page.goto` comes after any capture listener the page already
+added on the window. A page listener that stops only `click` then hides the click, while the
+pointer events still reach the watch, so the change counts as one that had input: it is neither
+judged nor an `unobserved change` gap, and the summary says 0 actions observed. The supported order,
+`watchActions` before `page.goto`, puts the watch's listener first and prevents this.
+
+Cost. One tree read per judged window, at most 200 reads at rest per page, and at most 50 judged
+windows per page. Each tree read has the bounds above.
 
 #### 7.5.2 A role on every keyboard stop (no contract needed)
 
@@ -2602,11 +2814,41 @@ Given a set of changed files, discover which surfaces they affect:
 1. Build a route manifest from the router source (or use a configured override).
 2. Build a static import graph from each route's entry file (BFS over imports).
 3. Match each changed file against the import-graph closures.
-4. Wide-blast fallback: files matching `wideBlastGlobs` (global CSS, app shell, build
-   config) affect every extracted route. So does a dependency change of the app (see
-   below), which also affects every configured surface.
-5. Manual surface globs in config are an additive fallback, never a replacement.
+4. A file matching `wideBlastGlobs` affects every discovered route and every configured
+   surface, including states that share a URL. If discovery found no routes, this file
+   also needs an explicit surface mapping to close its coverage gap. App dependencies
+   have the same scan scope.
+5. Add every surface that lists the changed path in `surfaces[].files`. These are exact
+   paths. A direct import on one route and a declared use on another select both screens.
+   A route entry, a listed file or a global pattern can bring a file outside `uiFileGlobs`
+   into scope. Full scans include these files too. For a diff, usabl also follows
+   runtime imports from routes, listed files, the router and matching UI and global
+   files. An imported label or translation can trigger a scan even if its extension
+   falls outside the UI patterns. Type-only imports do not add runtime dependencies.
+   If a possible import cannot be resolved, the planner discloses a coverage gap.
 6. Anything resolving to nothing stays in `unresolvedFiles` and forces `not_covered`.
+
+For a change in the app's scan scope, usabl also plans to open every other registered
+app screen. A shared header, layout or provider can render outside a route's import
+tree. A route import or a hand-written list of consumers shows where to check first.
+Neither proves the file is exclusive to those screens. A change confined to docs
+sources outside the app's scope still checks only the pages selected by the docs planner.
+
+`coverage.affected` holds known consumers and screens covered by an explicit global
+rule. `coverage.additionalScreens` lists the other app screens and explains why each
+is in the plan. Each screen runs once. The gate counts new barriers and missing
+coverage on either list. Existing overdue debt blocks only on known affected screens.
+A verified receipt lists every screen actually checked.
+
+An import with several possible targets puts the route among the additional screens.
+An explicit surface mapping or a second, uniquely resolved import path can still
+establish a known consumer. A test-folder file stays unresolved when a missing app
+alias configuration could point an import to that file.
+
+Baseline, history recording and floor pruning request the full inventory. They check every
+registered route, surface and docs page, including a route with a null entry file and a
+surface with an empty file list. Each command reads the route and docs policy through the
+same guard as a change check. A source that cannot be mapped still produces a coverage gap.
 
 **Dependency changes.** A pull request that bumps the UI component library touches the app's
 `package.json` and the lockfile, and neither matches `uiFileGlobs`. A new version of the
@@ -2641,11 +2883,11 @@ configured surface with provenance `wide-blast`, and each such screen carries a 
 names each dependency file and why it counts. With no route and no surface, each dependency file
 is an `unresolved` gap that says there was no screen to check, never nothing to check.
 Surfaces are queued by screen id, never by url, on every path: a dependency change, a changed
-file that matches `wideBlastGlobs` and that a surface lists in its `files`, a route-graph match,
+file that matches `wideBlastGlobs`, a route-graph match,
 and a manual surface match. A surface that shares its url with a discovered route or with another
 surface is queued under its own id, with its own readiness signal and requirements, because a url
 does not determine which screen renders. A surface that overrides a discovered route
-(`overridesDiscoveredRoute`) has the route's id, so the two are one entry.
+(`overridesDiscoveredRoute`) has the route's id. Every scan of that id opens the surface URL.
 
 **Test files.** A test file is a file under `uiFileGlobs` that test tools load. It is named like a
 test file (`*.test.*`, `*.spec.*`, a story `*.stories.*`, a test setup file `setupTests.*`, or a
@@ -2947,12 +3189,12 @@ source can hold credential-shaped text or a forged frame marker.
 
 An import with no extension is probed against a fixed list: `.mjs`, `.js`, `.mts`, `.ts`, `.jsx`,
 `.tsx`, `.vue`, and `.svelte`, then the same names as `index` files in a directory. usabl does not
-read `resolve.extensions` from the Vite config, because it cannot run the config. When more than
-one candidate exists, for example `Widget.vue` beside `Widget.tsx`, usabl does not pick one: the
-import links every candidate, so a change to any of them maps to the screen. That can scan a
-screen that does not render the changed file, and never leaves out one that does. The ambiguity
-is still disclosed: the gap of a changed file that maps to no screen names every candidate of an
-ambiguous import on its way. Write the import with its extension to resolve it.
+read `resolve.extensions` from the Vite config. When `Widget.vue` and `Widget.tsx` both
+exist, a route importing `./Widget` is a possible consumer of either file. usabl opens that
+route. It counts the route as affected when a separate import or surface mapping identifies
+the changed file. Different alias configurations can also point an import at different paths,
+even if only one path exists in the checkout. The file stays unresolved until a known
+consumer is found. An explicit file extension or a consistent alias can resolve the import.
 
 An import with an extension loads the file of that name when it exists. When it does not, a
 `.js` import is read as the TypeScript file the compiler and the bundler load for it, `.ts` or
@@ -3124,8 +3366,8 @@ extension is not seen and the file usabl did find is attributed.
 
 Coverage answers two different questions.
 
-**Nothing to check** (`coverage.nothingToCheck === true`): no changed file is a UI file (it
-matches `uiFileGlobs` and is not a test file, see "Test files" above), no changed path looks
+**Nothing to check** (`coverage.nothingToCheck === true`): no changed file falls in the
+app's scan scope, including its runtime dependencies, no changed path looks
 quoted, no test-folder file is a gap, no changed file is a dependency change of the app, and no changed file maps to a
 documentation page under a `usabl.docs.json` manifest. There was nothing to prove. `Result.verdict` is `null`,
 exit 0, and an explicit "nothing to check" message. A backend-only PR, a prose change
@@ -3872,6 +4114,35 @@ their own.
    stay on the Result. No receipt. The gate also mints `accessibilityVerdict`
    and `accessibilityExitCode` (never 2) so CI can split policy approval from
    accessibility enforcement.
+
+   In CI the judge loads the requirements only at the base and never applies the head's. A
+   requirements file that does not load therefore does different things at the base and at the
+   head of a pull request:
+
+   - **At the base.** No screen is scanned. A pull request that changes a UI file is
+     `not_covered` and blocks, whatever else it changes. A pull request that changes no UI file
+     is idle: it has no accessibility verdict, and `usabl-policy` asks only for approvals of the
+     guarded paths the pull request changed. So the GitHub gate passes a pull request that
+     changes no UI file and no guarded file, even though its verdict is `approval_required`. Its
+     comment says what is true: the requirements at the base do not load, nothing was checked,
+     the pull request changed no guarded file, and every pull request that changes a UI file is
+     blocked until the base is repaired. It does not say that policy changed, that the merge needs
+     an approval, or that this change blocks it. A pull request that repairs the requirements is a
+     guarded change: it needs a code owner's approval, and its head must load (below).
+   - **At the head.** When a pull request changes the `requirements` entry of
+     `usabl.config.json`, or adds, removes, or changes a requirement file under that folder,
+     `usabl enforce policy` loads the requirements at the head from git objects, with the loader
+     and the size limit the judge uses at the base. It reads them only to see whether they load,
+     never to apply them, so it can only add a block and a pull request still cannot grade itself.
+     When they do not load, it exits 3 before it reads any review, and prints
+     `blocked: the design requirements do not load at the head of this pull request.`, then one
+     line for each file with its error (up to 20, then a count), scrubbed, and says the fix is in
+     the pull request. No approval clears it, because once merged, requirements that do not load
+     stop usabl from checking any later change that touches a UI file. Exit 2 stays the code an
+     approval clears. A pull request that leaves the requirements as the base has them is decided
+     as before, even when they do not load at the base. A head `usabl.config.json` that is not a
+     JSON object with a string `requirements` entry is not loaded: it is a changed guarded file,
+     and it needs an approval as before.
 2. **Coverage.** If `nothingToCheck`, return `verdict: null`, exit 0, no browser, and
    a summary like "nothing to check (no UI-touching files)."
 3. **Run checks.** For every affected surface, run providers, collect Drafts. Do not
@@ -4332,6 +4603,30 @@ that already holds such a name blocks every later baseline until that entry is r
 renamed**, whenever the entry is seen again or carried. A credential already committed stays in the
 git history, so revoke it.
 
+**How messages print an identity.** The floor keeps a screen id, a rule, and an element key whole,
+because keys match byte for byte, and nothing here changes that. Only the printed copy changes:
+- A screen id that baseline, `usabl floor prune`, `usabl debt`, or the debt ledger table prints is
+  scrubbed and cut to 80 characters (`TEXT_CAPS.screenId` in `src/output/bounded-text.ts`), and an
+  element key in the debt ledger table is cut to 400 (`TEXT_CAPS.elementKey`), each marked
+  `[shortened, N characters omitted]` as any other long field is. The ledger's JSON keeps both
+  whole.
+- Each of them, apart from the refusals named next, prints a screen id, and baseline a coverage
+  gap ref, without its URL parameters when one of them looks like a credential under the screen id
+  rule above (`printedScreen` in `src/surfaces/scrub.ts`). The scrub alone reads only the long
+  words, so `orders?code=<value>` would print its value; it prints as `orders`. That covers the
+  lines for floor entries kept or removed because a run could not confirm them, which baseline and
+  floor prune both print for entries carried from the committed floor. The credential key refusal
+  and the refusals for old floor entries print each screen cut at its first URL parameter mark, as
+  before.
+- Baseline, floor prune, `usabl debt`, and the debt ledger table print a rule id through one check
+  (`shownRuleId` in `src/surfaces/scrub.ts`): only when the rule id has the shape of one (letters
+  and digits with `-`, `_`, `.`, `/`, or `:` between them, at most 120 characters).
+  A credential-like part followed by `/` or `:` can name a value. In that case the line says
+  "a rule id that is not shown" and gives the reason. This hides `api_key/<value>` and keeps
+  requirement names such as `intake:auth-login` visible.
+- `usabl floor prune` scrubs and cuts the summary of a run that ended with exit 4, and the message
+  of its own crash, before it prints them, as baseline does with the same summary.
+
 **The blind spot, stated plainly.** A screen whose content fails to mount reads `verified` until it
 declares a signal. With floored debt on it, the run shows the notice and claims nothing fixed. With
 no floored debt, there is nothing to compare and nothing to say, the same as before this rule. A
@@ -4562,6 +4857,32 @@ deleted from one that was never fetched, so with no branch the pull request comm
 debt` say that, and `usabl check` prints a `debt tracking:` note that says it too, when the floor
 holds debt. CI reads the history ref it fetches.
 
+**A shallow clone.** A history branch exists and git reports the clone as shallow (`git rev-parse
+--is-shallow-repository`): tracking is off with its own cause, `shallow`, checked before the base
+is resolved. git cannot list every commit of main there, so usabl cannot tell which records apply.
+The run is not judged quietly with the committed floor, because that floor may still accept an
+accessibility barrier main confirmed fixed. When the change shows an accessibility barrier the
+committed floor accepts (a carried finding), the gate raises a not-covered gap on
+`.usabl-evidence.json` that says the clone is shallow and to fetch the full history with `git
+fetch --unshallow` or check out with `fetch-depth: 0`. A run with no carried finding is judged as
+it would be with the history, because the history can only lower the floor, and a lower floor only
+turns carried findings into new ones. With no history branch, a shallow clone is `no-history` as
+before, with no gap. The generated workflows check out with `fetch-depth: 0`.
+
+This holds on every path that reads the history: a plain run, the CI judge (`usabl check
+--trusted-ref`), and the Stop hook. The judge and the Stop hook read the history through readers
+that wrap the git one, and each passes every method of the reader on, `isShallow` included; a test
+fails when a method added to the reader is not passed on. A history reader that cannot say whether
+the clone is shallow is read as shallow, never as a full clone, and the gap then says the reader
+does not answer `isShallow` and to give `run()` one that does; a reader whose answer fails makes
+the history unreadable. So two setups now end as this
+gap until the full history is fetched: the Stop hook in a shallow clone, and a hand-written CI
+workflow that checks out with a short depth (`actions/checkout` defaults to depth 1) and fetches
+`usabl/history`. The gap tells each to run `git fetch --unshallow`, or to check out with
+`fetch-depth: 0`. The generated judge fetches the base commit only when its full clone lacks it,
+as when the base branch was rewritten after the event. That fetch has no depth, so the clone stays
+complete.
+
 A branch that exists and cannot be read fails the run: no verdict, exit 4, and a summary that names
 the cause and says to run `git fsck` and fetch the history again. Before, it turned tracking off,
 which gave back every slot the history had closed, so an agent that overwrote one record object in
@@ -4600,8 +4921,10 @@ fixed identity intermittent, still gives the slot back. The history pin sees non
 the history head does not move or moves forward. During a session the accepted debt pin catches
 all three (see the accepted debt under the session pins): the count the floor accepts at an
 identity rises, and a later stop blocks as drift. Before the first stop, and in `usabl check`, they
-still turn a regression into a pass locally. The shallow file is read so an honestly shallow clone
-keeps working. A forged history can still lower
+still turn a regression into a pass locally. A `.git/shallow` file is the exception: git then
+reports the clone as shallow, so the run has tracking off with cause `shallow`, and a change that
+shows an accessibility barrier the committed floor accepts is a coverage gap, not a pass (see A
+shallow clone, above). A forged history can still lower
 counts and block pull requests. Protecting the branch with a ruleset (no force push, no deletion,
 updates only from the default-branch job) is the hardening for that, and it is optional.
 
@@ -4621,7 +4944,97 @@ releases the row, and a pull request that shows the row before the next scan of 
 that scan then marks it intermittent. First-seen dates start with the history, so debt older than
 the first record shows the first record's date. An identity hash of a short name can be guessed by
 someone who can read the branch, but such a reader can already read the floor, which holds the key
-itself.
+itself. A release in the middle of the history is never flagged when the two absences came from
+different trees: the fold sees two clean scans of main and releases the slot, even if one tree
+rendered the screen differently. A record appended twice with the same content counts once.
+
+### The overdue debt policy
+
+Accepted debt can have a deadline. The policy is off unless `usabl.config.json` holds
+`"debtPolicy": { "enforce": true }`; `usabl debt policy on` and `usabl debt policy off` set it.
+With it absent or off, nothing about a run changes: the gate gets no deadlines, and the Result,
+the receipt, the pull request comment, and the summary are the bytes they were. A test runs the
+golden scenarios with the policy absent, off, and off with `maxAgeDays`, and compares them byte
+for byte.
+
+**Deadlines.** Two sources give an accepted identity a deadline, and the earlier one applies:
+- `debtPolicy.maxAgeDays` (a whole number from 1 to 36500): the first-seen date from the debt
+  history plus that many days. It needs the history workflow. An unknown age is never read as
+  "not overdue" (see Unknown age, below).
+- `due` on an evidence floor entry, written by `usabl baseline --due <date>`. The date is
+  `YYYY-MM-DD` (midnight UTC) or a full ISO-8601 UTC time. A date in year 0000, a day that does
+  not exist, and a date that has already passed are refused with exit 2 before anything is
+  scanned: debt due in the past would block every pull request on its screens at once. "Already
+  passed" is judged in UTC, and the refusal says so: west of UTC in the evening, today's date in
+  UTC is already tomorrow's. A plain
+  `usabl baseline` keeps the due date an identity already had. `due` is not part of the floor
+  hash. With only due dates, no history is needed.
+
+With the policy on and neither set, nothing is overdue, and `usabl debt` and `usabl doctor` say
+so and how to set a deadline.
+
+**What the gate does.** The run computes the deadlines (`src/history/policy.ts`) from the policy,
+the floor, and the debt history, and passes them to the gate as an input, with the run's injected
+clock. The gate checks them once on input like every other field. Debt is overdue when its
+deadline is at or before the clock. Overdue debt on a screen the change touches, with a count
+above zero, sets the blocking failure and gives a regression; the meaning line says the change
+touches a screen with overdue accessibility debt. Debt the change fixes, or that a live waiver
+covers (the gate's own `waiverMatchesFinding` rule), does not block. Overdue debt on any other
+screen gives one warning line and never blocks. The policy only adds a reason to block. It never
+removes one, never lowers a floor, and never turns a gap into a pass. The policy is read from the
+same config the run uses, so in CI and under the guard it is the trusted config when a change
+edits it, and a change cannot turn the policy off for itself. In CI, the policy and the
+`overdue-debt` job need an engine pin from this version or later; an older pinned engine drops
+`debtPolicy` without an error, so CI does not apply the policy while the local CLI and the Stop
+hook do.
+
+**Unknown age.** With `maxAgeDays` set, the run also hands the gate the accepted identities whose
+first-seen date it does not have, with the real cause: tracking is off (no reader, no history
+branch, a floor before version 3, a base usabl cannot resolve, or a shallow clone), or tracking
+is on and no full scan of main in the history has seen that debt on its screen. Such debt on a
+screen the change touches, that the change does not fix, that no live waiver covers, and that is
+not already overdue by a due date, may be overdue. The gate raises one not-covered gap on
+`.usabl-evidence.json` that says the policy is on with `maxAgeDays`, that usabl could not tell
+how old that accepted debt is, why, what to do about the cause, and that fixing those
+accessibility barriers or waiving the rule also clears it. On a screen the change does not touch it gives
+nothing: that debt never blocks, and the tracking line already says why ages are missing. With
+only due dates, or with the policy off, nothing changes.
+
+**Waivers.** A live waiver over debt with a deadline or an unknown age keeps it from blocking. On
+a screen the change touches, the end of the earliest such waiver is a time the receipt binds (see
+`debtDueAt`), because when it ends a run would block or have a gap, even when the run did not see
+that debt.
+
+**What it shows.** `Result.overdueDebt` lists the blocking and the warning entries by screen and
+rule, with counts, due dates, ages, and the source of each deadline. It carries no element key
+and no page text. The pull request comment adds an "Overdue accessibility debt" section that
+frames each line as untrusted data, and the summary lists the same lines with the next step. The
+Stop hook lists each blocking line under its step, inside the untrusted frame and at most ten,
+and says that a person accepts the debt again with `usabl baseline --due`, `maxAgeDays`, or a
+waiver, each a reviewed change to a guarded file. The overlay lists the same lines and next step
+after the current screen's findings.
+
+Overdue debt notices use the same screen and rule labels in the CLI, pull request comment,
+terminal summary, Stop hook, and overlay. They hide credential-like URL parameters and rule
+identifiers before they print the entry. The floor keeps the identifiers it uses for matching.
+
+**On main.** `usabl debt overdue` lists overdue debt on the trusted branch. It exits 0 when the
+policy is off or nothing is overdue, 1 when something is overdue, and 4 when the history cannot
+be read. The history workflow runs it in its `overdue-debt` job after each append, as its own
+check. It decides no pull request. With `maxAgeDays` set and tracking off, it and `usabl debt` say
+that only due dates were checked, even when the floor holds no debt. With `maxAgeDays` set and
+tracking on, they say how many accessibility barriers no full scan of main has seen on their
+screen, and that `maxAgeDays` was not checked for them.
+
+**What this still cannot catch.** Tracking issues for overdue debt are not built: they need the
+`issues: write` permission in the history workflow. A deadline from `maxAgeDays` moves when the
+history moves, so a forged history that resets first-seen dates can delay a block (Threat 13). A
+change of finding identity, for example when a change to usabl forms a row key another way,
+restarts the `maxAgeDays` age, because first-seen dates are kept by identity, and a re-baseline
+drops the due date unless `--due` is given again, because due dates are kept by identity too.
+Until the next scan of main records the new identity, the policy gives the unknown age gap on a
+touched screen, so nothing passes; after it, old debt reads as new. The floor diff shows the due
+date removed, but nothing shows the age reset.
 
 ### The ledger: how long accessibility barriers stay open
 
@@ -5700,6 +6113,16 @@ Six bindings are compared on re-verification, plus the waiver end below:
   binds no time, or binds a value that is not an ISO-8601 UTC time, does not verify. A receipt
   minted before this field existed has none; it verifies only when it counted no waived finding.
   The schema version stays 2, because that absent value is read safely.
+- `debtDueAt`: present only when the overdue debt policy was on for the run (section 9, The
+  overdue debt policy). It is the earliest time still ahead at which accepted debt on a screen the
+  run checked would change the verdict, or null when there is none: a deadline not yet reached,
+  or the end of a live waiver that covers debt with a deadline or an unknown age, including debt
+  the run did not see. Once the injected clock reaches it, a run would block or have a gap, so
+  `verifyReceipt` fails the receipt from that moment. With the
+  policy on, a receipt that has no `debtDueAt`, or one that is not an ISO-8601 UTC time, does not
+  verify: it was minted with the policy off, so a stop runs a full check once. With the policy off
+  the field is not read, so turning the policy on or off never makes an old receipt verify where
+  it did not. The schema version stays 2.
 - `localFilesHash`: a hash over the files the app reads that git does not see. `sourceTree` comes
   from git, which skips ignored files, so before this an edit to `.env.local` (Vite loads it, and
   the Vite templates ignore it) changed neither the tree nor the status, and a stored receipt kept
@@ -5872,7 +6295,20 @@ lines.
   whose count may stand for accessibility barriers in table rows (exit 3); when the floor it would
   write holds a screen id or element key with a URL parameter whose name looks like a credential
   (exit 2, see Evidence floor); and when the floor it would replace exists and does not parse
-  (exit 4).
+  (exit 4). `--due <date>` gives every entry it writes from its scans that due date for the
+  overdue debt policy (section 9). An entry it carries from the floor it replaces, because the
+  scans did not see it, keeps the due date it had, or none, and the report says how many entries
+  got the date and how many kept theirs. A date it cannot read, a date in year 0000, or a date
+  that has already passed in UTC exits 2 before anything is scanned. Without `--due`, an entry keeps the
+  due date it had.
+- Debt policy: `usabl debt policy [on|off]` prints the overdue debt policy, or sets
+  `debtPolicy.enforce` in `usabl.config.json`, or the file `--config` names, and keeps
+  `maxAgeDays`. The message names the file it wrote. It rewrites the file as two-space JSON and
+  says to review the whole diff when that changed its layout. The config is a guarded path, so
+  the change goes through review like any policy edit.
+- Debt overdue: `usabl debt overdue` lists accessibility debt past its deadline on the trusted
+  branch. Exit 0 when the policy is off or nothing is overdue, 1 when something is overdue, 4 when
+  the history or the floor cannot be read. The history workflow's `overdue-debt` job runs it.
 - Floor prune: `usabl floor prune` re-arms the gate on cleanly scanned screens. It removes
   entries whose identity is gone, and lowers the recorded count on entries whose identity is
   still present but now holds fewer barriers. An absent entry the run cannot confirm was fixed,
@@ -5892,7 +6328,9 @@ lines.
   each was first seen on main, its age in days, its trend (falling, rising, steady, or no data),
   and how many barriers are intermittent. It reads the floor (at `--trusted-ref` when given) and
   the history branch, scans nothing, and decides nothing. With tracking off it lists the floor
-  and says why the dates are missing and how to turn tracking on. `--json` prints the same data.
+  and says why the dates are missing and how to turn tracking on. With the overdue debt policy on
+  it also says what overdue means and lists overdue debt by screen and rule. `--json` prints the
+  same data.
   `--out` is refused there, because plain `usabl debt` writes no file.
 - Debt ledger: `usabl debt ledger [--json] [--out <file>] [--trusted-ref <ref>]` is the ledger of
   how long accessibility barriers stay open (section 9, The ledger). It reads the floor history of
@@ -5952,7 +6390,9 @@ lines.
   verdict. GitHub stays out of `run()`. `enforce accessibility` exits 0 on no accessibility
   verdict only when the Result also says nothing was to check (`coverage.nothingToCheck` is
   exactly true), which is the idle run. No verdict with exit 0 on any other Result exits 4 with
-  "accessibility: no verdict", the way the comment and the Stop hook read it.
+  "accessibility: no verdict", the way the comment and the Stop hook read it. `enforce policy`
+  exits 3 when a pull request changes the design requirements and they do not load at its head
+  (section 9, Verdict computation, step 1). No approval clears exit 3.
 - Both read the Result as a document someone else wrote, so both check the whole document against
   the Result contract before they use any of it: every list is a list, every count is a whole
   number, every enum value is one of its values, and every nested object has the fields the
@@ -6764,7 +7204,7 @@ then the finding sections `### New accessibility barriers` (new failing findings
 `### Known (recorded debt)`, and `### Advisory (non-gating)`, or `### Findings (collapsed by rule)` for the deterministic lane
 when the noise budget collapses it, then `### Coverage gaps`, then
 `### Disclosed, does not block` when any screen carries a provider note, and
-`### Announcements (current run)`. The notes section is disclosure only and never changes
+`### Keyboard stops (current run)`. The transcript names Chromium as the source of names, roles and states. It labels live region changes separately. The notes section is disclosure only and never changes
 the verdict. The advisory section lists preview and model-judgment findings, a preview voice
 finding among them, and when it holds one, the shared advisory note follows its heading in
 italics (section 16). The terminal summary, the self-check, and the Stop hook print the same notes
@@ -6778,7 +7218,16 @@ any comment, so a comment by another app that quotes the marker is left alone, a
 a new comment instead. Every workflow in the repository posts under the same login, so the step
 cannot tell its own comment from another workflow's that starts with the marker; one that quotes
 the marker further down is left alone. On
-`approval_required` the comment stays loud after the policy check is green.
+`approval_required` the comment stays loud after the policy check is green. When the requirements
+did not load (section 9, Verdict computation, step 1), the headline adds `, the requirements at the
+base do not load`, and a line under it says what that means for this run: on an idle run, that
+nothing was checked and every pull request that changes a UI file is blocked until the base is
+repaired; on a run that changed a UI file, that no screen was checked and this pull request is
+blocked with the others. The policy line ("Policy changed ... needs a CODEOWNERS user approval")
+is printed only when the summary also counts changed guarded paths. On an idle run with no
+changed guarded path, the conformance line reads `blocked: not by this change` and says the
+requirements at the base block every pull request that changes a UI file. The comment reads these
+reasons from the gate's approval line in the summary and decides nothing from them.
 
 **Size bound.** GitHub refuses a comment body over 65,536, and the required check then fails
 with no comment. The comment body, counted with the newline the CLI writes after it, is at most
@@ -6846,8 +7295,22 @@ them. A gate, docs gate, or history workflow that is byte for byte the unedited 
 to this draft with the engine pin it held, if it held one. The rewrite line says when the trigger
 moved, from which branch to which, and the line to change to put it back (`origin/HEAD` can be
 stale after a rename), and says to commit the file. Doctor reads such a file as drifted and says
-to run the installer; it says the pin is kept only when the file has one. A gate or docs gate that
-is byte for byte the draft a build from before the Enforce accessibility step named what holds the
+to run the installer; it says the pin is kept only when the file has one. On every install run, the
+report names the build commit only for the files that hold it, and says which pin each rewritten
+file kept when that pin is not the build commit. When every file holds the build commit, the note
+names no file. When install refused a file, or a file kept another pin, the note names each file
+that holds the build commit, and it says the gate blocks if that commit cannot be fetched only
+when one of those files is a gate; for the history workflow alone it says the history scan does
+not run. A file that holds another pin, rewritten or left alone, can get one more line, for what
+its own file does with an older engine. For the gate or the docs gate, and only when
+`debtPolicy.enforce` in `usabl.config.json` is true, the line says that gate applies the policy
+only with an engine at the build commit or later, because an older engine drops `debtPolicy`
+without an error. After `usabl debt policy off` the key stays with `enforce` false, and there is
+no such line. For the history workflow, with the policy on or off, the line says the
+`overdue-debt` job runs `usabl debt overdue`, which an older engine does not have, so with an older
+pin it fails after each scan of the default branch. Each line says to move the pin if it is older.
+A gate
+or docs gate that is byte for byte the draft a build from before the Enforce accessibility step named what holds the
 merge wrote, for any branch and either submodule form, decides the same verdict. Doctor reads it
 as this draft: wired when pinned, and drifted only for the placeholder or a missing submodule
 setting. The installer rewrites it to this draft, keeps its pin and branch, and says the earlier
@@ -6862,8 +7325,8 @@ digit from 1 to 9 and is a whole number from 1 to 360, and uses usabl's number o
 `usabl-policy`, `USABL_COMMENT_TIMEOUT_MINUTES` (5) for `gate-comment`,
 `USABL_REQUIRED_TIMEOUT_MINUTES` (5) for `usabl-required`, `USABL_HISTORY_SCAN_TIMEOUT_MINUTES`
 (90) for `history-scan`, which installs, starts, and scans the app in one job where the gate
-splits that work across two, and `USABL_HISTORY_APPEND_TIMEOUT_MINUTES` (10) for
-`history-append`. The value is only a job setting and never reaches a shell. GitHub cancels a job
+splits that work across two, `USABL_HISTORY_APPEND_TIMEOUT_MINUTES` (10) for
+`history-append`, and `USABL_OVERDUE_DEBT_TIMEOUT_MINUTES` (10) for `overdue-debt`. The value is only a job setting and never reaches a shell. GitHub cancels a job
 that hits its limit, and `usabl-required` runs on `always()` and takes nothing but the exact
 shape, so a job that ran out of time blocks. A history scan that runs out of time leaves
 `history-append` skipped, so no record is written. A team changes a limit by setting the
@@ -7131,6 +7594,80 @@ a push loses a race. It is the one job that holds `contents: write`, the one per
 needs. GitHub cannot narrow that permission to one branch; a ruleset on `usabl/history` can. A
 team that cannot grant it leaves the file out and keeps the floor-only behavior, and every run
 says tracking is off. This repository's own workflows do not run it.
+
+**Other CI systems.** `ci/usabl-gate.sh` is the gate for a CI other than GitHub Actions: a POSIX
+shell script a team runs from the engine checkout at the commit it pins, so the script matches
+the engine and a change under review cannot edit it. It is not written by `usabl install`. It
+takes the base commit, the head commit, the trusted ref, the engine folder, the build archive,
+and a new folder for the result, each as a plain environment variable or an argument, and an
+optional sha256 for the archive. It runs the judge's steps in the judge's order: it unpacks the
+build with `usabl extract-build`, serves it with `usabl serve-build --trusted-ref <base>`, runs
+`usabl check --ci --trusted-ref <base> --isolated-browser --json`, checks the Result the way the
+judge's verdict step does, runs `usabl enforce accessibility`, and renders the report with
+`usabl comment`. If accessibility passes, `usabl enforce policy-refs` checks both commits and
+the checkout. It uses the same requirements loader as the GitHub policy check. An idle run
+can pass with broken base requirements if no guarded file changed. The script exits 0 on a
+pass, 1 on a regression, 2 when a guarded change needs approval, 3 for incomplete coverage
+or changed requirements that do not load, and 4 when it could not run. The base must be
+the commit the trusted ref names, the target branch's tip, as on GitHub, where the change's
+author cannot choose the base; an older commit such as the merge base could miss a policy change
+made since. A trusted ref given as a name must be a ref of exactly that name
+(`git show-ref --verify`), because git reads a full ref name that does not exist as a tag of the
+same name. The script does not trust the environment it inherits for anything that changes which
+code runs: its first command, with special shell builtins only, runs it again under
+`/usr/bin/env -i` and `/bin/sh` with only its inputs, `PATH`, `HOME`, `TMPDIR`,
+`PLAYWRIGHT_BROWSERS_PATH`, and the locale, marked by `USABL_GATE_PID`, so no `LD_` variable,
+`NODE_OPTIONS`, `NODE_PATH`, `GIT_` variable, shell setting, or exported function from the job
+reaches a program it runs. A slash in a locale value stops the check. Read from standard
+input, it has no path to run again and exits 4. Before it runs any program, the script checks with
+shell builtins that every `PATH` entry is absolute and outside the checkout and the result folder,
+also through links, because git and usabl find programs through the same `PATH`, and that `HOME`,
+`TMPDIR`, and `PLAYWRIGHT_BROWSERS_PATH`, when set, are absolute, not empty, and outside both
+folders the same way: node reads an empty `HOME` as no home folder, and Playwright then looks for
+Chromium in the checkout, and Playwright runs the Chromium it finds in `PLAYWRIGHT_BROWSERS_PATH`,
+which Playwright's own container image sets. It then checks the real path of each program it runs, node, git, mkdir, grep, cat, and
+sleep, and refuses one inside either folder, such as a link from an outside folder into the
+checkout. It reads node's own link with a `readlink` that is no link itself, asks node for its path
+from the root folder so a version manager shim picks nothing from the checkout, and runs its own
+git calls with no settings from the home folder, no fsmonitor, hook, or fetch program, and
+`GIT_NO_REPLACE_OBJECTS=1`. `usabl check` reads guarded files from the checkout, while the GitHub
+policy check reads them from the commits, so the script judges only a checkout that holds exactly
+the head commit's files. git status trusts the time and size it recorded for each file, so after it
+makes the result folder, the script has git read every tracked file again from disk into a new
+index made from the head commit, with `GIT_NO_REPLACE_OBJECTS=1`, and names up to ten files whose
+bytes differ, each as a JSON string of printable ASCII. The script accepts a hydrated Git LFS file only when the size and SHA-256 match
+its committed pointer. It checks line endings with the checkout settings. Custom filter programs
+must come from the runner's system configuration. The gate checks local settings in the clone and
+each populated submodule before it compares files. It checks each populated submodule against the commit
+recorded by its parent. The same size and SHA-256 checks apply to its hydrated LFS files.
+A missing submodule directory stops the check. Temporary index writes disable Git's index-change hook.
+The policy check still compares guarded files
+byte for byte. A change from LF to CRLF at checkout can return exit 2 and name the file. A wrong guess is exit 4, never 0: an input that is missing or malformed,
+a commit id whose length is not the repository's hash length, a run outside the top of the
+checkout, a run it cannot start again in a clean environment, a `PATH` entry that is empty,
+relative, or inside the checkout or the result folder, a `HOME`, `TMPDIR`, or
+`PLAYWRIGHT_BROWSERS_PATH` that is empty, relative, or inside either folder, a program whose real
+path is inside either folder, a shallow or sparse clone, a file marked skip-worktree or assume-unchanged, a checkout that is not
+at the head or holds a change or a file git ignores, a tracked file whose bytes on disk are not the
+head commit's, a trusted ref that names no ref of that
+exact name, names no commit, or is a short name git could read as a tag, a base commit missing
+from the clone or not the commit the trusted ref names, an engine or a result folder inside the
+checkout, a build that does not match the digest given, an archive `usabl extract-build` refuses,
+a server that did not start, and a Result that fails the checks or gives no policy answer all
+exit 4 before any verdict is read. Exit 2 is only ever given when accessibility passed, and it
+prints each path in the Result's `dirtyGuardedPaths`, as a JSON string of printable ASCII, so a
+team checks those paths against its owner rules. The script cannot read approvals. The CI gate
+guide says when a team may let exit 2 through and lists what else the generic recipe lacks
+(the comment, the branch rule checks, the forge's choice of base,
+job isolation on a fresh machine and artifact digests, the installer's pin, the sandbox
+setting, the time limits, and the history workflow) and what a team sets up in its own CI for
+each. `.github/CODEOWNERS` names an owner for the script, and this repository's
+`usabl.config.json` lists it in `guardedPaths`. Settings bash reads before the first line
+(`SHELLOPTS` with `onecmd` or `noexec`, tracing with an exported `PS4` that runs a command, and
+under `bash` `BASH_ENV` and a function named `exec`) are not closed, and the script compares paths
+by their letters as written, so a file system that ignores letter case is not covered; the guide
+and the threat model say so. A replace ref the CI's clone fetched is closed by the check of every
+file.
 
 ### 11.5 Mid-task self-check (CLI; MCP optional)
 
@@ -7446,6 +7983,36 @@ adopted page records only the requests sent after `checkPage` was called, so a r
 received while it loaded is not seen, and a screen that declares a response is always a gap
 here. That screen is checked with the CLI.
 
+**Watching a test's own actions.** `watchActions(page)` starts a watch of the actions the test
+performs on the page, for the silent change rule (section 7.5.1, "An additional step source"). Start
+it before `page.goto`. Between actions, wait for a visible result and then for `watch.settled()`.
+Pass the watch to `checkPage` as `options.watch`, or call `watch.stop()` to end it without a report.
+Each page supports one active watch. After it stops, a new watch can observe the same document.
+`checkPage` stops the watch before any provider runs, so its own Tab presses, probes, and flow
+steps are never read as the test's actions. A watch from another page, or a value `watchActions`
+did not return, throws. So does a watch already passed to an earlier `checkPage` call that
+returned a result, because a second report would count each of its actions twice; start a new
+watch for the next actions. A call that threw returned nothing, so a retry with the same watch
+reports the records the watch kept when it stopped, once. A watch that another `checkPage` call is
+still using throws too.
+Each action the rule finds silent, and each it could not judge, is one
+preview draft in `advisory`; none is ever in `failures` or `needsReview`, and none changes the page
+verdict. With a watch, the result also has `observed: { actions, judged, gaps }` and one more
+summary line:
+
+- `watched actions: 0 actions observed, so the silent change rule judged nothing the test did`,
+  when the watch observed none, so a test that performed no trusted action never reads as clean;
+- `watched actions: N action(s) observed, J judged, G not judged; preview, never counted in the
+  verdict`, otherwise. `G` counts every action that was a gap, the actions past the limit of 50
+  among them.
+
+On a page that was not confirmed as its screen, the watch's drafts are dropped with every other
+draft, `observed` is still reported, and the line adds `; their drafts were dropped with every
+other draft, because the page was not confirmed as the screen`. The summary is scrubbed like the
+rest of the result, which joins its lines with spaces. Without a watch, `checkPage` returns what it
+returned before: no `observed` field and no extra line. The watch's output never reaches the gate,
+a receipt, or CI.
+
 ### 11.7 Other coding assistants (seam)
 
 The reference integration uses Claude Code's Stop lifecycle event. The architecture does not
@@ -7481,7 +8048,33 @@ failure; its filesystem port throws on any write so an accidental write fails lo
 reports these surfaces: config, authenticated session, playwright chromium, chromium sandbox, git,
 route manifest, evidence floor, readiness signals, waivers, overlay, stop-hook, the usabl-check
 and usabl-fix skills, cursor, ci, branch-rule, workflow owners, and policy scope, each with a state such as wired,
-missing, drifted, or unknown. The chromium sandbox surface starts Chromium with its sandbox the way
+missing, drifted, or unknown. With the overdue debt policy on, it also reports that policy: wired
+when it sets a deadline, missing when it sets none, with the sentence that says nothing is overdue
+and how to set one. With the policy off the report is the one it was before. When more than one
+`.yml` or `.yaml` file in `.github/workflows/` defines a job named `usabl-required`, or one named
+`usabl-policy`, by its key or its `name`, it also reports the required check as drifted, names each
+file, and says to remove an old gate: GitHub runs every workflow file there, and branch protection
+matches the required check by name, so the job in one file can stand in for the one in another.
+`usabl-policy` counts because it was the required job of a usabl 0.2.0 gate, which has no
+`usabl-required` job; the current gate has a `usabl-policy` job too, so the old one can stand in
+for its check. When a file has the 0.2.0 shape, a `usabl-policy` job and no `usabl-required` job,
+the next step names it and says so. The app gate at `.github/workflows/usabl-gate.yml` and the docs
+gate at `.github/workflows/usabl-docs-gate.yml` both define both jobs, and a repository may run
+both, so that pair alone is not reported; any other file that defines either job beside either of
+them is. The file at the docs gate path is that docs gate only when it is a docs gate draft this
+version recognises, wired or still holding the placeholder, for any branch and either submodule
+form. Any other file there, such as an old app gate, an old docs gate, an earlier 0.3.0 docs gate
+draft, a docs gate edited by hand, or a copy of the app gate, counts as a second gate. Branch
+protection still matches either of that pair's jobs by the one name, and doctor does not report
+that. A file the failsafe YAML reader refuses counts when its text holds either name, and a file
+usabl cannot read makes the report unknown when it could be the second one. With one such file, the
+report is the one it was before. Doctor reads a job's key and a `name` that is plain text, so some
+job shapes are read differently from GitHub. A job whose key is `usabl-required` counts even when
+its `name` is something else, though GitHub reports it under that name. A matrix job with that key
+counts, though GitHub reports each of its jobs as `usabl-required (<value>)`, and so does a job that
+calls a reusable workflow, which GitHub reports as `usabl-required / <job>`. A job whose `name` is
+an expression, such as `${{ 'usabl-required' }}` or a matrix value, does not count. No usabl draft
+has any of these shapes. The chromium sandbox surface starts Chromium with its sandbox the way
 a scan does, opens one blank page, and closes it. It is wired when that works, missing with the fix
 when Chromium reports that it cannot start its sandbox, and unknown when the launch failed for
 another reason, such as a missing Chromium. It writes nothing to the repository. The git surface
@@ -8541,6 +9134,34 @@ not blocking).
 11. The scan browser starts with Chromium's sandbox. Without one, the run says so, or refuses
     with exit 4 when `browserSandbox` is `"require"` (section 22, threat model Threat 14).
 
+### What the scrub reads
+
+`src/surfaces/scrub.ts` removes, from every string that leaves usabl: values under a credential
+key (`token=`, `password: "..."`, `Authorization: Bearer ...`, `storageState`), JWTs, the userinfo
+of an address, and GitHub tokens by their prefix. A quoted password or secret value runs to its
+first quote that no backslash escapes, and with no closing quote on its line, to the end of the
+line. A URL parameter whose name holds a long credential word (`token`, `session`, `secret`,
+`password`, `passwd`, `apikey`, `signature`, `credential`) loses its value, read the way the
+baseline refusal reads names (`src/primitives/credential-query.ts`): after `?`, `&`, `#`, or `;`,
+after percent decoding, and with `=`, `\=`, or `/` after the name, so `orders?token%3D<value>`,
+`app;jsessionid=<value>`, and `orders?api_key/<value>` lose the value. Only the first 1,024
+characters after a mark are read for the name. Each new rule removes some ordinary text too, and
+the threat model lists examples of each; the word is found anywhere in a name, so
+`?secretary=bob` loses its value as well. The overlay receives a screen URL and a coverage gap ref
+scrubbed, so `?session=demo` reaches it as `?session=[REDACTED]` while the live page still holds
+the value. It reads each `[REDACTED]` in a URL-shaped ref or screen URL as one run of characters
+other than `&` and `#`, and matches the rest exactly, so the gap is still shown on that screen. A
+literal match takes priority. If several marked paths match, the one with the most literal characters wins.
+When an affected URL names a matching query or fragment, the overlay uses it to distinguish screens.
+If none matches, it uses the best pathname. A gap attributed to a different affected URL stays on that screen.
+
+It does not read a credential under an ordinary or short parameter name (`?state=`, `?code=`), in
+a path (`/reset/<token>`), in an accessible name or other text with no key word before it, under a
+parameter name longer than 1,024 characters, after an escaped separator beyond that limit, or in base64, unless the value has a shape the
+patterns know. A text the patterns cannot finish, such as a URL user name of millions of backslash
+pairs, is replaced by one fixed note and is never printed in part. Threat 6 in the threat model has
+the full list.
+
 ### Documented seams
 
 - Cryptographic receipt signing via CI OIDC identity.
@@ -8580,9 +9201,13 @@ not blocking).
   every exported function in `src/surfaces/scrub.ts` that takes page text, with no cut to a length.
   This is measured on those shapes, not proven for every input. The dense 1 MB page in
   `test/surfaces/scrub-redaction-time.test.ts` took 0.6 to 0.9 s through `scrubString` on
-  2026-12-09, on a shared eight-core machine under a load of 11 to 19. The test holds the growth
-  ratio and a 10 s limit for that page. The shapes and the functions are listed in the threat model,
-  Threat 9, "Credential-dense input".
+  2026-12-09, on a shared eight-core machine under a load of 11 to 19. With the quoted value and
+  URL parameter shapes added to it later that day, it took 0.8 to 1.8 s under a load of 27 to 30,
+  and with runs of escaped marks and of short parameters added on 2026-12-10, 0.8 s under a load
+  of 17. The slowest single shape at 1 MB is credential-like parameters back to back, 1.5 to 1.9 s.
+  The test holds the growth ratio, a 10 s limit for that page, and the ratio of short parameters at
+  1 MB, and runs each timing in a worker thread with a 90 s deadline. The shapes and the functions
+  are listed in the threat model, Threat 9, "Credential-dense input".
 
 ### Accessibility tree lookups
 
@@ -9417,14 +10042,12 @@ Credibility checks before publishing a recording:
 
 ## 28. WCAG 2.2 coverage map
 
-This section maps every WCAG 2.2 Level A and Level AA success criterion (55 total;
-4.1.1 Parsing was removed in 2.2) to what usabl does about it. This is the honest
-answer to "how much accessibility does this tool ensure?"
+This map links checks to [WCAG 2.2](https://www.w3.org/TR/WCAG22/). Each row describes
+a limited observation. A passing check cannot establish that a whole criterion is met.
 
-Categories:
-
-- **Built (deterministic):** usabl checks this now, mechanically, and can produce
-  `verified` or `regression`.
+- **Built (deterministic)** means a shipped check can identify a specific barrier.
+- **Manual review** means a person needs to evaluate the criterion. A rule in
+  axe-core only contributes evidence if the selected profile runs it.
 - **Stretch (deterministic):** A candidate check to prove the architecture. Not built
   yet.
 - **Planned (deterministic):** Easy to add as a provider. The Page capabilities
@@ -9440,24 +10063,24 @@ Categories:
 
 | SC | Name | Level | usabl | How |
 |---|---|---|---|---|
-| 1.1.1 | Non-text Content | A | Built (axe) + Advisory (quality) | axe checks presence of alt/aria-label (deterministic). Advisory lane judges whether the text is actually useful (model-judgment). Design intake can assert exact approved alt text (deterministic). |
+| 1.1.1 | Non-text Content | A | Built (axe, partial) | axe checks for text alternatives on images. A person must decide whether each alternative conveys the intended meaning. |
 | 1.2.1 | Audio-only/Video-only (Prerecorded) | A | Not applicable | PatternFly admin consoles rarely have prerecorded media. If present, this is a content decision outside the component library. |
 | 1.2.2 | Captions (Prerecorded) | A | Planned | Check for `<track kind="captions">` on video elements. Simple DOM query. |
 | 1.2.3 | Audio Description or Media Alternative | A | Not applicable | Same as 1.2.1. |
 | 1.2.4 | Captions (Live) | AA | Never | Live captioning is a runtime service decision, not a component property. |
 | 1.2.5 | Audio Description (Prerecorded) | AA | Not applicable | Same as 1.2.1. |
 | 1.3.1 | Info and Relationships | A | Built (axe + PF rulepack) | axe checks semantic structure. PF rulepack checks table header association, toolbar labeling, live regions. |
-| 1.3.2 | Meaningful Sequence | A | Built (axe) | axe checks reading order against DOM order. |
+| 1.3.2 | Meaningful Sequence | A | Manual review | Compare the reading sequence with the order needed to understand the content. |
 | 1.3.3 | Sensory Characteristics | A | Advisory | Requires understanding whether instructions rely on shape/color/location. Model-judgment. |
 | 1.3.4 | Orientation | AA | Planned | Set viewport to portrait/landscape, assert no content loss. Uses `setViewport`. |
 | 1.3.5 | Identify Input Purpose | AA | Built (axe) | axe checks autocomplete attributes on common input types. |
-| 1.4.1 | Use of Color | A | Built (axe, partial) | axe flags some color-only information. The eight PF rules do not include a status-color-only check; do not cite a rule that is not in §7.2. |
+| 1.4.1 | Use of Color | A | Built (axe, partial) | `link-in-text-block` checks whether links in text can be distinguished from nearby text. Review other uses of color separately. |
 | 1.4.2 | Audio Control | A | Not applicable | PatternFly admin consoles do not auto-play audio. |
 | 1.4.3 | Contrast (Minimum) | AA | Built (axe) | axe owns color contrast checking. usabl does not reimplement it. |
 | 1.4.4 | Resize Text | AA | Planned | Set zoom to 200%, assert no content loss or overlap. Uses `setZoom`. Not a stretch goal. |
-| 1.4.5 | Images of Text | AA | Built (axe) | axe flags images used as text. |
+| 1.4.5 | Images of Text | AA | Manual review | Inspect text embedded in images and whether live text could replace it. |
 | 1.4.10 | Reflow | AA | Planned | Set viewport to 320px CSS width, assert no horizontal scroll. Uses `setViewport`. |
-| 1.4.11 | Non-text Contrast | AA | Built (axe) | axe checks UI component and graphical object contrast. |
+| 1.4.11 | Non-text Contrast | AA | Manual review | Check contrast for controls, their states and meaningful graphics. |
 | 1.4.12 | Text Spacing | AA | Planned | Inject increased spacing via CSS, assert no content loss. Uses `getComputedStyle` + `setViewport`. |
 | 1.4.13 | Content on Hover or Focus | AA | Planned | Trigger hover/focus content, assert dismissable + hoverable + persistent. Declarative probe. |
 
@@ -9476,12 +10099,12 @@ Categories:
 | 2.4.3 | Focus Order | A | Built (keyboard walk) | The walk records focus order. PF rulepack checks focus-into-dialog and focus-return. "Illogical" order is visible in the transcript; the check does not judge meaning. |
 | 2.4.4 | Link Purpose (In Context) | A | Advisory | Whether link text is descriptive requires understanding intent. Model-judgment. |
 | 2.4.5 | Multiple Ways | AA | Never | Whether there are multiple ways to find a page is an IA decision, not testable per screen. |
-| 2.4.6 | Headings and Labels | AA | Built (axe) + Advisory | axe checks heading structure exists. Whether headings are descriptive is model-judgment. |
+| 2.4.6 | Headings and Labels | AA | Manual review | Decide whether each heading and label describes its topic or purpose. |
 | 2.4.7 | Focus Visible | AA | Stretch | Tab through, compare focused vs unfocused computed styles. The stretch-goal check that *is* a 2.2 A+AA criterion. |
 | 2.4.11 | Focus Not Obscured (Minimum) | AA | Planned | At each focus stop, check whether the element is obscured by sticky/fixed positioned elements. Uses `getComputedStyle` + position checks. |
 | 2.5.1 | Pointer Gestures | A | Never | Whether multi-point or path-based gestures have single-pointer alternatives is application logic. |
 | 2.5.2 | Pointer Cancellation | A | Never | Up-event firing behavior is application logic. |
-| 2.5.3 | Label in Name | A | Built (axe) | axe checks that visible label text is included in the accessible name. |
+| 2.5.3 | Label in Name | A | Manual review | Compare each visible label with the accessible name. The experimental axe rule `label-content-name-mismatch` is inactive in both profiles. |
 | 2.5.4 | Motion Actuation | A | Never | Whether motion-triggered actions have alternatives is application logic. |
 | 2.5.7 | Dragging Movements | AA | Never | Whether drag operations have non-dragging alternatives is application logic. |
 | 2.5.8 | Target Size (Minimum) | AA | Planned | Measure bounding boxes of interactive elements, flag below 24x24 CSS px. Uses `getComputedStyle`/bounding box. Today a `target-size` requirement measures each control a design names (section 13.1), and axe's own `target-size` rule runs only in the docs profile: the docs profile passes the `wcag22aa` tag, and axe runs a rule that is off by default when a tag selects it. The app profile passes no tags, so axe runs only its default rules there, and `target-size` is off by default in axe-core 4.13. |
@@ -9491,14 +10114,14 @@ Categories:
 | SC | Name | Level | usabl | How |
 |---|---|---|---|---|
 | 3.1.1 | Language of Page | A | Built (axe) | axe checks for `lang` attribute on `<html>`. |
-| 3.1.2 | Language of Parts | AA | Built (axe) | axe checks `lang` on elements with different language content. |
+| 3.1.2 | Language of Parts | AA | Built (axe, partial) | `valid-lang` checks language codes where supplied. A person must identify unmarked changes of language. |
 | 3.2.1 | On Focus | A | Built (keyboard walk) | The walk flags observable context changes on focus (document URL change, or focus moving to a different control than the one just focused). It does not judge "unexpected" in the WCAG sense. |
 | 3.2.2 | On Input | A | Planned | Declarative probe: change an input value, assert no unexpected context change. |
 | 3.2.3 | Consistent Navigation | AA | Planned | Compare nav landmarks across surfaces, flag structural differences. Multi-page check. |
 | 3.2.4 | Consistent Identification | AA | Planned | Same function = same label across surfaces. Multi-page comparison. |
 | 3.2.6 | Consistent Help | A | Planned | Check that help mechanisms appear in the same relative order. Multi-page. |
 | 3.3.1 | Error Identification | A | Advisory | Whether errors are identified clearly requires semantic understanding of error states. Partially checkable via aria-invalid + aria-describedby. |
-| 3.3.2 | Labels or Instructions | A | Built (axe) | axe checks that form inputs have labels. |
+| 3.3.2 | Labels or Instructions | A | Built (axe, partial) | `form-field-multiple-labels` flags fields with multiple labels for review. A person must check that labels and instructions explain the required input. |
 | 3.3.3 | Error Suggestion | AA | Advisory | Whether error messages suggest a fix requires understanding content. Model-judgment. |
 | 3.3.4 | Error Prevention (Legal/Financial) | AA | Never | Whether a submission is legal/financial is application context. |
 | 3.3.7 | Redundant Entry | A | Never | Whether previously entered info is auto-populated is application logic. |
@@ -9509,45 +10132,19 @@ Categories:
 | SC | Name | Level | usabl | How |
 |---|---|---|---|---|
 | 4.1.2 | Name, Role, Value | A | Built (axe + PF rulepack + walk) | The core of what usabl checks. axe validates ARIA usage. PF rulepack checks PF-specific name/role/value patterns. The walk reads actual name, role, and state from the accessibility tree. |
-| 4.1.3 | Status Messages | A | Built (PF rulepack) | `pf-toast-live-region` checks that status updates reach assistive technology via live regions. |
+| 4.1.3 | Status Messages | AA | Built (PF rulepack, partial) | `pf-toast-live-region` checks whether a PatternFly toast sits in a live region. It cannot confirm a screen reader spoke the update. |
 
 ### Summary
 
-WCAG 2.2 Level A+AA is **55** criteria (4.1.1 was removed). Counts below match the
-tables, not a rounded marketing total.
-
-| Category | Count | Percentage of Level A+AA |
-|---|---|---|
-| **Built (deterministic)** | 21 | 38% |
-| **Stretch (deterministic, not built)** | 1 (2.4.7) | 2% |
-| **Planned (deterministic, buildable)** | 13 | 24% |
-| **Advisory (model-judgment, never verified)** | 4 | 7% |
-| **Not applicable** (media in admin consoles) | 4 | 7% |
-| **Never** (application logic, human judgment) | 12 | 22% |
-
-Reduced motion is a stretch **provider** (preference injection). It is not a 2.2 A+AA
-row, so it is not in the 55.
-
-**What we can say:**
-
-- As built: usabl mechanically verifies 21 of 55 Level A+AA criteria (38%).
-  With visible-focus stretch, 22 (40%).
-- With the planned providers built: 35 of 55 (64%).
-- With advisory included (surfaced, person decides): 39 of 55 (71%).
-- The remaining 16 (29%) are not applicable to admin consoles (4) or require
-  application logic or human judgment the tool will never replace (12).
-
-**What we do NOT say:**
-
-- "usabl makes your app WCAG compliant." It does not. Compliance requires all
-  criteria including the ones only a human can judge.
-- "usabl covers X% of accessibility." WCAG is not the whole of accessibility.
-  The tool verifies what its checks cover, on the screens it checked.
+Run `usabl verify sensitivity` to see which deliberately introduced defects the
+checks detect. Section 25 lists the two misses and the advisory result from the
+28-case catalog. That measurement applies only to those fixtures. A WCAG assessment
+also needs review of the content, interaction and complete user journeys.
 
 ### Stretch goals (prove the architecture)
 
 Two candidate checks that would prove the provider interface extends without touching
-the gate. Neither is built yet. Only 2.4.7 counts in the 55. Reduced motion is extra.
+the gate. Neither is built yet.
 
 1. **Visible focus indicator** (`focus-indicator` provider, WCAG 2.4.7)
 

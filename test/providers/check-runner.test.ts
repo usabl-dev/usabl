@@ -373,7 +373,7 @@ describe('makeCheckRunner', () => {
   });
 
   it.each([
-    ["browserType.launch: Executable doesn't exist at /example/chrome", 'npx playwright install chromium'],
+    ["browserType.launch: Executable doesn't exist at /example/chrome", 'usabl install --browser'],
     ['browserType.launch: missing system library', 'missing system library'],
   ])('names the browser check when Chromium fails to start: %s', async (message, detail) => {
     const runner = makeCheckRunner({

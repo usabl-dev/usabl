@@ -21,7 +21,7 @@ import { makeFsGlob } from '../../src/deps/fs.js';
 import { makeGitReader } from '../../src/deps/git.js';
 import { REAL_PROCESS_BUDGET_MS } from '../support/timing.js';
 
-const state = vi.hoisted(() => ({ scanned: [] as string[] }));
+const state = vi.hoisted(() => ({ affected: [] as string[], scanned: [] as string[] }));
 
 vi.mock('../../src/deps/build.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../src/deps/build.js')>();
@@ -45,6 +45,12 @@ vi.mock('../../src/deps/build.js', async (importOriginal) => {
   };
 });
 
+vi.mock('../../src/run.js', async (importOriginal) => {
+  const engine = await importOriginal<typeof import('../../src/run.js')>();
+  const { recordAffected } = await import('../support/record-affected.js');
+  return { ...engine, run: recordAffected(engine.run, state.affected) };
+});
+
 const { main } = await import('../../src/cli.js');
 const { makeStopHookRunnerPorts, runStopHookFromStdin } = await import('../../src/surfaces/stop-hook-runner.js');
 const { memoryPinStore } = await import('../support/memory-pin-store.js');
@@ -64,6 +70,7 @@ const config: UsablConfig = {
   guardedPaths: [],
 };
 
+const allScreens = ['home', 'lib', 'nested', 'other'];
 const FAST_PATH = 'stored receipt, not re-scanned';
 const SESSION = '{"session_id":"s1"}';
 const NOT_COVERED = /NOT COVERED \(exit 3\)/u;
@@ -141,10 +148,11 @@ function blockOf(stdout: string): { decision?: string; reason?: string } {
   return stdout.trim() === '' ? {} : (JSON.parse(stdout) as { decision?: string; reason?: string });
 }
 
-async function stop(pins: PinStore): Promise<{ stdout: string; stderr: string; scanned: string[] }> {
+async function stop(pins: PinStore): Promise<{ stdout: string; stderr: string; scanned: string[]; affected: string[] }> {
   const out: string[] = [];
   const decision: string[] = [];
   state.scanned = [];
+  state.affected.length = 0;
   const ports = {
     ...makeStopHookRunnerPorts({ startDir: repo, env: {} }),
     pins,
@@ -156,12 +164,13 @@ async function stop(pins: PinStore): Promise<{ stdout: string; stderr: string; s
     },
   };
   await runStopHookFromStdin(SESSION, ports);
-  return { stdout: decision.join(''), stderr: out.join(''), scanned: [...state.scanned].sort() };
+  return { stdout: decision.join(''), stderr: out.join(''), scanned: [...state.scanned].sort(), affected: [...state.affected].sort() };
 }
 
 /** The first stop of a session answers from the receipt the check minted, and records the pins. */
 async function firstSessionStop(pins: PinStore): Promise<void> {
   state.scanned = [];
+  state.affected.length = 0;
   expect(await main(['check', '--branch-scope'])).toBe(0);
   const first = await stop(pins);
   expect(first.stderr).toContain(FAST_PATH);
@@ -170,24 +179,27 @@ async function firstSessionStop(pins: PinStore): Promise<void> {
 /** A later stop that scanned the screens given, did not block, and reads as verified. */
 async function expectVerified(pins: PinStore, screens: string[]): Promise<void> {
   const next = await stop(pins);
-  expect(next.scanned).toEqual(screens);
+  expect(next.affected).toEqual(screens);
+  expect(next.scanned).toEqual(allScreens);
   expect(next.stdout + next.stderr).not.toMatch(/drift/u);
   expect(blockOf(next.stdout)).toEqual({});
   expect(next.stderr).toMatch(/^VERIFIED \(exit 0\)/mu);
 }
 
 /** What `usabl check --branch-scope` exits with, and the screens it scanned. */
-async function branchCheck(): Promise<{ code: number; scanned: string[] }> {
+async function branchCheck(): Promise<{ code: number; scanned: string[]; affected: string[] }> {
   state.scanned = [];
+  state.affected.length = 0;
   const code = await main(['check', '--branch-scope']);
-  return { code, scanned: [...state.scanned].sort() };
+  return { code, scanned: [...state.scanned].sort(), affected: [...state.affected].sort() };
 }
 
 /** What `usabl check --trusted-ref origin/main`, the CI scan, exits with, and the screens it scanned. */
-async function trustedRefCheck(): Promise<{ code: number; scanned: string[] }> {
+async function trustedRefCheck(): Promise<{ code: number; scanned: string[]; affected: string[] }> {
   state.scanned = [];
+  state.affected.length = 0;
   const code = await main(['check', '--trusted-ref', 'origin/main']);
-  return { code, scanned: [...state.scanned].sort() };
+  return { code, scanned: [...state.scanned].sort(), affected: [...state.affected].sort() };
 }
 
 beforeEach(async () => {
@@ -237,8 +249,8 @@ describe('a commit that removes or moves a submodule', { timeout: REAL_PROCESS_B
       'src/Other.tsx',
     ]);
     await expectVerified(pins, ['lib', 'other']);
-    expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
-    expect(await trustedRefCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+    expect(await branchCheck()).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
+    expect(await trustedRefCheck()).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
   });
 
   it('plans the screens of a submodule a commit moves outside uiFileGlobs, with its new folder emptied', async () => {
@@ -251,7 +263,7 @@ describe('a commit that removes or moves a submodule', { timeout: REAL_PROCESS_B
     await rm(join(repo, 'third_party/lib'), { recursive: true, force: true });
     await mkdir(join(repo, 'third_party/lib'));
     await expectVerified(pins, ['lib', 'other']);
-    expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+    expect(await branchCheck()).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
   });
 
   it('stays not covered when a commit moves a submodule into uiFileGlobs, and plans its old screens too', async () => {
@@ -265,9 +277,10 @@ describe('a commit that removes or moves a submodule', { timeout: REAL_PROCESS_B
     const next = await stop(pins);
     expect(blockOf(next.stdout).reason).toMatch(NOT_COVERED);
     expect(next.stderr).not.toMatch(/^VERIFIED/mu);
-    expect(next.scanned).toEqual(['lib', 'other']);
+    expect(next.affected).toEqual(['lib', 'other']);
+    expect(next.scanned).toEqual(allScreens);
     expect(blockOf(next.stdout).decision).toBe('block');
-    expect(await branchCheck()).toEqual({ code: 3, scanned: ['lib', 'other'] });
+    expect(await branchCheck()).toEqual({ code: 3, affected: ['lib', 'other'], scanned: allScreens });
   });
 
   it('is a coverage gap when the clone never set up the removed submodule, so its commit is not there', async () => {
@@ -286,8 +299,8 @@ describe('a commit that removes or moves a submodule', { timeout: REAL_PROCESS_B
     expect(blockOf(next.stdout).reason).toContain('lib/');
     expect(blockOf(next.stdout).reason).toMatch(/submodule/u);
     expect(blockOf(next.stdout).decision).toBe('block');
-    expect(await branchCheck()).toEqual({ code: 3, scanned: ['other'] });
-    expect(await trustedRefCheck()).toEqual({ code: 3, scanned: ['other'] });
+    expect(await branchCheck()).toEqual({ code: 3, affected: ['other'], scanned: allScreens });
+    expect(await trustedRefCheck()).toEqual({ code: 3, affected: ['other'], scanned: allScreens });
   });
 
   it('plans the screens of a submodule inside the removed one', async () => {
@@ -332,7 +345,7 @@ describe('a commit that removes or moves a submodule', { timeout: REAL_PROCESS_B
       'tools/runner/bin/run.sh',
     ]);
     await expectVerified(pins, ['other']);
-    expect(await branchCheck()).toEqual({ code: 0, scanned: ['other'] });
+    expect(await branchCheck()).toEqual({ code: 0, affected: ['other'], scanned: allScreens });
   });
 });
 
@@ -347,8 +360,10 @@ describe('a working tree change that removes a submodule', { timeout: REAL_PROCE
     await expectVerified(pins, ['lib', 'other']);
     // The plain check reads only the working tree, so it plans the lib screen and no other.
     state.scanned = [];
+    state.affected.length = 0;
     expect(await main(['check'])).toBe(0);
-    expect([...state.scanned].sort()).toEqual(['lib']);
+    expect(state.affected).toEqual(['lib']);
+    expect([...state.scanned].sort()).toEqual(allScreens);
   });
 });
 
@@ -394,7 +409,7 @@ describe('a submodule a linked worktree set up and a change removes', { timeout:
         'src/Other.tsx',
       ]);
       await expectVerified(pins, ['lib', 'other']);
-      expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+      expect(await branchCheck()).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
     });
   });
 
@@ -426,8 +441,8 @@ describe('a commit that moves a submodule to another commit', { timeout: REAL_PR
     expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual(['lib', 'lib/ui/Lib.tsx', 'src/Other.tsx']);
     expect(await makeGitReader({ cwd: repo }).statusZ()).toEqual([]);
     await expectVerified(pins, ['lib', 'other']);
-    expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
-    expect(await trustedRefCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+    expect(await branchCheck()).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
+    expect(await trustedRefCheck()).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
   });
 
   it('plans the screen a bump to a commit that deletes it removes', async () => {
@@ -444,8 +459,8 @@ describe('a commit that moves a submodule to another commit', { timeout: REAL_PR
     git('commit', '-q', '-m', 'bump the vendored library');
     expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual(['lib', 'lib/ui/Lib.tsx', 'src/Other.tsx']);
     await expectVerified(pins, ['lib', 'other']);
-    expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
-    expect(await trustedRefCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+    expect(await branchCheck()).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
+    expect(await trustedRefCheck()).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
   });
 
   it('plans the screens of a submodule removed and replaced by another repository at the same path', async () => {
@@ -467,8 +482,8 @@ describe('a commit that moves a submodule to another commit', { timeout: REAL_PR
       'src/Other.tsx',
     ]);
     await expectVerified(pins, ['lib', 'other']);
-    expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
-    expect(await trustedRefCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+    expect(await branchCheck()).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
+    expect(await trustedRefCheck()).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
   });
 
   it('lists the changed files and plans nothing more when a bump changes only files outside uiFileGlobs', async () => {
@@ -485,7 +500,7 @@ describe('a commit that moves a submodule to another commit', { timeout: REAL_PR
     git('commit', '-q', '-m', 'bump the vendored library');
     expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual(['lib', 'lib/README.md', 'src/Other.tsx']);
     await expectVerified(pins, ['other']);
-    expect(await branchCheck()).toEqual({ code: 0, scanned: ['other'] });
+    expect(await branchCheck()).toEqual({ code: 0, affected: ['other'], scanned: allScreens });
   });
 
   it('is a coverage gap when the clone lacks the commit the trusted side recorded, and plans the files of the new one', async () => {
@@ -526,9 +541,10 @@ describe('a commit that moves a submodule to another commit', { timeout: REAL_PR
     expect(blockOf(next.stdout).reason).toMatch(NOT_COVERED);
     expect(blockOf(next.stdout).reason).toContain('lib/');
     expect(next.stderr).not.toMatch(/^VERIFIED/mu);
-    expect(next.scanned).toEqual(['lib', 'other']);
-    expect(await branchCheck()).toEqual({ code: 3, scanned: ['lib', 'other'] });
-    expect(await trustedRefCheck()).toEqual({ code: 3, scanned: ['lib', 'other'] });
+    expect(next.affected).toEqual(['lib', 'other']);
+    expect(next.scanned).toEqual(allScreens);
+    expect(await branchCheck()).toEqual({ code: 3, affected: ['lib', 'other'], scanned: allScreens });
+    expect(await trustedRefCheck()).toEqual({ code: 3, affected: ['lib', 'other'], scanned: allScreens });
   });
 
   it('is a coverage gap when the new commit cannot be read, and plans the files of the old one', async () => {
@@ -553,9 +569,10 @@ describe('a commit that moves a submodule to another commit', { timeout: REAL_PR
     expect(blockOf(next.stdout).decision).toBe('block');
     expect(blockOf(next.stdout).reason).toMatch(NOT_COVERED);
     expect(next.stderr).not.toMatch(/^VERIFIED/mu);
-    expect(next.scanned).toEqual(['lib', 'other']);
-    expect(await branchCheck()).toEqual({ code: 3, scanned: ['lib', 'other'] });
-    expect(await trustedRefCheck()).toEqual({ code: 3, scanned: ['lib', 'other'] });
+    expect(next.affected).toEqual(['lib', 'other']);
+    expect(next.scanned).toEqual(allScreens);
+    expect(await branchCheck()).toEqual({ code: 3, affected: ['lib', 'other'], scanned: allScreens });
+    expect(await trustedRefCheck()).toEqual({ code: 3, affected: ['lib', 'other'], scanned: allScreens });
   });
 
   it('plans the screens a bump of a submodule inside the bumped one changes', async () => {
@@ -586,7 +603,7 @@ describe('a commit that moves a submodule to another commit', { timeout: REAL_PR
     ]);
     expect(await makeGitReader({ cwd: repo }).statusZ()).toEqual([]);
     await expectVerified(pins, ['nested', 'other']);
-    expect(await branchCheck()).toEqual({ code: 0, scanned: ['nested', 'other'] });
+    expect(await branchCheck()).toEqual({ code: 0, affected: ['nested', 'other'], scanned: allScreens });
   });
 });
 
@@ -601,7 +618,7 @@ describe('a submodule folder that no longer holds the recorded commit', { timeou
     const listed = (await makeGitReader({ cwd: repo }).statusZ()).map((entry) => `${entry.code} ${entry.path}`);
     expect(listed).toEqual(['D lib/README.md', 'D lib/ui/Lib.tsx']);
     await expectVerified(pins, ['lib', 'other']);
-    expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+    expect(await branchCheck()).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
   });
 
   it('plans the screens of the recorded commit when git rm and git submodule add put another repository there', async () => {
@@ -667,8 +684,8 @@ describe('a change that adds a submodule', { timeout: REAL_PROCESS_BUDGET_MS }, 
     ]);
     expect(await makeGitReader({ cwd: repo }).statusZ()).toEqual([]);
     await expectVerified(pins, ['lib', 'other']);
-    expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
-    expect(await trustedRefCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+    expect(await branchCheck()).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
+    expect(await trustedRefCheck()).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
   });
 
   it('is a coverage gap when a commit adds a gitlink whose commit no repository holds', async () => {
@@ -687,9 +704,10 @@ describe('a change that adds a submodule', { timeout: REAL_PROCESS_BUDGET_MS }, 
     expect(blockOf(next.stdout).reason).toMatch(NOT_COVERED);
     expect(blockOf(next.stdout).reason).toContain('lib/');
     expect(next.stderr).not.toMatch(/^VERIFIED/mu);
-    expect(next.scanned).toEqual(['other']);
-    expect(await branchCheck()).toEqual({ code: 3, scanned: ['other'] });
-    expect(await trustedRefCheck()).toEqual({ code: 3, scanned: ['other'] });
+    expect(next.affected).toEqual(['other']);
+    expect(next.scanned).toEqual(allScreens);
+    expect(await branchCheck()).toEqual({ code: 3, affected: ['other'], scanned: allScreens });
+    expect(await trustedRefCheck()).toEqual({ code: 3, affected: ['other'], scanned: allScreens });
   });
 
   it('passes when the added submodule holds no screen file', async () => {
@@ -706,7 +724,7 @@ describe('a change that adds a submodule', { timeout: REAL_PROCESS_BUDGET_MS }, 
       'tools/runner/bin/run.sh',
     ]);
     await expectVerified(pins, ['other']);
-    expect(await branchCheck()).toEqual({ code: 0, scanned: ['other'] });
+    expect(await branchCheck()).toEqual({ code: 0, affected: ['other'], scanned: allScreens });
   });
 
   it('plans the screens of a submodule inside the added one', async () => {
@@ -731,7 +749,7 @@ describe('a change that adds a submodule', { timeout: REAL_PROCESS_BUDGET_MS }, 
       'src/Other.tsx',
     ]);
     await expectVerified(pins, ['lib', 'nested', 'other']);
-    expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'nested', 'other'] });
+    expect(await branchCheck()).toEqual({ code: 0, affected: ['lib', 'nested', 'other'], scanned: allScreens });
   });
 
   it('plans the screens of a submodule git submodule add adds and nothing commits yet', async () => {
@@ -766,8 +784,8 @@ describe('a submodule whose git folder sits inside its own folder', { timeout: R
       'src/Other.tsx',
     ]);
     await expectVerified(pins, ['lib', 'other']);
-    expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
-    expect(await trustedRefCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+    expect(await branchCheck()).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
+    expect(await trustedRefCheck()).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
   });
 
   it('plans the screen a bump of such a submodule changes', async () => {
@@ -785,8 +803,8 @@ describe('a submodule whose git folder sits inside its own folder', { timeout: R
     git('commit', '-q', '-m', 'bump the vendored library');
     expect(await makeGitReader({ cwd: repo }).diffNameOnly('origin/main')).toEqual(['lib', 'lib/ui/Lib.tsx', 'src/Other.tsx']);
     await expectVerified(pins, ['lib', 'other']);
-    expect(await branchCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
-    expect(await trustedRefCheck()).toEqual({ code: 0, scanned: ['lib', 'other'] });
+    expect(await branchCheck()).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
+    expect(await trustedRefCheck()).toEqual({ code: 0, affected: ['lib', 'other'], scanned: allScreens });
   });
 });
 
@@ -795,7 +813,7 @@ describe('a submodule whose git folder sits inside its own folder', { timeout: R
 // checkout when the repository had no .gitmodules file at install time; with one, it sets up
 // submodules (test/install/ci-submodules-clone.test.ts).
 describe('a submodule bump read by a CI checkout that sets up no submodule', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
-  async function ciCheck(bumped: string, source: string, file: string): Promise<{ code: number; scanned: string[] }> {
+  async function ciCheck(bumped: string, source: string, file: string): Promise<{ code: number; scanned: string[]; affected: string[] }> {
     const tools = await sourceRepo('tools-source', { 'bin/run.sh': 'echo 1\n' });
     const lib = await libSource();
     await setUp(async () => {
@@ -813,16 +831,17 @@ describe('a submodule bump read by a CI checkout that sets up no submodule', { t
     gitIn(ci, 'checkout', '-q', git('rev-parse', 'HEAD').trim());
     process.chdir(ci);
     state.scanned = [];
+    state.affected.length = 0;
     const code = await main(['check', '--trusted-ref', base]);
-    return { code, scanned: [...state.scanned].sort() };
+    return { code, scanned: [...state.scanned].sort(), affected: [...state.affected].sort() };
   }
 
   it('passes a bump of a submodule no glob can reach, though the clone cannot read it', async () => {
-    expect(await ciCheck('tools/runner', 'tools-source', 'bin/run.sh')).toEqual({ code: 0, scanned: ['other'] });
+    expect(await ciCheck('tools/runner', 'tools-source', 'bin/run.sh')).toEqual({ code: 0, affected: ['other'], scanned: allScreens });
   });
 
   it('is a coverage gap for a bump of a submodule a glob reaches, which the clone cannot read', async () => {
-    expect(await ciCheck('lib', 'lib-source', 'ui/Lib.tsx')).toEqual({ code: 3, scanned: ['other'] });
+    expect(await ciCheck('lib', 'lib-source', 'ui/Lib.tsx')).toEqual({ code: 3, affected: ['other'], scanned: allScreens });
   });
 });
 

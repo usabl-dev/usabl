@@ -18,6 +18,7 @@
  */
 import type {
   AffectedScreen,
+  AdditionalScreen,
   Coverage,
   CoverageGap,
   Deps,
@@ -28,7 +29,7 @@ import type {
   RequirementBundle,
   UsablConfig,
 } from '../contracts/index.js';
-import { computeCoverage, UNFOLLOWED_ALIAS_CONFIG_REASON } from '../coverage/planner.js';
+import { computeCoverage } from '../coverage/planner.js';
 import { parseDocsManifest, type DocsManifest } from '../coverage/docs-manifest.js';
 import { computeDocsCoverage, type DocsCoverage } from '../coverage/docs-planner.js';
 import { DONE_CONDITIONS } from '../coverage/completeness.js';
@@ -63,6 +64,7 @@ export interface BriefScreen {
   id: string;
   url: string;
   reachedBy: BriefReach[];
+  scanReason?: string;
   checks: BriefCheck[];
   needsLiveScan: boolean;
 }
@@ -168,6 +170,7 @@ export function normalizeTaskFiles(files: readonly string[], place: { root: stri
 /** The app and docs plans for a list of changed files, joined the way run() joins them. */
 interface JoinedPlan {
   affected: AffectedScreen[];
+  additionalScreens: AdditionalScreen[];
   nothingToCheck: boolean;
   unresolvedFiles: string[];
   gaps: CoverageGap[];
@@ -184,6 +187,7 @@ async function planFor(
   const docs: DocsCoverage = computeDocsCoverage(docsManifest, changed);
   return {
     affected: [...discovered.affected, ...docs.affected],
+    additionalScreens: discovered.additionalScreens ?? [],
     nothingToCheck: discovered.nothingToCheck && docs.nothingToCheck,
     unresolvedFiles: [...discovered.unresolvedFiles, ...docs.unresolvedFiles],
     gaps: [...discovered.gaps, ...docs.gaps],
@@ -199,7 +203,6 @@ function viaOf(screen: AffectedScreen): string {
     case 'docs-manifest':
       return 'docs page sources';
     case 'wide-blast':
-      if (screen.reason === UNFOLLOWED_ALIAS_CONFIG_REASON) return 'every screen, for a tsconfig extends or references entry usabl could not follow';
       if (screen.reason !== undefined) return 'dependency change';
       return screen.profile === 'docs' ? 'docs shared glob' : 'wide blast glob';
   }
@@ -303,13 +306,15 @@ export async function makeBrief(input: BriefInput): Promise<Brief> {
 
   // A check that needs a live page cannot be met by a static-only run.
   const live = new Set(providers.filter((provider) => provider.capabilities.includes('live')).map((p) => p.id));
-  const screens: BriefScreen[] = plan.affected.map((screen) => {
-    const planned: PlannedScreen = { id: screen.screenId, profile: screen.profile ?? 'app' };
+  const screens: BriefScreen[] = [...plan.affected, ...plan.additionalScreens].map((screen) => {
+    const planned: PlannedScreen = { id: screen.screenId, profile: ('profile' in screen && screen.profile) || 'app' };
     const checks = checksFor(providers, planned);
     return {
       id: screen.screenId,
       url: screen.url,
-      reachedBy: reachers.get(screen.screenId) ?? [{ file: null, via: viaOf(screen) }],
+      ...('provenance' in screen
+        ? { reachedBy: reachers.get(screen.screenId) ?? [{ file: null, via: viaOf(screen) }] }
+        : { reachedBy: [], scanReason: screen.reason }),
       checks,
       needsLiveScan: checks.some((check) => check.applies && live.has(check.id)),
     };

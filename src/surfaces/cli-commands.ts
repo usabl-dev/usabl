@@ -102,6 +102,11 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
         name: '--partial',
         help: 'Record only the screens that scanned cleanly instead of refusing on gaps.',
       },
+      {
+        name: '--due',
+        value: '<date>',
+        help: 'Record when the accepted debt must be fixed, such as 2027-03-01.',
+      },
       TRUSTED_REF_FLAG,
       CONFIG_FLAG,
     ],
@@ -152,7 +157,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
   },
   {
     name: 'debt',
-    usage: 'usabl debt [ledger] [options]',
+    usage: 'usabl debt [ledger|overdue|policy [on|off]] [options]',
     summary: 'List the accessibility debt that remains, by screen and rule.',
     flags: [
       { name: '--json', help: 'Print the debt, or the ledger, as JSON instead of text.' },
@@ -165,6 +170,10 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
         name: '--trusted-ref',
         value: '<git-ref>',
         help: 'Read the floor from this git ref. For ledger, default: HEAD.',
+      },
+      {
+        ...CONFIG_FLAG,
+        help: 'Read and write the policy here. Default: usabl.config.json.',
       },
     ],
   },
@@ -213,6 +222,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     usage: 'usabl install <one target flag> [options]',
     summary: 'Set up one integration. Name exactly one target flag.',
     flags: [
+      { name: '--browser', help: 'Install the Chromium revision used by usabl.' },
       { name: '--overlay', help: 'Target: the browser overlay in the Vite or webpack dev server.' },
       { name: '--claude', help: 'Target: the Claude Code Stop hook.' },
       { name: '--claude-skill', help: 'Target: the /usabl-check and /usabl-fix skills.' },
@@ -249,13 +259,13 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
   },
   {
     name: 'enforce',
-    usage: 'usabl enforce accessibility|policy [options] < usabl-result.json',
+    usage: 'usabl enforce accessibility|policy|policy-refs [options] < result.json',
     summary: 'Turn a JSON result on stdin into a CI status for the CI workflow.',
     flags: [
       {
         name: '--trusted-ref',
         value: '<git-ref>',
-        help: 'Needed for enforce policy: the git ref that holds the trusted policy.',
+        help: 'Use a trusted ref for policy and a full base commit ID for policy-refs.',
       },
     ],
   },

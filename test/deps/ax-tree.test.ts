@@ -10,9 +10,11 @@ import {
   AX_TREE_TIME_BUDGET_MS,
   DESIGN_AX_TREE_NODE_LIMIT,
   axTreeFromCdp,
+  isValueRole,
   readDesignAxTree,
   readFullAxTree,
   sortStateFrom,
+  withActedValue,
 } from '../../src/deps/ax-tree.js';
 import { makeFakePage } from '../../src/deps/fakes.js';
 
@@ -98,6 +100,27 @@ describe('axTreeFromCdp', () => {
       states: { selected: 'false', pressed: 'true' },
       busy: true,
     });
+  });
+
+  it('reads the nodes aria-describedby names, and adds the field only when there is one', () => {
+    const described = axTreeFromCdp({
+      nodes: [
+        { nodeId: '1', backendDOMNodeId: 1, ignored: false, role: { value: 'RootWebArea' }, name: { value: 'Rows' }, childIds: ['3', '9'] },
+        {
+          nodeId: '3',
+          backendDOMNodeId: 3,
+          ignored: false,
+          role: { value: 'button' },
+          name: { value: 'Save' },
+          parentId: '1',
+          childIds: [],
+          properties: [{ name: 'describedby', value: { type: 'idrefList', value: 'tip', relatedNodes: [{ backendDOMNodeId: 9, idref: 'tip' }] } }],
+        },
+        { nodeId: '9', backendDOMNodeId: 9, ignored: false, role: { value: 'tooltip' }, name: { value: '' }, parentId: '1', childIds: [] },
+      ],
+    });
+    expect(described.nodes.find((node) => node.nodeId === 3)?.describedBy).toEqual([9]);
+    expect(described.nodes.find((node) => node.nodeId === 9)).not.toHaveProperty('describedBy');
   });
 
   it('never reads a value: a field keeps its name and states, and the text inside it is left out', () => {
@@ -353,6 +376,29 @@ describe('axTreeFromCdp', () => {
       expect(
         axTreeFromCdp(ACTED, { actedValue: { nodeId: 999, texts: ['417'] } }).nodes.some((entry) => entry.nameWithoutActedValue !== undefined),
       ).toBe(false);
+    });
+
+    // A read made before the control was known, such as the watch's read at rest, can be given the
+    // same names later, from the texts the value showed as while that read was current.
+    it('gives an earlier read the acted value taken out of the same names, on a copy, and can take out an earlier acted value', () => {
+      const ACTED = {
+        nodes: [...VALUES.nodes, node(200, 1, 'row', contents('417 Kept')), node(201, 200, 'slider', labelled('Age')), node(203, 1, 'cell', contents('417'))],
+      };
+      const earlier = axTreeFromCdp(ACTED).nodes;
+      const given = withActedValue(earlier, { nodeId: 201, texts: ['417'] });
+      expect(given.find((entry) => entry.nodeId === 200)?.nameWithoutActedValue).toBe(' Kept');
+      expect(given.find((entry) => entry.nodeId === 203)?.nameWithoutActedValue).toBeUndefined();
+      expect(earlier.some((entry) => entry.nameWithoutActedValue !== undefined)).toBe(false);
+      // A read made for another acted control keeps no name with its value taken out.
+      const forOther = axTreeFromCdp(ACTED, { actedValue: { nodeId: 201, texts: ['417'] } }).nodes;
+      expect(withActedValue(forOther, null).some((entry) => entry.nameWithoutActedValue !== undefined)).toBe(false);
+      expect(forOther.find((entry) => entry.nodeId === 200)?.nameWithoutActedValue).toBe(' Kept');
+    });
+
+    it('says which roles hold a value without being editable', () => {
+      expect(['slider', 'spinbutton', 'combobox', 'listbox', 'progressbar', 'meter', 'scrollbar'].every(isValueRole)).toBe(true);
+      expect(['button', 'textbox', 'row', 'link'].some(isValueRole)).toBe(false);
+      expect(isValueRole(null)).toBe(false);
     });
 
     it('keeps each control, its own name, and the nodes under it with their states', () => {
