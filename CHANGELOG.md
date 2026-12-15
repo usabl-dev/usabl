@@ -642,6 +642,10 @@ The 0.3.0-rc.1 candidate changes how pull requests are checked, how fixes to exi
 
 ### Fixed
 
+- The generated history workflow removes Git credentials after checkout and supplies them
+  again for the history fetch and push. The installer explains how to protect other branches
+  and tags. Run `usabl install --ci` to update an unedited workflow and keep its engine pin.
+
 - Screen selection checks every declared use of a changed file, including uses outside
   `uiFileGlobs`. Global files also check configured screen states. Each route with a
   declared URL override uses that URL on every scan. Baseline, history and floor pruning

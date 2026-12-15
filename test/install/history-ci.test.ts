@@ -3,10 +3,12 @@
  * security-critical in the same way the gate is: the job that runs the application must never hold
  * write access, and the one job that writes must run no application code and never force a push.
  */
+import { execFileSync } from 'node:child_process';
 import { load } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
 import { matchGlob } from '../../src/primitives/match-glob.js';
 import type { InstallFs } from '../../src/install/index.js';
+import { ENGINE_CHECK } from '../../src/install/artifact-fetch.js';
 import { countDraftEngineRefLines, EXPECTED_ENGINE_REF_LINES, USABL_GATE_WORKFLOW, USABL_GATE_WORKFLOW_PATH } from '../../src/install/ci.js';
 import { installCi, USABL_HISTORY_WORKFLOW, USABL_HISTORY_WORKFLOW_PATH } from '../../src/install/history-ci.js';
 
@@ -120,6 +122,52 @@ describe('the history workflow', () => {
     }
   });
 
+  it('removes checkout credentials before downloading the history artifacts', () => {
+    const steps = parsed.jobs['history-append']!.steps;
+    const checkout = steps.find((step) => step.uses?.startsWith('actions/checkout@'));
+    expect(checkout?.with?.['persist-credentials']).toBe(false);
+    expect(steps.filter((step) => step.env?.HISTORY_TOKEN)).toEqual([steps.at(-1)]);
+    expect(steps.at(-1)?.env?.HISTORY_TOKEN).toBe('${{ github.token }}');
+  });
+
+  it('passes the token to Git only for the history fetch and push, including a retry', () => {
+    const run = parsed.jobs['history-append']!.steps.at(-1)!.run!;
+    const check = ENGINE_CHECK.replace(/^ {10}/gm, '');
+    expect(run).toContain(check);
+    // Run the generated shell with stand-ins for the digest check, Git and the engine.
+    const script = `
+      set -eu
+      tries=0
+      git() {
+        test "$HISTORY_TOKEN" = fixture || exit 10
+        [[ "$*" != *fixture* ]] || exit 12
+        [[ "$4" = credential.https://example.test.helper=* ]] || exit 13
+        while [ "$1" = -c ]; do shift 2; done
+        echo "$*"
+        if [ "$1" = push ]; then
+          tries=$((tries + 1))
+          test "$tries" = 2
+        fi
+      }
+      node() {
+        test -z "$(printenv HISTORY_TOKEN writer_secret || true)" || exit 11
+        echo "engine $2 $3"
+      }
+      ${run.replace(check, ':')}
+    `;
+    const output = execFileSync('bash', ['-c', script], {
+      env: { PATH: process.env.PATH, HISTORY_TOKEN: 'fixture', GITHUB_SERVER_URL: 'https://example.test', RUNNER_TEMP: '/tmp', RECORD_PATH: 'record' },
+      encoding: 'utf8',
+    });
+    expect(output.trim().split('\n').filter((line) => !line.startsWith('push attempt'))).toEqual(
+      Array(2).fill([
+        'fetch --no-tags origin +refs/heads/usabl/history:refs/remotes/origin/usabl/history',
+        'engine history append',
+        'push origin refs/heads/usabl/history:refs/heads/usabl/history',
+      ]).flat(),
+    );
+  });
+
   it('carries the engine pin sentinel the same number of times as the gate', () => {
     expect(countDraftEngineRefLines(USABL_HISTORY_WORKFLOW)).toBe(EXPECTED_ENGINE_REF_LINES);
   });
@@ -136,6 +184,9 @@ describe('installCi', () => {
     expect(fs.store[USABL_HISTORY_WORKFLOW_PATH]).toBe(USABL_HISTORY_WORKFLOW);
     expect(result.message).toContain(USABL_HISTORY_WORKFLOW_PATH);
     expect(result.message).toContain('contents: write');
+    expect(result.message).toContain('applies to the repository');
+    expect(result.message).toContain('Protect other branches and tags separately');
+    expect(result.message).not.toContain('keep that write on the history branch only');
   });
 
   it('is a no-op on a second run', async () => {

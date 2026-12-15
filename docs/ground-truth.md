@@ -1025,6 +1025,23 @@ Marks any focus it cannot confirm as `unverified` rather than passing. Does not 
 on a focus trap. On every live scan it also runs the stop role rule, `voicing/stop-no-role`, on
 each stop: a preview check that the stop has a role a screen reader can say (section 7.5.2).
 
+**What a scan observes.** After the screen is ready, the CLI records a transcript before
+running providers. By default it presses Tab 50 times. After each press the step runner reads
+the focused path and accessibility node, checks whether focus is readable and on the body,
+then reads the announcements. It saves only the stops before the first repeated path.
+The remaining presses still happen. A focus handler can add or remove a control on a later visit.
+
+The CLI returns focus to the body and waits for temporary content from the scan to clear.
+Providers see the resulting page, including changes made by focus handlers. The keyboard
+provider starts its own walk from the body. For each readable control it checks, the step
+runner reads the node first. The provider then checks the stop and reads the node again
+for its findings. The two reads can observe different states. Playwright's `checkPage`
+runs the providers without the CLI's preliminary transcript.
+
+The Chromium tests in `test/providers/keyboard-walk.real.integration.test.ts` cover both
+directions. On the fifth visit, one page adds an unnamed button and another removes it.
+Stopping at the first repeated path can miss a new issue or report one that has disappeared.
+
 **How the walk ends.** The walk starts on the body. Only focus on the body can complete it: a
 browser moves focus there after the last control on the page. A script that blurs a control
 when it gets focus, or a keydown handler that stops Tab and drops focus, also leaves focus on
@@ -7601,9 +7618,11 @@ not an http loopback origin with an explicit port fails the job before the appli
 the scan, runs only the checked engine and no npm, appends the record with
 `usabl history append`, and pushes `usabl/history` without force, fetching and trying again when
 a push loses a race. It is the one job that holds `contents: write`, the one permission tracking
-needs. GitHub cannot narrow that permission to one branch; a ruleset on `usabl/history` can. A
-team that cannot grant it leaves the file out and keeps the floor-only behavior, and every run
-says tracking is off. This repository's own workflows do not run it.
+needs. This permission applies to the repository. Checkout removes its credentials before the
+artifact steps. The append step passes its token to Git for fetch and push. The engine command
+does not inherit that variable. Block force pushes and deletion on `usabl/history`. Protect other
+branches and tags separately. A team that cannot grant write access leaves the file out. Each run
+then uses the committed floor and reports that tracking is off. This repository's own workflows do not run it.
 
 **Other CI systems.** `ci/usabl-gate.sh` is the gate for a CI other than GitHub Actions: a POSIX
 shell script a team runs from the engine checkout at the commit it pins, so the script matches

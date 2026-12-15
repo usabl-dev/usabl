@@ -1232,12 +1232,11 @@ export function earlierForm(draft: string, text: EarlierText): string {
 }
 
 /**
- * Which change separates this draft from an earlier one usabl still recognizes, newest first:
- * latest is the draft before the newest change to this draft alone (see `latest` below), timeouts
- * the one before every job had a time limit, download the one before each download chunk was
- * written whole, and previous the one before the latest change to the draft's own text.
+ * Each name identifies an earlier draft. The writer draft saved checkout credentials.
+ * The latest draft here predates the overdue job or the latest gate changes. The older
+ * drafts predate job time limits, complete chunk writes or earlier workflow changes.
  */
-export type PreviousChange = 'latest' | 'timeouts' | 'download' | 'previous';
+export type PreviousChange = 'writer' | 'latest' | 'timeouts' | 'download' | 'previous';
 
 // The earlier drafts of one draft, newest first. `latest` holds the parts the newest change added,
 // as [this draft, the draft before it], and is taken out first. A job it adds carries its own time
@@ -1250,10 +1249,12 @@ function earlierRevisions(
   draft: string,
   previous: EarlierText,
   latest: EarlierText = [],
+  writer: EarlierText = [],
 ): Array<{ draft: string; change: PreviousChange }> {
   const beforeLatest = earlierForm(draft, latest);
   const revisions: Array<{ draft: string; change: PreviousChange }> =
     beforeLatest === draft ? [] : [{ draft: beforeLatest, change: 'latest' }];
+  if (writer.length > 0) revisions.unshift({ draft: earlierForm(draft, writer), change: 'writer' });
   const beforeTimeouts = earlierForm(beforeLatest, TIMEOUT_TEXT);
   if (beforeTimeouts !== beforeLatest) revisions.push({ draft: beforeTimeouts, change: 'timeouts' });
   const oldDownload = earlierForm(beforeTimeouts, PREVIOUS_DOWNLOAD_TEXT);
@@ -1349,6 +1350,7 @@ export async function planWorkflow(
   otherForm: string | null = null,
   previous: EarlierText = [],
   latest: EarlierText = [],
+  writer: EarlierText = [],
 ): Promise<CiPlan> {
   const draft = engineRef === null ? placeholderDraft : pinEngineRef(placeholderDraft, engineRef);
   const raw = await fs.readFile(path);
@@ -1382,7 +1384,7 @@ export async function planWorkflow(
   }
   const forms = otherForm === null ? [placeholderDraft] : [placeholderDraft, otherForm];
   for (const form of forms) {
-    for (const revision of earlierRevisions(form, previous, latest)) {
+    for (const revision of earlierRevisions(form, previous, latest, writer)) {
       const match = matchWorkflow(raw, revision.draft);
       if (match.state === 'wired' || match.state === 'unpinned') {
         const keptPin = match.state === 'wired' ? match.ref : null;
@@ -1584,13 +1586,15 @@ export async function applyWorkflowPlan(
     const limits =
       ' This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.';
     const change =
-      previous?.change === 'latest'
-        ? `.${latestChange}`
-        : previous?.change === 'timeouts'
-          ? `. This draft sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.${latestChange}`
-          : previous?.change === 'download'
-            ? `. This draft writes each complete download chunk to disk.${limits}${latestChange}`
-            : `${previousChange}${limits}${latestChange}`;
+      previous?.change === 'writer'
+        ? '. This draft removes checkout credentials before the history job downloads artifacts.'
+        : previous?.change === 'latest'
+          ? `.${latestChange}`
+          : previous?.change === 'timeouts'
+            ? `. This draft sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.${latestChange}`
+            : previous?.change === 'download'
+              ? `. This draft writes each complete download chunk to disk.${limits}${latestChange}`
+              : `${previousChange}${limits}${latestChange}`;
     const kept = (pin: string | null): string => (pin === null ? '' : ` The engine pin ${pin} is kept.`);
     const review = ' Review the file and commit it: the change is only on disk until you do.';
     // The previous draft in the other submodule form also changes the checkout steps.
@@ -1934,12 +1938,13 @@ export function classifyBranchedWorkflow(
   draftFor: (branch: string, submodules?: boolean) => string,
   previous: EarlierText = [],
   latest: EarlierText = [],
+  writer: EarlierText = [],
 ): GateWorkflowState {
   if (raw === null) return 'missing';
   const branch = workflowTriggerBranch(raw, event);
   if (branch === null) return 'drifted';
   const drafts = [draftFor(branch, false), draftFor(branch, true)];
-  const forms = [...drafts, ...drafts.flatMap((draft) => earlierRevisions(draft, previous, latest).map((revision) => revision.draft))];
+  const forms = [...drafts, ...drafts.flatMap((draft) => earlierRevisions(draft, previous, latest, writer).map((revision) => revision.draft))];
   for (const form of forms) {
     const state = classifyWorkflow(raw, form);
     if (state !== 'drifted') return state;
