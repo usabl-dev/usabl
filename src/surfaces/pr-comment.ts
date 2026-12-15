@@ -1298,7 +1298,7 @@ function stopObservation(stop: TranscriptStop): string {
 function renderAnnouncements(result: Result): CommentSection {
   const before = [
     '### Keyboard stops (current run)',
-    "_Source data includes Chromium's accessibility tree and live region updates. No screen reader ran. No comparison with the base run._",
+    "_Values from Chromium's accessibility tree and live region updates. No screen reader ran. No comparison with the base run._",
   ];
   const items: CommentItem[] = [];
 
