@@ -9,7 +9,7 @@
      tabs and the outcome simulator, and it is pinned by hash rather than allowed by
      'unsafe-inline': edit the script and the browser refuses to run it. A test
      recomputes the hash from this file so the two can never drift apart. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data:; script-src 'sha256-90Yjrk+7rxKCAATckh3O5KGykQOcUTqcq63DTbwuxp0='; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; upgrade-insecure-requests">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data:; script-src 'sha256-ZuQrBhAZpOlSRz0ydzNMRXXma/wRrzWW3MXnm/txf9E='; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; upgrade-insecure-requests">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow, noarchive">
 <title>usabl: how it works</title>
@@ -931,18 +931,18 @@ kbd {
       <tbody>
         <tr>
           <th scope="row"><span class="chip ok">verified</span></th><td><code>0</code></td>
-          <td>Every screen in the blast radius was scanned cleanly and no new barrier appeared.</td>
+          <td>The required checks ran. No barrier or overdue debt blocked the change.</td>
           <td>Nothing. A receipt was minted for this exact tree.</td>
         </tr>
         <tr>
           <th scope="row"><span class="chip bad">regression</span></th><td><code>1</code></td>
-          <td>A new barrier appeared that the project has not already agreed to accept.</td>
-          <td>Fix it. This is the only outcome that means "you broke something".</td>
+          <td>A new barrier or overdue debt on an affected screen blocked the change.</td>
+          <td>Fix the reported barriers. Check the deadline if the barrier was already recorded.</td>
         </tr>
         <tr>
           <th scope="row"><span class="chip pol">approval_required</span></th><td><code>2</code></td>
-          <td>A policy file changed: the config, the accepted debt list, the waiver list, or a route manifest.</td>
-          <td>Get a code owner to approve the policy change. No amount of accessibility work clears this.</td>
+          <td>A guarded file changed or the design requirements could not be loaded.</td>
+          <td>Repair invalid requirements. A code owner must approve changes to guarded files.</td>
         </tr>
         <tr>
           <th scope="row"><span class="chip warn">not_covered</span></th><td><code>3</code></td>
@@ -951,7 +951,7 @@ kbd {
         </tr>
         <tr>
           <th scope="row"><span class="chip idle">idle</span></th><td><code>0</code></td>
-          <td>No user interface file changed, so there was nothing to prove.</td>
+          <td>The changes required no screen checks.</td>
           <td>Nothing. usabl stays quiet rather than claim credit for work it did not do.</td>
         </tr>
         <tr>
@@ -967,30 +967,30 @@ kbd {
     <div class="fig-frame">
       <svg viewBox="0 0 1000 330" class="dg" role="img" aria-labelledby="f4t f4d">
         <title id="f4t">How the gate picks one of the six outcomes</title>
-        <desc id="f4d">A decision tree read left to right. First question: did a policy file change? If yes, the outcome is approval required with exit code 2, and nothing else is considered. If no, second question: did any user interface file change? If no, the outcome is idle with exit code 0. If yes, third question: did a new barrier appear that the floor does not accept? If yes, the outcome is regression with exit code 1. If no, fourth question: was anything left unchecked or unconfirmed? If yes, the outcome is not covered with exit code 3. If no, the outcome is verified with exit code 0 and a receipt is minted. A separate note shows that a crash at any point produces no verdict with exit code 4.</desc>
+        <desc id="f4d">A change to a guarded file or a failure to load design requirements gives approval required, exit 2. Otherwise, if no screen check is needed, the run is idle, exit 0. A new blocking barrier or blocking overdue debt gives regression, exit 1. Incomplete coverage or an undecided check gives not covered, exit 3. Otherwise the result is verified, exit 0. A failed run produces no verdict, exit 4.</desc>
 
-        <text x="8" y="20" class="t-cap">DECISION ORDER, TOP TO BOTTOM. THE FIRST YES WINS.</text>
+        <text x="8" y="20" class="t-cap">FOLLOW EACH ANSWER FROM TOP TO BOTTOM.</text>
 
         <g>
           <rect x="14" y="40" width="200" height="52" class="box-pol"/>
-          <text x="114" y="62" class="t" text-anchor="middle">Policy file changed?</text>
-          <text x="114" y="80" class="t-sm" text-anchor="middle">config, floor, waivers, routes</text>
+          <text x="114" y="62" class="t" text-anchor="middle">Policy issue?</text>
+          <text x="114" y="80" class="t-sm" text-anchor="middle">change or load failure</text>
         </g>
         <path d="M218 66 H300" class="ln" marker-end="url(#ah4)"/>
         <text x="258" y="58" class="t-mono" text-anchor="middle">YES</text>
         <rect x="306" y="42" width="196" height="48" class="box-pol"/>
         <text x="404" y="62" class="t" text-anchor="middle" fill="#274060">approval_required</text>
         <text x="404" y="80" class="t-mono" text-anchor="middle">EXIT 2</text>
-        <text x="524" y="60" class="t-sm">A code owner must approve.</text>
-        <text x="524" y="78" class="t-sm">Accessibility cannot override this.</text>
+        <text x="524" y="60" class="t-sm">Review changed policy.</text>
+        <text x="524" y="78" class="t-sm">Repair invalid requirements.</text>
 
         <path d="M114 96 V116" class="ln"/>
         <text x="132" y="112" class="t-mono">NO</text>
 
         <g>
           <rect x="14" y="118" width="200" height="52" class="box-2"/>
-          <text x="114" y="140" class="t" text-anchor="middle">Any UI file changed?</text>
-          <text x="114" y="158" class="t-sm" text-anchor="middle">tests do not count</text>
+          <text x="114" y="140" class="t" text-anchor="middle">Screen checks needed?</text>
+          <text x="114" y="158" class="t-sm" text-anchor="middle">see the coverage plan</text>
         </g>
         <path d="M218 144 H300" class="ln" marker-end="url(#ah4)"/>
         <text x="258" y="136" class="t-mono" text-anchor="middle">NO</text>
@@ -1004,15 +1004,15 @@ kbd {
 
         <g>
           <rect x="14" y="196" width="200" height="52" class="box-hot"/>
-          <text x="114" y="218" class="t" text-anchor="middle">New barrier?</text>
-          <text x="114" y="236" class="t-sm" text-anchor="middle">not already in the floor</text>
+          <text x="114" y="218" class="t" text-anchor="middle">Blocking failure?</text>
+          <text x="114" y="236" class="t-sm" text-anchor="middle">new barrier or overdue debt</text>
         </g>
         <path d="M218 222 H300" class="ln" marker-end="url(#ah4)"/>
         <text x="258" y="214" class="t-mono" text-anchor="middle">YES</text>
         <rect x="306" y="198" width="196" height="48" class="box-hot"/>
         <text x="404" y="218" class="t" text-anchor="middle" fill="#A82E14">regression</text>
         <text x="404" y="236" class="t-mono" text-anchor="middle">EXIT 1</text>
-        <text x="524" y="228" class="t-sm">You added this. Fix it.</text>
+        <text x="524" y="228" class="t-sm">Fix the reported barriers.</text>
 
         <path d="M114 252 V272" class="ln"/>
         <text x="132" y="268" class="t-mono">NO</text>
@@ -1064,13 +1064,13 @@ kbd {
           </div>
           <div class="sim-row">
             <input type="checkbox" id="nothing" name="nothing">
-            <label for="nothing">No user interface file changed
-              <span class="hint">only tests, docs, or backend code were touched</span></label>
+            <label for="nothing">No screen checks are needed
+              <span class="hint">the coverage plan found nothing to check</span></label>
           </div>
           <div class="sim-row">
             <input type="checkbox" id="newfail" name="newfail">
-            <label for="newfail">A new barrier appeared
-              <span class="hint">a definite failure at an element the floor does not already accept</span></label>
+            <label for="newfail">A barrier blocks this change
+              <span class="hint">a new failure or overdue debt that the project enforces</span></label>
           </div>
           <div class="sim-row">
             <input type="checkbox" id="unproven" name="unproven">
@@ -1233,7 +1233,7 @@ kbd {
 
   <div class="note">
     <span class="label">One honest wrinkle</span>
-    <p>If the floor records three barriers at one spot and you fix one, the recorded ceiling stays at three until someone runs <code>usabl floor prune</code>. Until then a new barrier could arrive, refill the freed slot, and be marked as carried rather than new. usabl reports this residual openly as floor headroom in the run output rather than hiding it. Blocking on it instead would fail unchanged code every time a data table returned one row shorter, which would make the whole ratchet unusable.</p>
+    <p>If the floor records three barriers and you fix one, the extra allowance can hide a replacement barrier. The report calls this floor headroom. The history workflow lowers the allowance after two consecutive observations below it on the default branch. You can also run <code>usabl floor prune</code>.</p>
   </div>
 </section>
 
@@ -1321,26 +1321,28 @@ kbd {
     </div>
     <div class="card">
       <h4>Voicing checks</h4>
-      <p>For interactions a project has written down as contracts: click this, then this, and a screen reader must announce that. The structural half of this blocks. The word-level half is advisory unless a project explicitly promotes it, because judging exact wording is not something a machine should be trusted to fail a build over.</p>
+      <p>A project can specify which words or roles should appear during an interaction. These checks use browser data. They are advisory by default. Teams can make selected classes block a change in the trusted configuration.</p>
     </div>
   </div>
 
-  <h3>How much of WCAG this covers</h3>
+  <h3>Which defects did the checks catch?</h3>
 
-  <p>WCAG 2.2 at Levels A and AA has 55 success criteria. usabl deterministically decides 21 of them today. That is the honest number and it is printed here rather than buried.</p>
+  <p>Run <code>usabl verify sensitivity</code> to try 28 deliberate accessibility defects on the included sample pages. These results describe those examples. They cannot establish WCAG conformance.</p>
 
   <div class="meter">
-    <div class="meter-track" role="img" aria-label="Of 55 WCAG 2.2 Level A and AA success criteria, usabl deterministically decides 21, which is 38 percent. The remaining 34 are not machine decidable by usabl today and are reported as not evaluated rather than as passing.">
-      <div class="meter-seg" style="flex:21;background:#DFEBE5;color:#18604A">21 decided</div>
-      <div class="meter-seg" style="flex:34;background:var(--paper-3);color:var(--ink-2)">34 not evaluated</div>
+    <div class="meter-track" role="img" aria-label="Of 28 defects, 25 blocked the change, two were missed and one was advisory.">
+      <div class="meter-seg" style="flex:25;background:#DFEBE5;color:#18604A">25 blocked</div>
+      <div class="meter-seg" style="flex:2;background:var(--paper-3);color:var(--ink-2)">2</div>
+      <div class="meter-seg" style="flex:1;background:var(--paper);color:var(--ink)">1</div>
     </div>
     <div class="meter-key">
-      <span><i style="background:#DFEBE5"></i> Machine decidable today, and gating</span>
-      <span><i style="background:var(--paper-3)"></i> Reported as not evaluated, never as passing</span>
+      <span><i style="background:#DFEBE5"></i> 25 blocked</span>
+      <span><i style="background:var(--paper-3)"></i> 2 missed</span>
+      <span><i style="background:var(--paper)"></i> 1 advisory</span>
     </div>
   </div>
 
-  <p>The 34 in the second bucket are not failures and they are not passes. They are criteria that need human judgement, such as whether alternative text is actually meaningful, or whether an error message is genuinely helpful. usabl reports them as not evaluated. A tool that quietly counted them as passing would be producing a number that looks better and means less.</p>
+  <p>The checks missed a control removed from the Tab order and a menu that failed to open with Enter. A broken live region produced an advisory finding.</p>
 </section>
 
 <!-- ========== P9 ========== -->
@@ -1353,7 +1355,7 @@ kbd {
   <ul>
     <li><strong>It is an early release.</strong> It is not yet load tested against a large fleet of applications.</li>
     <li><strong>It cannot judge quality, only presence.</strong> usabl can prove an image has alternative text. It cannot prove the text is any good.</li>
-    <li><strong>21 of 55 criteria.</strong> A verified verdict means "no new machine decidable barrier". It does not mean "accessible". It is not a substitute for testing with real assistive technology and real users.</li>
+    <li><strong>Verification has limits.</strong> The result applies to the checks and screens in that run. Test with assistive technology and people who use it.</li>
     <li><strong>Blast radius depends on being able to follow imports.</strong> If a file cannot be traced to any screen, usabl says so and returns <span class="chip warn">not_covered</span>. It does not guess. That is the right behaviour, but it means a project with unusual module resolution has setup work to do.</li>
     <li><strong>Signed-in screens need a session.</strong> If your application requires login, you have to give usabl a stored session, otherwise it detects that it landed on a login wall and refuses to call those screens clean.</li>
     <li><strong>It is built around React and Vite today.</strong> The engine itself is framework agnostic, but the route discovery and the development overlay are not yet.</li>
@@ -1919,16 +1921,16 @@ kbd {
   <p>The split between <code>fail</code> and <code>unverified</code> here is the whole honesty model in miniature. "This control has no name" is a fact and it blocks. "I could not read this control" is an admission and it routes to <code>not_covered</code>.</p>
 
   <h3>Voicing</h3>
-  <p>The only detector with two tiers. It runs written-down interaction contracts, sequences like "click this, press Tab twice, and a screen reader must announce that", and checks the resulting transcript.</p>
+  <p>A voice contract lists interactions and the expected evidence at each step. Both tiers use the browser transcript. Neither measures what a screen reader spoke.</p>
 
   <div class="cards c2">
     <div class="card">
-      <h4>Structural tier &middot; always gates</h4>
-      <p>Emitted as <code>deterministic</code> with confidence <code>fail</code>. Checks that the obligation window was reachable at all, that the focused element has a name, that it has the required role, that a live announcement fired when one was required, and that the tab path is not longer than the contract allows. These are yes-or-no facts about structure.</p>
+      <h4>Structural tier &middot; advisory by default</h4>
+      <p>Checks include the focused control’s name and role, live region updates and the number of recorded steps. The trusted configuration can promote specific classes through <code>promotedObligations</code>. Checks that apply to the whole contract require promotion of every class in it.</p>
     </div>
     <div class="card">
       <h4>Voicing tier &middot; advisory by default</h4>
-      <p>Emitted as <code>preview</code> with confidence <code>unverified</code>, so it is shown but never gates. Checks whether required words actually appeared in the announcement. Judging exact wording is not something that should fail a build unless a team has explicitly opted in, which they do by listing the obligation class in <code>promotedObligations</code>.</p>
+      <p>These checks look for required words in the browser transcript. They can block a change when the trusted configuration promotes the relevant class.</p>
     </div>
   </div>
 
@@ -2060,24 +2062,26 @@ kbd {
   cleanlyScannedScreens: ReadonlySet&lt;string&gt;;
 }</code></pre>
 
-  <h3>The two predicates that decide everything</h3>
+  <h3>How new findings and overdue debt affect the verdict</h3>
 
 <pre><code><span class="c">// Only deterministic evidence has any authority at all.</span>
 <span class="k">const</span> GATES = (c: EvidenceClass) =&gt; c === <span class="s">'deterministic'</span>;
 
-<span class="c">// Of that, only genuinely new debt blocks. Carried and waived never do.</span>
+<span class="c">// This test identifies new barriers. The gate checks overdue debt separately.</span>
 <span class="k">const</span> BLOCKS = (f: Finding) =&gt;
   GATES(f.evidenceClass) &amp;&amp;
   f.status === <span class="s">'new'</span> &amp;&amp;
   (f.confidence === <span class="s">'fail'</span> || f.confidence === <span class="s">'unverified'</span>);</code></pre>
 
-  <p>From the blocking set, two booleans fall out. <code>hasNewFail</code> is true when any blocking finding has confidence <code>fail</code>. <code>hasUnverified</code> is true when any blocking finding has confidence <code>unverified</code>, <em>or</em> when coverage is incomplete, meaning there is at least one unresolved file or at least one gap of any kind.</p>
+  <p>Accepted debt is nonblocking by default. With <code>debtPolicy.enforce</code> enabled, overdue debt on an affected screen can also block the change. Debt on extra screens scanned for shared code produces a warning. An active waiver still applies.</p>
+
+  <p><code>hasBlockingFailure</code> is true when the gate finds a new definite failure or debt that the project blocks because it is overdue. <code>hasUnverified</code> is true when a blocking check is undecided or coverage is incomplete. A policy issue means a guarded file changed or the design requirements could not be loaded.</p>
 
   <div class="tw">
     <table>
-      <caption>The complete verdict table. Rows are evaluated top to bottom; the first match wins.</caption>
+      <caption>The first matching row determines the verdict.</caption>
       <thead>
-        <tr><th scope="col">Guard diverged</th><th scope="col">Nothing to check</th><th scope="col">hasNewFail</th><th scope="col">hasUnverified</th><th scope="col">Verdict</th><th scope="col">Exit</th></tr>
+        <tr><th scope="col">Policy issue</th><th scope="col">Nothing to check</th><th scope="col">hasBlockingFailure</th><th scope="col">hasUnverified</th><th scope="col">Verdict</th><th scope="col">Exit</th></tr>
       </thead>
       <tbody>
         <tr><td><strong>true</strong></td><td>any</td><td>any</td><td>any</td><td><span class="chip pol">approval_required</span></td><td><code>2</code></td></tr>
@@ -2097,7 +2101,7 @@ kbd {
 
   <h3>An invariant on the summary line</h3>
 
-  <p>The gate holds a property that a blocked run must always name its cause: either a blocking finding count or a gap count, and the count reported is the exact set that decided the verdict, not the total of all deterministic findings. The blocking count is split by confidence: failing findings read "N accessibility barrier(s) found", and findings usabl could not decide read "1 check undecided, needs a person to review" or "N checks undecided, need a person to review", so a check axe could not decide is never read as an accessibility barrier found. This exists because of a real earlier bug where the summary counted every deterministic finding, including carried ones, so a run blocked by one new barrier reported "148 findings" and nobody could find the one that mattered.</p>
+  <p>The summary counts new definite failures, undecided checks, blocking overdue debt and coverage gaps separately. It also shows how many findings were already recorded. Use the blocking counts to decide what needs attention.</p>
 </section>
 
 <!-- ========== E10: dark band ========== -->
@@ -2568,9 +2572,9 @@ document.documentElement.classList.add('js');
     { id: 'guard',    verdict: 'approval_required', exit: 2, cls: 'fill-indigo', colour: 'var(--indigo)',
       why: 'A policy file changed in this working tree. Nothing about accessibility can lift this. A code owner has to approve the policy change on this exact commit.' },
     { id: 'nothing',  verdict: 'no verdict (idle)', exit: 0, cls: '', colour: 'var(--ink-3)',
-      why: 'No UI file changed, so there was nothing to prove. usabl stays quiet rather than claiming a pass it did not earn.' },
+      why: 'The coverage plan found nothing to check. This run gives no verdict.' },
     { id: 'newfail',  verdict: 'regression', exit: 1, cls: 'fill-red', colour: 'var(--red)',
-      why: 'A deterministic barrier appeared that the evidence floor does not already accept. This is new debt and it blocks.' },
+      why: 'A new barrier or overdue debt on an affected screen blocks the change. Fix the reported barriers.' },
     { id: 'unproven', verdict: 'not_covered', exit: 3, cls: 'fill-ochre', colour: 'var(--ochre)',
       why: 'A screen in the blast radius could not be checked, or a finding could not be confirmed either way. usabl refuses to call an unchecked screen clean.' }
   ];
@@ -2583,7 +2587,7 @@ document.documentElement.classList.add('js');
       if (box && box.checked) { hit = TABLE[i]; break; }
     }
     if (!hit) hit = { verdict: 'verified', exit: 0, colour: 'var(--green)',
-      why: 'Every screen in the blast radius was scanned cleanly and no new deterministic barrier appeared. usabl mints a receipt bound to this exact tree, policy, engine build and scanner versions.' };
+      why: 'The required checks ran. No barrier or overdue debt blocked the change. usabl mints a receipt bound to this exact tree, policy, engine build and scanner versions.' };
     out.name.textContent = hit.verdict;
     out.name.style.color = hit.colour;
     out.exit.textContent = 'exit code ' + hit.exit;
