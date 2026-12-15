@@ -449,6 +449,37 @@ export const LIVE_CAPTURE_IMPL = `
     }
     return { texts, undecidable, sources };
   };
+  // An app can schedule work and remove its script before the page settles. Keep the
+  // observation in this document's isolated world. JSON data blocks cannot run code.
+  const executable = (node) => {
+    if (node.localName !== 'script') return false;
+    const type = (node.getAttribute('type') || '').split(';')[0].trim().toLowerCase();
+    return type === '' || type === 'module' || node.namespaceURI === 'http://www.w3.org/2000/svg' ||
+      /^(?:application|text)[/](?:x-)?(?:java|ecma)script(?:1[.][0-5])?$/.test(type) ||
+      type === 'text/jscript' || type === 'text/livescript';
+  };
+  // A native event such as toggle can fire as the page loads. Use the browser's
+  // event properties so a handler on any element counts without a list of events.
+  const handler = (node, name) => name && name.startsWith('on') && name in node;
+  const canSchedule = (node) => node.nodeType === 1 && (executable(node) ||
+    Element.prototype.getAttributeNames.call(node).some(name => handler(node, name)));
+  const hasScript = (node) => canSchedule(node) ||
+    (node.querySelectorAll && Array.from(node.querySelectorAll('*')).some(canSchedule));
+  let scripted = hasScript(document);
+  if (!scripted) {
+    const scripts = new MutationObserver(changes => {
+      scripted ||= changes.some(change => change.type === 'attributes'
+        ? handler(change.target, change.attributeName) || executable(change.target)
+        : Array.from(change.addedNodes).some(canSchedule) || Array.from(change.removedNodes).some(hasScript));
+      if (scripted) scripts.disconnect();
+    });
+    scripts.observe(document, { subtree: true, childList: true, attributes: true });
+  }
+  window.__usablHasAppScript = (observed = false) => {
+    scripted ||= observed || hasScript(document) ||
+      performance.getEntriesByType('resource').some(entry => entry.initiatorType === 'script');
+    return scripted;
+  };
   const observer = new MutationObserver((mutations) => {
     // Text the parser is still writing is the page being built, not an announcement, and the
     // capture has never counted it. The check reads the document's own state, so page script
@@ -686,9 +717,21 @@ const PATH_WORLD = 'usabl-paths';
  * The paths of every element a selector matches, as a function declaration to call in the path
  * world. Exported so the path rules can be tested on their own.
  */
-export const PATHS_FOR_SELECTOR_FUNCTION = `function (query) {
+export const PATHS_FOR_SELECTOR_FUNCTION = `function (query, readiness) {
   ${PATH_FOR_IMPL}
-  return Array.from(document.querySelectorAll(query), (element) => pathFor(element));
+  const matches = Array.from(document.querySelectorAll(query));
+  if (!readiness || !window.__usablHasAppScript()) return matches.map(element => pathFor(element));
+  const visible = element => !element.closest('nav, [role~="navigation" i], [hidden]') &&
+    element.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  return matches.filter(element => {
+    if (element === document.documentElement || element === document.body || !visible(element)) return false;
+    // A container can reserve space before the app fills it. A control or image can be ready
+    // without text, including when the missing name is the defect we need to report.
+    if (!element.matches('div, span, main, section, article, aside, header, footer, p, h1, h2, h3, h4, h5, h6, form, ul, ol') ||
+        element.shadowRoot || element.innerText.trim()) return true;
+    return Array.from(element.querySelectorAll('button, input, select, textarea, img, svg, canvas, video, iframe'))
+      .some(visible);
+  }).map(element => pathFor(element));
 }`;
 
 // The path of the focused element, followed into open shadow roots and same-origin frames, or the
@@ -2448,8 +2491,9 @@ async function rowContextAtKey(cdp: CDPSession, target: ElementTarget, key: stri
   }
 }
 
-async function stablePathsForSelector(cdp: CDPSession, selector: string): Promise<string[]> {
-  const paths = await callInWorld(cdp, PATH_WORLD, 'read element paths', PATHS_FOR_SELECTOR_FUNCTION, [selector]);
+async function stablePathsForSelector(cdp: CDPSession, selector: string, readiness: boolean): Promise<string[]> {
+  const world = readiness ? LIVE_WORLD : PATH_WORLD;
+  const paths = await callInWorld(cdp, world, 'read element paths', PATHS_FOR_SELECTOR_FUNCTION, [selector, readiness]);
   if (!Array.isArray(paths)) {
     throw new Error('the browser returned no list of element paths');
   }
@@ -3030,6 +3074,11 @@ function wrapPage(
     return drained;
   };
   const page: Page = {
+    async hasAppScript(): Promise<boolean> {
+      const value = await callInWorld(cdp, LIVE_WORLD, 'check for app scripts', 'function () { return window.__usablHasAppScript(); }');
+      if (typeof value !== 'boolean') throw new Error('Cannot determine whether the page runs scripts.');
+      return value;
+    },
     async gotoReady(readyWhen?: ReadinessProbe): Promise<ReadinessOutcome> {
       return waitForRendered(readiness, readyTimeoutMs, readyWhen);
     },
@@ -3194,8 +3243,8 @@ function wrapPage(
     async ancestorAttributes(selector: string, names: readonly string[]): Promise<AncestorAttributesRead> {
       return readAncestorAttributes(cdp, selector, names);
     },
-    async queryAll(selector: string): Promise<Array<{ selector: string }>> {
-      const paths = await stablePathsForSelector(cdp, selector);
+    async queryAll(selector: string, purpose?: 'readiness'): Promise<Array<{ selector: string }>> {
+      const paths = await stablePathsForSelector(cdp, selector, purpose === 'readiness');
       return paths.map((path) => ({ selector: path }));
     },
     async rowContext(target: ElementTarget): Promise<RowContextRead> {
@@ -3257,7 +3306,7 @@ function wrapPage(
  * declares a readiness signal, and the signal is what tells it the screen rendered. The response
  * record starts at adoption too, so a response the page received before it was adopted is not in it.
  */
-export async function adoptPage(pw: PwPage, options: { readyTimeoutMs?: number } = {}): Promise<Page> {
+export async function adoptPage(pw: PwPage, options: { readyTimeoutMs?: number; inspectScripts?: boolean } = {}): Promise<Page> {
   const context = pw.context();
   const cdp = await context.newCDPSession(pw);
   await cdp.send('Accessibility.enable');
@@ -3271,12 +3320,26 @@ export async function adoptPage(pw: PwPage, options: { readyTimeoutMs?: number }
   const network = makeNetworkActivityTracker(pw);
   // A caller that read the operator config passes its readiness budget; any other gets the default.
   const page = wrapPage(pw, context, cdp, readyTimeoutMsFor(options), network);
+  // A bootstrap may have removed itself before adoption. Keep its evidence in the
+  // same world as the selector check, including when the caller supplied a selector.
+  let historyUnknown = false;
+  if (options.inspectScripts && !(await page.hasAppScript().catch(() => false))) {
+    const prior = await parsedPageScript(cdp).catch(() => null);
+    historyUnknown = prior === null;
+    if (prior !== false) {
+      await callInWorld(cdp, LIVE_WORLD, 'remember scripts before adoption', 'function () { return window.__usablHasAppScript(true); }');
+    }
+  }
   // close() never closes the caller's page or context. It ends usabl's own hold on the page: the
   // network listeners come off, and the CDP session is detached, which also drops the live-region
   // capture script and the accessibility domain that session set up. A session the page already
   // lost, because the caller closed it, has nothing left to detach.
   return carryPlaywrightPage(page, {
     ...page,
+    async hasAppScript() {
+      if (historyUnknown) throw new Error('Cannot read scripts from before adoption.');
+      return page.hasAppScript();
+    },
     close: async (): Promise<void> => {
       network.stop();
       try {
@@ -3286,6 +3349,39 @@ export async function adoptPage(pw: PwPage, options: { readyTimeoutMs?: number }
       }
     },
   });
+}
+
+// An inline script can remove itself after scheduling work. Chromium reports scripts
+// still held by the page when the debugger attaches. Ignore isolated worlds and read
+// only context ids. Take this snapshot before any checks can evaluate code in the page.
+async function parsedPageScript(cdp: CDPSession): Promise<boolean> {
+  const { frameTree } = await cdp.send('Page.getFrameTree');
+  const contexts = new Set<number>();
+  let found = false;
+  const created = (event: unknown) => {
+    const context = getProp(event, 'context');
+    const aux = getProp(context, 'auxData');
+    const id = readNumber(getProp(context, 'id'));
+    if (id !== null && getProp(aux, 'frameId') === frameTree.frame.id && getProp(aux, 'isDefault') === true) {
+      contexts.add(id);
+    }
+  };
+  const parsed = (event: unknown) => {
+    const id = readNumber(getProp(event, 'executionContextId'));
+    if (id !== null && contexts.has(id)) found = true;
+  };
+  cdp.on('Runtime.executionContextCreated', created);
+  cdp.on('Debugger.scriptParsed', parsed);
+  try {
+    await cdp.send('Runtime.enable');
+    if (!contexts.size) throw new Error('Cannot identify the page context.');
+    await cdp.send('Debugger.enable');
+    return found;
+  } finally {
+    cdp.off('Debugger.scriptParsed', parsed);
+    cdp.off('Runtime.executionContextCreated', created);
+    await Promise.all([cdp.send('Debugger.disable'), cdp.send('Runtime.disable')]);
+  }
 }
 
 /**

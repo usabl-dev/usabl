@@ -91,6 +91,27 @@ interface Fixture {
 
 function makeServer(): Promise<Fixture> {
   const server: Server = createServer((req, res) => {
+    if (req.url === '/markers') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<main>
+        <div class="marker"><span hidden>Loading</span></div>
+        <section class="marker"><div>  </div></section>
+        <div role="NAVIGATION"><a class="marker" href="/">Home</a></div>
+        <div id="loaded" class="marker"><input aria-label="Booking"></div>
+      </main><script>void 0</script>`);
+      return;
+    }
+    if (req.url === '/toggle') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<main><details open ontoggle="this.id='started'; setTimeout(() => document.body.append(document.createElement('button')), 120000)">
+        <summary>Bookings</summary></details></main>`);
+      return;
+    }
+    if (req.url === '/removed') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<main><a href="/">Guide</a><script>setTimeout(() => document.body.append(document.createElement("button")), 120000); document.currentScript.remove()</script></main>');
+      return;
+    }
     if (req.url === '/late') {
       setTimeout(() => {
         res.writeHead(200, { 'content-type': 'text/plain' });
@@ -148,6 +169,40 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('waitForRendered against 
     await driver.close();
     await fixture.close();
   }, BROWSER_HOOK_LIMIT_MS);
+
+  it('filters empty containers and navigation only for readiness queries', async () => {
+    const page = await driver.open(fixture.singleUrl + 'markers');
+    try {
+      await page.gotoReady();
+      expect(await page.queryAll('.marker')).toHaveLength(4);
+      expect(await page.queryAll('.marker', 'readiness')).toEqual(await page.queryAll('#loaded'));
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  it('detects an inline handler that schedules content when a details element opens', async () => {
+    const page = await driver.open(fixture.singleUrl + 'toggle');
+    try {
+      await page.gotoReady();
+      expect(await page.queryAll('#started')).toHaveLength(1);
+      expect(await page.queryAll('button')).toHaveLength(0);
+      expect(await page.hasAppScript()).toBe(true);
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  it('remembers a script that removed itself while parsing', async () => {
+    const page = await driver.open(fixture.singleUrl + 'removed');
+    try {
+      await page.gotoReady();
+      expect(await page.queryAll('script')).toHaveLength(0);
+      expect(await page.hasAppScript()).toBe(true);
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
 
   // An explicit budget well above the real work. Healthy readiness waits about 5s here, which is
   // right at vitest's 5000ms default, so the default cannot tell healthy code from a tracker that

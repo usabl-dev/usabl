@@ -178,7 +178,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the judge isolated brows
     );
     writeFileSync(
       join(buildDir, 'widget.html'),
-      `<!doctype html><html lang="en"><title>widget</title><main><h1>Widget</h1>
+      `<!doctype html><html lang="en"><title>widget</title><main><h1 id="widget">Widget</h1>
       <script src="${other}/widget.js"></script></main></html>`,
     );
     app = await startBuildServer({ dir: buildDir, host: '127.0.0.1', port: 0 });
@@ -244,7 +244,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the judge isolated brows
       const runner = makeCheckRunner({
         browser: driver,
         providers: [axeProvider],
-        config: testConfig({ appBaseUrl: app.url }),
+        config: testConfig({ appBaseUrl: app.url, surfaces: [{ id: 'widget', url: `${app.url}/widget.html`, files: [], reachedWhen: '#widget' }] }),
         allowedCapabilities: ['live'],
         stepRunner: makeStepRunner(),
       });
@@ -273,7 +273,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the judge isolated brows
       const runner = makeCheckRunner({
         browser: driver,
         providers: [axeProvider],
-        config: testConfig({ appBaseUrl: app.url }),
+        config: testConfig({ appBaseUrl: app.url, surfaces: [{ id: 'widget', url: `${app.url}/widget.html`, files: [], reachedWhen: '#widget' }] }),
         allowedCapabilities: ['live'],
         stepRunner: makeStepRunner(),
       });

@@ -93,6 +93,12 @@ This installs the Chromium version usabl uses, even when your app uses a differe
 Playwright version. Install any missing system libraries it lists and run
 `npx usabl doctor`.
 
+Before baseline, set `reachedWhen` on each app screen that runs scripts. For example,
+add `"reachedWhen": "#orders-table, #orders-empty"` to the orders surface in
+`usabl.config.json` if those elements appear only once its data has loaded. Choose
+something unique to the loaded screen. Shared navigation can appear too early.
+Without a signal, usabl reports a coverage gap on scripted app screens.
+
 ```bash
 npx usabl session             # save a sign-in session for protected screens
 npx usabl brief               # list affected screens and checks

@@ -302,7 +302,7 @@ export function parseSignalTimeoutMs(value: unknown): number {
 // every interpolated value at a short length and would cut it off.
 const REACHED_WHEN_KEYS = new Set(['selector', 'response']);
 
-function parseSelector(raw: unknown, label: string): string {
+export function parseSelector(raw: unknown, label: string): string {
   if (typeof raw !== 'string' || raw.trim().length === 0) {
     throw configError`${label} must be a non-empty CSS selector naming content only this screen has, such as its own table or heading. A shell, header, navigation, or footer selector matches a sign-in page too and would let a wrong page pass as this screen.`;
   }

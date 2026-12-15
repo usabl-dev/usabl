@@ -69,6 +69,30 @@ function makeDraft(rule: string): Draft {
 }
 
 describe('makeCheckRunner', () => {
+  it.each(['before', 'during', 'unreadable'])('withholds evidence when script is detected %s checks without a signal', async (when) => {
+    const page = await makeScriptedPage({ activePaths: [], activeNodes: [] });
+    const inspect = vi.fn().mockResolvedValue(true);
+    if (when === 'during') inspect.mockResolvedValueOnce(false);
+    if (when === 'unreadable') inspect.mockRejectedValueOnce(new Error('private browser message'));
+    Object.assign(page, { hasAppScript: inspect });
+    const run = vi.fn(async () => [makeDraft('unconfirmed')]);
+    const runner = makeCheckRunner({
+      browser: { open: async () => page, close: async () => {} },
+      providers: [{ id: 'live', layer: 'fake', capabilities: ['live'], run }],
+      config: testConfig(),
+      allowedCapabilities: ['live'],
+      stepRunner: makeStepRunner(),
+    });
+
+    const scan = await runner.scan(SCREEN);
+    expect(run).toHaveBeenCalledTimes(when === 'during' ? 1 : 0);
+    expect(scan).toMatchObject({
+      stops: [], drafts: [], notes: [], applicability: [],
+      gaps: [{ ref: 'readiness:clusters', state: 'not-covered', reason: expect.stringContaining('reachedWhen') }],
+    });
+    expect(scan.gaps[0]?.reason).not.toContain('private browser message');
+  });
+
   it('records transcript stops, provider drafts, and capability-denied gaps', async () => {
     const page = await makeScriptedPage({
       activePaths: ['#first', '#second', '#first'],
@@ -1485,6 +1509,7 @@ describe('makeCheckRunner and where the address is read when a provider acts on 
 
   it('keeps the axe and rulepack findings taken before a hash-routed flow that moves the route on purpose', async () => {
     const { page, go } = await hashPage();
+    page.hasAppScript = async () => (await page.currentUrl()) !== HASH_SCREEN.url;
 
     const scan = await scanWith(page, [routingFlow(go), prober(), readOnly]);
 

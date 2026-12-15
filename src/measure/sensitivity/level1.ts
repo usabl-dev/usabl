@@ -251,13 +251,19 @@ export async function serveLevel1(): Promise<Level1Server> {
   };
 }
 
-/** The config the Level 1 scans run with. It names no screen, so no readiness signal applies. */
+/** Use content that the catalog edits leave in place on each scripted fixture. */
 export function level1Config(baseUrl: string): UsablConfig {
   return {
     appBaseUrl: baseUrl,
     uiFileGlobs: [],
     discovery: { routerFile: '', wideBlastGlobs: [] },
-    surfaces: [],
+    surfaces: [
+      { id: 'sensitivity-basic', reachedWhen: '#profile' },
+      { id: 'sensitivity-pf', reachedWhen: '#open-dialog' },
+      { id: 'sensitivity-rhds', reachedWhen: '#tour' },
+      { id: 'sensitivity-flow', reachedWhen: '#save' },
+      { id: 'sensitivity-voice', reachedWhen: '#save' },
+    ].map((surface) => ({ ...surface, url: `${baseUrl}/${surface.id}`, files: [] })),
     guardedPaths: [],
   };
 }

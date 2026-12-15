@@ -1257,10 +1257,9 @@ CLI result is the same as before. `checkPage` makes the blank-page gap only when
 
 Then the gap is a `not-covered` gap with ref `readiness:<screenId>`, built by the CLI's own
 function (`markUnseenScreens`), so it has the CLI's wording, with or without a readiness signal.
-A page with nothing to Tab to that shows content is checked as before, with or without a
-readiness signal, and its findings are kept: a page of text, or a page that is only an image,
-handed to `checkPage` with no readiness signal is checked as it was. A declared readiness signal
-works as before: one that does not hold is still a gap.
+A static page with text or an image and nothing to Tab to can still be checked by
+`checkPage`. The separate rule for scripted app screens applies even when the
+keyboard walk is disabled. A declared signal must hold in either case.
 
 What the page shows is read once, after the walk and the checks, and only when every stop stayed
 on the body (`Page.pageShowsContent`, in an isolated world). `innerText` does not reach into a
@@ -3809,21 +3808,32 @@ The two session rules require a configured storage state because only that is an
 run is signed in. Without it a 401 and a login form are ordinary things for a signed-out visitor to
 meet, and firing on them would turn every deliberate signed-out scan into a gap.
 
-**`reachedWhen` is operator-supplied policy, not independent proof.** It is a CSS selector an
-operator wrote, and usabl cannot check that it names what the operator meant. A selector that
-matches a persistent application shell, a header, a navigation, or a footer is present on a login
-wall too, so declaring one of those does not assert that this screen rendered; it asserts that the
-application's chrome rendered, which it does on the sign-in page as well. Such a selector will let
-Rule B pass the wrong page, and it will do it silently, because a matched selector reads as
-success everywhere it is consumed. To be worth anything the selector has to name content only this
-screen has: that screen's own table, its own heading, its own empty state. The config loader says
-so when it refuses an empty value, because config load is the last place an operator reads anything
-about this field.
+**The operator chooses the readiness signal.** On a page with script markup, a
+selector must match a visible element outside navigation. The document root,
+body and hidden placeholders do not count. A container such as a div or section
+that reserves space for the app needs rendered text, a visible control or media,
+or an open shadow root. Prefer a specific control over its container.
+These checks cannot tell whether the operator chose a unique marker. A persistent heading or footer can still
+appear on a sign-in page and let Rule B pass the wrong page.
 
 That is also why the override does not extend to Rule A. A same-host 401 with a configured session
 is the application itself saying the session was refused, which is stronger evidence than any
 selector an operator wrote. Only the application later answering that same address stands it down,
 and only with the signal held.
+
+**Scripted app screens.** The CLI and `checkPage` require a `reachedWhen` signal
+when they detect scripts on an app screen. A missing signal or an unreadable
+script check produces a coverage gap with ref `readiness:<screenId>`. The scan
+keeps no findings from that screen. The docs profile and static pages can run
+without a signal. A configured signal still applies to them.
+
+Use a selector for content that appears only after the screen finishes loading.
+For example, use `#orders-table, #orders-empty` if the orders screen shows one
+of those elements after its request completes. A link in shared navigation, an
+early heading or a permanent container cannot show that the orders loaded.
+For a standalone Playwright page, use
+`await checkPage(page, { reachedWhen: '#orders-table, #orders-empty' })`.
+When you pass a `screenId`, its configured signal takes precedence over that option.
 
 **The readiness signal.** `reachedWhen` on a surface is positive evidence that the screen really
 rendered. It is general: it answers "did this screen render", not "is the session alive", so it
@@ -3883,8 +3893,8 @@ which is also a gap.
 
 **Readiness waits for the selector.** A page can mount a small shell, do nothing at all for a
 while (no request in flight and no change to the DOM), and only then fetch and mount its real
-content. During that pause both readiness conditions really hold, so without a signal a pause
-longer than about 1.7 seconds reads as a finished page. When a surface declares a `reachedWhen`
+content. During that pause the DOM and network can both be quiet. This is why a
+scripted app screen without a signal gets a gap. When a surface declares a `reachedWhen`
 selector, readiness does not stop at the first moment the page is still and quiet. It checks the
 selector at each such moment and keeps waiting until it matches at one of them, for at most
 `signalTimeoutMs` (15000 by default) counted from the first moment the page settled, and always

@@ -1,9 +1,8 @@
 /**
  * Verifies that the demo app's repaired clusters screen and its settings screen
  * are a zero-finding oracle: the engine reports verified, mints a receipt, exits
- * 0, scans exactly those two screens, and leaves no coverage gap. The repaired
- * dialog is selected with the app's explicit `?variant=fixed` preview so this
- * suite never edits source.
+ * 0, scans the required screens and leaves no coverage gap. The demo's repaired
+ * preview keeps the source unchanged on every route.
  *
  * It runs against a disposable clone of the demo app whose `usabl` package links
  * to this engine repository. The real checkout is never written to and must have
@@ -25,6 +24,7 @@ import {
   budgetsFor,
   createDisposableApp,
   fixtureReadyTimeoutMs,
+  loadFixtureConfig,
   normalizeFindings,
   requestFixtureApp,
   startFixtureServer,
@@ -34,7 +34,9 @@ import {
 } from './fixture-app.js';
 
 const FIXTURE_CHANGED_FILES = ['src/pages/Clusters.tsx', 'src/pages/Settings.tsx'];
-const EXPECTED_SCREENS = ['clusters', 'settings'];
+const EXPECTED_AFFECTED = ['clusters', 'settings'];
+const EXPECTED_ADDITIONAL = ['deployments', 'overview'];
+const EXPECTED_SCREENS = [...EXPECTED_AFFECTED, ...EXPECTED_ADDITIONAL].sort();
 const TIMEOUT_MARGIN_MS = 60_000;
 // Git calls in beforeAll: status, rev-parse, clone, checkout, rev-parse.
 const SETUP_GIT_CALLS = 5;
@@ -45,27 +47,15 @@ const testTimeoutMs = budgets === null ? 0 : EXPECTED_SCREENS.length * budgets.r
 const setupTimeoutMs = budgets === null ? 0 : SETUP_GIT_CALLS * budgets.gitMs + budgets.serverStartMs + TIMEOUT_MARGIN_MS;
 const teardownTimeoutMs = budgets === null ? 0 : budgets.gitMs + TIMEOUT_MARGIN_MS;
 
-function fixtureConfig(baseUrl: string): UsablConfig {
+function fixtureConfig(cwd: string, baseUrl: string): UsablConfig {
+  const config = loadFixtureConfig(cwd, baseUrl);
   return {
-    appBaseUrl: baseUrl,
-    uiFileGlobs: ['src/**/*.tsx'],
-    discovery: {
-      routerFile: 'src/App.tsx',
-      wideBlastGlobs: [],
-    },
-    surfaces: [
-      {
-        id: 'clusters',
-        url: `${baseUrl}/clusters?variant=fixed`,
-        files: ['src/pages/Clusters.tsx'],
-      },
-      {
-        id: 'settings',
-        url: `${baseUrl}/settings`,
-        files: ['src/pages/Settings.tsx'],
-      },
-    ],
-    guardedPaths: ['usabl.config.json'],
+    ...config,
+    surfaces: config.surfaces.map((surface) => {
+      const url = new URL(surface.url);
+      url.searchParams.set('preview', 'repaired');
+      return { ...surface, url: url.href };
+    }),
   };
 }
 
@@ -106,7 +96,7 @@ describe('fixture clean oracle integration', () => {
       if (app === null || server === null) {
         throw new Error('fixture app and server were not started');
       }
-      const config = fixtureConfig(server.baseUrl);
+      const config = fixtureConfig(app.cwd, server.baseUrl);
       const deps = await buildDeps(config, { cwd: app.cwd });
       try {
         const result = await run(deps, config, { changedFiles: FIXTURE_CHANGED_FILES });
@@ -120,7 +110,8 @@ describe('fixture clean oracle integration', () => {
         expect(result.verdict, `result was ${result.summary}`).toBe('verified');
         expect(result.receipt).not.toBeNull();
         expect(result.exitCode).toBe(0);
-        expect(result.coverage.affected.map((screen) => screen.screenId).sort()).toEqual(EXPECTED_SCREENS);
+        expect(result.coverage.affected.map((screen) => screen.screenId).sort()).toEqual(EXPECTED_AFFECTED);
+        expect(result.coverage.additionalScreens?.map((screen) => screen.screenId).sort()).toEqual(EXPECTED_ADDITIONAL);
         expect(result.screens.map((screen) => screen.screenId).sort()).toEqual(EXPECTED_SCREENS);
         expect(result.coverage.gaps).toEqual([]);
       } finally {
