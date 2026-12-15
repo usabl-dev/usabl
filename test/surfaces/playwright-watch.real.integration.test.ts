@@ -509,6 +509,11 @@ const PAGES: Record<string, string> = {
   '/late-nested-root': LATE_NESTED_ROOT,
 };
 
+// Add the marker from each fixed fixture name before the server accepts requests.
+const FIXTURES = new Map(Object.entries(PAGES).map(([name, html]) => [
+  name, html.replace('<main>', `<main data-fixture="${name}">`),
+]));
+
 function silentChange(drafts: readonly Draft[]): Draft[] {
   return drafts.filter((draft) => draft.rule === 'voicing/silent-change');
 }
@@ -527,14 +532,14 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the watch of a test\'s o
     browser = await chromium.launch({ headless: true });
     server = createServer((req, res) => {
       const path = (req.url ?? '/').split(/[?#]/)[0] ?? '/';
-      const body = PAGES[path];
+      const body = FIXTURES.get(path);
       if (body === undefined) {
         res.writeHead(404, { 'content-type': 'text/plain' });
         res.end('not found');
         return;
       }
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end(body.replace('<main>', `<main data-fixture="${path}">`));
+      res.end(body);
     });
     await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
     const address = server.address();
