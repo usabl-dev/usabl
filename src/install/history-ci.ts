@@ -4,15 +4,16 @@
  * fixed accessibility barrier close its slot in the accepted debt without anyone running
  * `usabl floor prune`.
  *
- * Three jobs, so the job that runs the application never holds write access:
+ * Four jobs, so the job that runs the application never holds write access:
  * - usabl-engine builds the pinned engine, with the same job the pull request gate uses.
  * - history-scan checks out the default branch, starts the application on the origin of appBaseUrl
  *   in that branch's usabl.config.json, runs `usabl history record`, and uploads the record. It runs application
  *   code, so it reads only.
  * - history-append downloads the record, adds it to the history branch with `usabl history append`,
  *   and pushes without force. It runs only the engine archive it checked against the engine job's
- *   digest, so it is the one job that writes. It needs `contents: write`, the one permission
- *   tracking needs. GitHub cannot narrow that to one branch; a ruleset on usabl/history can.
+ *   digest. Its `contents: write` permission applies to the repository. Protect other branches
+ *   and tags separately.
+ * - overdue-debt reports overdue accessibility barriers with read access.
  *
  * Pull requests need nothing new. The gate job checks out with fetch-depth 0, which fetches every
  * branch, so origin/usabl/history is already there when the check reads it. A team that cannot
@@ -142,8 +143,42 @@ ${ENGINE_CHECK}
           node "\${RUNNER_TEMP}/usabl-engine/dist/cli.js" debt overdue
 `;
 
-/** What the draft before the overdue-debt job held in its place: nothing. */
-export const LATEST_HISTORY_TEXT: EarlierText = [[OVERDUE_DEBT_JOB, '']];
+const WRITER_CHECKOUT = `      - name: Checkout the default branch for the history writer
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false`;
+
+const WRITER_SETUP = `          RECORD_PATH: \${{ runner.temp }}/usabl-download-record/usabl-history-record.json
+          HISTORY_TOKEN: \${{ github.token }}
+        run: |
+          # Keep the token out of the engine environment. Git asks for it only during fetch and push.
+          writer_secret="$HISTORY_TOKEN"
+          unset HISTORY_TOKEN
+          # Git expands the variable in its helper. Never put the token in a command argument.
+          read -r helper <<'GIT_HELPER'
+          !f() { if [ "$1" = get ]; then printf "%s\\n" "username=x-access-token" "password=$HISTORY_TOKEN"; fi; }; f
+          GIT_HELPER
+          history_git() {
+            HISTORY_TOKEN="$writer_secret" git -c credential.helper= \\
+              -c "credential.\${GITHUB_SERVER_URL}.helper=$helper" "$@"
+          }
+`;
+
+// Only the complete previous writer is an upgrade candidate. Leave hand edits alone.
+export const EARLIER_WRITER: EarlierText = [
+  [WRITER_CHECKOUT, `      - name: Checkout the default branch without running it
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0`],
+  [WRITER_SETUP, `          RECORD_PATH: \${{ runner.temp }}/usabl-download-record/usabl-history-record.json
+        run: |
+`],
+  ['history_git fetch', 'git fetch'],
+  ['history_git push', 'git push'],
+];
+
+export const LATEST_HISTORY_TEXT: EarlierText = [...EARLIER_WRITER, [OVERDUE_DEBT_JOB, '']];
 
 /**
  * The history workflow for an app whose default branch is `branch`. The name goes into the trigger
@@ -314,10 +349,7 @@ ${runsOnWithLimit(JOB_TIMEOUT_MINUTES.historyAppend)}
     env:
       ENGINE_TREE_DIGEST: \${{ needs.usabl-engine.outputs.engine_tree_digest }}
     steps:
-      - name: Checkout the default branch without running it
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          fetch-depth: 0
+${WRITER_CHECKOUT}
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -339,15 +371,13 @@ ${fetchArtifactStep({
 
       - name: Append the record and push the history branch
         env:
-          RECORD_PATH: \${{ runner.temp }}/usabl-download-record/usabl-history-record.json
-        run: |
-          # Fetch the branch fresh on every try, append on top of it, and push without force. A
+${WRITER_SETUP}          # Fetch the branch fresh on every try, append on top of it, and push without force. A
           # push that loses a race is refused, so the loop fetches the newer branch and tries again.
 ${ENGINE_CHECK}
           for attempt in 1 2 3; do
-            git fetch --no-tags origin "+refs/heads/usabl/history:refs/remotes/origin/usabl/history" || echo "no usabl/history branch yet; the first record starts it"
+            history_git fetch --no-tags origin "+refs/heads/usabl/history:refs/remotes/origin/usabl/history" || echo "no usabl/history branch yet; the first record starts it"
             node "\${RUNNER_TEMP}/usabl-engine/dist/cli.js" history append "\${RECORD_PATH}"
-            if git push origin "refs/heads/usabl/history:refs/heads/usabl/history"; then
+            if history_git push origin "refs/heads/usabl/history:refs/heads/usabl/history"; then
               exit 0
             fi
             echo "push attempt \${attempt} was refused; fetching the newer history and trying again"
@@ -408,6 +438,7 @@ export const HISTORY_BRANCHED: BranchedWorkflow = {
   },
   previous: PREVIOUS_HISTORY_TEXT,
   latest: LATEST_HISTORY_TEXT,
+  writer: EARLIER_WRITER,
 };
 
 /** Every workflow usabl writes, in the order the agreement step names them. */
@@ -424,7 +455,7 @@ export function historyBranchOf(raw: string): string | null {
  * commit SHA. The placeholder reads as unpinned, and any other change as drifted.
  */
 export function classifyHistoryWorkflow(raw: string | null): GateWorkflowState {
-  return classifyBranchedWorkflow(raw, 'push', historyWorkflow, PREVIOUS_HISTORY_TEXT, LATEST_HISTORY_TEXT);
+  return classifyBranchedWorkflow(raw, 'push', historyWorkflow, PREVIOUS_HISTORY_TEXT, LATEST_HISTORY_TEXT, EARLIER_WRITER);
 }
 
 export async function planHistoryCi(fs: InstallFs, engineRef: string | null = null, branch = 'main', submodules = false): Promise<CiPlan> {
@@ -437,6 +468,7 @@ export async function planHistoryCi(fs: InstallFs, engineRef: string | null = nu
     historyWorkflow(branch, !submodules),
     PREVIOUS_HISTORY_TEXT,
     LATEST_HISTORY_TEXT,
+    EARLIER_WRITER,
   );
 }
 
@@ -456,7 +488,7 @@ const OVERDUE_JOB_CHANGE =
 const HISTORY_NOTES = [
   `${USABL_HISTORY_WORKFLOW_PATH} scans the default branch after each merge and once a day, and records what it saw on the usabl/history branch, so a fixed accessibility barrier closes its slot in the accepted debt on its own.`,
   "Its overdue-debt job reports overdue accessibility debt on the default branch as its own check, after each scan of the default branch. It also runs when the scan or the append failed. It fails when the overdue debt policy in usabl.config.json is on and some debt is overdue. It exits 4 when the floor, the config, the waivers, or the history cannot be read, and it fails when its engine step fails. Do not make overdue-debt a required check: it never runs on a pull request, so a required check would hold every pull request. Turn the policy on with usabl debt policy on.",
-  "Its history-append job needs contents: write, the one permission tracking needs. It runs no application code. To keep that write on the history branch only, add a ruleset for usabl/history that blocks force pushes and deletion. If you cannot grant the permission, leave this file out: every run then says tracking is off and keeps today's behavior.",
+  "The history-append job needs contents: write. This permission applies to the repository. The job pushes only to usabl/history. Block force pushes and deletion on that branch. Protect other branches and tags separately. If you cannot grant this permission, omit the history workflow. Each run will report that tracking is off.",
 ];
 
 /**

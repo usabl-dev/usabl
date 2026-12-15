@@ -45,6 +45,8 @@ export interface BranchedWorkflow {
   // download fix go further back from the draft before it. Absent when the newest change is the one
   // `previous` already puts back.
   latest?: EarlierText;
+  // The history draft after the overdue job was added but before checkout stopped saving credentials.
+  writer?: EarlierText;
 }
 
 export const GATE_BRANCHED: BranchedWorkflow = {
@@ -102,7 +104,7 @@ export function earlierDraftPin(raw: string | null, workflow: BranchedWorkflow):
 export function branchFor(raw: string | null, workflow: BranchedWorkflow, defaultBranch: DefaultBranch): string {
   const fallback = defaultBranch.kind === 'found' ? defaultBranch.name : 'main';
   if (isEarlierDraft(raw, workflow)) return branchNamedBy(raw, workflow) ?? fallback;
-  if (classifyBranchedWorkflow(raw, workflow.event, workflow.draftFor, workflow.previous, workflow.latest ?? []) === 'drifted') return fallback;
+  if (classifyBranchedWorkflow(raw, workflow.event, workflow.draftFor, workflow.previous, workflow.latest ?? [], workflow.writer) === 'drifted') return fallback;
   return branchNamedBy(raw, workflow) ?? fallback;
 }
 
