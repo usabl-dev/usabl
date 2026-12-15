@@ -18,7 +18,7 @@ import {
   UNSUPPORTED_GLOB_CHARACTERS,
 } from '../primitives/match-glob.js';
 import { globListBoundProblem } from '../intake/glob-list-bounds.js';
-import { commentRanges, syntaxForFile } from '../primitives/source-ast.js';
+import { child, children, commentRanges, parseSource, syntaxForFile, walk } from '../primitives/source-ast.js';
 import {
   type AliasConfig,
   isAliasLikeSpecifier,
@@ -150,6 +150,8 @@ export type UnresolvableImport =
  */
 export interface ImportGraphOptions {
   complete?: boolean;
+  // Files outside the UI globs need runtime evidence before they can own a screen.
+  runtime?: { candidates: ReadonlySet<string>; folders: string[]; steps: GlobMatchBudget };
   // The folders bare imports resolve under, from the tsconfig baseUrl. Read only when complete.
   baseUrlDirs?: readonly string[];
   // The package names a bare import may name (see declaredPackageNames). Read only when complete.
@@ -391,6 +393,38 @@ function extractEverySpecifier(source: string, calls: readonly LoaderCall[]): st
     if (call.kind === 'literal') found.add(call.path);
   }
   return [...found];
+}
+
+// Only a value import can bring an otherwise unrelated file into the app. Parse the
+// declaration so type-only imports, comments and strings cannot assign existing debt.
+function runtimeSpecifiers(source: string, file: string): string[] | null {
+  const parsed = parseSource(source, syntaxForFile(file));
+  if (!parsed.ok) return null;
+  const paths = new Set<string>();
+  walk(parsed.program, node => {
+    if (node.type === 'TSImportEqualsDeclaration' && node['importKind'] !== 'type') {
+      const ref = child(node, 'moduleReference');
+      const value = ref && child(ref, 'expression')?.['value'];
+      if (typeof value === 'string') paths.add(value);
+    }
+    if (node.type === 'ImportDeclaration' || node.type === 'ExportNamedDeclaration' || node.type === 'ExportAllDeclaration') {
+      if (node['importKind'] === 'type' || node['importKind'] === 'typeof' || node['exportKind'] === 'type') return;
+      const members = children(node, 'specifiers');
+      if (members.length && members.every(item => item['importKind'] === 'type' || item['exportKind'] === 'type')) return;
+      const value = child(node, 'source')?.['value'];
+      if (typeof value === 'string') paths.add(value);
+    }
+    if (node.type !== 'CallExpression') return;
+    const callee = child(node, 'callee');
+    if (callee?.type !== 'Import' && !(callee?.type === 'Identifier' && callee['name'] === 'require')) return;
+    const argument = children(node, 'arguments')[0];
+    if (argument?.type === 'StringLiteral' && typeof argument['value'] === 'string') paths.add(argument['value']);
+    if (argument?.type === 'TemplateLiteral' && children(argument, 'expressions').length === 0) {
+      const text = children(argument, 'quasis')[0]?.['value'] as { cooked?: string } | undefined;
+      if (typeof text?.cooked === 'string') paths.add(text.cooked);
+    }
+  });
+  return [...paths];
 }
 
 // ---- loads usabl cannot follow ----
@@ -1521,6 +1555,21 @@ async function resolveRelativeImport(fs: FsGlob, importer: string, specifier: st
   return resolveFileAtPath(fs, base);
 }
 
+// A deleted module can change which file wins even when the import still resolves.
+// Vite can also load JSON without an extension. Keep such paths as possibilities
+// until the resolver can prove which file the app uses.
+function possibleRelativePaths(base: string, resolved: Resolution): string[] {
+  const extension = path.extname(base);
+  const possible = [base];
+  for (const suffix of TYPESCRIPT_NAMES[extension] ?? []) possible.push(base.slice(0, -extension.length) + suffix);
+  if (EXTENSIONS.includes(extension) || extension in TYPESCRIPT_NAMES) return possible;
+  for (const suffix of [...FILE_SUFFIXES, '.json']) possible.push(base + suffix);
+  if (resolved === null || edgeTargets(resolved).some(target => target.startsWith(base + '/index.'))) {
+    for (const suffix of [...INDEX_SUFFIXES, '/index.json']) possible.push(base + suffix);
+  }
+  return possible;
+}
+
 // The files an import links to. An ambiguous import links every candidate: a change to any of them
 // then maps to the screen, which can scan a screen that does not render the changed file, but
 // never leaves out one that does. The ambiguity is still disclosed.
@@ -1674,7 +1723,7 @@ export async function buildImportGraph(
   options: ImportGraphOptions = {},
 ): Promise<ImportGraphView & { resolved(file: string): string[] }> {
   const fs = readOnce(rawFs);
-  const complete = options.complete === true;
+  const complete = options.complete === true || options.runtime !== undefined;
   const baseUrlDirs = complete ? (options.baseUrlDirs ?? []) : [];
   const edges = new Map<string, string[]>();
   const resolvedOnly = new Map<string, string[]>();
@@ -1687,8 +1736,8 @@ export async function buildImportGraph(
   const workspacePackages = complete ? (options.workspacePackages ?? []) : [];
   const context: LoadContext = { aliases, baseUrlDirs, packages, rootedUnderEveryFolder: complete, globImports: options.globImports };
 
-  while (queue.length > 0) {
-    const file = queue.shift();
+  let appFiles: string[] | undefined;
+  for (const file of queue) {
     if (typeof file !== 'string' || visited.has(file)) {
       continue;
     }
@@ -1707,15 +1756,32 @@ export async function buildImportGraph(
       continue;
     }
     const calls = findLoaderCallsInCode(source, file);
+    const runtime = options.runtime ? runtimeSpecifiers(source, file) : undefined;
     let missingAliasRecorded = false;
     const resolvedEdges: string[] = [];
     function link(target: string, resolved: boolean): void {
       pushUnique(fileEdges, target);
-      if (resolved) pushUnique(resolvedEdges, target);
+      if (resolved && runtime !== null) pushUnique(resolvedEdges, target);
       queue.push(target);
     }
-    for (const entry of loaderEntries(file, calls, context)) pushUniqueUnresolvable(unresolvable, entry);
-    for (const specifier of complete ? extractEverySpecifier(source, calls) : extractSpecifiers(source)) {
+    for (const entry of loaderEntries(file, calls, context)) {
+      pushUniqueUnresolvable(unresolvable, entry);
+      if (!options.runtime || !testedForEachFile(entry)) continue;
+      // A glob can load a module which imports the changed label. Follow possible
+      // intermediaries without crediting their routes as known consumers. Only
+      // trusted app folders supply filesystem patterns.
+      const { folders, steps } = options.runtime;
+      appFiles ??= (await fs.glob(folders.map(folder => folder ? folder + '/**/*' : '**/*')))
+        .filter(name => !name.split('/').includes('node_modules')).sort();
+      for (const target of appFiles) {
+        if (steps.exhausted) break;
+        if (importMayLoad(entry, target, undefined, steps) && !steps.exhausted && !visited.has(target)) {
+          link(target, false);
+        }
+      }
+    }
+    const specifiers = runtime ?? (complete ? extractEverySpecifier(source, calls) : extractSpecifiers(source));
+    for (const specifier of specifiers) {
       if (missingAliases && !missingAliasRecorded && !isRelativeSpecifier(specifier) && !specifier.startsWith('node:')) {
         pushUniqueUnresolvable(unresolvable, { importer: file, specifier, kind: 'missing-alias-config' });
         missingAliasRecorded = true;
@@ -1771,12 +1837,21 @@ export async function buildImportGraph(
       }
 
       if (!isRelativeSpecifier(specifier)) {
+        // Vite reads a leading slash from its project root. The root can be
+        // inside the repository, so a matching path is only a possible load.
+        if (options.runtime && specifier.startsWith('/')) {
+          const base = path.normalize(withoutQueryOrHash(specifier)).slice(1);
+          for (const target of edgeTargets(await resolveFileAtPath(fs, base))) link(target, false);
+          pushUniqueUnresolvable(unresolvable, { importer: file, specifier, kind: 'file-not-found' });
+          continue;
+        }
         // A bare import names a package, which is not an app file, so it is ignored. The complete
         // reading records one that a baseUrl resolves to a file in the repository, and one that no
         // package explains.
         const candidates = baseUrlDirs.length > 0 ? await baseUrlCandidates(fs, specifier, baseUrlDirs) : [];
         if (candidates.length > 0) {
           pushUniqueUnresolvable(unresolvable, { importer: file, specifier, kind: 'base-url', candidates });
+          if (options.runtime) for (const candidate of candidates) link(candidate, false);
         } else if (unexplainedBare(specifier, packages)) {
           pushUniqueUnresolvable(unresolvable, { importer: file, specifier, kind: 'bare-unknown' });
         }
@@ -1784,6 +1859,12 @@ export async function buildImportGraph(
       }
 
       const resolved = await resolveRelativeImport(fs, file, specifier);
+      if (options.runtime) {
+        const base = resolveBaseFile(file, withoutQueryOrHash(specifier));
+        for (const target of possibleRelativePaths(base, resolved)) {
+          if (options.runtime.candidates.has(target) && !edgeTargets(resolved).includes(target)) link(target, false);
+        }
+      }
       if (resolved === null || 'candidates' in resolved) {
         pushUniqueUnresolvable(unresolvable, unresolvedEntry(file, specifier, resolved));
       }

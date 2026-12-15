@@ -2821,7 +2821,11 @@ Given a set of changed files, discover which surfaces they affect:
 5. Add every surface that lists the changed path in `surfaces[].files`. These are exact
    paths. A direct import on one route and a declared use on another select both screens.
    A route entry, a listed file or a global pattern can bring a file outside `uiFileGlobs`
-   into scope. Full scans include these files too.
+   into scope. Full scans include these files too. For a diff, usabl also follows
+   runtime imports from routes, listed files, the router and matching UI and global
+   files. An imported label or translation can trigger a scan even if its extension
+   falls outside the UI patterns. Type-only imports do not add runtime dependencies.
+   If a possible import cannot be resolved, the planner discloses a coverage gap.
 6. Anything resolving to nothing stays in `unresolvedFiles` and forces `not_covered`.
 
 For a change in the app's scan scope, usabl also plans to open every other registered
@@ -3362,8 +3366,8 @@ extension is not seen and the file usabl did find is attributed.
 
 Coverage answers two different questions.
 
-**Nothing to check** (`coverage.nothingToCheck === true`): no changed file is a UI file (it
-matches `uiFileGlobs` and is not a test file, see "Test files" above), no changed path looks
+**Nothing to check** (`coverage.nothingToCheck === true`): no changed file falls in the
+app's scan scope, including its runtime dependencies, no changed path looks
 quoted, no test-folder file is a gap, no changed file is a dependency change of the app, and no changed file maps to a
 documentation page under a `usabl.docs.json` manifest. There was nothing to prove. `Result.verdict` is `null`,
 exit 0, and an explicit "nothing to check" message. A backend-only PR, a prose change
