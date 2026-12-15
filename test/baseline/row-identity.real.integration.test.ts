@@ -284,7 +284,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('row identity edge cases 
       '<p><button type="button" id="vanish" onclick="document.querySelectorAll(\'[data-vanish]\').forEach((e) => e.remove())">Remove</button></p>';
     const brokenRow = `<tr data-row-key="r1"><td>job</td><td><button type="button" data-vanish="1"><svg aria-hidden="true" width="12" height="12"></svg></button></td></tr>`;
     const url = fixture.set('/vanish', page(vanish + table(brokenRow + keyedRow('r2', false), ' id="jobs"')));
-    const config = configFor(url);
+    const config = configFor(url, '#jobs');
 
     // The floor a version 2 baseline wrote: findings keyed the old way. A floor entry on another
     // screen makes this run use the old scheme without raising the migration gap for this screen.
