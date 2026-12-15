@@ -4,7 +4,8 @@
  * A surface can declare a reachedWhen signal with up to two parts, and every declared part has to
  * hold:
  *
- *   selector  a CSS selector that must match at least one element in the rendered page;
+ *   selector  a CSS selector for loaded content. On scripted pages the match must be
+ *             visible and outside navigation.
  *   response  a URL path that a fetch or XHR request to the application's own host must have
  *             answered with a 2xx status.
  *
@@ -33,7 +34,7 @@
  * a response record that cannot be read has shown nothing. Either way the screen becomes a gap
  * rather than a pass, and the gap names the part, which is what the operator needs to fix it.
  */
-import type { ApiResponse, Page, ReachedWhenSignal, ReadinessOutcome, ReadinessProbe } from '../contracts/index.js';
+import type { ApiResponse, CoverageGap, Page, ProfileName, ReachedWhenSignal, ReadinessOutcome, ReadinessProbe } from '../contracts/index.js';
 import { appHostname, isAppHost, requestHostname } from './app-host.js';
 
 // How long readiness waits for a declared selector after the page first settled. Long enough for a
@@ -52,6 +53,28 @@ export function signalTimeoutMsFor(config: { signalTimeoutMs?: number }): number
 export interface ReadinessSignal {
   selector: string | null;
   response: string | null;
+}
+
+/** A quiet page can still be waiting for its app to mount. A shared link cannot prove readiness. */
+export async function missingReadinessGap(
+  page: Page,
+  screenId: string,
+  profile: ProfileName,
+  signal: ReadinessSignal | null,
+): Promise<CoverageGap | null> {
+  if (profile === 'docs' || signal !== null) return null;
+  let reason = 'This app screen runs scripts.';
+  try {
+    if ((await page.hasAppScript()) === false) return null;
+  } catch {
+    reason = 'The browser could not determine whether this app screen runs scripts.';
+  }
+  return {
+    ref: `readiness:${screenId}`,
+    state: 'not-covered',
+    reason: `${reason} Set reachedWhen for ${screenId} in usabl.config.json or pass a selector to checkPage as reachedWhen. ` +
+      'Choose an element that appears only when this screen has loaded its content.',
+  };
 }
 
 /** What one measurement of a signal found, part by part. */
@@ -182,7 +205,7 @@ export async function measureReachability(
     return null;
   }
   try {
-    const matches = await page.queryAll(reachedWhen);
+    const matches = await page.queryAll(reachedWhen, 'readiness');
     return matches.length > 0;
   } catch {
     return false;

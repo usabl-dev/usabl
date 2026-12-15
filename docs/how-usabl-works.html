@@ -398,7 +398,7 @@
             <p>An interface file changed, but usabl could not map or check all required work. The gate returns <code>not_covered</code> and exit code 3.</p>
           </article>
         </div>
-        <p class="rule"><strong>Coverage rule:</strong> usabl checks every affected screen and discloses every gap it detected. It does not sample a few screens and call the accessibility change verified. It proves it scanned the address it was configured or discovered to scan, and it records which files map to which screen. It cannot prove that the address showed the screen a reader expects: a redirect, a signed-out state, or a feature flag can change what an address renders. An optional <code>reachedWhen</code> selector adds partial evidence that the expected element was present.</p>
+        <p class="rule"><strong>Coverage rule:</strong> usabl checks every affected screen and discloses every gap it detected. It does not sample a few screens and call the accessibility change verified. It proves it scanned the address it was configured or discovered to scan, and it records which files map to which screen. It cannot prove that the address showed the screen a reader expects: a redirect, a signed-out state, or a feature flag can change what an address renders. App screens that run scripts require a <code>reachedWhen</code> signal. Pick content unique to the loaded screen. A missing or unmet signal leaves a coverage gap.</p>
       </div>
     </section>
 

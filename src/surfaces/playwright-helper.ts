@@ -28,7 +28,7 @@ import { markUnseenScreens, walkStayedOnBody } from '../coverage/unseen.js';
 import { makeFsGlob } from '../deps/fs.js';
 import { adoptPage } from '../deps/real.js';
 import { readStorageStateEnv } from '../deps/session.js';
-import { parseUsablConfig } from '../intake/config.js';
+import { parseSelector, parseUsablConfig } from '../intake/config.js';
 import { assertIdField } from '../intake/input-refusal.js';
 import { parseWalkBudget, walkScreenConfig } from '../intake/keyboard-walk-config.js';
 import { loadRequirements } from '../intake/load.js';
@@ -43,6 +43,7 @@ import {
   measureReadiness,
   readApiResponses,
   readContentShown,
+  missingReadinessGap,
   readinessSignalOf,
   selectorHeldBeforeWalk,
   signalTimeoutMsFor,
@@ -186,6 +187,8 @@ export interface CheckPageOptions {
   // even in a project with a surface named page, so each design requirement is a gap until the
   // page is labeled.
   screenId?: string;
+  // A CSS selector for this screen's loaded content. A configured signal takes precedence.
+  reachedWhen?: string;
   profile?: ProfileName; // 'app' (default) or 'docs'; 'docs' switches axe to the WCAG 2.2 AA tag set
   keyboardWalk?: boolean; // run the Tab-order walk; defaults to true
   // The keyboard walk budget: the most Tab stops, from 1 to 2000, and the most whole milliseconds,
@@ -462,6 +465,9 @@ export function requirementGapsForPage(
  * cannot be matched to is a gap, so the helper cannot return verified for a requirement it never
  * checked.
  *
+ * A scripted app page needs a reachedWhen selector for loaded screen content or a
+ * screenId with a configured signal. A missing or unmet signal leaves a coverage gap.
+ *
  * Three things a caller should know:
  * - It reads usabl.config.json and the design requirements from the working tree at `projectRoot`,
  *   not from a trusted ref. Anyone who can edit those files can change what it checks.
@@ -479,6 +485,9 @@ export async function checkPage(pwPage: PwPage, options: CheckPageOptions = {}):
   // the findings with a surface that looks like a configured one and matches none of it.
   if (options.screenId !== undefined) {
     assertIdField('checkPage() options', 'screenId', options.screenId);
+  }
+  if (options.reachedWhen !== undefined) {
+    parseSelector(options.reachedWhen, 'checkPage() reachedWhen');
   }
   // Checked with the bounds the config uses, before anything touches the page.
   const walkOptions = parseWalkBudget({ tabCap: options.tabCap, wallClockMs: options.wallClockMs }, 'checkPage() options');
@@ -538,7 +547,14 @@ async function checkPageWith(
   const perSurface: Record<string, KeyboardWalkScreenConfig> = Object.create(null);
   perSurface[screenId] = walkBudget;
   const providerConfig: UsablConfig = { ...PAGE_CHECK_CONFIG, keyboardWalk: { perSurface } };
-  const page = await adoptPage(pwPage, config?.readyTimeoutMs === undefined ? {} : { readyTimeoutMs: config.readyTimeoutMs });
+  // A caller can supply a missing selector. It cannot replace a configured signal.
+  const configuredSignal = labeledScreenId === null ? undefined : config?.surfaces.find((s) => s.id === labeledScreenId)?.reachedWhen;
+  const reachedWhen = configuredSignal ?? options.reachedWhen;
+  const signal = readinessSignalOf(reachedWhen);
+  const page = await adoptPage(pwPage, {
+    ...(config?.readyTimeoutMs === undefined ? {} : { readyTimeoutMs: config.readyTimeoutMs }),
+    inspectScripts: profile === 'app' && signal === null,
+  });
   try {
     const screen = { id: screenId, url: pwPage.url() };
     const requirementGaps =
@@ -575,16 +591,10 @@ async function checkPageWith(
       return { drafts: rows.drafts, gaps: [...provided.gaps, ...rows.gaps], notes: provided.notes, walk: provided.walk };
     };
 
-    // A labeled screen that declares a readiness signal in usabl.config.json is held to it, the
-    // way the CLI holds it. Only a configured surface can declare one, as in the CLI.
-    const reachedWhen =
-      labeledScreenId === null || config === null
-        ? undefined
-        : config.surfaces.find((surface) => surface.id === labeledScreenId)?.reachedWhen;
-    const signal = config === null ? null : readinessSignalOf(reachedWhen);
+    const readinessConfig = config ?? PAGE_CHECK_CONFIG;
     let before: { measured: ReadinessMeasurement } | null = null;
-    if (signal !== null && config !== null) {
-      const waited = await readinessBeforeChecks(page, screenId, signal, config);
+    if (signal !== null) {
+      const waited = await readinessBeforeChecks(page, screenId, signal, readinessConfig);
       if ('gap' in waited) {
         // The screen is not known to be showing, so no provider runs on it.
         return finish([], [waited.gap]);
@@ -621,6 +631,8 @@ async function checkPageWith(
       loadedUrl = landed.loadedUrl;
     }
 
+    const missing = await missingReadinessGap(page, screenId, profile, signal);
+    if (missing !== null) return finish([], [missing]);
     if (before !== null) {
       await page.markWalkStart();
     }
@@ -644,7 +656,7 @@ async function checkPageWith(
     // so a move to another origin is leaving. A plain fragment change, such as a tab panel's #tab-2,
     // is left to the reachedWhen selector only when one is measured again below; see
     // leftScreenAfterChecks.
-    const selectorMeasuredAfter = before !== null && signal !== null && signal.selector !== null && config !== null;
+    const selectorMeasuredAfter = before !== null && signal !== null && signal.selector !== null;
     const moved =
       expected === null
         ? null
@@ -656,10 +668,12 @@ async function checkPageWith(
     // if it held both times. The walk's stops go to the same blank-page detector the CLI runs on
     // its transcript. An unseen page loses its notes with its drafts: they describe a page that is
     // not the screen.
+    const lateMissing = await missingReadinessGap(page, screenId, profile, signal);
+    if (lateMissing !== null) return finish([], [lateMissing]);
     const readiness =
-      before === null || signal === null || config === null
+      before === null || signal === null
         ? null
-        : { signal, measured: heldThroughout(before.measured, await measureReadiness(page, signal, config.appBaseUrl)) };
+        : { signal, measured: heldThroughout(before.measured, await measureReadiness(page, signal, readinessConfig.appBaseUrl)) };
     // checkPage reports a blank page, and only a blank page: the walk ran to its confirmed end, every
     // stop stayed on the body, and the page shows no content. A page with nothing to Tab to that
     // shows text or an image is checked, as before. What the page shows is read once, here, after

@@ -79,8 +79,14 @@ npx usabl baseline   # scans every mapped screen twice and drafts .usabl-evidenc
 npx usabl check
 ```
 
-Review and commit each drafted file before you run the next step, because usabl does
-not trust policy files with uncommitted changes.
+Before baseline, set `reachedWhen` on each app screen that runs scripts. For example,
+add `"reachedWhen": "#orders-table, #orders-empty"` to the orders surface in
+`usabl.config.json` if those elements appear only once its data has loaded. Choose
+something unique to the loaded screen. Shared navigation can appear too early.
+Without a signal, usabl reports a coverage gap on scripted app screens.
+
+Review and commit each drafted file before you run the next step. usabl requires
+committed policy files.
 
 A team that sets usabl up on a branch can use the Stop hook there: once the config is
 committed, each stop checks the branch with the branch's own policy, its verdict line
