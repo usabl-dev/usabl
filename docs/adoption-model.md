@@ -4,7 +4,7 @@ How developers and teams discover, try, integrate, and expand usabl, and how
 contributors join the project. This is an open-source adoption funnel, not a sales
 pipeline.
 
-Every command named here is a real command in the current engine (v0.2.2). The
+Every command named here is a command in v0.3.0-rc.1. The
 adoption arc a person actually types is:
 
 ```
@@ -38,11 +38,9 @@ each stage matters; this section is what a team actually types, in order.
 
 ### Phase 1: scaffold the policy (human)
 
-1. (human) Confirm that the app runs on a local dev server and uses Git and Node 22.
-   Follow the [installation guide](../README.md#install) for your version of usabl.
-   For 0.3.0, after adding usabl to the app, run `npx usabl install --browser` in
-   the app root. This selects the Chromium revision usabl uses. The generated CI clones
-   `usabl-dev/usabl` and pins the engine to a commit you choose.
+1. (human) Start the app in a Git repository with Node.js 22 or later. Follow the
+   [installation guide](../README.md#install) and run `npx usabl install --browser`
+   from the app root. The generated CI workflow pins the engine to a commit.
 2. (automatic, `usabl init`) Drafts `usabl.config.json` and `usabl.routes.json` from
    the working tree. It infers `appBaseUrl` from the Vite port and https setting, reads
    the app router for screens, and seeds the interface globs, the wide-impact globs, and
@@ -53,7 +51,8 @@ each stage matters; this section is what a team actually types, in order.
    when it derives no route it skips `usabl.routes.json` and says how to map screens by
    hand. If a `usabl.routes.json` already exists then, it refuses even with `--force`,
    writes nothing, and names the file to review or delete.
-3. (human) Review the two drafts; the routes and globs are drafts, not measured facts.
+3. (human) Check the routes and globs. For each app screen that runs scripts, set
+   `reachedWhen` to a control or message unique to the loaded screen.
    `init` reads JSX routes, data routers, route config arrays rendered through `map` (the
    PatternFly seed shape), lazy routes, and nested routes. Each route it cannot read, and
    each one it read on an assumption, is a `Review:` line with the file and line. Add
@@ -474,7 +473,7 @@ PatternFly team accepts the upstream rulepack proposal.
 
 | Channel | Purpose |
 |---|---|
-| **npm** (`usabl`) | Not on npm yet. Today, build the engine from source and install it with `npm install --save-dev file:../usabl`, then run `usabl init` and `usabl check` |
+| **npm** (`usabl`) | Install usabl as a development dependency with `npm install --save-dev --save-exact usabl@0.3.0-rc.1`. Run `npx usabl install --browser` before the first scan. |
 | **GitHub** (`usabl-dev/usabl`) | Source, issues, contributions, releases (Apache-2.0) |
 | **GitHub Action draft** | `usabl install --ci` writes the workflow; you pin the engine SHA and require the `usabl-required` check |
 

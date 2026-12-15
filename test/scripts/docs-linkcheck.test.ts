@@ -78,7 +78,7 @@ async function writePublicPages(source: string, pages: Record<string, string>): 
   const defaults: Record<string, string> = {
     'how-usabl-works.html': '<h1 id="intro">How it works</h1>\n',
     'code-walkthrough.html': '<h1 id="top">Code</h1>\n',
-    // Also staged as index.html, so this body is what the site root serves.
+    'index.html': '<h1 id="top">Product page</h1>\n',
     'usabl-walkthrough.html': '<h1 id="top">Walkthrough</h1>\n',
   };
   for (const [name, body] of Object.entries({ ...defaults, ...pages })) {

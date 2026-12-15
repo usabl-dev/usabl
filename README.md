@@ -1,6 +1,6 @@
 # usabl
 
-![Version](https://img.shields.io/badge/version-0.2.2-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.3.0--rc.1-blue?style=flat-square)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)](LICENSE)
 [![CI](https://github.com/usabl-dev/usabl/actions/workflows/usabl.yml/badge.svg?branch=main)](https://github.com/usabl-dev/usabl/actions/workflows/usabl.yml)
 
@@ -11,7 +11,9 @@ A `verified` result means the checks found no blocking issues on the screens the
 tested. The result applies only to those screens and checks. Review the coverage
 report to see which screens usabl checked and which it could not check.
 
-[Read the walkthrough](https://usabl-dev.github.io/usabl/) to see a sample check.
+[Read the walkthrough](https://usabl-dev.github.io/usabl/usabl-walkthrough.html) to see a sample check.
+
+[Release candidate notes and upgrade steps](docs/releases/v0.3.0.md)
 
 ## How it works
 
@@ -31,39 +33,35 @@ report to see which screens usabl checked and which it could not check.
 
 ## Install
 
-Use Node.js 22 or later and Git 2.30 or later. These commands build version 0.2.2
-from source in a folder next to your app. The [development features](#development-features)
-below require a build from `main`.
+This draft describes `0.3.0-rc.1`. The npm commands below apply once the candidate
+is available. For the current source release, see the
+[0.2.2 instructions](https://github.com/usabl-dev/usabl/tree/v0.2.2#readme).
+
+Use Node.js 22 or later and Git 2.30 or later. In your app directory, run
 
 ```bash
-git clone --branch v0.2.2 https://github.com/usabl-dev/usabl.git
-cd usabl
-npm ci
-npm run build
-npx playwright install chromium
+npm install --save-dev --save-exact usabl@0.3.0-rc.1
+npx usabl install --browser
 ```
 
-On Linux, if Playwright reports missing system libraries, run
-`npx playwright install --with-deps chromium` instead.
-
-Add the release to your app.
-
-```bash
-cd ../your-app
-npm install --save-dev file:../usabl
-```
+The second command installs the Chromium version usabl uses. Install any missing
+system libraries it lists, then run `npx usabl doctor`.
 
 ## Quick start
 
-Start your app's development server. Run these commands one at a time. Review
-and commit each draft before you run the next command. usabl requires committed
-policy files.
-
-```bash
-npx usabl init       # draft usabl.config.json and usabl.routes.json
-npx usabl baseline   # record existing barriers in .usabl-evidence.json
-npx usabl check      # check a change against the baseline
-```
+1. Start your app's development server. Run `npx usabl init` to draft
+   `usabl.config.json` and `usabl.routes.json`. In a monorepo, use
+   `npx usabl init --app packages/admin` with your app's directory.
+2. Review the routes and files. Match `appBaseUrl` and each screen URL to the
+   running server. For each app screen that runs scripts, set `reachedWhen` in
+   `usabl.config.json`. Choose content unique to the loaded screen. For example,
+   use `"reachedWhen": "#orders-table, #orders-empty"` if one of those elements
+   appears only after the orders load. Shared navigation and empty containers can
+   appear too early. Commit the configuration and routes.
+3. Run `npx usabl baseline`. If a screen has a coverage gap, fix the cause before
+   recording the baseline. Review and commit `.usabl-evidence.json`.
+4. Edit a file that renders a mapped screen. Run `npx usabl check` with the change
+   in your working tree. An unchanged app returns `IDLE`.
 
 Choose the integrations you need. Run `doctor` to check your setup.
 
@@ -76,28 +74,10 @@ npx usabl install --ci            # pull request checks in GitHub Actions
 npx usabl doctor
 ```
 
-In version 0.2.2, `install --ci` writes `.github/workflows/usabl-gate.yml`.
-Replace both occurrences of `PIN_TO_A_TRUSTED_USABL_COMMIT` with the full
-40-character ID of a trusted usabl commit. Follow the installer's instructions
-for the checkout token and the required status check.
-
 To try usabl on an app with known barriers, use the
 [usabl-app](https://github.com/usabl-dev/usabl-app) sample.
 
-## Development features
-
-These examples use the development build for 0.3.0. To try it, use `main` in
-place of `v0.2.2` in the clone command above. Skip `npx playwright install chromium`.
-After adding usabl to your app, run `npx usabl install --browser` from the app root.
-This installs the Chromium version usabl uses, even when your app uses a different
-Playwright version. Install any missing system libraries it lists and run
-`npx usabl doctor`.
-
-Before baseline, set `reachedWhen` on each app screen that runs scripts. For example,
-add `"reachedWhen": "#orders-table, #orders-empty"` to the orders surface in
-`usabl.config.json` if those elements appear only once its data has loaded. Choose
-something unique to the loaded screen. Shared navigation can appear too early.
-Without a signal, usabl reports a coverage gap on scripted app screens.
+## More commands
 
 ```bash
 npx usabl session             # save a sign-in session for protected screens
@@ -133,7 +113,7 @@ scans find fewer instances of a barrier than the baseline allows, usabl lowers t
 allowed count. If two scans of the same source tree disagree about that barrier,
 usabl restores its count from the committed baseline.
 
-### Development integrations
+### Integrations
 
 Once you commit the configuration on a setup branch, you can use the Stop hook
 there. It reports that the policy still needs approval. The pull request check
@@ -150,12 +130,12 @@ new UsablWebpackPlugin({ cwd: __dirname }),
 
 The plugin does nothing unless webpack runs in development mode.
 
-In a clean development build, `install --ci` uses the commit recorded in
+In a clean build, `install --ci` uses the commit recorded in
 `dist/build-info.json` for the engine and writes a debt history workflow.
 If the build had uncommitted changes, untracked files that Git includes or no Git
 history, the installer leaves a placeholder and tells you which line to edit.
 The package release check requires a full commit ID and `clean: true` in the build
-record. The development workflows need no checkout token. They use `appBaseUrl`
+record. The generated workflows need no checkout token. They use `appBaseUrl`
 from `usabl.config.json`. See the [CI gate guide](docs/guides/ci-gate.md).
 
 ## What usabl does not do
@@ -170,11 +150,11 @@ from `usabl.config.json`. See the [CI gate guide](docs/guides/ci-gate.md).
 
 ## Status
 
-Version 0.2.2 is an early release. On the development branch, CI runs unit tests
+This is a release candidate. CI runs unit tests
 and integration tests in Chromium. On the [usabl-app](https://github.com/usabl-dev/usabl-app)
 sample, the checks blocked a change that introduced a barrier and verified the repair.
 
-### Known limits of the development build
+### Known limits
 
 - Route discovery supports React apps. The overlay supports Vite and
   webpack-dev-server. Other bundlers are unsupported.
@@ -189,7 +169,7 @@ sample, the checks blocked a change that introduced a barrier and verified the r
 
 ## Documentation
 
-- [Walkthrough](https://usabl-dev.github.io/usabl/): the whole product in one page.
+- [Walkthrough](https://usabl-dev.github.io/usabl/usabl-walkthrough.html): the whole product in one page.
 - [How usabl works](https://usabl-dev.github.io/usabl/how-usabl-works.html): result
   rules, the trust model, and the surfaces.
 - [Code walkthrough](https://usabl-dev.github.io/usabl/code-walkthrough.html): the

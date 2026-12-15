@@ -35,13 +35,13 @@ async function runChecker(sourceDir: string): Promise<RunResult> {
 
 // Write the allowlisted pages the staging step requires, with the given content
 // per page. Every page not named gets a link-free body so the fixture stages
-// cleanly and only the page under test carries links. usabl-walkthrough.html is
-// also staged as index.html, so its body is what the site root serves.
+// cleanly and only the page under test carries links.
 async function writePublicPages(source: string, pages: Record<string, string>): Promise<void> {
   await mkdir(source, { recursive: true });
   const defaults: Record<string, string> = {
     'how-usabl-works.html': '<h1 id="intro">How it works</h1>\n',
     'code-walkthrough.html': '<h1 id="top">Code</h1>\n',
+    'index.html': '<h1 id="top">Product page</h1>\n',
     'usabl-walkthrough.html': '<h1 id="top">Walkthrough</h1>\n',
   };
   for (const [name, body] of Object.entries({ ...defaults, ...pages })) {
@@ -144,7 +144,7 @@ describe('check-staged-links command', () => {
   it('validates fragments against the staged file, including the root index', async () => {
     root = await mkdtemp(join(tmpdir(), 'usabl-staged-links-fragment-'));
     const source = join(root, 'docs');
-    // /usabl/ is served as the staged index.html, a copy of usabl-walkthrough.html,
+    // /usabl/ is served as the staged index.html, the product page,
     // which has id="top" and nothing named "missing". The source pass sees /usabl/
     // as the docs directory and cannot check that fragment; this pass must.
     await writePublicPages(source, {
