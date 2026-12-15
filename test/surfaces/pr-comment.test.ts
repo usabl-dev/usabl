@@ -86,7 +86,7 @@ function makeStop(index: number, text: string): TranscriptStop {
     announcement: [
       { kind: 'name', text, fromTree: true, source: 'ax-tree' },
       { kind: 'role', text: 'button', fromTree: true, source: 'ax-tree' },
-      { kind: 'live', text: 'Saved', fromTree: true, source: 'ax-tree' },
+      { kind: 'live', text: 'Saved', fromTree: false, source: 'attribute' },
     ],
   };
 }
@@ -229,6 +229,26 @@ describe('projectPrComment', () => {
     expect(markdown).toContain('element path: `nav > a`');
     expect(markdown).not.toContain('observed: `section > a`');
     expect(markdown).toContain('observed: `Back, button, [live region] Saved`');
+  });
+
+  it.each([undefined, null, '', '   '])('shows the element path when the only text is %s', (text) => {
+    const stop: TranscriptStop = {
+      index: 0,
+      elementPath: 'main > button',
+      announcement: text === undefined ? [] : [
+        { kind: 'name', text, fromTree: true, source: 'ax-tree' },
+        { kind: 'live', text, fromTree: false, source: 'attribute' },
+      ],
+    };
+    const markdown = projectPrComment(
+      baseResult({
+        screens: [{ screenId: 'clusters', url: 'https://app.local/clusters', stops: [stop], drafts: [], gaps: [], applicability: [], reachedSelectorPresent: null }],
+      }),
+    );
+
+    expect(markdown).toContain('element path: `main > button`');
+    expect(markdown).not.toContain('observed: `main > button`');
+    expect(markdown).not.toContain('[live region]');
   });
 
   it('prints coverage gaps with state as the label and ref and reason sealed as untrusted', () => {
