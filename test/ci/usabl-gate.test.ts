@@ -480,7 +480,7 @@ describe('ci/usabl-gate.sh exit codes', { timeout: 180_000 }, () => {
     expect(run.code, run.stdout + run.stderr).toBe(expected);
     expect(resultOf(s.out).coverage.nothingToCheck).toBe(true);
     if (expected === 3) {
-      expect(run.stdout).toContain('requirements/a.yaml');
+      expect(run.stderr).toContain('requirements/a.yaml');
       expect(run.stderr).toContain('An approval does not clear');
       expect(run.stdout).not.toContain('Let exit 2 through');
     }
