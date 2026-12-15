@@ -26,7 +26,8 @@ import { makeFakePage } from '../../src/deps/fakes.js';
 import { checkPfKebabExpandedState } from '../../src/providers/rulepack/pf-kebab-expanded-state.js';
 import { probeDialogs } from '../../src/providers/rulepack/probes.js';
 import { SEL } from '../../src/providers/rulepack/selectors.js';
-import { testConfig } from '../helpers.js';
+import { applicabilityOf, draftsOf, gapsOf, testConfig } from '../helpers.js';
+import { makeRulepackProvider } from '../../src/providers/rulepack/index.js';
 
 const FIXTURE = fileURLToPath(new URL('../../fixtures/pf6/rendered-markup.html', import.meta.url));
 
@@ -138,6 +139,91 @@ function liveContext(pw: PwPage): ProviderContext {
     page: livePage(pw),
   };
 }
+
+describe('a dialog mounted outside the app shell on the first click', () => {
+  it.each([
+    { marker: '', enter: false, rules: ['pf-focus-into-dialog'] },
+    { marker: 'pf-v6-u-m-0', enter: false, rules: ['pf-focus-into-dialog'] },
+    { marker: '', enter: true, rules: [] },
+  ])('checks focus with page marker "$marker" and focus entry $enter', async ({ marker, enter, rules }) => {
+    const page = await openFixture(`
+      <main class="${marker}"><button id="open" aria-haspopup="dialog">Details</button></main>
+      <script>
+        const opener = document.getElementById('open');
+        opener.onclick = () => {
+          const dialog = document.createElement('div');
+          dialog.setAttribute('role', 'dialog');
+          dialog.className = 'pf-v6-c-modal-box';
+          dialog.innerHTML = '<button>Close</button>';
+          document.body.append(dialog);
+          if (${enter}) dialog.firstChild.focus();
+          document.onkeydown = event => {
+            if (event.key === 'Escape') {
+              dialog.remove();
+              opener.focus();
+            }
+          };
+        };
+      </script>`);
+    try {
+      const output = await makeRulepackProvider().run(liveContext(page));
+      expect(draftsOf(output).map(draft => draft.rule)).toEqual(rules);
+      expect(gapsOf(output)).toEqual([]);
+      expect(applicabilityOf(output).filter(entry => entry.rule.includes('focus') && entry.outcome === 'inapplicable')).toEqual([]);
+      expect(await page.locator('[role="dialog"]').count()).toBe(0);
+      expect(await page.evaluate(() => document.activeElement?.id)).toBe('open');
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('leaves a plain disclosure alone and closes a different design system’s dialog', async () => {
+    const page = await openFixture(`
+      <button aria-controls="details" aria-expanded="false" onclick="this.textContent='Clicked'">Details</button>
+      <button id="open" aria-haspopup="dialog" onclick="document.querySelector('dialog').showModal()">Open</button>
+      <dialog><button>Close</button></dialog>`);
+    try {
+      const output = await makeRulepackProvider().run(liveContext(page));
+      expect(draftsOf(output)).toEqual([]);
+      expect(gapsOf(output)).toEqual([]);
+      expect(await page.locator('[aria-expanded]').textContent()).toBe('Details');
+      expect(await page.locator('dialog').isVisible()).toBe(false);
+      expect(await page.evaluate(() => document.activeElement?.id)).toBe('open');
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('reports a gap when an unmarked page promises a dialog but opens nothing', async () => {
+    const page = await openFixture('<button aria-haspopup="dialog">Open</button>');
+    try {
+      const output = await makeRulepackProvider().run(liveContext(page));
+      expect(draftsOf(output)).toEqual([]);
+      expect(gapsOf(output)).toMatchObject([{ ref: 'provider:pf-rulepack/probe-dialogs', state: 'not-covered' }]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it.each(['', 'pf-v6-u-m-0'])('skips hidden and disabled openers with marker "%s"', async marker => {
+    const page = await openFixture(`
+      <main class="${marker}"></main>
+      <button aria-haspopup="dialog" hidden aria-label="Hidden">Hidden</button>
+      <button aria-haspopup="dialog" disabled>Disabled</button>
+      <button aria-haspopup="dialog" aria-disabled="true">Disabled by ARIA</button>`);
+    try {
+      const ctx = liveContext(page);
+      const click = vi.fn(async () => {});
+      ctx.page.click = click;
+      const output = await makeRulepackProvider().run(ctx);
+      expect(click).not.toHaveBeenCalled();
+      expect(draftsOf(output)).toEqual([]);
+      expect(gapsOf(output)).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+});
 
 /** Every PatternFly 6 MenuToggle in the fixture, by the id or label the library rendered. */
 const PF6_MENU_TOGGLES = [
