@@ -324,11 +324,9 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('row read at scan time on
     expect(result.coverage.gaps).toEqual([]);
     expect(status('pf-focus-into-dialog', 'new')).toBe(1);
     expect(status('pf-focus-into-dialog', 'carried')).toBe(0);
-    // The probe checks that focus returned by the trigger's place. A row that moved to the top when
-    // its dialog closed is not at that place any more, so the check fails for the second and third
-    // triggers on both pages: beta and gamma, each keyed by its own row, so both are carried.
+    // Each button gets focus back, even when its row moves during dismissal.
     expect(status('pf-modal-focus-return', 'new')).toBe(0);
-    expect(status('pf-modal-focus-return', 'carried')).toBe(2);
+    expect(status('pf-modal-focus-return', 'carried')).toBe(0);
   }, 180_000);
 
   it('reads each finding row once per scan, on this page and on a sixty-row page', async () => {

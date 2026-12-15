@@ -20,7 +20,7 @@ import { checkPfToastLiveRegion } from './pf-toast-live-region.js';
 import { checkPfToolbarLabeledWhenRepeated } from './pf-toolbar-labeled-when-repeated.js';
 import { packNotApplicable } from '../design-system-pack.js';
 import { readDraftRowsNow } from '../row-scope.js';
-import { probeDialogs, probeMenus } from './probes.js';
+import { checkDialogTriggers, probeDialogs, probeMenus } from './probes.js';
 import { SEL } from './selectors.js';
 
 type RulepackCheck = (ctx: ProviderContext) => Promise<Draft[]>;
@@ -77,7 +77,7 @@ function checkGap(name: string, message: string): CoverageGap {
 }
 
 // The one rule for where this pack runs before the page opens. The run below reads it too. On an
-// app screen the answer waits for the page, because the pack runs only where a PatternFly marker is.
+// app screen the first marker can appear when a trigger opens a dialog.
 export function pfRulepackPlan(screen: PlannedScreen): PlannedApplicability {
   return screen.profile === 'docs'
     ? { applies: false, why: 'not on docs pages: the PatternFly rulepack runs on app screens only' }
@@ -100,11 +100,8 @@ export function makeRulepackProvider(extraChecks: RulepackCheck[] = []): Provide
         return { drafts: [] };
       }
 
-      // Several selectors have generic ARIA arms, and the dialog probe clicks disclosure controls,
-      // so on a page built with another design system they would report PatternFly rules against
-      // markup PatternFly never made. A top document with no PatternFly marker gets no PF drafts,
-      // and the record shows each rule matched nothing. Read before any probe, so nothing has been
-      // clicked.
+      // The initial marker decides whether the static checks and disclosure probes apply.
+      // An explicit dialog trigger can mount the first PatternFly component on the page.
       const notApplicable = await packNotApplicable(ctx, {
         id: 'pf-rulepack',
         layer: 'pf',
@@ -113,6 +110,14 @@ export function makeRulepackProvider(extraChecks: RulepackCheck[] = []): Provide
         rules: PF_RULES,
       });
       if (notApplicable !== null) {
+        const { drafts, measured, gaps } = await checkDialogTriggers(ctx, false);
+        if (measured || gaps.length > 0) {
+          notApplicable.applicability = (notApplicable.applicability ?? []).filter(entry =>
+            entry.rule !== 'pf-focus-into-dialog' && entry.rule !== 'pf-modal-focus-return',
+          );
+          notApplicable.drafts = drafts;
+          if (gaps.length) notApplicable.gaps = gaps.map(message => checkGap('probe-dialogs', message));
+        }
         return notApplicable;
       }
 

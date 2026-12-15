@@ -6,9 +6,12 @@
  */
 import { posix as path } from 'node:path';
 import type { AdditionalScreen, AffectedScreen, Coverage, CoverageGap, DiscoveryNote, ExcludedFile, FsGlob, UsablConfig } from '../contracts/index.js';
-import { type AliasConfig, type ConfigPart, loadAppAliasConfig } from './alias-config.js';
+import { type AliasConfig, type ConfigPart, loadAppAliasConfig, loadBaseUrlDirs } from './alias-config.js';
 import { aliasConfigConflictReason, buildUnresolvedReason, describeLoad } from './discovery-diagnostics.js';
-import { buildImportGraph, inspectDirectImports, type PackageFolder, readPackageFolders } from './import-graph.js';
+import {
+  buildImportGraph, importMayLoad, inspectDirectImports, LoadIndex,
+  type PackageFolder, readPackageFolders, testedForEachFile,
+} from './import-graph.js';
 import {
   excludedTestFileReason,
   isTestFile,
@@ -242,20 +245,62 @@ function assertScreenIdsAreUnambiguous(
   }
 }
 
-function importClosure(graph: { get(file: string): string[] }, entryFile: string): Set<string> {
+function importClosure(graph: { get(file: string): string[] }, entries: string | Iterable<string>): Set<string> {
   const seen = new Set<string>();
-  const queue = [entryFile];
-  while (queue.length > 0) {
-    const current = queue.shift();
-    if (typeof current !== 'string' || seen.has(current)) {
-      continue;
-    }
+  const queue = typeof entries === 'string' ? [entries] : [...entries];
+  for (const current of queue) {
+    if (seen.has(current)) continue;
     seen.add(current);
     for (const next of graph.get(current)) {
       queue.push(next);
     }
   }
   return seen;
+}
+
+// A route owns its resolved imports. An app entry can also render a header outside
+// the route tree. In that case scan every screen without charging unrelated debt.
+async function runtimeDependencies(
+  fs: FsGlob,
+  config: UsablConfig,
+  routes: readonly { screenId: string; entryFile: string }[],
+  candidates: readonly string[],
+  aliases: AliasConfig,
+  budgets: RunGlobBudgets,
+  isTest: (file: string) => boolean,
+) {
+  const { routerFile, wideBlastGlobs } = config.discovery;
+  const components = await fs.glob([...config.uiFileGlobs, ...wideBlastGlobs]);
+  const roots = new Set([
+    ...routes.map(route => route.entryFile),
+    ...config.surfaces.flatMap(surface => surface.files),
+    ...components.filter(file => !isTest(file)),
+  ]);
+  if (routerFile) roots.add(routerFile);
+  const appFolders = [...new Set(config.uiFileGlobs.map(patternFolder))].sort();
+  const graph = await buildImportGraph(fs, [...roots].sort(), aliases, {
+    runtime: { candidates: new Set(candidates), folders: appFolders, steps: budgets.steps },
+    baseUrlDirs: await loadBaseUrlDirs(fs, routerFile),
+    globImports: budgets.globImports,
+  });
+  const resolved = { get: graph.resolved };
+  const reached = importClosure(resolved, roots);
+  const consumers = new Map(routes.map(route => [route.screenId, importClosure(resolved, route.entryFile)]));
+  const uncertain = graph.unresolvable.filter(entry =>
+    entry.kind === 'glob-import' || entry.kind === 'dynamic-import' ||
+    (entry.kind === 'file-not-found' && !entry.specifier.startsWith('.')) ||
+    entry.kind === 'alias-unmapped' || entry.kind === 'alias-unconfigured' || entry.kind === 'unread-source',
+  );
+  const indexed = new LoadIndex(uncertain, new Map(), budgets.steps);
+  const patterns = uncertain.filter(testedForEachFile);
+  const files = new Set(candidates.filter(file => {
+    if (graph.visited.has(file) || indexed.matches(file).length > 0) return true;
+    if (patterns.some(entry => importMayLoad(entry, file, undefined, budgets.steps))) return true;
+    // A loader with no fixed prefix gives no evidence about unrelated projects.
+    return indexed.everyFile.length > 0 && !isTest(file) &&
+      appFolders.some(folder => folder === '' || file.startsWith(folder + '/'));
+  }));
+  return { files, reached, consumers };
 }
 
 // One note per alias import that resolved more than one way to more than one file and reaches a
@@ -397,14 +442,13 @@ interface RouteGraph {
 async function buildRouteGraph(
   fs: FsGlob,
   attributedRoutes: ReadonlyArray<{ screenId: string; entryFile: string }>,
-  routerFile: string,
+  aliasConfig: AliasConfig,
   budgets: RunGlobBudgets,
 ): Promise<RouteGraph> {
   const routeEntries = [...new Set(attributedRoutes.map((route) => route.entryFile))];
   // The aliases come from the nearest tsconfig and the nearest Vite config at or above the router
   // file, and from the repository root configs too. An import the two sets map to different places
   // is followed both ways and disclosed. See loadAppAliasConfig.
-  const aliasConfig = await loadAppAliasConfig(fs, routerFile);
   const graph = await buildImportGraph(fs, routeEntries, aliasConfig, { globImports: budgets.globImports });
   const closures = new Map<string, Set<string>>();
   const knownConsumers = new Map<string, Set<string>>();
@@ -524,9 +568,11 @@ export async function computeCoverage(
   );
   // The graph is built once, and only when something needs it: a changed test file asks whether a
   // screen reaches it, and the screen mapping below asks which screens do.
+  let aliases: Promise<AliasConfig> | undefined;
+  const loadAliases = () => aliases ??= loadAppAliasConfig(fs, config.discovery.routerFile);
   let routeGraph: Promise<RouteGraph> | null = null;
   const loadRouteGraph = (): Promise<RouteGraph> => {
-    routeGraph ??= buildRouteGraph(fs, attributedRoutes, config.discovery.routerFile, budgets);
+    routeGraph ??= loadAliases().then(aliasConfig => buildRouteGraph(fs, attributedRoutes, aliasConfig, budgets));
     return routeGraph;
   };
 
@@ -632,6 +678,13 @@ export async function computeCoverage(
   // wide blast, with a reason that names each file. See dependency-changes.ts.
   const dependencies = await dependencyChanges(fs, config, listedFiles, trustedRead);
   const dependencyReason = dependencies.length === 0 ? null : [...dependencies.map((change) => change.why), EVERY_SCREEN].join(' ');
+  // Workspace imports have their own gap. Broadening coverage must preserve it.
+  const workspaceFiles = new Set([...workspaceGaps.map(gap => gap.ref), ...workspaceTests.map(entry => entry.gap.ref)]);
+  const candidates = [...otherFiles, ...outsideTestFiles].filter(file => !workspaceFiles.has(file));
+  const runtime = candidates.length > 0 && inputs !== 'all'
+    ? await runtimeDependencies(fs, config, attributedRoutes, candidates, await loadAliases(), budgets, isTest)
+    : undefined;
+  if (runtime) for (const file of runtime.files) uiFiles.push(file);
   // No UI-touching files means idle. That is not the same claim as "covered".
   if (
     uiFiles.length === 0 &&
@@ -758,6 +811,30 @@ export async function computeCoverage(
     // A global change scans every registered state. Without a discovered route, it still needs
     // an explicit surface mapping below to close the coverage gap for this file.
     if (isWideBlastFile(file) && manifest.routes.length > 0) continue;
+
+    if (runtime?.files.has(file)) {
+      for (const route of attributedRoutes) {
+        if (runtime.consumers.get(route.screenId)?.has(file)) {
+          addAffected(affectedByScreen, {
+            screenId: route.screenId,
+            url: scanUrl(route),
+            provenance: 'route-graph',
+            importChain: [route.entryFile, file],
+          });
+        }
+      }
+      if (!runtime.reached.has(file) || inventory.size === 0) {
+        unresolvedFiles.push(file);
+        gaps.push({
+          ref: file,
+          state: 'unresolved',
+          reason: inventory.size === 0
+            ? 'An app import reaches this file, but no screen is registered. Add an app route or surface.'
+            : 'An app import may load this file. Resolve the import or list the file on the screens that use it.',
+        });
+      }
+      continue;
+    }
 
     let mapped = false;
     // The unread files that may load this file, on the screens planned for it only because of
