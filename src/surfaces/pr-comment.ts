@@ -1288,9 +1288,9 @@ function stopObservation(stop: TranscriptStop): string {
     .filter((token) => token.kind !== 'live' && token.text !== null)
     .map((token) => token.text ?? '');
   const liveTokens = stop.announcement
-    .filter((token) => token.kind === 'live' && token.text !== null && token.text.length > 0)
+    .filter((token) => token.kind === 'live' && token.text?.trim())
     .map((token) => `[live region] ${token.text ?? ''}`);
-  const pieces = [...nonLiveTokens, ...liveTokens].filter((token) => token.length > 0);
+  const pieces = [...nonLiveTokens, ...liveTokens].filter((token) => token.trim().length > 0);
   return pieces.join(', ');
 }
 
@@ -1298,7 +1298,7 @@ function stopObservation(stop: TranscriptStop): string {
 function renderAnnouncements(result: Result): CommentSection {
   const before = [
     '### Keyboard stops (current run)',
-    "_Names, roles and states come from Chromium's accessibility tree. Live region text comes from page updates. No screen reader ran as part of this check. No comparison with the base run is available._",
+    "_Source data includes Chromium's accessibility tree and live region updates. No screen reader ran. No comparison with the base run._",
   ];
   const items: CommentItem[] = [];
 

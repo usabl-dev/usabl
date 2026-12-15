@@ -219,11 +219,14 @@ describe('projectPrComment', () => {
 
   it('distinguishes a fallback path from text observed at a keyboard stop', () => {
     const empty = { ...makeStop(0, ''), announcement: [], elementPath: 'section > a' };
+    const blank = { ...makeStop(2, ''), elementPath: 'nav > a' };
+    blank.announcement = blank.announcement.map((token) => ({ ...token, text: '  ' }));
     const result = baseResult({
-      screens: [{ screenId: 'help', url: 'https://app.local/help', stops: [empty, makeStop(1, 'Back')], drafts: [], gaps: [], applicability: [], reachedSelectorPresent: null }],
+      screens: [{ screenId: 'help', url: 'https://app.local/help', stops: [empty, makeStop(1, 'Back'), blank], drafts: [], gaps: [], applicability: [], reachedSelectorPresent: null }],
     });
     const markdown = projectPrComment(result);
     expect(markdown).toContain('element path: `section > a`');
+    expect(markdown).toContain('element path: `nav > a`');
     expect(markdown).not.toContain('observed: `section > a`');
     expect(markdown).toContain('observed: `Back, button, [live region] Saved`');
   });
