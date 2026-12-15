@@ -96,6 +96,7 @@ function makeClickMutatedPage(): Page {
       }
       return [];
     },
+    axAt: async selector => ({ name: 'Details', role: selector === '#open-dialog' ? 'button' : 'dialog', states: {} }),
     click: async () => {
       mutated = true;
     },
@@ -657,6 +658,7 @@ describe('runProviders', () => {
       ['live'],
     );
 
+    expect(await ctx.page.activeElementWithin('[role="dialog"]')).toBe(true);
     expect(result.drafts.map((d) => d.rule)).toContain('keyboard-walk-unnamed-interactive');
     // No gap says the walk was skipped on a changed page. The page gives every Tab the same path,
     // so the walk reads a cycle and gives the screen its own gap for a walk that was cut short.

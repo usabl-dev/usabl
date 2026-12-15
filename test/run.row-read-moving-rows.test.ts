@@ -136,7 +136,7 @@ describe('a dialog probe draft, when closing the dialog moves its row', () => {
         const key = rowAt(state.rows, selector);
         state.opened = key.kind === 'keyed' ? key.key : null;
       },
-      axAt: async selector => selector === '#edit-dialog' && state.opened ? { name: 'Edit', role: 'dialog', states: {} } : null,
+      axAt: async selector => ({ name: 'Edit', role: selector === '#edit-dialog' ? 'dialog' : 'button', states: {} }),
       activeElementWithin: async () => state.opened !== 'gamma',
       // Focus returns to each trigger when its dialog closes. The body never holds focus.
       activeElementIs: async (selector) => selector !== 'body',
