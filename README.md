@@ -4,44 +4,36 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)](LICENSE)
 [![CI](https://github.com/usabl-dev/usabl/actions/workflows/usabl.yml/badge.svg?branch=main)](https://github.com/usabl-dev/usabl/actions/workflows/usabl.yml)
 
-usabl is an accessibility proof engine for web apps. It checks the screens a code
-change touches, while the code is being written, and tells you whether that change
-added an accessibility barrier.
+usabl checks the screens affected by a code change for accessibility barriers.
+It compares what it finds with the barriers your team has already recorded.
 
-It proves one narrow thing: on the screens it checked, the change added no new
-barrier that a machine can detect, compared with the barriers your team has already
-recorded. When usabl cannot check something, it says so instead of reporting a
-pass.
+A `verified` result means the checks found no blocking issues on the screens they
+tested. The result applies only to those screens and checks. Review the coverage
+report to see which screens usabl checked and which it could not check.
 
-[Read the walkthrough](https://usabl-dev.github.io/usabl/) for the whole product in one
-page.
+[Read the walkthrough](https://usabl-dev.github.io/usabl/) to see a sample check.
 
 ## How it works
 
-- **Repeatable checks only.** Results come from axe-core, a PatternFly rulepack, and a
-  keyboard walk in a real Chromium browser. usabl calls no AI model. An AI assistant can
-  fix a barrier, but it cannot decide the result.
-- **One verdict.** A run that checked something returns `verified`, `regression`,
-  `approval_required`, or `not_covered`. A run that had nothing to check, or that could
-  not finish, returns no verdict. No verdict is not a pass.
-- **Existing debt is nonblocking by default.** usabl records the barriers already in your
-  app as an evidence floor. If you enable `debtPolicy.enforce`, overdue debt can block
-  changes to affected screens. Extra screens checked for shared code do not inherit
-  that block. When two consecutive observations of a finding on the default branch fall below its
-  allowance, usabl lowers that allowance. The history workflow trusts the app on that branch.
-  If two scans of the same source tree record different counts for the finding, usabl restores
-  its allowance to the count in the committed baseline.
-  `usabl debt` lists the findings that remain and their age.
-- **One engine, many places.** The same engine runs in the command line, a browser
-  overlay, an AI assistant's Stop hook, a pull request check, and your Playwright tests.
-  It can also check your product documentation.
-- **A pull request cannot grade itself.** In CI, policy is read from the trusted base
-  branch, so a change cannot weaken the rules it is checked against.
+- **Repeatable checks.** usabl runs checks in Chromium. They include axe-core,
+  rules for PatternFly components and a keyboard test. An AI assistant can help
+  fix a barrier. usabl runs these checks without calling an AI model.
+- **One verdict.** A completed check returns `verified`, `regression`,
+  `approval_required` or `not_covered`. A run that checks nothing or cannot finish
+  returns no verdict. It gives you no evidence of a pass.
+- **Existing barriers.** usabl records accepted barriers in a baseline called the
+  evidence floor. By default, these barriers do not block a change.
+- **Where checks run.** Run usabl from the command line, a browser overlay,
+  Playwright tests or a pull request. A Stop hook can also run checks when an
+  AI assistant finishes a task.
+- **Pull request policy.** Continuous integration (CI) reads policy from the
+  trusted base branch. A change cannot weaken the rules used to check it.
 
 ## Install
 
-usabl needs Node.js 22 or later and Git 2.30 or later. It is not on npm yet, so build the latest release
-from source in a folder next to your app:
+Use Node.js 22 or later and Git 2.30 or later. These commands build version 0.2.2
+from source in a folder next to your app. The [development features](#development-features)
+below require a build from `main`.
 
 ```bash
 git clone --branch v0.2.2 https://github.com/usabl-dev/usabl.git
@@ -54,120 +46,140 @@ npx playwright install chromium
 On Linux, if Playwright reports missing system libraries, run
 `npx playwright install --with-deps chromium` instead.
 
-The `main` branch is where the next version is developed. It can be unstable, so use
-a release tag.
-
-Then add it to your app:
+Add the release to your app.
 
 ```bash
 cd ../your-app
 npm install --save-dev file:../usabl
 ```
 
-For a development build of 0.3.0, run `npx usabl install --browser` from the
-app root after adding usabl. This installs the Chromium revision usabl uses,
-even when the app has a different version of Playwright. On Linux, install any
-missing system libraries listed by that command, then run `npx usabl doctor`.
-
 ## Quick start
 
-Start your app's dev server, then draft your configuration, record the barriers that
-are already there, and check a change:
+Start your app's development server. Run these commands one at a time. Review
+and commit each draft before you run the next command. usabl requires committed
+policy files.
 
 ```bash
-npx usabl init       # drafts usabl.config.json, and usabl.routes.json when it finds routes
-npx usabl baseline   # scans every mapped screen twice and drafts .usabl-evidence.json
-npx usabl check
+npx usabl init       # draft usabl.config.json and usabl.routes.json
+npx usabl baseline   # record existing barriers in .usabl-evidence.json
+npx usabl check      # check a change against the baseline
 ```
 
-Review and commit each drafted file before you run the next step, because usabl does
-not trust policy files with uncommitted changes.
-
-A team that sets usabl up on a branch can use the Stop hook there: once the config is
-committed, each stop checks the branch with the branch's own policy, its verdict line
-says that policy is not approved yet, and CI asks a code owner to approve it on the pull
-request.
-
-Then set up the other places usabl runs, one per command:
+Choose the integrations you need. Run `doctor` to check your setup.
 
 ```bash
-npx usabl install --overlay       # browser overlay in the Vite or webpack dev server
+npx usabl install --overlay       # browser overlay in Vite
 npx usabl install --claude        # Claude Code Stop hook
 npx usabl install --claude-skill  # /usabl-check and /usabl-fix skills
-npx usabl install --cursor        # Cursor stop hook, command, and rule
-npx usabl install --ci            # pull request gate and debt history for GitHub Actions
-npx usabl session                 # sign in once, for screens behind a login
-npx usabl doctor                  # reports what is set up and what is missing
-npx usabl brief                   # lists the screens a task reaches, its checks, and what done means
+npx usabl install --cursor        # Cursor stop hook, command and rule
+npx usabl install --ci            # pull request checks in GitHub Actions
+npx usabl doctor
 ```
 
-In a webpack app, `install --overlay` does not edit your config. It prints the two lines
-to add to the development config, for example:
+In version 0.2.2, `install --ci` writes `.github/workflows/usabl-gate.yml`.
+Replace both occurrences of `PIN_TO_A_TRUSTED_USABL_COMMIT` with the full
+40-character ID of a trusted usabl commit. Follow the installer's instructions
+for the checkout token and the required status check.
+
+To try usabl on an app with known barriers, use the
+[usabl-app](https://github.com/usabl-dev/usabl-app) sample.
+
+## Development features
+
+These examples use the development build for 0.3.0. To try it, use `main` in
+place of `v0.2.2` in the clone command above. Skip `npx playwright install chromium`.
+After adding usabl to your app, run `npx usabl install --browser` from the app root.
+This installs the Chromium version usabl uses, even when your app uses a different
+Playwright version. Install any missing system libraries it lists and run
+`npx usabl doctor`.
+
+```bash
+npx usabl session             # save a sign-in session for protected screens
+npx usabl brief               # list affected screens and checks
+npx usabl debt                # list recorded barriers and their age
+npx usabl verify sensitivity  # test the checks on sample pages
+```
+
+### What the checks found
+
+On the [sample pages](src/measure/sensitivity/catalog.ts), 25 of 28 deliberate
+defects produced findings that would block a change. The checks missed a control
+removed from the Tab order and a menu that failed to open with Enter. A broken
+live region produced only an advisory finding. A live region is part of a page
+that can report updates to assistive technology. The counts apply only to the
+sample pages.
+
+The [sensitivity guide](docs/guides/how-sensitive-is-usabl.md) explains how to
+read each result and see which rules the samples leave untested.
+
+### When a finding blocks a change
+
+- **Overdue barriers.** If you enable `debtPolicy.enforce` and set deadlines,
+  overdue barriers can block a change on affected screens. On extra screens
+  checked only because they share code, overdue barriers produce warnings.
+- **Voice requirements.** usabl can check what the browser exposes after an
+  interaction. These checks are advisory by default. List the requirement
+  classes that should block a change in `promotedObligations` in the trusted
+  configuration.
+
+The history workflow trusts the app on the default branch. When two consecutive
+scans find fewer instances of a barrier than the baseline allows, usabl lowers the
+allowed count. If two scans of the same source tree disagree about that barrier,
+usabl restores its count from the committed baseline.
+
+### Development integrations
+
+Once you commit the configuration on a setup branch, you can use the Stop hook
+there. It reports that the policy still needs approval. The pull request check
+asks a code owner to approve it.
+
+For webpack, `install --overlay` prints the two lines to add to your development
+configuration.
 
 ```js
 const { UsablWebpackPlugin } = require('usabl/webpack');
-// in the plugins array of the development config:
+// Add this instance to the plugins array.
 new UsablWebpackPlugin({ cwd: __dirname }),
 ```
 
 The plugin does nothing unless webpack runs in development mode.
 
-`install --ci` writes the workflows with the engine pinned to the commit your usabl copy
-was built from, so a clean build of a release tag needs no hand edit. The build records
-that commit in `dist/build-info.json`. A dirty tree is one with an uncommitted change or
-any untracked file that git does not ignore. If the copy was built from a dirty tree, or
-outside git, the record has `clean: false` or no commit, the pin stays a placeholder, and
-the command names the line to edit. A publish from such a build stops: `prepublishOnly`
-fails unless the record holds a full commit SHA and `clean: true`. The workflows need no secret, and they take the app's host and port from
-`appBaseUrl` in `usabl.config.json`. The command ends with only the steps still needed. See
-the [CI gate guide](docs/guides/ci-gate.md).
-
-To try usabl on an app with known barriers first, use the
-[usabl-app](https://github.com/usabl-dev/usabl-app) sample.
+In a clean development build, `install --ci` uses the commit recorded in
+`dist/build-info.json` for the engine and writes a debt history workflow.
+If the build had uncommitted changes, untracked files that Git includes or no Git
+history, the installer leaves a placeholder and tells you which line to edit.
+The package release check requires a full commit ID and `clean: true` in the build
+record. The development workflows need no checkout token. They use `appBaseUrl`
+from `usabl.config.json`. See the [CI gate guide](docs/guides/ci-gate.md).
 
 ## What usabl does not do
 
-- It does not claim an app is accessible or compliant. Its checks follow WCAG 2.2 AA,
-  and many criteria need a person to judge.
-- It does not replace expert audits or testing with people who use assistive
-  technology.
-- It does not judge quality. It can prove an image has alternative text. It cannot
-  prove the text is useful.
-- The keyboard transcript describes what Chromium exposed. Test with a screen reader
-  to hear what it actually says. Voice requirements are advisory by default. Teams
-  can make selected classes block a change through `promotedObligations` in the
-  trusted configuration.
+- A passing run cannot establish conformance with the Web Content Accessibility
+  Guidelines (WCAG). Many criteria need human judgment. For example, a check can
+  detect missing alternative text for an image. A person must decide whether the
+  description is useful.
+- The keyboard transcript reports what Chromium exposed at each stop.
+  Live region text alone cannot tell you what someone heard. Test with screen
+  readers and people who use them.
 
 ## Status
 
-Version 0.2.2. This is an early release, and it is not on npm yet.
+Version 0.2.2 is an early release. On the development branch, CI runs unit tests
+and integration tests in Chromium. On the [usabl-app](https://github.com/usabl-dev/usabl-app)
+sample, the checks blocked a change that introduced a barrier and verified the repair.
 
-What has been proven, and on what:
+### Known limits of the development build
 
-- Unit tests for the engine, the gate, and every surface, and integration tests in a
-  real Chromium, run in CI on every pull request.
-- The full loop (break, block, repair, verify) has been run on the
-  [usabl-app](https://github.com/usabl-dev/usabl-app) sample, a PatternFly 6 app with
-  known barriers.
-- In the [sensitivity catalog](src/measure/sensitivity/catalog.ts), usabl detected 25 of
-  28 deliberately introduced defects. Two went undetected and one produced an advisory
-  finding. Run `npx usabl verify sensitivity` to see each result and which rules the
-  catalog leaves untested.
-
-Known limits:
-
-- Route discovery is built for React apps. The development overlay supports Vite and
-  webpack-dev-server; rspack, Next.js, and other bundlers are not supported yet.
+- Route discovery supports React apps. The overlay supports Vite and
+  webpack-dev-server. Other bundlers are unsupported.
 - usabl has not been load tested against a large fleet of applications.
 - Screens behind a login need a stored session. Run `npx usabl session` once to sign in
   and save one (it needs `.usabl/` in `.gitignore`), or set `USABL_STORAGE_STATE`. usabl
   detects many sign-in pages and reports them as gaps, but not every kind.
-- The CI workflow that `usabl install --ci` writes builds the engine from a commit of
-  this repository, pinned to the commit your copy was built from. It builds the pull
-  request in a job with no secrets and judges the built app in a separate job. So the app
-  must build to static files, and `appBaseUrl` must be a loopback http address with a
-  port, such as `http://127.0.0.1:5173`. The workflow as this version writes it has not
-  yet run on a GitHub runner with no edits.
+- The generated CI workflow builds the pull request in a job with no secrets and
+  checks the built app in a separate job. The app must build to static files.
+  Set `appBaseUrl` to a local HTTP address with a port, such as
+  `http://127.0.0.1:5173`. The unedited workflow still needs a GitHub runner test.
 
 ## Documentation
 
