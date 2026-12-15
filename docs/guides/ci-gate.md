@@ -740,15 +740,16 @@ sandbox cannot start, the run is not a pass.
 | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
 | 0    | Pass. The accessibility verdict is verified, or no UI file changed, and no guarded file changed.                                                                | Pass                            |
 | 1    | Regression. The change adds accessibility barriers.                                                                                                             | Block: the step fails           |
-| 2    | Accessibility passes, but a guarded file changed or the requirements could not be loaded, so a code owner must approve. The script cannot see that approval. | Block: the step fails           |
-| 3    | Not covered. usabl could not check or decide all of this change.                                                                                                | Block: the step fails           |
+| 2    | Accessibility passes, but a guarded file changed. The script cannot see owner approvals. | Block the step pending approval |
+| 3    | Coverage was incomplete or the changed requirements do not load. | Block the step until fixed |
 | 4    | Could not run. An input is missing or wrong, the script could not run itself again in a clean environment, `PATH` names a folder in the checkout, `HOME`, `TMPDIR`, or `PLAYWRIGHT_BROWSERS_PATH` is empty or names a folder in the checkout, a program it runs is really in the checkout, the clone is shallow or sparse, the checkout is not the head as it is, a file on disk is not the head commit's, a commit or the trusted ref is missing, the base is not the trusted ref's commit, the build or its server failed, or no valid Result. | Could not run: the step fails   |
 
 Any exit other than 0 must fail the step. A wrong guess is never a pass: when the script cannot
 find the base commit or the trusted ref, or cannot confirm the base is the commit the trusted ref
 names, it exits 4. When accessibility fails and a guarded file changed too, it exits 1 or 3, never 2, so
-exit 2 always means accessibility passed. These are the exit codes `usabl check` uses, with one
-difference: `usabl check` exits 2 for a guarded change whatever the accessibility verdict is.
+exit 2 always means accessibility passed. If the change breaks the requirements, approval
+cannot clear it. An idle run with unchanged, broken requirements on the base passes when
+no guarded file changed. The report still explains why later UI changes will be blocked.
 
 ### What the script does, in order
 
@@ -782,7 +783,11 @@ environment".
 10. It checks the Result: its schema, an exit code that matches the process, the isolated
     browser, and the build digest it scanned. Then it runs `usabl enforce accessibility` on it.
 11. It renders the report with `usabl comment`, using `usabl.config.json` at the base commit.
-12. It reads the policy part of the verdict and prints one line for each thing that blocks. With
+12. When accessibility passes, `usabl enforce policy-refs --trusted-ref <base>` compares the
+    guarded files in the two commits and checks the checkout against the base. It loads changed
+    requirements from the head only to check that they load. It never applies them.
+    The command must return `clear` with exit 0, `hold` with exit 2, or `broken` with exit 3.
+    A missing or inconsistent answer stops the script with exit 4. With
     a guarded change, it prints each path usabl named, the `dirtyGuardedPaths` of the Result, as a
     JSON string on a line of its own.
 
@@ -801,13 +806,9 @@ to set up in your own CI to keep it.
   base but the commit the trusted ref names, but it cannot tell where a commit id came from. So
   give the trusted ref as a ref name your CI fetched from the server, and never pass a value the
   change can set.
-- **A policy check on the commits.** On GitHub, `usabl-policy` compares the guarded files of the
-  head commit with the trusted ref from git's objects, and never reads the checkout. Here the
-  policy answer comes from `usabl check`, which reads guarded files from the checkout. So the
-  script refuses a checkout that may not hold exactly the head commit's files: a shallow clone, a
-  sparse checkout, a file marked skip-worktree or assume-unchanged, a changed file, or a file git
-  ignores. It also reads every tracked file again and refuses one whose bytes are not the head
-  commit's, which costs a team whose files git changes at checkout, as "The checkout" above says.
+- **Independence from checkout settings.** Both policy checks compare the two commits. The
+  generic script also checks guarded files byte for byte in the checkout. A line ending
+  conversion on a guarded file can still require approval. See the checkout settings above.
 - **Sign-in.** On GitHub, the trusted workflow can sign the judge in with a storage state it sets
   in `USABL_STORAGE_STATE` from a secret. The script drops that variable, so the judge scans
   signed out. A screen that needs a sign-in cannot be confirmed, so a change that reaches it is
@@ -858,8 +859,7 @@ to set up in your own CI to keep it.
 
 ### When you may let exit 2 through
 
-The script exits 2 when accessibility passes but usabl's verdict is `approval_required`: a
-guarded file changed, or the requirements could not be loaded. It cannot see approvals, so exit 2
+The script exits 2 when accessibility passes and a guarded file changed. It cannot see approvals, so exit 2
 blocks unless you let it through. Let it through only when your forge enforces all of these for
 the protected branch:
 
@@ -883,11 +883,9 @@ On GitHub, `usabl enforce policy` checks the owners, the author, and the head it
 forge is the only check, so check its rules when `guardedPaths` or `requirements` changes, and
 when you move the engine pin.
 
-Exit 2 also covers a run whose requirements could not be loaded. In that run no guarded file may
-have changed, so no forge rule asks for an approval. A team that lets exit 2 through then passes
-a run with no requirements loaded. The paths the script prints include the requirements file usabl
-could not load, when it can name one, and the usabl report says which case it is. If that matters to you, read the
-report before you merge, or do not let exit 2 through.
+The report can name an unchanged requirement that failed to load at the base alongside
+a file that actually changed. Compare the list with the commits before allowing exit 2.
+If a guarded file changed only because of checkout settings, correct those settings and rerun.
 
 ### An example in plain shell steps
 
@@ -964,9 +962,8 @@ This is `ci/usabl-gate.sh`, as it is in the engine's repository.
 # and ends with one exit code:
 #   0  pass: the accessibility verdict is verified, or no UI file changed, and no guarded file changed
 #   1  block: a regression, the change adds accessibility barriers
-#   2  block: accessibility passes, but a guarded file changed or the requirements could not be
-#      loaded, so a code owner must approve. This script cannot see that approval.
-#   3  block: not covered, usabl could not check or decide all of this change
+#   2  block: accessibility passes, but a guarded file changed. A code owner must approve.
+#   3  block: incomplete coverage or changed requirements that do not load at the head
 #   4  could not run: nothing was judged
 # Any exit other than 0 must fail the step. A wrong guess is never a pass: when the script cannot
 # find or confirm an input, it exits 4. When accessibility fails and a guarded file changed too, it
@@ -1724,9 +1721,24 @@ guarded_also() {
 case $enforce_exit in
   0)
     [ "$report" = yes ] || could_not_run "the usabl report did not render. Its reason is above"
-    if [ "$policy" = hold ]; then
+    # Check commits independently of the scan and retain the byte check on the checkout.
+    # The trusted engine reads requirements as data. It never applies the head's policy.
+    refs_exit=0
+    refs_answer=$("$node_bin" "$cli" enforce policy-refs --trusted-ref "$base" < "$out/usabl-result.json") || refs_exit=$?
+    case "$refs_exit:$refs_answer" in
+      0:clear) ;;
+      2:hold)
+        [ "$policy" = hold ] || could_not_run "the policy check named a change the scan did not report"
+        ;;
+      3:broken)
+        printf 'usabl gate: block (exit 3). Fix the changed requirements. Approval cannot clear this failure.\n'
+        exit 3
+        ;;
+      *) could_not_run "the policy check could not compare this head with the trusted base" ;;
+    esac
+    if [ "$refs_exit" = 2 ]; then
       printf 'usabl gate: block (exit 2). Accessibility passes, but a code owner must approve this change.\n'
-      printf '  - a guarded file changed, or the requirements could not be loaded. usabl names these paths:\n%s\n' "$guarded_lines"
+      printf '  - usabl names these paths:\n%s\n' "$guarded_lines"
       printf '  - this script cannot see approvals. Let exit 2 through only as "When you may let exit 2 through" in docs/guides/ci-gate.md says, and only when a code owner rule covers each path above\n'
       exit 2
     fi

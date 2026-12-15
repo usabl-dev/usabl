@@ -5,9 +5,8 @@
 # and ends with one exit code:
 #   0  pass: the accessibility verdict is verified, or no UI file changed, and no guarded file changed
 #   1  block: a regression, the change adds accessibility barriers
-#   2  block: accessibility passes, but a guarded file changed or the requirements could not be
-#      loaded, so a code owner must approve. This script cannot see that approval.
-#   3  block: not covered, usabl could not check or decide all of this change
+#   2  block: accessibility passes, but a guarded file changed. A code owner must approve.
+#   3  block: incomplete coverage or changed requirements that do not load at the head
 #   4  could not run: nothing was judged
 # Any exit other than 0 must fail the step. A wrong guess is never a pass: when the script cannot
 # find or confirm an input, it exits 4. When accessibility fails and a guarded file changed too, it
@@ -765,9 +764,24 @@ guarded_also() {
 case $enforce_exit in
   0)
     [ "$report" = yes ] || could_not_run "the usabl report did not render. Its reason is above"
-    if [ "$policy" = hold ]; then
+    # Check commits independently of the scan and retain the byte check on the checkout.
+    # The trusted engine reads requirements as data. It never applies the head's policy.
+    refs_exit=0
+    refs_answer=$("$node_bin" "$cli" enforce policy-refs --trusted-ref "$base" < "$out/usabl-result.json") || refs_exit=$?
+    case "$refs_exit:$refs_answer" in
+      0:clear) ;;
+      2:hold)
+        [ "$policy" = hold ] || could_not_run "the policy check named a change the scan did not report"
+        ;;
+      3:broken)
+        printf 'usabl gate: block (exit 3). Fix the changed requirements. Approval cannot clear this failure.\n'
+        exit 3
+        ;;
+      *) could_not_run "the policy check could not compare this head with the trusted base" ;;
+    esac
+    if [ "$refs_exit" = 2 ]; then
       printf 'usabl gate: block (exit 2). Accessibility passes, but a code owner must approve this change.\n'
-      printf '  - a guarded file changed, or the requirements could not be loaded. usabl names these paths:\n%s\n' "$guarded_lines"
+      printf '  - usabl names these paths:\n%s\n' "$guarded_lines"
       printf '  - this script cannot see approvals. Let exit 2 through only as "When you may let exit 2 through" in docs/guides/ci-gate.md says, and only when a code owner rule covers each path above\n'
       exit 2
     fi

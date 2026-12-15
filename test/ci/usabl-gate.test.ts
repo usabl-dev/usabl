@@ -443,25 +443,57 @@ describe('ci/usabl-gate.sh exit codes', { timeout: 180_000 }, () => {
     expect(decision).toMatch(/^ {6}"policy\/rules\.json"$/m);
   });
 
+  const requirement = (text: string): string =>
+    [
+      'version: 1',
+      'requirements:',
+      '  - id: req-a',
+      '    kind: content',
+      '    surface: home',
+      '    description: heading',
+      '    assertion:',
+      '      type: content',
+      '      selector: h1',
+      `      expectedText: ${text}`,
+      '    approved: true',
+      '',
+    ].join('\n');
+
+  it.each([
+    ['leaves invalid requirements alone', false, { 'README.md': 'docs' }, 0],
+    ['repairs the requirements', false, { 'requirements/a.yaml': requirement('Home') }, 2],
+    ['breaks the requirements', true, { 'requirements/a.yaml': 'invalid: [' }, 3],
+    ['changes invalid requirements without repairing them', false, { 'requirements/a.yaml': 'still: [' }, 3],
+    ['changes a separate guarded file with invalid base requirements', false, { 'policy/rules.json': '{}' }, 2],
+  ] as const)('applies the same requirements policy as GitHub when the change %s', async (_label, valid, change, expected) => {
+    const { repo, name, port } = await emptyRepository();
+    const base = await commitFiles(repo, {
+      ...baseFiles(port),
+      'usabl.config.json': configText({ ...configFor(port), requirements: 'requirements/' }),
+      'requirements/a.yaml': valid ? requirement('Home') : 'broken: [',
+    });
+    git(repo, 'update-ref', TRUSTED_REF, base);
+    git(repo, 'switch', '-q', '-c', 'change');
+    const head = await commitFiles(repo, change);
+    const s = withInputs({ repo, base, head }, name);
+    const run = await runGate(repo, s.inputs);
+    expect(run.code, run.stdout + run.stderr).toBe(expected);
+    expect(resultOf(s.out).coverage.nothingToCheck).toBe(true);
+    if (expected === 3) {
+      expect(run.stderr).toContain('requirements/a.yaml');
+      expect(run.stderr).toContain('An approval does not clear');
+      expect(run.stdout).not.toContain('Let exit 2 through');
+    }
+    if (expected === 0) {
+      expect(run.stdout).toContain('requirements at the base');
+      expect(run.stdout).not.toContain('a code owner must approve');
+    }
+  });
+
   it('names the requirements file that caused exit 2, which only the requirements key in the config guards', async () => {
     // The config at the base guards policy/ only, and names requirements/ as the requirements
     // folder. usabl guards that folder too, so a team that wrote its owner rules from guardedPaths
     // alone would not cover the file this change edits.
-    const requirement = (text: string): string =>
-      [
-        'version: 1',
-        'requirements:',
-        '  - id: req-a',
-        '    kind: content',
-        '    surface: home',
-        '    description: heading',
-        '    assertion:',
-        '      type: content',
-        '      selector: h1',
-        `      expectedText: ${text}`,
-        '    approved: true',
-        '',
-      ].join('\n');
     const { repo, name, port } = await emptyRepository();
     const base = await commitFiles(repo, {
       ...baseFiles(port),
@@ -493,6 +525,23 @@ describe('ci/usabl-gate.sh exit codes', { timeout: 180_000 }, () => {
 });
 
 describe('ci/usabl-gate.sh could not run (exit 4)', { timeout: 180_000 }, () => {
+  it.each([
+    [2, ''],
+    [2, 'clear'],
+    [0, 'hold'],
+  ] as const)('refuses a missing or inconsistent policy answer with exit %i and output "%s"', async (code, answer) => {
+    const s = await scenario({ 'policy/rules.json': '{"version":2}\n' });
+    const stale = await engineWith(`stale-engine-${String(code)}-${answer}`, [
+      "if (process.argv[2] === 'enforce' && process.argv[3] === 'policy-refs') {",
+      `  process.stdout.write(${JSON.stringify(answer)}); process.exit(${String(code)});`,
+      '}',
+      `await import(${JSON.stringify(realCli())});`,
+    ]);
+    const run = await runGate(s.repo, { ...s.inputs, USABL_ENGINE: stale });
+    expectCouldNotRun(run, /policy check/);
+    expect(run.stdout).not.toContain('Let exit 2 through');
+  });
+
   it('when the base commit is not in the clone, before the engine runs', async () => {
     const s = await scenario({ 'README.md': 'Changed.\n' });
     const run = await runGate(s.repo, { ...s.inputs, USABL_BASE: ABSENT_COMMIT });
