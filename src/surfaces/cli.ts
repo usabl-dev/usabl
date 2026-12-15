@@ -47,7 +47,7 @@ export interface CliOptions {
   // Init-only: the app folder to draft, relative to the repository root, from `--app <dir>`.
   // Absent unless the flag was given.
   app?: string;
-  enforceCheck: 'accessibility' | 'policy' | null;
+  enforceCheck: 'accessibility' | 'policy' | 'policy-refs' | null;
   floorSubcommand: 'prune' | null;
   // Baseline-only: write a partial floor from only the cleanly scanned screens instead of
   // refusing when coverage is incomplete. Every other command ignores this.
@@ -164,7 +164,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
   let selfCheck = false;
   let force = false;
   let app: string | undefined;
-  let enforceCheck: 'accessibility' | 'policy' | null = null;
+  let enforceCheck: CliOptions['enforceCheck'] = null;
   let floorSubcommand: 'prune' | null = null;
   let partial = false;
   let unconfirmed = false;
@@ -199,8 +199,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
       continue;
     }
     if (!isFlag(token)) {
-      // `usabl enforce accessibility|policy` is a projection, not a second gate.
-      if (command === 'enforce' && (token === 'accessibility' || token === 'policy')) {
+      if (command === 'enforce' && (token === 'accessibility' || token === 'policy' || token === 'policy-refs')) {
         enforceCheck = token;
         continue;
       }

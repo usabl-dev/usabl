@@ -111,5 +111,5 @@ export const DONE_CONDITIONS = {
   liveScan:
     'The scan ran live in a browser. A static-only run reports every live check as a gap, so it cannot be verified.',
   nothingToCheck:
-    'No verdict from the scan: no changed file is a UI file, a dependency change, or a docs page source, so no screen is scanned. Whether the change is done then rests on the approvals line.',
+    'No verdict from the scan. No screen needs checking. Policy approvals still apply. Changed requirements must load before an approval can clear the change.',
 } as const;

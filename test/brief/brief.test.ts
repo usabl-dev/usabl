@@ -403,6 +403,7 @@ describe('makeBrief done', () => {
     expect(DONE_CONDITIONS.nothingToCheck).not.toMatch(/exits 0/u);
     expect(DONE_CONDITIONS.nothingToCheck).toMatch(/^No verdict from the scan/u);
     expect(DONE_CONDITIONS.nothingToCheck).toMatch(/approvals/u);
+    expect(DONE_CONDITIONS.nothingToCheck).toContain('Changed requirements must load');
   });
 
   it('keeps the done lines plain: no "X, never Y" turn', () => {
