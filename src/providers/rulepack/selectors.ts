@@ -88,7 +88,7 @@ export const SEL = {
    */
   dialogTrigger: '[aria-haspopup="dialog"], [aria-expanded][aria-controls]',
 
-  dialog: '[role="dialog"], [role="alertdialog"]',
+  dialog: '[role="dialog"], [role="alertdialog"], dialog[open]',
   menu: '[role="menu"], [role="listbox"]',
   toolbar: '[class~="pf-v6-c-toolbar"]',
   rowActionButton: 'td button, td [role="button"]',

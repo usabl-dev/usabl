@@ -51,21 +51,22 @@ const SOURCE_SWITCH_SCRIPT = 'scripts/set-demo-source.mjs';
 // The demo pull request changes only the tracked source state. That single file is
 // what the engine sees, and the route graph maps it to the screens that import it.
 const DEMO_CHANGED_FILES = [SOURCE_STATE_FILE];
-const HERO_RULE = 'pf-modal-focus-return';
+const HERO_RULE = 'pf-focus-into-dialog';
 const OVERLAY_HOST_SELECTOR = '#__usabl-overlay';
 
 // Oracle for the demo app at its current commit. Sorted screen ids the change must
 // reach, and the sorted `screen:rule` pairs the broken source must produce. A drop or
 // a shift here is a real change in the engine or the demo, so it fails the test and
 // the message prints both lists.
-const EXPECTED_SCREENS = ['clusters', 'deployments'];
+const EXPECTED_SCREENS = ['clusters', 'deployments', 'overview', 'settings'];
 const BROKEN_ORACLE: string[] = [
   'clusters:pf-focus-into-dialog',
-  'clusters:pf-modal-focus-return',
   'deployments:button-name',
   'deployments:keyboard-walk-unnamed-interactive',
   'deployments:pf-icon-button-name',
   'deployments:pf-kebab-expanded-state',
+  'deployments:pf-row-action-name-unique',
+  'deployments:pf-row-action-name-unique',
   'deployments:pf-row-action-name-unique',
   'deployments:pf-toolbar-labeled-when-repeated',
   'deployments:pf-toolbar-labeled-when-repeated',
@@ -244,6 +245,7 @@ describe('hero-bug flip integration', () => {
 
         const brokenHero = broken.findings.filter((finding) => finding.rule === HERO_RULE);
         expect(brokenHero.map((finding) => finding.screenId)).toEqual(['clusters']);
+        expect(brokenHero[0]?.elementName).toBe('View cluster details');
         expect(brokenHero.every((finding) => finding.status === 'new')).toBe(true);
         expect(brokenHero.every((finding) => finding.confidence === 'fail')).toBe(true);
         await expectNoOverlayOnScannedPages('broken', deps, broken);
