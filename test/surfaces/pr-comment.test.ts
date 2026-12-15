@@ -86,7 +86,7 @@ function makeStop(index: number, text: string): TranscriptStop {
     announcement: [
       { kind: 'name', text, fromTree: true, source: 'ax-tree' },
       { kind: 'role', text: 'button', fromTree: true, source: 'ax-tree' },
-      { kind: 'live', text: 'Saved', fromTree: true, source: 'ax-tree' },
+      { kind: 'live', text: 'Saved', fromTree: false, source: 'attribute' },
     ],
   };
 }
@@ -195,7 +195,7 @@ describe('projectPrComment', () => {
     expect(markdown).not.toContain('0 failing');
   });
 
-  it('renders announcement section as current-run-only and caps at twenty stops per screen', () => {
+  it('reports only this run’s Chromium observations and caps at twenty stops per screen', () => {
     const stops = Array.from({ length: 21 }, (_, index) => makeStop(index, `Create cluster ${index + 1}`));
     const markdown = projectPrComment(
       baseResult({
@@ -203,13 +203,52 @@ describe('projectPrComment', () => {
       }),
     );
 
-    expect(markdown).toContain('### Announcements (current run)');
-    expect(markdown).toContain('current state, not a before/after comparison');
+    expect(markdown).toContain('### Keyboard stops (current run)');
+    expect(markdown).toContain("Chromium's accessibility tree");
+    expect(markdown).toContain('No screen reader ran');
+    expect(markdown).toContain('No comparison with the base run');
+    expect(markdown).toContain('[live region] Saved');
+    expect(markdown).not.toContain('Screen reader announcements captured');
+    expect(markdown).not.toContain('[announced]');
     // No unbacked promise of a base-run diff: that comparison is not built for v0.2.0.
     expect(markdown).not.toContain('base diff');
     expect(markdown).not.toContain('base-run artifact');
     expect(markdown).toContain('Create cluster 1');
     expect(markdown).not.toContain('Create cluster 21');
+  });
+
+  it('distinguishes a fallback path from text observed at a keyboard stop', () => {
+    const empty = { ...makeStop(0, ''), announcement: [], elementPath: 'section > a' };
+    const blank = { ...makeStop(2, ''), elementPath: 'nav > a' };
+    blank.announcement = blank.announcement.map((token) => ({ ...token, text: '  ' }));
+    const result = baseResult({
+      screens: [{ screenId: 'help', url: 'https://app.local/help', stops: [empty, makeStop(1, 'Back'), blank], drafts: [], gaps: [], applicability: [], reachedSelectorPresent: null }],
+    });
+    const markdown = projectPrComment(result);
+    expect(markdown).toContain('element path: `section > a`');
+    expect(markdown).toContain('element path: `nav > a`');
+    expect(markdown).not.toContain('observed: `section > a`');
+    expect(markdown).toContain('observed: `Back, button, [live region] Saved`');
+  });
+
+  it.each([undefined, null, '', '   '])('shows the element path when the only text is %s', (text) => {
+    const stop: TranscriptStop = {
+      index: 0,
+      elementPath: 'main > button',
+      announcement: text === undefined ? [] : [
+        { kind: 'name', text, fromTree: true, source: 'ax-tree' },
+        { kind: 'live', text, fromTree: false, source: 'attribute' },
+      ],
+    };
+    const markdown = projectPrComment(
+      baseResult({
+        screens: [{ screenId: 'clusters', url: 'https://app.local/clusters', stops: [stop], drafts: [], gaps: [], applicability: [], reachedSelectorPresent: null }],
+      }),
+    );
+
+    expect(markdown).toContain('element path: `main > button`');
+    expect(markdown).not.toContain('observed: `main > button`');
+    expect(markdown).not.toContain('[live region]');
   });
 
   it('prints coverage gaps with state as the label and ref and reason sealed as untrusted', () => {
@@ -305,7 +344,7 @@ describe('projectPrComment', () => {
         baseResult({ verdict: 'verified', summary: 'verified: 0 gating finding(s)', findings: [], screens: [], coverage: { ...baseResult({}).coverage, gaps: [] } }),
       );
 
-      for (const heading of ['### Receipt', '### Conformance summary', '### New accessibility barriers', '### Known (recorded debt)', '### Advisory (non-gating)', '### Coverage gaps', '### Announcements (current run)']) {
+      for (const heading of ['### Receipt', '### Conformance summary', '### New accessibility barriers', '### Known (recorded debt)', '### Advisory (non-gating)', '### Coverage gaps', '### Keyboard stops (current run)']) {
         expect(markdown).toContain(heading);
       }
       expect(markdown).toContain('- none');
@@ -926,7 +965,7 @@ describe('pr comment page text is sealed in code spans', () => {
         }),
       );
 
-      expect(markdown).toContain('### Announcements (current run)');
+      expect(markdown).toContain('### Keyboard stops (current run)');
       // Not "none": a document that did not carry a list said nothing about the run.
       expect(markdown).toContain('- unreadable: this Result did not carry a list here');
       expect(markdown).not.toContain(payload);
@@ -1051,10 +1090,10 @@ describe('pr comment page text is sealed in code spans', () => {
       const tenth = lines.indexOf(`10. ${UNTRUSTED_FRAME_START}`);
 
       expect(first).toBeGreaterThan(-1);
-      expect(lines[first + 1]!.startsWith('   announced: `')).toBe(true);
+      expect(lines[first + 1]!.startsWith('   observed: `')).toBe(true);
       expect(lines[first + 2]).toBe(`   ${UNTRUSTED_FRAME_END}`);
       expect(tenth).toBeGreaterThan(-1);
-      expect(lines[tenth + 1]!.startsWith('    announced: `')).toBe(true);
+      expect(lines[tenth + 1]!.startsWith('    observed: `')).toBe(true);
       expect(lines[tenth + 2]).toBe(`    ${UNTRUSTED_FRAME_END}`);
       expect(markdown).toContain('- showing first 20 of 21 stops');
     });

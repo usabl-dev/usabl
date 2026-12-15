@@ -1282,25 +1282,26 @@ function renderExcludedFiles(result: Result): CommentSection | null {
   );
 }
 
-// The announcement text for one stop, page-derived: tokens come from the accessibility tree and
-// live regions, and the element-path fallback is a DOM selector. Returned raw; the caller frames
-// it, and the frame scrubs it, so it is not pre-neutralized here.
-function stopAnnouncementText(stop: TranscriptStop): string {
-  const nonLiveTokens = stop.announcement
-    .filter((token) => token.kind !== 'live' && token.text !== null)
-    .map((token) => token.text ?? '');
-  const liveTokens = stop.announcement
-    .filter((token) => token.kind === 'live' && token.text !== null)
-    .map((token) => `[announced] ${token.text ?? ''}`);
-  const pieces = [...nonLiveTokens, ...liveTokens].filter((token) => token.length > 0);
-  return pieces.length > 0 ? pieces.join(', ') : stop.elementPath;
+// The caller scrubs and frames both the recorded text and the fallback path.
+function keyboardStopPiece(stop: TranscriptStop): FramedPiece {
+  const tree: string[] = [];
+  const updates: string[] = [];
+  for (const { kind, text } of stop.announcement) {
+    if (!text?.trim()) continue;
+    if (kind === 'live') updates.push(`[live region] ${text}`);
+    else tree.push(text);
+  }
+  const pieces = [...tree, ...updates];
+  return pieces.length > 0
+    ? { label: 'observed', value: pieces.join(', '), cap: 'announcement' }
+    : { label: 'element path', value: stop.elementPath, cap: 'announcement' };
 }
 
 // One item per screen: its heading and its stops. The size bound cuts a screen whole.
-function renderAnnouncements(result: Result): CommentSection {
+function renderKeyboardStops(result: Result): CommentSection {
   const before = [
-    '### Announcements (current run)',
-    '_Screen reader announcements captured on this run. This is current state, not a before/after comparison against a base run._',
+    '### Keyboard stops (current run)',
+    "_Data from Chromium's accessibility tree and live region updates. No screen reader ran. No comparison with the base run._",
   ];
   const items: CommentItem[] = [];
 
@@ -1331,9 +1332,7 @@ function renderAnnouncements(result: Result): CommentSection {
       //
       // The frame opens on the marker's line. A bare "1." renders as an empty item, and the
       // frame under it, indented two columns where "1. " needs three, would leave the list.
-      const [first, ...rest] = framedMarkdownLines([
-        { label: 'announced', value: stopAnnouncementText(stop), cap: 'announcement' },
-      ]);
+      const [first, ...rest] = framedMarkdownLines([keyboardStopPiece(stop)]);
       lines.push(...listItem(`${position + 1}.`, first!, rest));
     });
     if (stops.length > STOP_CAP) {
@@ -1438,7 +1437,7 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
     ...optional(renderNotes(safe)),
     ...optional(renderExcludedFiles(safe)),
     blank,
-    renderAnnouncements(safe),
+    renderKeyboardStops(safe),
   ];
   return advisory.length === 0
     ? renderWithinLimit(parts, limit)

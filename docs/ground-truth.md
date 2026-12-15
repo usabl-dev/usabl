@@ -7212,7 +7212,7 @@ then the finding sections `### New accessibility barriers` (new failing findings
 `### Known (recorded debt)`, and `### Advisory (non-gating)`, or `### Findings (collapsed by rule)` for the deterministic lane
 when the noise budget collapses it, then `### Coverage gaps`, then
 `### Disclosed, does not block` when any screen carries a provider note, and
-`### Announcements (current run)`. The notes section is disclosure only and never changes
+`### Keyboard stops (current run)`. The transcript names Chromium as the source of names, roles and states. It labels live region changes separately. The notes section is disclosure only and never changes
 the verdict. The advisory section lists preview and model-judgment findings, a preview voice
 finding among them, and when it holds one, the shared advisory note follows its heading in
 italics (section 16). The terminal summary, the self-check, and the Stop hook print the same notes
@@ -10048,14 +10048,12 @@ Credibility checks before publishing a recording:
 
 ## 28. WCAG 2.2 coverage map
 
-This section maps every WCAG 2.2 Level A and Level AA success criterion (55 total;
-4.1.1 Parsing was removed in 2.2) to what usabl does about it. This is the honest
-answer to "how much accessibility does this tool ensure?"
+This map links checks to [WCAG 2.2](https://www.w3.org/TR/WCAG22/). Each row describes
+a limited observation. A passing check cannot establish that a whole criterion is met.
 
-Categories:
-
-- **Built (deterministic):** usabl checks this now, mechanically, and can produce
-  `verified` or `regression`.
+- **Built (deterministic)** means a shipped check can identify a specific barrier.
+- **Manual review** means a person needs to evaluate the criterion. A rule in
+  axe-core only contributes evidence if the selected profile runs it.
 - **Stretch (deterministic):** A candidate check to prove the architecture. Not built
   yet.
 - **Planned (deterministic):** Easy to add as a provider. The Page capabilities
@@ -10071,24 +10069,24 @@ Categories:
 
 | SC | Name | Level | usabl | How |
 |---|---|---|---|---|
-| 1.1.1 | Non-text Content | A | Built (axe) + Advisory (quality) | axe checks presence of alt/aria-label (deterministic). Advisory lane judges whether the text is actually useful (model-judgment). Design intake can assert exact approved alt text (deterministic). |
+| 1.1.1 | Non-text Content | A | Built (axe, partial) | axe checks for text alternatives on images. A person must decide whether each alternative conveys the intended meaning. |
 | 1.2.1 | Audio-only/Video-only (Prerecorded) | A | Not applicable | PatternFly admin consoles rarely have prerecorded media. If present, this is a content decision outside the component library. |
 | 1.2.2 | Captions (Prerecorded) | A | Planned | Check for `<track kind="captions">` on video elements. Simple DOM query. |
 | 1.2.3 | Audio Description or Media Alternative | A | Not applicable | Same as 1.2.1. |
 | 1.2.4 | Captions (Live) | AA | Never | Live captioning is a runtime service decision, not a component property. |
 | 1.2.5 | Audio Description (Prerecorded) | AA | Not applicable | Same as 1.2.1. |
 | 1.3.1 | Info and Relationships | A | Built (axe + PF rulepack) | axe checks semantic structure. PF rulepack checks table header association, toolbar labeling, live regions. |
-| 1.3.2 | Meaningful Sequence | A | Built (axe) | axe checks reading order against DOM order. |
+| 1.3.2 | Meaningful Sequence | A | Manual review | Compare the reading sequence with the order needed to understand the content. |
 | 1.3.3 | Sensory Characteristics | A | Advisory | Requires understanding whether instructions rely on shape/color/location. Model-judgment. |
 | 1.3.4 | Orientation | AA | Planned | Set viewport to portrait/landscape, assert no content loss. Uses `setViewport`. |
 | 1.3.5 | Identify Input Purpose | AA | Built (axe) | axe checks autocomplete attributes on common input types. |
-| 1.4.1 | Use of Color | A | Built (axe, partial) | axe flags some color-only information. The eight PF rules do not include a status-color-only check; do not cite a rule that is not in §7.2. |
+| 1.4.1 | Use of Color | A | Built (axe, partial) | `link-in-text-block` checks whether links in text can be distinguished from nearby text. Review other uses of color separately. |
 | 1.4.2 | Audio Control | A | Not applicable | PatternFly admin consoles do not auto-play audio. |
 | 1.4.3 | Contrast (Minimum) | AA | Built (axe) | axe owns color contrast checking. usabl does not reimplement it. |
 | 1.4.4 | Resize Text | AA | Planned | Set zoom to 200%, assert no content loss or overlap. Uses `setZoom`. Not a stretch goal. |
-| 1.4.5 | Images of Text | AA | Built (axe) | axe flags images used as text. |
+| 1.4.5 | Images of Text | AA | Manual review | Inspect text embedded in images and whether live text could replace it. |
 | 1.4.10 | Reflow | AA | Planned | Set viewport to 320px CSS width, assert no horizontal scroll. Uses `setViewport`. |
-| 1.4.11 | Non-text Contrast | AA | Built (axe) | axe checks UI component and graphical object contrast. |
+| 1.4.11 | Non-text Contrast | AA | Manual review | Check contrast for controls, their states and meaningful graphics. |
 | 1.4.12 | Text Spacing | AA | Planned | Inject increased spacing via CSS, assert no content loss. Uses `getComputedStyle` + `setViewport`. |
 | 1.4.13 | Content on Hover or Focus | AA | Planned | Trigger hover/focus content, assert dismissable + hoverable + persistent. Declarative probe. |
 
@@ -10107,12 +10105,12 @@ Categories:
 | 2.4.3 | Focus Order | A | Built (keyboard walk) | The walk records focus order. PF rulepack checks focus-into-dialog and focus-return. "Illogical" order is visible in the transcript; the check does not judge meaning. |
 | 2.4.4 | Link Purpose (In Context) | A | Advisory | Whether link text is descriptive requires understanding intent. Model-judgment. |
 | 2.4.5 | Multiple Ways | AA | Never | Whether there are multiple ways to find a page is an IA decision, not testable per screen. |
-| 2.4.6 | Headings and Labels | AA | Built (axe) + Advisory | axe checks heading structure exists. Whether headings are descriptive is model-judgment. |
+| 2.4.6 | Headings and Labels | AA | Manual review | Decide whether each heading and label describes its topic or purpose. |
 | 2.4.7 | Focus Visible | AA | Stretch | Tab through, compare focused vs unfocused computed styles. The stretch-goal check that *is* a 2.2 A+AA criterion. |
 | 2.4.11 | Focus Not Obscured (Minimum) | AA | Planned | At each focus stop, check whether the element is obscured by sticky/fixed positioned elements. Uses `getComputedStyle` + position checks. |
 | 2.5.1 | Pointer Gestures | A | Never | Whether multi-point or path-based gestures have single-pointer alternatives is application logic. |
 | 2.5.2 | Pointer Cancellation | A | Never | Up-event firing behavior is application logic. |
-| 2.5.3 | Label in Name | A | Built (axe) | axe checks that visible label text is included in the accessible name. |
+| 2.5.3 | Label in Name | A | Manual review | Compare each visible label with the accessible name. The experimental axe rule `label-content-name-mismatch` is inactive in both profiles. |
 | 2.5.4 | Motion Actuation | A | Never | Whether motion-triggered actions have alternatives is application logic. |
 | 2.5.7 | Dragging Movements | AA | Never | Whether drag operations have non-dragging alternatives is application logic. |
 | 2.5.8 | Target Size (Minimum) | AA | Planned | Measure bounding boxes of interactive elements, flag below 24x24 CSS px. Uses `getComputedStyle`/bounding box. Today a `target-size` requirement measures each control a design names (section 13.1), and axe's own `target-size` rule runs only in the docs profile: the docs profile passes the `wcag22aa` tag, and axe runs a rule that is off by default when a tag selects it. The app profile passes no tags, so axe runs only its default rules there, and `target-size` is off by default in axe-core 4.13. |
@@ -10122,14 +10120,14 @@ Categories:
 | SC | Name | Level | usabl | How |
 |---|---|---|---|---|
 | 3.1.1 | Language of Page | A | Built (axe) | axe checks for `lang` attribute on `<html>`. |
-| 3.1.2 | Language of Parts | AA | Built (axe) | axe checks `lang` on elements with different language content. |
+| 3.1.2 | Language of Parts | AA | Built (axe, partial) | `valid-lang` checks language codes where supplied. A person must identify unmarked changes of language. |
 | 3.2.1 | On Focus | A | Built (keyboard walk) | The walk flags observable context changes on focus (document URL change, or focus moving to a different control than the one just focused). It does not judge "unexpected" in the WCAG sense. |
 | 3.2.2 | On Input | A | Planned | Declarative probe: change an input value, assert no unexpected context change. |
 | 3.2.3 | Consistent Navigation | AA | Planned | Compare nav landmarks across surfaces, flag structural differences. Multi-page check. |
 | 3.2.4 | Consistent Identification | AA | Planned | Same function = same label across surfaces. Multi-page comparison. |
 | 3.2.6 | Consistent Help | A | Planned | Check that help mechanisms appear in the same relative order. Multi-page. |
 | 3.3.1 | Error Identification | A | Advisory | Whether errors are identified clearly requires semantic understanding of error states. Partially checkable via aria-invalid + aria-describedby. |
-| 3.3.2 | Labels or Instructions | A | Built (axe) | axe checks that form inputs have labels. |
+| 3.3.2 | Labels or Instructions | A | Built (axe, partial) | `form-field-multiple-labels` flags fields with multiple labels for review. A person must check that labels and instructions explain the required input. |
 | 3.3.3 | Error Suggestion | AA | Advisory | Whether error messages suggest a fix requires understanding content. Model-judgment. |
 | 3.3.4 | Error Prevention (Legal/Financial) | AA | Never | Whether a submission is legal/financial is application context. |
 | 3.3.7 | Redundant Entry | A | Never | Whether previously entered info is auto-populated is application logic. |
@@ -10140,45 +10138,19 @@ Categories:
 | SC | Name | Level | usabl | How |
 |---|---|---|---|---|
 | 4.1.2 | Name, Role, Value | A | Built (axe + PF rulepack + walk) | The core of what usabl checks. axe validates ARIA usage. PF rulepack checks PF-specific name/role/value patterns. The walk reads actual name, role, and state from the accessibility tree. |
-| 4.1.3 | Status Messages | A | Built (PF rulepack) | `pf-toast-live-region` checks that status updates reach assistive technology via live regions. |
+| 4.1.3 | Status Messages | AA | Built (PF rulepack, partial) | `pf-toast-live-region` checks whether a PatternFly toast sits in a live region. It cannot confirm a screen reader spoke the update. |
 
 ### Summary
 
-WCAG 2.2 Level A+AA is **55** criteria (4.1.1 was removed). Counts below match the
-tables, not a rounded marketing total.
-
-| Category | Count | Percentage of Level A+AA |
-|---|---|---|
-| **Built (deterministic)** | 21 | 38% |
-| **Stretch (deterministic, not built)** | 1 (2.4.7) | 2% |
-| **Planned (deterministic, buildable)** | 13 | 24% |
-| **Advisory (model-judgment, never verified)** | 4 | 7% |
-| **Not applicable** (media in admin consoles) | 4 | 7% |
-| **Never** (application logic, human judgment) | 12 | 22% |
-
-Reduced motion is a stretch **provider** (preference injection). It is not a 2.2 A+AA
-row, so it is not in the 55.
-
-**What we can say:**
-
-- As built: usabl mechanically verifies 21 of 55 Level A+AA criteria (38%).
-  With visible-focus stretch, 22 (40%).
-- With the planned providers built: 35 of 55 (64%).
-- With advisory included (surfaced, person decides): 39 of 55 (71%).
-- The remaining 16 (29%) are not applicable to admin consoles (4) or require
-  application logic or human judgment the tool will never replace (12).
-
-**What we do NOT say:**
-
-- "usabl makes your app WCAG compliant." It does not. Compliance requires all
-  criteria including the ones only a human can judge.
-- "usabl covers X% of accessibility." WCAG is not the whole of accessibility.
-  The tool verifies what its checks cover, on the screens it checked.
+Run `usabl verify sensitivity` to see which deliberately introduced defects the
+checks detect. Section 25 lists the two misses and the advisory result from the
+28-case catalog. That measurement applies only to those fixtures. A WCAG assessment
+also needs review of the content, interaction and complete user journeys.
 
 ### Stretch goals (prove the architecture)
 
 Two candidate checks that would prove the provider interface extends without touching
-the gate. Neither is built yet. Only 2.4.7 counts in the 55. Reduced motion is extra.
+the gate. Neither is built yet.
 
 1. **Visible focus indicator** (`focus-indicator` provider, WCAG 2.4.7)
 
