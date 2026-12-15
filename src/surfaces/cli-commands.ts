@@ -259,13 +259,13 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
   },
   {
     name: 'enforce',
-    usage: 'usabl enforce accessibility|policy [options] < usabl-result.json',
+    usage: 'usabl enforce accessibility|policy|policy-refs [options] < usabl-result.json',
     summary: 'Turn a JSON result on stdin into a CI status for the CI workflow.',
     flags: [
       {
         name: '--trusted-ref',
         value: '<git-ref>',
-        help: 'Needed for enforce policy: the git ref that holds the trusted policy.',
+        help: 'For policy, supply the trusted Git ref. For policy-refs in other CI systems, supply the full base commit ID.',
       },
     ],
   },

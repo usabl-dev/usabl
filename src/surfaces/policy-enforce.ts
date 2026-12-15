@@ -7,7 +7,7 @@
 import { compileCodeownersPattern, readCodeownersLine, type CodeownersMatch } from '../primitives/match-codeowners.js';
 import { REPLACEMENT_CHARACTER } from '../primitives/tree-names.js';
 import type { BoundedTextRead, FsGlob, GitReader, Result, UsablConfig } from '../contracts/index.js';
-import { guardScopeAtRefs } from '../trust/guard.js';
+import { checkGuard, guardScopeAtRefs } from '../trust/guard.js';
 import { InputRefusedError } from '../intake/input-refusal.js';
 import { loadRequirements, type LoadRequirementsResult } from '../intake/load.js';
 import { overlayRequirementsFs } from '../intake/overlay-fs.js';
@@ -200,6 +200,41 @@ export async function enforcePolicy(result: Result, deps: PolicyEnforceDeps): Pr
   return scope.readWide.length === 0 ? outcome : { ...outcome, message: `${outcome.message}. ${scope.readWide.join(' ')}` };
 }
 
+// A generic runner can compare commits and inspect its checkout. It cannot read approvals.
+// Recheck both before allowing an idle run with broken requirements on the base. The Result's
+// dirtyGuardedPaths includes failed loads as well as changes, so it cannot distinguish them.
+export async function enforcePolicyRefs(
+  result: Result,
+  deps: { git: GitReader; fs: FsGlob },
+  trustedRef: string,
+  headSha: string,
+): Promise<EnforceOutcome> {
+  if (result.exitCode === 4) return { exitCode: 4, message: 'the scan did not finish' };
+  const { diverged } = await guardScopeAtRefs(deps.git, trustedRef, headSha);
+  if (diverged.length > 0) {
+    const refusal = await headRequirementsRefusal({ git: deps.git, trustedRef, pr: { headSha } });
+    if (refusal !== null) return refusal;
+  }
+  const changed = new Set([...diverged, ...(await checkGuard(deps, trustedRef))]);
+  if (changed.size > 0) {
+    const named = new Set(result.dirtyGuardedPaths);
+    if (result.verdict !== 'approval_required' || [...changed].some((path) => !named.has(path))) {
+      return { exitCode: 4, message: 'the scan did not name every changed guarded file' };
+    }
+    return { exitCode: 2, message: 'a code owner must approve the guarded change' };
+  }
+  if (result.verdict === 'approval_required') {
+    const base = await requirementsEntryAt(deps.git, trustedRef);
+    if (base.kind !== 'folder' || (await loadRequirementsAt(deps.git, trustedRef, base.name)).loaded.ok) {
+      return { exitCode: 4, message: 'could not confirm why the scan requires approval' };
+    }
+    return { exitCode: 0, message: 'the unchanged requirements at the base do not load' };
+  }
+  return { exitCode: 0, message: 'no policy change' };
+}
+
+type RequirementRefs = Pick<PolicyEnforceDeps, 'git' | 'trustedRef'> & { pr: Pick<PolicyPr, 'headSha'> };
+
 const CONFIG_PATH = 'usabl.config.json';
 
 // The requirements entry of the config at one ref: no entry (or no config), a folder name, or a
@@ -307,7 +342,7 @@ async function loadRequirementsAt(git: PolicyGit, ref: string, folder: string | 
 // Whether the pull request changed what the loader reads: the folder the config names, the files
 // listed under it, or any one of those files, by its mode and object id as git stores it.
 async function loaderInputChanged(
-  deps: PolicyEnforceDeps,
+  deps: RequirementRefs,
   base: RequirementsAtRef,
   head: RequirementsAtRef,
 ): Promise<boolean> {
@@ -343,7 +378,7 @@ const MAX_NAMED_REQUIREMENT_FAILURES = 20;
  * base has them is decided as before, even when they do not load there, and so is one that
  * repairs them: its head loads.
  */
-async function headRequirementsRefusal(deps: PolicyEnforceDeps): Promise<EnforceOutcome | null> {
+async function headRequirementsRefusal(deps: RequirementRefs): Promise<EnforceOutcome | null> {
   const [baseEntry, headEntry] = await Promise.all([
     requirementsEntryAt(deps.git, deps.trustedRef),
     requirementsEntryAt(deps.git, deps.pr.headSha),

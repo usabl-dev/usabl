@@ -3645,12 +3645,14 @@ so a link from an outside folder into the checkout is refused, node's own link r
 nothing from the checkout; the script's own git calls with no settings from the home folder, no
 fsmonitor, hook, or fetch program, and `GIT_NO_REPLACE_OBJECTS=1`; the build unpacked by
 `usabl extract-build` and served only on the trusted loopback origin; the isolated, sandboxed browser; the Result checked before it is read, with a
-policy answer of exactly hold or clear; and exit 4, never 0, for anything it cannot confirm. It
+policy answer of exactly hold or clear. When accessibility passes, `enforce policy-refs`
+checks both commits and the checkout. It reads the head requirements only to test whether
+they load. An approval cannot clear changed requirements that fail to load. Broken base
+requirements alone do not block an idle change. A failed comparison stops the check. It
 does not hold: a code owner's approval of a guarded change (it exits 2 and cannot see approvals;
 the guide says when a team may let exit 2 through), any check of the branch rule or of who owns
 the pipeline file, the forge's choice of base (the CI passes it, and a commit id given as both
-the base and the trusted ref checks nothing), a policy check on the commits (it refuses a
-checkout that may not hold the head's files instead), job isolation (the judge must run on a
+the base and the trusted ref checks nothing), job isolation (the judge must run on a
 fresh machine or container with a fresh home folder that no job running the change's code has
 used; separate jobs on a shared host are not enough, since a file left in the home folder, such
 as `~/.npmrc` or Playwright's browser folder, or a process left running, reaches the judge),

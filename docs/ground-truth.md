@@ -7604,8 +7604,11 @@ optional sha256 for the archive. It runs the judge's steps in the judge's order:
 build with `usabl extract-build`, serves it with `usabl serve-build --trusted-ref <base>`, runs
 `usabl check --ci --trusted-ref <base> --isolated-browser --json`, checks the Result the way the
 judge's verdict step does, runs `usabl enforce accessibility`, and renders the report with
-`usabl comment`. It exits 0 on a pass, 1 on a regression, 2 when accessibility passes but the
-Result is `approval_required`, 3 on `not_covered`, and 4 when it could not run. The base must be
+`usabl comment`. If accessibility passes, `usabl enforce policy-refs` checks both commits and
+the checkout. It uses the same requirements loader as the GitHub policy check. An idle run
+can pass with broken base requirements if no guarded file changed. The script exits 0 on a
+pass, 1 on a regression, 2 when a guarded change needs approval, 3 for incomplete coverage
+or changed requirements that do not load, and 4 when it could not run. The base must be
 the commit the trusted ref names, the target branch's tip, as on GitHub, where the change's
 author cannot choose the base; an older commit such as the merge base could miss a policy change
 made since. A trusted ref given as a name must be a ref of exactly that name
@@ -7615,7 +7618,7 @@ code runs: its first command, with special shell builtins only, runs it again un
 `/usr/bin/env -i` and `/bin/sh` with only its inputs, `PATH`, `HOME`, `TMPDIR`,
 `PLAYWRIGHT_BROWSERS_PATH`, and the locale, marked by `USABL_GATE_PID`, so no `LD_` variable,
 `NODE_OPTIONS`, `NODE_PATH`, `GIT_` variable, shell setting, or exported function from the job
-reaches a program it runs. The locale values pass unchecked. Read from standard
+reaches a program it runs. A slash in a locale value stops the check. Read from standard
 input, it has no path to run again and exits 4. Before it runs any program, the script checks with
 shell builtins that every `PATH` entry is absolute and outside the checkout and the result folder,
 also through links, because git and usabl find programs through the same `PATH`, and that `HOME`,
@@ -7653,11 +7656,10 @@ checkout, a build that does not match the digest given, an archive `usabl extrac
 a server that did not start, and a Result that fails the checks or gives no policy answer all
 exit 4 before any verdict is read. Exit 2 is only ever given when accessibility passed, and it
 prints each path in the Result's `dirtyGuardedPaths`, as a JSON string of printable ASCII, so a
-team checks those paths against its owner rules. The script cannot read approvals, so it has no
-equivalent of `usabl enforce policy`; the CI gate
-guide says when a team may let exit 2 through, and lists what else the generic recipe does not
-hold (the comment, the branch rule checks, the forge's choice of base, a policy check on the
-commits, job isolation on a fresh machine and artifact digests, the installer's pin, the sandbox
+team checks those paths against its owner rules. The script cannot read approvals. The CI gate
+guide says when a team may let exit 2 through and lists what else the generic recipe lacks
+(the comment, the branch rule checks, the forge's choice of base,
+job isolation on a fresh machine and artifact digests, the installer's pin, the sandbox
 setting, the time limits, and the history workflow) and what a team sets up in its own CI for
 each. `.github/CODEOWNERS` names an owner for the script, and this repository's
 `usabl.config.json` lists it in `guardedPaths`. Settings bash reads before the first line

@@ -87,6 +87,7 @@ import {
   collectReviews,
   enforceAccessibility,
   enforcePolicy,
+  enforcePolicyRefs,
   GithubAnswerError,
   parsePullRequestEvent,
   parseResultText,
@@ -212,8 +213,8 @@ const HEAD_COMMIT_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
 async function runEnforce(opts: CliOptions): Promise<number> {
   try {
-    if (opts.enforceCheck !== 'accessibility' && opts.enforceCheck !== 'policy') {
-      process.stderr.write('usabl: enforce requires accessibility or policy\n');
+    if (opts.enforceCheck === null) {
+      process.stderr.write('usabl: enforce requires accessibility, policy or policy-refs\n');
       return 2;
     }
     const result = parseResultText(await readStdin());
@@ -225,6 +226,20 @@ async function runEnforce(opts: CliOptions): Promise<number> {
     if (opts.trustedRef === null) {
       process.stderr.write('usabl: enforce policy requires --trusted-ref\n');
       return 2;
+    }
+    if (opts.enforceCheck === 'policy-refs') {
+      const git = makeGitReader();
+      const head = await git.commitOf?.('HEAD');
+      if (!head || !HEAD_COMMIT_ID.test(head) || !HEAD_COMMIT_ID.test(opts.trustedRef)) {
+        process.stderr.write('usabl: policy-refs needs a checked out head and a full trusted commit id\n');
+        return 4;
+      }
+      const outcome = await enforcePolicyRefs(result, { git, fs: makeFsGlob() }, opts.trustedRef, head);
+      // The runner needs an explicit answer. Usage errors also return 2 on older engines.
+      const answer = { 0: 'clear', 2: 'hold', 3: 'broken', 4: 'error' }[outcome.exitCode];
+      process.stdout.write(`${answer}\n`);
+      if (outcome.exitCode === 3 || outcome.exitCode === 4) process.stderr.write(`${outcome.message}\n`);
+      return outcome.exitCode;
     }
     const pr = parsePullRequestEvent(readEventPayload());
     if (pr === null) {
