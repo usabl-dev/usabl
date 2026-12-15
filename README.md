@@ -24,9 +24,10 @@ page.
 - **One verdict.** A run that checked something returns `verified`, `regression`,
   `approval_required`, or `not_covered`. A run that had nothing to check, or that could
   not finish, returns no verdict. No verdict is not a pass.
-- **Existing debt does not block.** usabl records the barriers already in your app as an
-  evidence floor. Only new barriers block, so you can adopt it without fixing everything
-  first. When two consecutive observations of a finding on the default branch fall below its
+- **Existing debt is nonblocking by default.** usabl records the barriers already in your
+  app as an evidence floor. If you enable `debtPolicy.enforce`, overdue debt can block
+  changes to affected screens. Extra screens checked for shared code do not inherit
+  that block. When two consecutive observations of a finding on the default branch fall below its
   allowance, usabl lowers that allowance. The history workflow trusts the app on that branch.
   If two scans of the same source tree record different counts for the finding, usabl restores
   its allowance to the count in the committed baseline.
@@ -132,8 +133,10 @@ To try usabl on an app with known barriers first, use the
   technology.
 - It does not judge quality. It can prove an image has alternative text. It cannot
   prove the text is useful.
-- The virtual screen reader check is built and tested, but it is not part of the result
-  yet.
+- The keyboard transcript describes what Chromium exposed. Test with a screen reader
+  to hear what it actually says. Voice requirements are advisory by default. Teams
+  can make selected classes block a change through `promotedObligations` in the
+  trusted configuration.
 
 ## Status
 
@@ -146,7 +149,10 @@ What has been proven, and on what:
 - The full loop (break, block, repair, verify) has been run on the
   [usabl-app](https://github.com/usabl-dev/usabl-app) sample, a PatternFly 6 app with
   known barriers.
-- usabl mechanically checks 21 of the 55 WCAG 2.2 Level A and AA criteria.
+- In the [sensitivity catalog](src/measure/sensitivity/catalog.ts), usabl detected 25 of
+  28 deliberately introduced defects. Two went undetected and one produced an advisory
+  finding. Run `npx usabl verify sensitivity` to see each result and which rules the
+  catalog leaves untested.
 
 Known limits:
 

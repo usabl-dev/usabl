@@ -2146,7 +2146,7 @@ clickable `mailto:` link, a notification to a user who has access to the reposit
 link to a repository object. None of these can forge a verdict, close the untrusted-text
 frame, or leak engine data. Every page-derived value in the comment is now written as an
 inline code span under an engine-authored label, `experience: `, `why: `, `fix: `,
-`source: `, `candidates: `, `ref: `, `reason: `, `announced: `, and `engine summary: `,
+`source: `, `candidates: `, `ref: `, `reason: `, `observed: `, and `engine summary: `,
 inside the untrusted frame, whose markers stay outside the spans. GitHub's post-render
 filters skip code spans, so nothing in the value becomes a link, a mention, or a
 notification. The span is fenced with one more backtick than the longest run inside the

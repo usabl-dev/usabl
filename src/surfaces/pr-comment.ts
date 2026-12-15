@@ -1291,7 +1291,7 @@ function stopAnnouncementText(stop: TranscriptStop): string {
     .map((token) => token.text ?? '');
   const liveTokens = stop.announcement
     .filter((token) => token.kind === 'live' && token.text !== null)
-    .map((token) => `[announced] ${token.text ?? ''}`);
+    .map((token) => `[live region] ${token.text ?? ''}`);
   const pieces = [...nonLiveTokens, ...liveTokens].filter((token) => token.length > 0);
   return pieces.length > 0 ? pieces.join(', ') : stop.elementPath;
 }
@@ -1299,8 +1299,8 @@ function stopAnnouncementText(stop: TranscriptStop): string {
 // One item per screen: its heading and its stops. The size bound cuts a screen whole.
 function renderAnnouncements(result: Result): CommentSection {
   const before = [
-    '### Announcements (current run)',
-    '_Screen reader announcements captured on this run. This is current state, not a before/after comparison against a base run._',
+    '### Keyboard stops (current run)',
+    "_Names, roles and states come from Chromium's accessibility tree. Live region text comes from page updates. No screen reader ran as part of this check. No comparison with the base run is available._",
   ];
   const items: CommentItem[] = [];
 
@@ -1332,7 +1332,7 @@ function renderAnnouncements(result: Result): CommentSection {
       // The frame opens on the marker's line. A bare "1." renders as an empty item, and the
       // frame under it, indented two columns where "1. " needs three, would leave the list.
       const [first, ...rest] = framedMarkdownLines([
-        { label: 'announced', value: stopAnnouncementText(stop), cap: 'announcement' },
+        { label: 'observed', value: stopAnnouncementText(stop), cap: 'announcement' },
       ]);
       lines.push(...listItem(`${position + 1}.`, first!, rest));
     });

@@ -1325,22 +1325,24 @@ kbd {
     </div>
   </div>
 
-  <h3>How much of WCAG this covers</h3>
+  <h3>Which defects did the checks catch?</h3>
 
-  <p>WCAG 2.2 at Levels A and AA has 55 success criteria. usabl deterministically decides 21 of them today. That is the honest number and it is printed here rather than buried.</p>
+  <p>Run <code>usabl verify sensitivity</code> to try 28 deliberate accessibility defects on the included sample pages. These results describe those examples. They cannot establish WCAG conformance.</p>
 
   <div class="meter">
-    <div class="meter-track" role="img" aria-label="Of 55 WCAG 2.2 Level A and AA success criteria, usabl deterministically decides 21, which is 38 percent. The remaining 34 are not machine decidable by usabl today and are reported as not evaluated rather than as passing.">
-      <div class="meter-seg" style="flex:21;background:#DFEBE5;color:#18604A">21 decided</div>
-      <div class="meter-seg" style="flex:34;background:var(--paper-3);color:var(--ink-2)">34 not evaluated</div>
+    <div class="meter-track" role="img" aria-label="Of 28 defects, 25 blocked the change, two were missed and one was advisory.">
+      <div class="meter-seg" style="flex:25;background:#DFEBE5;color:#18604A">25 blocked</div>
+      <div class="meter-seg" style="flex:2;background:var(--paper-3);color:var(--ink-2)">2</div>
+      <div class="meter-seg" style="flex:1;background:var(--paper);color:var(--ink)">1</div>
     </div>
     <div class="meter-key">
-      <span><i style="background:#DFEBE5"></i> Machine decidable today, and gating</span>
-      <span><i style="background:var(--paper-3)"></i> Reported as not evaluated, never as passing</span>
+      <span><i style="background:#DFEBE5"></i> 25 blocked</span>
+      <span><i style="background:var(--paper-3)"></i> 2 missed</span>
+      <span><i style="background:var(--paper)"></i> 1 advisory</span>
     </div>
   </div>
 
-  <p>The 34 in the second bucket are not failures and they are not passes. They are criteria that need human judgement, such as whether alternative text is actually meaningful, or whether an error message is genuinely helpful. usabl reports them as not evaluated. A tool that quietly counted them as passing would be producing a number that looks better and means less.</p>
+  <p>The checks missed a control removed from the Tab order and a menu that failed to open with Enter. A broken live region produced an advisory finding.</p>
 </section>
 
 <!-- ========== P9 ========== -->
@@ -1353,7 +1355,7 @@ kbd {
   <ul>
     <li><strong>It is an early release.</strong> It is not yet load tested against a large fleet of applications.</li>
     <li><strong>It cannot judge quality, only presence.</strong> usabl can prove an image has alternative text. It cannot prove the text is any good.</li>
-    <li><strong>21 of 55 criteria.</strong> A verified verdict means "no new machine decidable barrier". It does not mean "accessible". It is not a substitute for testing with real assistive technology and real users.</li>
+    <li><strong>Verification has limits.</strong> The result applies to the checks and screens in that run. Test with assistive technology and people who use it.</li>
     <li><strong>Blast radius depends on being able to follow imports.</strong> If a file cannot be traced to any screen, usabl says so and returns <span class="chip warn">not_covered</span>. It does not guess. That is the right behaviour, but it means a project with unusual module resolution has setup work to do.</li>
     <li><strong>Signed-in screens need a session.</strong> If your application requires login, you have to give usabl a stored session, otherwise it detects that it landed on a login wall and refuses to call those screens clean.</li>
     <li><strong>It is built around React and Vite today.</strong> The engine itself is framework agnostic, but the route discovery and the development overlay are not yet.</li>
@@ -2060,18 +2062,20 @@ kbd {
   cleanlyScannedScreens: ReadonlySet&lt;string&gt;;
 }</code></pre>
 
-  <h3>The two predicates that decide everything</h3>
+  <h3>How new findings and overdue debt affect the verdict</h3>
 
 <pre><code><span class="c">// Only deterministic evidence has any authority at all.</span>
 <span class="k">const</span> GATES = (c: EvidenceClass) =&gt; c === <span class="s">'deterministic'</span>;
 
-<span class="c">// Of that, only genuinely new debt blocks. Carried and waived never do.</span>
+<span class="c">// This test identifies new barriers. The gate checks overdue debt separately.</span>
 <span class="k">const</span> BLOCKS = (f: Finding) =&gt;
   GATES(f.evidenceClass) &amp;&amp;
   f.status === <span class="s">'new'</span> &amp;&amp;
   (f.confidence === <span class="s">'fail'</span> || f.confidence === <span class="s">'unverified'</span>);</code></pre>
 
-  <p>From the blocking set, two booleans fall out. <code>hasNewFail</code> is true when any blocking finding has confidence <code>fail</code>. <code>hasUnverified</code> is true when any blocking finding has confidence <code>unverified</code>, <em>or</em> when coverage is incomplete, meaning there is at least one unresolved file or at least one gap of any kind.</p>
+  <p>Accepted debt is nonblocking by default. With <code>debtPolicy.enforce</code> enabled, overdue debt on an affected screen can also block the change. Debt on extra screens scanned for shared code produces a warning. An active waiver still applies.</p>
+
+  <p>For new findings, <code>hasNewFail</code> is true when any blocking finding has confidence <code>fail</code>. <code>hasUnverified</code> is true when any blocking finding has confidence <code>unverified</code>, <em>or</em> when coverage is incomplete, meaning there is at least one unresolved file or at least one gap of any kind.</p>
 
   <div class="tw">
     <table>
