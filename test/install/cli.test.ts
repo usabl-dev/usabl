@@ -16,7 +16,12 @@ describe('parseCliArgs install family', () => {
     expect(parseCliArgs(['stop-hook']).command).toBe('stop-hook');
   });
 
-  it('parses each of the seven install target flags', () => {
+  it('treats browser installation as a single target and rejects mixed targets', () => {
+    expect(parseCliArgs(['install', '--browser']).installTarget).toBe('browser');
+    expect(installRefusal(parseCliArgs(['install', '--browser', '--ci']))?.exitCode).toBe(2);
+  });
+
+  it('parses each integration target flag', () => {
     expect(parseCliArgs(['install', '--overlay']).installTarget).toBe('overlay');
     expect(parseCliArgs(['install', '--claude']).installTarget).toBe('claude');
     expect(parseCliArgs(['install', '--claude-skill']).installTarget).toBe('claude-skill');

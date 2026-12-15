@@ -77,6 +77,7 @@ import { planCursor, readCursorUiFileGlobs, writeCursor } from './install/cursor
 import { installCi } from './install/history-ci.js';
 import { installDocsCi } from './install/docs-ci.js';
 import { readEnginePin } from './install/build-info.js';
+import { installChromium } from './install/browser.js';
 import { gitRunner } from './install/repo-git.js';
 import { gateBranchTarget, verifyBranchRule, type GhReader } from './install/branch-rule.js';
 import { generateDocs } from './surfaces/docs.js';
@@ -443,6 +444,12 @@ async function runInstall(opts: CliOptions): Promise<number> {
   if (refusal !== null) {
     process.stderr.write(`usabl: ${refusal.message}\n`);
     return refusal.exitCode;
+  }
+
+  if (opts.installTarget === 'browser') {
+    const status = installChromium();
+    if (status !== 0) process.stderr.write('usabl: Chromium installation failed. Check the Playwright output and retry "usabl install --browser".\n');
+    return status;
   }
 
   // branch-rule is read-only. It writes nothing and only verifies through a read-only gh

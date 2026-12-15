@@ -222,6 +222,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     usage: 'usabl install <one target flag> [options]',
     summary: 'Set up one integration. Name exactly one target flag.',
     flags: [
+      { name: '--browser', help: 'Install the Chromium revision used by usabl.' },
       { name: '--overlay', help: 'Target: the browser overlay in the Vite or webpack dev server.' },
       { name: '--claude', help: 'Target: the Claude Code Stop hook.' },
       { name: '--claude-skill', help: 'Target: the /usabl-check and /usabl-fix skills.' },

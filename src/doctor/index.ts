@@ -1027,7 +1027,7 @@ async function collectPlaywrightChromium(deps: DoctorDeps): Promise<SurfaceRepor
       label: PLAYWRIGHT_CHROMIUM_LABEL,
       state: 'missing',
       nextStep:
-        'Chromium is not installed for Playwright. Run "npx playwright install chromium" from your app root. On Linux, if launch still fails, run "npx playwright install --with-deps chromium". Until Chromium is installed, "usabl check" returns not_covered for every screen.',
+        'Chromium is missing for the Playwright version used by usabl. Run "npx usabl install --browser" from your app root. On Linux, install any missing system libraries listed by that command. Until Chromium is installed, "usabl check" returns not_covered for every screen.',
     };
   }
   return {
@@ -1035,7 +1035,7 @@ async function collectPlaywrightChromium(deps: DoctorDeps): Promise<SurfaceRepor
     label: PLAYWRIGHT_CHROMIUM_LABEL,
     state: 'unknown',
     nextStep:
-      'usabl could not confirm whether Playwright Chromium is installed. Run "npx playwright install chromium" and try again.',
+      'usabl could not confirm whether Playwright Chromium is installed. Run "npx usabl install --browser" and try again.',
   };
 }
 

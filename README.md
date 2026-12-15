@@ -63,6 +63,11 @@ cd ../your-app
 npm install --save-dev file:../usabl
 ```
 
+For a development build of 0.3.0, run `npx usabl install --browser` from the
+app root after adding usabl. This installs the Chromium revision usabl uses,
+even when the app has a different version of Playwright. On Linux, install any
+missing system libraries listed by that command, then run `npx usabl doctor`.
+
 ## Quick start
 
 Start your app's dev server, then draft your configuration, record the barriers that
