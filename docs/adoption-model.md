@@ -4,7 +4,7 @@ How developers and teams discover, try, integrate, and expand usabl, and how
 contributors join the project. This is an open-source adoption funnel, not a sales
 pipeline.
 
-Every command named here is a command in v0.3.0-rc.1. The
+Every command named here is a command in v0.3.0. The
 adoption arc a person actually types is:
 
 ```
@@ -476,7 +476,7 @@ PatternFly team accepts the upstream rulepack proposal.
 
 | Channel | Purpose |
 |---|---|
-| **npm** (`usabl`) | Install usabl as a development dependency with `npm install --save-dev --save-exact usabl@0.3.0-rc.1`. Run `npx usabl install --browser` before the first scan. |
+| **npm** (`usabl`) | Install usabl as a development dependency with `npm install --save-dev --save-exact usabl@0.3.0`. Run `npx usabl install --browser` before the first scan. |
 | **GitHub** (`usabl-dev/usabl`) | Source, issues, contributions, releases (Apache-2.0) |
 | **GitHub Action draft** | `usabl install --ci` writes the workflow; you pin the engine SHA and require the `usabl-required` check |
 

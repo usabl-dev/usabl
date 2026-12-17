@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
-The 0.3.0-rc.1 candidate changes how pull requests are checked, how fixes to existing barriers are recorded, and how teams set up usabl in an app. [Release highlights and upgrade steps](docs/releases/v0.3.0.md)
+Version 0.3.0 changes how pull requests are checked, how fixes to existing barriers are recorded, and how teams set up usabl in an app. [Release highlights and upgrade steps](docs/releases/v0.3.0.md)
+
+npm published [0.3.0-rc.1](https://www.npmjs.com/package/usabl/v/0.3.0-rc.1) under `next` on 17 December 2026. Version 0.3.0 keeps the same engine and updates the package version and documentation.
 
 ### Added
 
