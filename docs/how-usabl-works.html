@@ -7,7 +7,7 @@
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex, nofollow, noarchive">
   <meta name="description" content="A practical guide to how usabl v0.2.2 proves accessibility changes.">
-  <title>How usabl works</title>
+  <title>How usabl works (0.2.2)</title>
   <style>
     :root {
       color-scheme: light;
@@ -297,7 +297,7 @@
     .trace .verified { color: var(--green); }
     .code-map { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1rem; margin-top: 2rem; }
     .code-map article { padding: 1.3rem; border-top: 3px solid var(--blue); background: rgba(255,255,255,.5); }
-    .code-map p { margin-bottom: 0; color: var(--slate); }
+    .code-map p { margin-bottom: 0; color: var(--slate); overflow-wrap: anywhere; }
     .next {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
@@ -341,10 +341,28 @@
       .dark .number, .dark .eyebrow, .dark .lede, .dark a, .verdict strong, .verdict p, .precedence li, .precedence strong, .idle-note { color: #000; }
       .card, .verdict, .list-card, .receipt, .trace, .code-map article, .next a, tr { break-inside: avoid; }
     }
+    .archive {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: center;
+      gap: .4rem 1.4rem;
+      padding: .85rem 1rem;
+      background: #191839;
+      color: #fff;
+      font: 500 1rem/1.5 var(--sans);
+    }
+    .archive a, .archive a:hover { color: #ceff71; text-decoration: underline; text-underline-offset: .2em; }
+    .archive a:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
   </style>
 </head>
 <body>
   <a class="skip" href="#main">Skip to how usabl works</a>
+  <nav class="archive" aria-label="Guide version">
+    <span>This guide covers usabl 0.2.2.</span>
+    <a href="index.html#start">Set up usabl 0.3.0</a>
+    <a href="https://github.com/usabl-dev/usabl/blob/main/docs/releases/v0.3.0.md">Read the upgrade steps</a>
+  </nav>
   <header class="utility">
     <div class="utility-inner">
       <div class="identity"><strong>usabl</strong><span>system guide</span><span class="version">v0.2.2</span></div>
@@ -364,7 +382,7 @@
       <div class="number" aria-hidden="true">01</div>
       <div class="body">
         <p class="eyebrow">The short answer</p>
-        <h1 id="hero-title">usabl checks an accessibility change against the code that made it, and discloses every gap it detected.</h1>
+        <h1 id="hero-title">usabl checks the screens a change affects and reports gaps in coverage.</h1>
         <p class="lede">It finds the affected screens, collects machine-checkable accessibility evidence, makes one gate-owned decision, and shows that result in the terminal, the overlay, the stop hook, and the pull request. CI runs the engine again against trusted-base policy, and the Playwright page check can differ.</p>
         <p>It is built for a specific risk. A developer or AI assistant can change interface code, run a scanner, and still call the work done after the scanner skipped a screen or after the code changed again. usabl keeps those gaps visible.</p>
         <p class="boundary"><strong>The claim:</strong> a verified result means no new unwaived deterministic accessibility barrier above the reviewed evidence floor was found in the affected screens and checks that ran. One residual is open by design: a barrier that lands in headroom the floor still records counts as carried until <code>usabl floor prune</code> re-arms the floor, and usabl discloses that headroom on every run where it exists. It does not mean the whole product is accessible. It does not replace testing by disabled people or an accessibility expert.</p>
@@ -556,10 +574,10 @@
           <a class="action primary" href="code-walkthrough.html">Read the full code walkthrough</a>
         </div>
         <div class="next">
-          <a href="https://github.com/usabl-dev/usabl/blob/main/docs/guides/proof-loop.md">Run the proof loop<span>Experience, repair, and verify the accessibility defect.</span></a>
+          <a href="https://github.com/usabl-dev/usabl/blob/main/docs/guides/proof-loop.md">Try the sample app<span>Introduce barriers, run a check and verify the repair.</span></a>
           <a href="https://github.com/usabl-dev/usabl/blob/main/docs/guides/test-and-report.md">Test and report<span>Check keyboard and screen-reader behavior, then record useful evidence.</span></a>
-          <a href="https://github.com/usabl-dev/usabl/blob/main/docs/guides/make-a-contribution.md">How usabl is developed<span>Setup, commands, and review rules for changes to usabl.</span></a>
-          <a href="https://github.com/usabl-dev/usabl#install">Install usabl<span>Build usabl, add it to your app, and run the first check.</span></a>
+          <a href="https://github.com/usabl-dev/usabl/blob/main/docs/guides/make-a-contribution.md">Make a contribution<span>Setup, commands, and review rules for changes to usabl.</span></a>
+          <a href="https://github.com/usabl-dev/usabl#install">Install usabl<span>Install usabl from npm and run the first check.</span></a>
         </div>
       </div>
     </section>

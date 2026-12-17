@@ -12,7 +12,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data:; script-src 'sha256-ZuQrBhAZpOlSRz0ydzNMRXXma/wRrzWW3MXnm/txf9E='; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; upgrade-insecure-requests">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow, noarchive">
-<title>usabl: how it works</title>
+<title>How usabl works for product and engineering teams (0.2.2)</title>
 <meta name="description" content="A walkthrough of usabl, an accessibility proof engine. One tab for a product audience, one for an engineering audience.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -582,19 +582,37 @@ kbd {
   .fig-frame { box-shadow: none; }
   a[href^="http"]::after { content: " (" attr(href) ")"; font-size: 8pt; word-break: break-all; }
 }
+.archive {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  gap: .4rem 1.4rem;
+  padding: .85rem 1rem;
+  background: #191839;
+  color: #fff;
+  font: 500 1rem/1.5 var(--sans);
+}
+.archive a, .archive a:hover { color: #ceff71; text-decoration: underline; text-underline-offset: .2em; }
+.archive a:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
 </style>
 </head>
 <body>
 <div class="ground" aria-hidden="true"></div>
 <a class="skip" href="#main">Skip to content</a>
 
+<nav class="archive" aria-label="Guide version">
+  <span>This guide covers usabl 0.2.2.</span>
+  <a href="index.html#start">Set up usabl 0.3.0</a>
+  <a href="https://github.com/usabl-dev/usabl/blob/main/docs/releases/v0.3.0.md">Read the upgrade steps</a>
+</nav>
 <header class="masthead">
   <div class="shell">
     <div class="mast-grid">
       <div>
         <p class="eyebrow">Accessibility proof engine &middot; Open source, Apache-2.0</p>
         <h1 class="wordmark">usabl<span class="dot">.</span></h1>
-        <p class="lede">A change to a web UI does not ship until something has proved it did not add an accessibility barrier.</p>
+        <p class="lede">See which accessibility barriers usabl found on the screens it checked and where it could not finish a check.</p>
       </div>
       <div>
         <dl class="spec">
@@ -754,7 +772,7 @@ kbd {
     <div class="fig-frame">
       <svg viewBox="0 0 1000 250" class="dg" role="img" aria-labelledby="f2t f2d">
         <title id="f2t">When accessibility barriers are usually found, and what fixing costs at each point</title>
-        <desc id="f2d">A left to right timeline with five points: writing the code, pull request review, quality assurance, release, and production or audit. A rising curve shows the cost of fixing a barrier growing at each later point, from minutes at the writing stage to weeks at the audit stage. Today most barriers are found at the last two points. usabl inserts a check at the first two points, marked at the writing stage and the pull request stage, so a barrier is found within minutes of being written.</desc>
+        <desc id="f2d">The illustration places usabl checks at the first two stages, writing code and reviewing a pull request. Later stages include quality assurance, release and audit. The rising curve illustrates how a later fix can cost more.</desc>
 
         <text x="8" y="20" class="t-cap">COST OF A FIX, BY WHEN IT IS FOUND</text>
 
@@ -790,11 +808,9 @@ kbd {
         <rect x="66" y="34" width="258" height="130" class="dash"/>
         <text x="80" y="54" class="t-cap">USABL CHECKS HERE</text>
 
-        <path d="M620 100 L740 62" class="ln-soft"/>
-        <text x="640" y="94" class="t-sm" fill="#665E4F">most barriers are found here today</text>
       </svg>
     </div>
-    <figcaption><b>Fig. 2</b> The cost of fixing an accessibility barrier rises sharply the later it is found. Most barriers are found at release or at audit, on the right of the curve. usabl moves the check to the two cheapest points, the moment the code is written and the pull request, shown by the dashed box on the left.</figcaption>
+    <figcaption><b>Fig. 2</b> This illustration shows where usabl runs during development and pull request review. The curve illustrates how the cost of a fix can rise over time. It does not show measured costs.</figcaption>
   </figure>
 
   <h3>Why existing tools do not close this</h3>
@@ -1379,7 +1395,7 @@ kbd {
     <li><b>Pay debt down when you are in the area</b>Fix barriers on screens you are already working on. The floor drops automatically. <code>usabl floor prune</code> re-arms the ratchet at the lower count.</li>
   </ol>
 
-  <p class="axiom">Prove what you touch. Never claim what you did not check.</p>
+  <p class="axiom">Review which screens were checked and which still need testing.</p>
 
   <h3>The full command surface</h3>
 
@@ -2161,7 +2177,7 @@ usabl.routes.json      <span class="c">// the route manifest</span></code></pre>
         <path d="M656 105 H420" stroke="#6FBF9D" stroke-width="2" fill="none" marker-end="url(#a13g)"/>
         <text x="538" y="96" text-anchor="middle" font-size="11.5" fill="#6FBF9D">policy read from here</text>
         <path d="M324 130 H400" stroke="#E8724F" stroke-width="2" fill="none" marker-end="url(#a13r)"/>
-        <text x="362" y="152" text-anchor="middle" font-size="11.5" fill="#E8724F">code read from here</text>
+        <text x="362" y="152" text-anchor="middle" font-size="11.5" fill="#E8724F">PR code</text>
 
         <path d="M20 196 H980" stroke="#3a342b"/>
 

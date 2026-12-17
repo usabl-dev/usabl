@@ -6,7 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Check the [documentation](https://usabl-dev.github.io/usabl/) first. If usabl gave a result you think is wrong, open a bug report instead.
+        Check the [documentation](https://usabl-dev.github.io/usabl/) first. Use a bug report for a missed barrier or confusing output.
+        Report suspected security problems [privately](https://github.com/usabl-dev/usabl/blob/main/SECURITY.md).
   - type: textarea
     id: question
     attributes:
@@ -17,6 +18,6 @@ body:
     id: context
     attributes:
       label: Context
-      description: Optional. What you are trying to do, the usabl version, and any command or output that helps.
+      description: Include the usabl version and relevant output. Remove secrets, tokens and session data.
     validations:
       required: false

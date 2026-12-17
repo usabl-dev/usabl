@@ -7,7 +7,7 @@ Report vulnerabilities privately with GitHub's private vulnerability reporting f
 **[Open a private vulnerability report](https://github.com/usabl-dev/usabl/security/advisories/new)**
 
 You need a GitHub account. Describe the problem, the affected version or commit, and the
-steps to reproduce it. Only you and the maintainer can see the report.
+steps to reproduce it. Remove credentials, tokens and session data from examples.
 
 You can also reach the form from the repository's **Security** tab: open **Advisories**
 and select **Report a vulnerability**. GitHub shows that button only to people who do

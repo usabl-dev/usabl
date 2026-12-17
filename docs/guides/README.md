@@ -3,14 +3,14 @@
 Start with the [README](../../README.md) for setup and the
 [release notes](../releases/v0.3.0.md) for upgrade steps.
 
-The [walkthrough](../usabl-walkthrough.html),
-[system guide](../how-usabl-works.html) and
-[code walkthrough](../code-walkthrough.html) describe version 0.2.2.
+The [walkthrough](https://usabl-dev.github.io/usabl/usabl-walkthrough.html),
+[system guide](https://usabl-dev.github.io/usabl/how-usabl-works.html) and
+[code walkthrough](https://usabl-dev.github.io/usabl/code-walkthrough.html) describe version 0.2.2.
 
 ## Choose the job you are doing
 
-- [Run the proof loop](proof-loop.md): break, check, repair, and verify one
-  accessibility barrier on the sample app.
+- [Try usabl on the sample app](proof-loop.md) to see how a change introduces
+  accessibility barriers and how usabl reports the repair.
 - [Test and report](test-and-report.md): test with keyboard, assistive technology,
   and product judgment, then file a report that someone else can reproduce.
 - [How sensitive is usabl](how-sensitive-is-usabl.md): put declared defects on pages and
@@ -21,8 +21,8 @@ The [walkthrough](../usabl-walkthrough.html),
   `usabl.routes.json` yourself when your router gives init no route.
 - [Set up the CI gate](ci-gate.md): what `usabl install --ci` writes and fills in, and
   the steps it leaves to you.
-- [How usabl is developed](make-a-contribution.md): setup, commands, and review
-  rules for changes to usabl. The project is not accepting outside pull requests yet.
+- [Make a contribution](make-a-contribution.md) explains how to set up a fork,
+  test a change, sign off commits and open a pull request.
 
 You do not need to complete every guide. Choose the one that matches the work you
 are taking on.

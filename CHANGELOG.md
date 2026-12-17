@@ -1,10 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- The [homepage](https://usabl-dev.github.io/usabl/) shows how a button loses
+  its accessible name and what changes when the name is restored.
+- We welcome outside pull requests. The [contributor guide](docs/guides/make-a-contribution.md)
+  covers setup, testing and review.
+
 ## 0.3.0
 
 Version 0.3.0 changes how pull requests are checked, how fixes to existing barriers are recorded, and how teams set up usabl in an app. [Release highlights and upgrade steps](docs/releases/v0.3.0.md)
 
-npm published [0.3.0-rc.1](https://www.npmjs.com/package/usabl/v/0.3.0-rc.1) under `next` on 17 December 2026. Version 0.3.0 keeps the same engine and updates the package version and documentation.
+On 17 December 2026, npm published [0.3.0](https://www.npmjs.com/package/usabl/v/0.3.0)
+under `latest`. The [release candidate](https://www.npmjs.com/package/usabl/v/0.3.0-rc.1)
+remained under `next`. Both packages use the same engine.
 
 ### Added
 

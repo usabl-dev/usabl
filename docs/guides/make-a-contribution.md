@@ -1,24 +1,21 @@
-# How usabl is developed
+# Make a contribution
 
-This guide describes how changes to usabl are made by hand, from a branch to a merged
-pull request. Changes made with an AI coding agent follow [AGENTS.md](../../AGENTS.md),
-and the rules are the same.
+Use this guide to send a change to usabl. Read the
+[contribution rules](../../CONTRIBUTING.md) and
+[Code of Conduct](../../CODE_OF_CONDUCT.md) first. Report security problems
+[privately](../../SECURITY.md). If you use an AI coding assistant, follow
+[AGENTS.md](../../AGENTS.md).
 
-usabl is not accepting pull requests from outside the project yet. A pull request from
-outside the project will be closed without review. This guide is published so the
-process is open to read. To report a bug or give feedback, use the
-[issue forms](https://github.com/usabl-dev/usabl/issues/new/choose). See
-[CONTRIBUTING.md](../../CONTRIBUTING.md) for what the project accepts today.
-
-Read [How usabl works](../how-usabl-works.html) before you change coverage, evidence,
-verdicts, receipts, or product surfaces. Read the
-[ground truth](../ground-truth.md) before you change behavior.
+Read the [ground truth](../ground-truth.md) before you change behavior.
+For changes to the gate, trust checks, reports or continuous integration (CI),
+read the [threat model](../threat-model.md). The [repository map](../../AGENTS.md#repository-map)
+shows where to find each part of the code.
 
 ## 1. Choose one outcome
 
-Start from an issue. State the outcome in one sentence.
-
-Examples:
+Pick an [open issue](https://github.com/usabl-dev/usabl/issues) or
+[file one](https://github.com/usabl-dev/usabl/issues/new/choose).
+Describe the result you want in one sentence. Here are three examples.
 
 - The overlay explains `not_covered` without implying success.
 - The keyboard walk reports a trap inside a nested dialog.
@@ -28,39 +25,41 @@ If the sentence has two independent outcomes, split the work into two pull reque
 
 ## 2. Set up the repository
 
-You need Node.js 22, npm, Git 2.30 or later, and Python 3 for pre-commit.
+Use Node.js 22, npm, Git 2.30 or later and Python 3. Install
+[pre-commit](https://pre-commit.com/#install) so Git can check each commit locally.
 
-1. Clone the repository and install:
+1. [Fork usabl](https://github.com/usabl-dev/usabl/fork) on GitHub. Replace
+   `YOUR-USERNAME` with the owner of your fork. Git calls your fork `origin`.
+   The commands below name the main repository `upstream`.
 
    ```bash
-   git clone https://github.com/usabl-dev/usabl.git
+   git clone https://github.com/YOUR-USERNAME/usabl.git
    cd usabl
+   git remote add upstream https://github.com/usabl-dev/usabl.git
+   ```
+
+2. Start each change from the current `main` branch. Use a short branch name
+   that starts with `fix/`, `feat/`, `docs/`, `test/` or `chore/`.
+
+   ```bash
+   git fetch upstream main
+   git switch -c docs/clarify-baseline upstream/main
+   ```
+
+3. Install the dependencies and the browser.
+
+   ```bash
    npm ci
    npx playwright install chromium
    ```
 
    On Linux, if Playwright reports missing system libraries, run
-   `npx playwright install --with-deps chromium` instead.
+   `npx playwright install --with-deps chromium`.
 
-2. Install pre-commit, then install the hooks:
-
-   ```bash
-   pip install pre-commit
-   npm run prepare
-   ```
-
-   The repository uses `.pre-commit-config.yaml`. The hooks check whitespace, YAML,
-   JSON, large files, private keys, leaked secrets (gitleaks), GitHub Actions syntax,
-   Markdown and YAML formatting outside `docs/`, and the Conventional Commits message
-   format. Without pre-commit, your commits skip these checks locally. CI runs the same
-   hooks, so the problems show up later as a red pull request instead.
-
-3. Create a branch named `type/short-description`, where the type is `fix`, `feat`,
-   `docs`, `test`, or `chore`:
-
-   ```bash
-   git switch -c fix/overlay-not-covered-text
-   ```
+   With pre-commit installed, `npm ci` sets up the Git hooks for this clone.
+   If you installed pre-commit later, run `npm run prepare`. The hooks check
+   formatting, workflow syntax, secrets and commit messages. See the
+   [hook configuration](../../.pre-commit-config.yaml) for the full list.
 
 ### Run your change against an app
 
@@ -93,7 +92,8 @@ the pull request and fix it on its own.
 | --- | --- |
 | `npm run check` | Typecheck, unit tests, build, and a package smoke test. Run it before every push. |
 | `npm run test:integration` | Integration tests against a real Chromium. Run it when you change scanning, readiness, or the Playwright page check. |
-| `npm run docs:linkcheck` | Checks every link in the docs and in the published pages. |
+| `npm run test:sensitivity` | Run the sample defects and voice checks in Chromium when you change the checks or their test cases. |
+| `npm run docs:linkcheck` | Check local links in the docs and in the pages staged for publication. |
 | `npm run docs:a11y` | Runs axe on every HTML page under `docs/` in a real Chromium. |
 | `npm run docs:badges` | Checks that the README version badge matches `package.json`. |
 
@@ -101,7 +101,7 @@ CI runs all of these, plus gitleaks, pre-commit, and Semgrep. Its jobs are `chec
 `engine-pin` (the self gate's engine pin is a commit on main, checked with trusted code),
 `integration-chromium`, and `sensitivity-chromium`.
 
-The DCO check runs in its own workflow, `.github/workflows/dco.yml`, on every pull request
+The Developer Certificate of Origin (DCO) check runs in its own workflow, `.github/workflows/dco.yml`, on every pull request
 to main. Its `dco` job checks that every commit except a merge commit has a
 `Signed-off-by:` line with its author's email. It passes a pull request opened by the
 maintainer without checking it.
@@ -188,19 +188,26 @@ says what the sign-off means and how to fix a commit that lacks it.
 
 ## 8. Open the pull request
 
-Push the branch and open a pull request against `main`. Fill in the template:
+Push the branch to your fork.
 
-- **Summary:** what changed and why. Name any trust-critical path you touched.
-- **Test plan:** the exact commands you ran and what they printed, including the
-  failing test run from step 3.
-- **AI assistance:** if AI helped with any part of the change, keep the template text
-  exactly as written. If no AI helped, replace it with one line that says so.
+```bash
+git push -u origin HEAD
+```
 
-Link the issue. Add screenshots only when they prove visible behavior.
+On GitHub, open a pull request from that branch to `usabl-dev/usabl` on `main`.
+GitHub may wait for the maintainer to approve checks from your fork.
+
+- Link the issue. Explain what changed and why. Name any trust-critical path
+  you changed and explain why the change is safe.
+- List the commands and results. For behavior changes, include the failing and
+  passing runs from step 3. For docs, state the question and how you checked
+  the answer. Include screenshots when they show a visible change.
+- If AI helped, review the changes yourself before submission and keep the AI
+  assistance statement. Otherwise replace it with a line saying no AI helped.
 
 ### What reviewers look for
 
-- One outcome, with a test that failed before and passes now.
+- One outcome with evidence that the change works.
 - No new path to a false green. A result that reads as verified when it is not is the
   worst bug usabl can have.
 - Page text treated as untrusted data.
@@ -361,7 +368,7 @@ The run uses the workflow file at the ref it starts on. So the command names mai
 `refs/heads/main`: a tag named `main` on another commit could hold a copy of the workflow whose
 `verify` only prints a pass. On the run's page, check that it ran on the branch `main`.
 
-### What the first publication showed
+### What the npm releases showed
 
 On 17 December 2026, the [GitHub workflow](https://github.com/usabl-dev/usabl/actions/runs/50154467655)
 read the registry and staged `0.3.0-rc.1` through the trusted publisher. After the
@@ -371,13 +378,16 @@ maintainer approved it, npm assigned the candidate to `next`. The default label
 npm kept the signed build record, also called the provenance attestation. The
 [verification run](https://github.com/usabl-dev/usabl/actions/runs/50161854170)
 started from `refs/heads/main` and checked the signature and signing certificate.
-Repeat these checks for each version.
+
+The [0.3.0 staging run](https://github.com/usabl-dev/usabl/actions/runs/50172404958)
+used the same publisher. After approval, npm assigned `latest` to `0.3.0` and
+kept `0.3.0-rc.1` under `next`. The public download matched the staged file.
+The [0.3.0 verification run](https://github.com/usabl-dev/usabl/actions/runs/50175623508)
+checked the signature and signing certificate. Repeat these checks for each release.
 
 ### Not yet proven
 
-The candidate did not test how npm handles a plain version under `latest` or a
-direct publish attempt. It also left these questions open.
-
+- What error does npm return if someone attempts to publish directly?
 - Does staging alone meet npm's two-day deadline for a new trusted publisher?
 - How long does npm keep a staged package?
 - Does the stage job show the failure message if it times out?
@@ -387,7 +397,7 @@ direct publish attempt. It also left these questions open.
 Reports are welcome from anyone, and they need no branch:
 
 - File a reproducible bug with the [test and report guide](test-and-report.md).
-- Read the [usabl walkthrough](../usabl-walkthrough.html) as a first-time user and
+- Read the [0.2.2 walkthrough](https://usabl-dev.github.io/usabl/usabl-walkthrough.html) as a first-time user and
   report what was unclear.
 - Generate the accessible documentation page with `usabl docs --html` and report
   anything inaccurate or inaccessible.

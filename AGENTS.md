@@ -1,9 +1,8 @@
 # AGENTS.md
 
-Instructions for AI coding agents that work in this repository. They describe how
-usabl is developed. usabl is not accepting pull requests from outside the project yet;
-see [CONTRIBUTING.md](CONTRIBUTING.md). Changes made by hand follow the same rules,
-described in [docs/guides/make-a-contribution.md](docs/guides/make-a-contribution.md).
+These instructions apply to AI coding agents working on usabl. We welcome
+pull requests. Read [CONTRIBUTING.md](CONTRIBUTING.md) for contributor rules
+and [Make a contribution](docs/guides/make-a-contribution.md) for setup and review.
 
 ## What usabl is
 

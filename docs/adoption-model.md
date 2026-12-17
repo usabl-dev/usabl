@@ -1,15 +1,15 @@
 # Adoption model
 
-How developers and teams discover, try, integrate, and expand usabl, and how
-contributors join the project. This is an open-source adoption funnel, not a sales
-pipeline.
+This guide describes how to try usabl 0.3.0, add checks to a project and
+[contribute a change](#5-contribute). Start with the [installation instructions](../README.md#install).
+Before you run `usabl baseline`, set `reachedWhen` for each screen that runs scripts.
 
-Every command named here is a command in v0.3.0. The
-adoption arc a person actually types is:
+The commands below use the local `usabl` executable. Use `npx usabl` in your
+project after installing the package.
 
 ```
 usabl init            scaffold policy drafts (usabl.config.json + usabl.routes.json)
-usabl install <one>   wire one integration surface at a time (--overlay | --claude | --claude-skill | --cursor | --ci | --docs-ci | --branch-rule)
+usabl install <one>   set up one integration at a time, such as --overlay or --ci
 usabl baseline        draft the accepted accessibility floor (.usabl-evidence.json)
 usabl doctor          read-only health check across every wired surface
 usabl check           run the local gate (this is the default command)
@@ -435,9 +435,9 @@ comes down through `usabl floor prune`, and waivers expire on their dates.
 
 ## 5. Contribute
 
-**Status:** usabl is not accepting pull requests from outside the project yet. See
-[CONTRIBUTING.md](../CONTRIBUTING.md). This stage describes how contribution works once
-the project opens to it.
+We welcome outside pull requests. See [CONTRIBUTING.md](../CONTRIBUTING.md)
+for the rules and [Make a contribution](guides/make-a-contribution.md) for
+setup, tests and review.
 
 **Who:** Engineer who wants to add a rule, fix a bug, write a provider, or propose a
 PatternFly rulepack addition.
@@ -445,7 +445,7 @@ PatternFly rulepack addition.
 **Trigger:** Hit a limitation ("why doesn't it check X?"), found a bug, or wants their
 design system supported.
 
-**Goal:** The contribution lands without heroics.
+The contributor can set up a fork, test a change and submit it for review.
 
 **What they need:**
 
@@ -462,10 +462,9 @@ design system supported.
 - A PR sits unreviewed, so the contributor leaves
 - The rulepack feels like an internal project rather than a community one
 
-**Mitigation:** The provider interface is the contribution seam. Adding a check means
-returning `Draft[]`; it does not require understanding the gate, because the gate owns
-identity and verdicts and providers only report evidence. The PatternFly rulepack is
-proposed upstream for co-maintenance.
+A new provider returns `Draft[]` with the evidence it collected. The gate
+identifies findings and decides the verdict. This lets a contributor add a check
+without changing how usabl decides whether a change passes.
 
 **Success signal:** An external contributor lands a rule or provider, and the
 PatternFly team accepts the upstream rulepack proposal.
