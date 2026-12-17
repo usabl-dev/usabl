@@ -1314,10 +1314,11 @@ awareness.
   fix in its browser line.
 - Dependabot bumps require explicit maintainer review for policy impact.
 
-- The source parser, `@babel/parser`, reads route files and import edges, so its output decides
-  which screens a change touches. Its version is joined into the engine identity in
-  `runnerVersion`, so a receipt made with one parser version fails `verifyReceipt` under another.
-  A parser version usabl cannot read stops the run before it scans, with no receipt.
+- `@babel/parser` reads routes and imports. `js-yaml` reads requirements and workspace
+  manifests. The engine includes both parser versions in `runnerVersion`. If either
+  version changes, `verifyReceipt` rejects the old receipt. If usabl cannot read a
+  version, it stops before scanning and writes no receipt. These version checks
+  cannot detect edits to a parser that leave its version unchanged.
 - When an optional commercial engine is on, its installed package version is recorded in
   `scannerVersions.engines`, so a vendor upgrade, or an engine turned on or off, fails
   `verifyReceipt` the same way. usabl cannot pin a vendor package; the operator installs it.

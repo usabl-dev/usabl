@@ -6,14 +6,17 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ parserVersion: '7.29.11' }));
+const state = vi.hoisted(() => ({ parserVersion: '7.29.11', yamlVersion: '4.3.2' }));
 
 vi.mock('../../src/deps/scanner-versions.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../src/deps/scanner-versions.js')>();
   return {
     ...original,
-    readDependencyVersion: (name: string): string =>
-      name === '@babel/parser' ? state.parserVersion : original.readDependencyVersion(name),
+    readDependencyVersion: (name: string): string => {
+      if (name === '@babel/parser') return state.parserVersion;
+      if (name === 'js-yaml') return state.yamlVersion;
+      return original.readDependencyVersion(name);
+    },
     // No browser is started to read the Chromium version.
     readScannerVersions: async () => ({ axeCore: '4.13.0', playwright: '1.62.1', chromium: '151.0.7922.34' }),
   };
@@ -49,5 +52,26 @@ describe('the engine identity and the source parser', () => {
     state.parserVersion = 'unknown';
     await expect(readCoreVersions()).rejects.toThrow(/reinstall the dependencies/);
     state.parserVersion = '7.29.11';
+  });
+});
+
+describe('the engine identity and the YAML parser', () => {
+  it('changes when only the version used to read requirements changes', async () => {
+    const before = (await readCoreVersions()).runnerVersion;
+    state.yamlVersion = '4.3.1';
+    try {
+      expect((await readCoreVersions()).runnerVersion).not.toBe(before);
+    } finally {
+      state.yamlVersion = '4.3.2';
+    }
+  });
+
+  it('refuses to reuse an identity when the YAML parser version is unavailable', async () => {
+    state.yamlVersion = 'unknown';
+    try {
+      await expect(readCoreVersions()).rejects.toThrow(/js-yaml.*reinstall the dependencies/);
+    } finally {
+      state.yamlVersion = '4.3.2';
+    }
   });
 });
