@@ -7,7 +7,7 @@
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex, nofollow, noarchive">
   <meta name="description" content="A plain-language walkthrough of the usabl source code, module by module.">
-  <title>usabl code walkthrough</title>
+  <title>usabl code walkthrough (0.2.2)</title>
   <style>
     :root {
       color-scheme: light;
@@ -309,10 +309,28 @@
       .card, .list-card, .code-map article, .next a, tr, .owner, .sample { break-inside: avoid; }
       .diagram svg { border-color: #000; }
     }
+    .archive {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: center;
+      gap: .4rem 1.4rem;
+      padding: .85rem 1rem;
+      background: #191839;
+      color: #fff;
+      font: 500 1rem/1.5 var(--sans);
+    }
+    .archive a, .archive a:hover { color: #ceff71; text-decoration: underline; text-underline-offset: .2em; }
+    .archive a:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
   </style>
 </head>
 <body>
   <a class="skip" href="#main">Skip to the code walkthrough</a>
+  <nav class="archive" aria-label="Guide version">
+    <span>This guide covers usabl 0.2.2.</span>
+    <a href="index.html#start">Set up usabl 0.3.0</a>
+    <a href="https://github.com/usabl-dev/usabl/blob/main/docs/releases/v0.3.0.md">Read the upgrade steps</a>
+  </nav>
   <header class="utility">
     <div class="utility-inner">
       <div class="identity"><strong>usabl</strong><span>code walkthrough</span><span class="version">v0.2.2</span></div>
@@ -365,7 +383,7 @@
             <line x1="220" y1="86" x2="358" y2="128" stroke="#8a93a3" stroke-width="2" marker-end="url(#arch-head)"></line>
             <line x1="220" y1="149" x2="358" y2="149" stroke="#8a93a3" stroke-width="2" marker-end="url(#arch-head)"></line>
             <line x1="220" y1="212" x2="358" y2="170" stroke="#8a93a3" stroke-width="2" marker-end="url(#arch-head)"></line>
-            <text x="289" y="112" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.5" font-style="italic" fill="#596579">drafts + gaps</text>
+            <text x="289" y="85" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.5" font-style="italic" fill="#596579">drafts + gaps</text>
             <rect x="362" y="109" width="186" height="80" rx="7" fill="#2457e6"></rect>
             <text x="455" y="145" text-anchor="middle" font-family="Inter, sans-serif" font-size="17" font-weight="800" fill="#fff">The gate</text>
             <text x="455" y="167" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" fill="#dbe4ff">verdict or none, exit code</text>
@@ -383,12 +401,12 @@
             <line x1="455" y1="189" x2="455" y2="215" stroke="#8a93a3" stroke-width="2" marker-end="url(#arch-head)"></line>
             <rect x="385" y="217" width="140" height="46" rx="6" fill="#177a4a"></rect>
             <text x="455" y="240" text-anchor="middle" font-family="Inter, sans-serif" font-size="14" font-weight="700" fill="#fff">receipt</text>
-            <text x="455" y="256" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.5" fill="#cdeadb">verified runs only</text>
+            <text x="455" y="256" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.5" fill="#fff">verified runs only</text>
           </svg>
           <figcaption>Evidence flows in from the left. Only the gate turns it into a verdict. Every surface on the right reads that one verdict; none of them decide.</figcaption>
         </figure>
         <div class="actions">
-          <a class="action primary" href="https://github.com/usabl-dev/usabl/tree/main/src">Browse src/ on GitHub</a>
+          <a class="action primary" href="https://github.com/usabl-dev/usabl/tree/v0.2.2/src">Browse src/ on GitHub</a>
           <a class="action" href="how-usabl-works.html">Read How usabl works first</a>
         </div>
       </div>
@@ -696,10 +714,10 @@
         </div>
         <p class="rule"><strong>Suggested reading order for a new contributor:</strong> read <code>contracts/index.ts</code> first, for the data shapes. Then <code>run.ts</code>, for the order of steps. Then <code>gate/index.ts</code>, for the decision. Then <code>coverage/planner.ts</code> and <code>providers/check-runner.ts</code>, for the evidence. After that, read the surface you plan to change.</p>
         <div class="next">
-          <a href="https://github.com/usabl-dev/usabl/blob/main/src/contracts/index.ts">Start with contracts<span>The shared data shapes every module uses.</span></a>
-          <a href="https://github.com/usabl-dev/usabl/blob/main/src/run.ts">Then read run()<span>The whole pipeline in one ordered file.</span></a>
-          <a href="https://github.com/usabl-dev/usabl/blob/main/src/gate/index.ts">Then the gate<span>The only file allowed to decide.</span></a>
-          <a href="https://github.com/usabl-dev/usabl/tree/main/test">Then the tests<span>Fakes, golden Results, and the live fixture show the intent.</span></a>
+          <a href="https://github.com/usabl-dev/usabl/blob/v0.2.2/src/contracts/index.ts">Start with contracts<span>The shared data shapes every module uses.</span></a>
+          <a href="https://github.com/usabl-dev/usabl/blob/v0.2.2/src/run.ts">Then read run()<span>The whole pipeline in one ordered file.</span></a>
+          <a href="https://github.com/usabl-dev/usabl/blob/v0.2.2/src/gate/index.ts">Then the gate<span>The only file allowed to decide.</span></a>
+          <a href="https://github.com/usabl-dev/usabl/tree/v0.2.2/test">Then the tests<span>Fakes, golden Results, and the live fixture show the intent.</span></a>
         </div>
       </div>
     </section>

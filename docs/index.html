@@ -594,8 +594,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
             <h2 id="start-title">Check your first change.</h2>
             <p>Use Node.js 22 or later and Git 2.30 or later. Start your app’s development server.
               Run these commands in the app’s Git repository.</p>
-            <a class="more" href="https://github.com/usabl-dev/usabl/blob/v0.3.0/docs/releases/v0.3.0.md">0.3.0 release notes and upgrade steps<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#out"/></svg></a>
-            <a class="more" href="https://github.com/usabl-dev/usabl-app">Try the sample app<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#out"/></svg></a>
+            <a class="more" href="https://github.com/usabl-dev/usabl/blob/main/docs/releases/v0.3.0.md">0.3.0 release notes and upgrade steps<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#out"/></svg></a>
+            <a class="more" href="https://github.com/usabl-dev/usabl/blob/main/docs/guides/proof-loop.md">Try the sample app<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#out"/></svg></a>
           </div>
           <ol class="steps" role="list">
             <li>
@@ -610,7 +610,7 @@ npx usabl install --browser</code></pre>
             <li>
               <h3>Map your screens</h3>
               <div class="terminal">
-                <pre><code>npx --no usabl init</code></pre>
+                <pre><code>npm exec --no -- usabl init</code></pre>
                 <button class="copy" type="button" aria-label="Copy init command" hidden><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#copy"/></svg></button>
               </div>
               <p>Match <code>appBaseUrl</code> and each screen URL in <code>usabl.config.json</code>
@@ -621,7 +621,7 @@ npx usabl install --browser</code></pre>
             <li>
               <h3>Record existing barriers</h3>
               <div class="terminal">
-                <pre><code>npx --no usabl baseline</code></pre>
+                <pre><code>npm exec --no -- usabl baseline</code></pre>
                 <button class="copy" type="button" aria-label="Copy baseline command" hidden><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#copy"/></svg></button>
               </div>
               <p>usabl scans each mapped screen twice. Resolve any coverage gaps and run the command again.
@@ -630,7 +630,7 @@ npx usabl install --browser</code></pre>
             <li>
               <h3>Check an edit</h3>
               <div class="terminal">
-                <pre><code>npx --no usabl check</code></pre>
+                <pre><code>npm exec --no -- usabl check</code></pre>
                 <button class="copy" type="button" aria-label="Copy check command" hidden><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#copy"/></svg></button>
               </div>
               <p>Run this after editing a file that renders a mapped screen, before you commit.

@@ -3,8 +3,9 @@
 Use this guide to turn an accessibility observation into a report someone else
 can reproduce. You do not need to write code.
 
-Read [How usabl works](../how-usabl-works.html) before testing result meaning,
-coverage, or agreement between product surfaces.
+Read [how to interpret a result](../../README.md#how-it-works) before comparing
+results across tools. For changes since 0.2.2, see the [release notes](../releases/v0.3.0.md).
+Report security problems [privately](../../SECURITY.md).
 
 ## Choose one surface
 
@@ -21,7 +22,7 @@ Test one surface at a time:
 ## Browser keyboard test
 
 These steps use the [usabl-app](https://github.com/usabl-dev/usabl-app) sample app,
-running locally. The [proof loop guide](proof-loop.md) explains how to start it.
+running locally. The [sample app guide](proof-loop.md) explains how to start it.
 
 1. Open `http://127.0.0.1:5173/clusters`.
 2. Use `Tab` until **View cluster details** has focus.
@@ -67,11 +68,14 @@ If one answer is unclear, quote the exact label or sentence that caused the prob
 
 ## File a useful report
 
-Open a
-[usabl bug report](https://github.com/usabl-dev/usabl/issues/new?template=bug_report.yml).
-A wrong, missing, or confusing result counts as a bug.
+If usabl returns `verified` after skipping a required screen, checking the wrong
+page or crashing, [report it privately](../../SECURITY.md). Use the same private
+form for leaked data or if you are unsure.
 
-Complete these fields:
+For a missed barrier, unclear message or docs error, open a
+[bug report](https://github.com/usabl-dev/usabl/issues/new?template=bug_report.yml).
+Remove secrets, tokens, private URLs and session data from all examples.
+Include the following details when they apply.
 
 - **usabl version, Node.js version, operating system, and app framework**
 - **Where did you see it:** the surface where you saw the result
@@ -82,7 +86,7 @@ Complete these fields:
 - **Was the output clear:** whether the output matched what happened and what was
   unclear
 
-Add environment details when they affect the result:
+Include any of these details that affect the result.
 
 - Browser and version
 - Screen reader and version

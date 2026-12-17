@@ -1,25 +1,61 @@
-# Run the accessibility proof loop
+# Try usabl 0.3.0 on a sample app
 
-The [usabl-app README](https://github.com/usabl-dev/usabl-app/blob/main/README.md)
-walks you through the whole loop on a small PatternFly sample app with known
-accessibility barriers. It is the single source for setup, commands, expected
-results, repair, and recovery.
+Run the checks on four screens, introduce known barriers and see what changes
+after a repair. You need Node.js 22, npm and Git 2.30 or later. Use a new copy
+of the [sample app](https://github.com/usabl-dev/usabl-app). The demo commands
+edit `src/demo/scenarios.ts`.
 
-For setup in your own app, see the [README](../../README.md).
-The [walkthrough](../usabl-walkthrough.html) and
-[system guide](../how-usabl-works.html) describe version 0.2.2.
+## Start the sample app
 
-The sample app README guides you through:
+Use the [revision tested with 0.3.0](https://github.com/usabl-dev/usabl-app/commit/238f2e6d0f8e88fab66df825a6d032e61ba2d210).
+This revision already includes screen mappings, readiness checks and a baseline.
+It normally looks for a local copy of usabl in `../usabl`. Specifying the
+version replaces that link with the package from npm.
 
-1. Experiencing several accessibility barriers in teaching previews.
-2. Changing the tracked source to the broken state.
-3. Reading the single Regression Result, with findings grouped by screen across the
-   Deployments and Clusters screens, in the advisory browser inspector.
-4. Running the assistant's `/usabl-check` self-check.
-5. Seeing the Claude Stop hook block completion.
-6. Seeing the pull request check and sticky comment report Regression.
-7. Repairing the tracked accessibility state.
-8. Verifying the browser behavior, pull request, and working-tree receipt.
+```bash
+git clone https://github.com/usabl-dev/usabl-app.git
+cd usabl-app
+git switch --detach 238f2e6d0f8e88fab66df825a6d032e61ba2d210
+npm install --save-dev --save-exact usabl@0.3.0
+npx usabl install --browser
+npm exec --no -- usabl --version
+npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
+```
 
-Use the [test and report guide](test-and-report.md) when an observed result does
-not match the accessibility behavior.
+The version command should print `0.3.0`. Keep the server running. Open
+`http://127.0.0.1:5173`. If that port is in use, free it before starting
+the demo. The screen URLs in `usabl.config.json` use that port.
+
+## Introduce the barriers
+
+Open a second terminal in `usabl-app`. Run each command separately.
+
+```bash
+npm run demo:break
+npm exec --no -- usabl check
+```
+
+Expect `REGRESSION` and exit code 1. The check should flag a button without
+an accessible name on Deployments and a dialog that leaves focus behind on
+Clusters. In the [release test](../releases/v0.3.0.md#what-we-verified-on-npm),
+usabl reported ten new findings and reached all four screens.
+
+## Repair and check again
+
+```bash
+npm run demo:repair
+npm exec --no -- usabl check
+```
+
+Expect `VERIFIED`, exit code 0 and a receipt for the checked source. The
+repair keeps a change to the demo label so usabl still has a change to check.
+A verified result applies only to the checks and screens in that run.
+
+If you get a coverage gap, check the server address and browser installation.
+Use the [test and report guide](test-and-report.md) to record what happened.
+Stop the server with `Ctrl+C` in the first terminal when you finish.
+
+For your own app, follow the [quick start](../../README.md#quick-start).
+The [sample app guide](https://github.com/usabl-dev/usabl-app/blob/main/README.md)
+also covers the overlay, assistant hooks and pull request checks with a local
+build of usabl.

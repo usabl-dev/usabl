@@ -6,15 +6,17 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you for the report. Do not report a security problem here. Follow [SECURITY.md](https://github.com/usabl-dev/usabl/blob/main/SECURITY.md) instead.
+        Use this form for a missed barrier, confusing output or a documentation error.
+        If usabl reports `verified` after skipping a required screen, scanning the wrong page or crashing, follow [SECURITY.md](https://github.com/usabl-dev/usabl/blob/main/SECURITY.md) and report it privately.
+        If you are unsure, use the private form. Remove secrets and session data from examples.
 
-        A result that reads as verified when it should not is the most important kind of bug. Please report it even if you are not sure.
+        For a documentation issue, enter `N/A` for any field that does not apply. Include the page link and the text you read.
   - type: input
     id: usabl-version
     attributes:
       label: usabl version
       description: Run `npm ls usabl` in your app.
-      placeholder: "e.g. 0.2.2"
+      placeholder: "e.g. 0.3.0"
     validations:
       required: true
   - type: input
@@ -76,9 +78,9 @@ body:
       label: Steps to reproduce
       description: Numbered steps, the URL or screen, and a link to a public repository or pull request if you have one.
       placeholder: |
-        1. npx usabl init
-        2. npx usabl check
-        3. ...
+        1. Start the app using the committed routes and baseline.
+        2. Remove the refresh button's accessible name.
+        3. Run npx usabl check.
     validations:
       required: true
   - type: textarea

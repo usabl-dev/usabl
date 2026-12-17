@@ -1338,8 +1338,10 @@ awareness.
   package manifest, so each stop makes one registry request. If npm's cache already holds a copy
   that matches the latest version on the registry, from an earlier `npx usabl` for example, `npm
   exec --no` runs that copy without a download. That copy is whatever held the name when it was
-  cached. Today the npm name holds a placeholder with no command, so the risk is low. Installing
-  usabl in the project closes it, because a local install is found first and npm asks nothing.
+  cached. The published `usabl` package now includes an executable. An unpinned
+  cached version can differ from the version the project reviewed. Install the
+  reviewed version in the project and commit its lockfile. The local command
+  takes precedence over the cached copy.
 
 **Status:** [x] Lockfile pins and receipt `scannerVersions` ship. [ ] The maintainer review rule
 for scanner bumps is process, not code.
@@ -3465,7 +3467,7 @@ Node.js 22. On one machine, npm 10.9.7, 11.12.1, and 11.19.1 packed the same fil
 tar. The tests did not isolate the effect of the runner's exact npm 10 version or
 of packing with npm 11.21.3.
 
-**What the first publication showed**
+**What the npm releases showed**
 
 On 17 December 2026, the [GitHub runner](https://github.com/usabl-dev/usabl/actions/runs/50154467655)
 passed the npm configuration checks, read the published versions and staged
@@ -3478,9 +3480,15 @@ npm retained the signed provenance attestation. Starting [the verification
 run](https://github.com/usabl-dev/usabl/actions/runs/50161854170) with `--ref refs/heads/main`
 selected the branch `main`. The run verified the signature and checked the
 signing certificate against the repository, workflow, tag and commit.
-Each release needs its own verification after publication.
 
-**What the candidate did not test**
+The [0.3.0 staging run](https://github.com/usabl-dev/usabl/actions/runs/50172404958)
+used the same trusted publisher. After approval, npm set `latest` to `0.3.0` and
+kept `next` at `0.3.0-rc.1`. The public package matched the staged file byte for
+byte. The [signature check](https://github.com/usabl-dev/usabl/actions/runs/50175623508)
+verified the build signature and matched the certificate to the repository,
+workflow, tag and commit. Each release needs its own verification after publication.
+
+**What these releases did not test**
 
 - Whether npm refuses a direct publish attempt and what error it returns.
 - Whether staging alone meets the two-day deadline for a new trusted publisher.
@@ -3488,7 +3496,6 @@ Each release needs its own verification after publication.
 - Whether the registry checks the attestation against the certificate on upload.
   The verification job checks it independently.
 - Whether the failure message runs when the staging job times out.
-- Whether npm assigns `latest` after approval of a plain version.
 
 **How npm selects a version**
 

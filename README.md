@@ -11,7 +11,8 @@ A `verified` result means the checks found no blocking issues on the screens the
 tested. The result applies only to those screens and checks. Review the coverage
 report to see which screens usabl checked and which it could not check.
 
-[Read the 0.2.2 walkthrough](https://usabl-dev.github.io/usabl/usabl-walkthrough.html) to see a sample check.
+[Compare a broken button with its fix](https://usabl-dev.github.io/usabl/#example)
+or [try the sample app](docs/guides/proof-loop.md).
 
 [0.3.0 release notes and upgrade steps](docs/releases/v0.3.0.md)
 
@@ -33,11 +34,8 @@ report to see which screens usabl checked and which it could not check.
 
 ## Install
 
-Check [npm](https://www.npmjs.com/package/usabl?activeTab=versions) for `0.3.0`.
-Until npm lists it, use `usabl@0.3.0-rc.1` in the command below. An install
-without a version selects the `0.0.0` placeholder until `latest` changes.
-For the previous source release, see the
-[0.2.2 instructions](https://github.com/usabl-dev/usabl/tree/v0.2.2#readme).
+[usabl 0.3.0 is on npm](https://www.npmjs.com/package/usabl/v/0.3.0).
+Pin this version to replace any existing link to a local copy.
 
 Use Node.js 22 or later and Git 2.30 or later. In your app directory, run
 
@@ -76,8 +74,7 @@ npx usabl install --ci            # pull request checks in GitHub Actions
 npx usabl doctor
 ```
 
-To try usabl on an app with known barriers, use the
-[usabl-app](https://github.com/usabl-dev/usabl-app) sample.
+Try the [sample app](docs/guides/proof-loop.md) to see a regression and a repair.
 
 ## More commands
 
@@ -90,7 +87,8 @@ npx usabl verify sensitivity  # test the checks on sample pages
 
 ### What the checks found
 
-On the [sample pages](src/measure/sensitivity/catalog.ts), 25 of 28 deliberate
+In the [recorded test](docs/releases/v0.3.0.md#what-the-development-tests-showed)
+using [sample pages](src/measure/sensitivity/catalog.ts), 25 of 28 deliberate
 defects produced findings that would block a change. The checks missed a control
 removed from the Tab order and a menu that failed to open with Enter. A broken
 live region produced only an advisory finding. A live region is part of a page
@@ -171,21 +169,26 @@ sample, the checks blocked a change that introduced a barrier and verified the r
 
 ## Documentation
 
-- [0.2.2 walkthrough](https://usabl-dev.github.io/usabl/usabl-walkthrough.html) shows a sample check.
-- [How usabl works in 0.2.2](https://usabl-dev.github.io/usabl/how-usabl-works.html) explains the verdicts and trust model.
-- [0.2.2 code walkthrough](https://usabl-dev.github.io/usabl/code-walkthrough.html) describes the source code.
-- The [guides](https://github.com/usabl-dev/usabl/tree/main/docs/guides) cover setup,
-  screen mapping, design requirements, testing and pull request checks.
-- [Changelog](CHANGELOG.md)
+- [Explore the 0.3.0 example and setup steps](https://usabl-dev.github.io/usabl/).
+- [Choose a guide](docs/guides/README.md) for screen mapping, design requirements,
+  testing or pull request checks.
+- [Read the changelog](CHANGELOG.md).
+
+The [walkthrough](https://usabl-dev.github.io/usabl/usabl-walkthrough.html),
+[system guide](https://usabl-dev.github.io/usabl/how-usabl-works.html) and
+[code walkthrough](https://usabl-dev.github.io/usabl/code-walkthrough.html)
+describe version 0.2.2.
 
 ## Contributing
 
-usabl is not accepting pull requests yet. Bug reports and feedback are welcome through
-the [issue forms](https://github.com/usabl-dev/usabl/issues/new/choose).
+We welcome pull requests for docs, tests, bug fixes and new checks.
+[Pick an issue](https://github.com/usabl-dev/usabl/issues) or
+[report a problem](https://github.com/usabl-dev/usabl/issues/new/choose).
 
-- [CONTRIBUTING.md](CONTRIBUTING.md): what the project accepts today.
-- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): how people in this project treat each other.
-- [SECURITY.md](SECURITY.md): how to report a vulnerability privately.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md).
+The [contributor guide](docs/guides/make-a-contribution.md) walks you through
+setting up a fork, testing a change and opening a pull request.
+Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
