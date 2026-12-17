@@ -280,31 +280,30 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('selector lookup against 
       return { ms: (performance.now() - start) / LOOKUPS, ids };
     }
 
-    // The byte pass counts every byte the browser sends back during a lookup: the command answers,
-    // and the node events the DOM agent sends to tell the caller about the nodes on the path to a
-    // match.
-    let bytes = 0;
+    // Count the length of the JSON strings for command replies and node events.
+    // JavaScript string lengths count UTF-16 code units.
+    let jsonLength = 0;
     let counting = false;
     const counted = {
       send: async (method: string, params: unknown) => {
         const answer: unknown = await cdp.send(method as never, params as never);
-        bytes += JSON.stringify(answer).length;
+        jsonLength += JSON.stringify(answer).length;
         return answer;
       },
     } as unknown as CDPSession;
     cdp.on('DOM.setChildNodes', (event) => {
       if (counting) {
-        bytes += JSON.stringify(event).length;
+        jsonLength += JSON.stringify(event).length;
       }
     });
-    async function bytesPerLookup(lookup: Lookup): Promise<number> {
-      bytes = 0;
+    async function jsonLengthPerLookup(lookup: Lookup): Promise<number> {
+      jsonLength = 0;
       counting = true;
       for (const selector of selectors) {
         await lookup(counted, selector);
       }
       counting = false;
-      return bytes / LOOKUPS;
+      return jsonLength / LOOKUPS;
     }
 
     // One warm-up lookup each, then the measured passes.
@@ -314,18 +313,17 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('selector lookup against 
     const after = await timePerLookup(backendNodeIdForSelector);
     expect(after.ids).toEqual(before.ids);
     expect(after.ids.every((id) => id !== null)).toBe(true);
-    const beforeBytes = await bytesPerLookup(referenceLookup);
-    const afterBytes = await bytesPerLookup(backendNodeIdForSelector);
+    const beforeLength = await jsonLengthPerLookup(referenceLookup);
+    const afterLength = await jsonLengthPerLookup(backendNodeIdForSelector);
 
     console.log(
       `selector lookup on ${elementCount} elements, ${LOOKUPS} lookups each: ` +
-        `before ${before.ms.toFixed(1)} ms and ${Math.round(beforeBytes)} bytes per lookup, ` +
-        `after ${after.ms.toFixed(1)} ms and ${Math.round(afterBytes)} bytes per lookup`,
+        `before ${before.ms.toFixed(1)} ms and ${Math.round(beforeLength)} UTF-16 code units of JSON per lookup, ` +
+        `after ${after.ms.toFixed(1)} ms and ${Math.round(afterLength)} UTF-16 code units of JSON per lookup`,
     );
-    // Bytes are counted, not timed, so this holds on a loaded machine. The lookup still costs the
-    // events for the path to the match, which list the siblings of each node on that path, so the
-    // bound is five times less, not a fixed size.
-    expect(afterBytes * 5).toBeLessThan(beforeBytes);
+    // The browser still reports siblings along the path to the match. Compare the lengths
+    // instead of assuming a fixed size for those events.
+    expect(afterLength * 5).toBeLessThan(beforeLength);
     await pw.close();
     // The reference fetches the whole large page forty times, which is the cost this test
     // measures, so the test gets more than the default five seconds.

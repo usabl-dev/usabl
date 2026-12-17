@@ -506,10 +506,10 @@ The 0.3.0-rc.1 candidate changes how pull requests are checked, how fixes to exi
   Advisory findings never block, and no verdict, exit code, receipt, floor, or baseline changes.
   A voice finding whose class a team promoted is deterministic and shows as blocking.
 
-- Each accessibility tree lookup for a selector now fetches only the document node and its direct
-  children from the browser, not the whole document tree. On a test page of 7,206 elements the
-  data a lookup receives fell from 1.7 MB to 0.14 MB. On that one test page, on a loaded machine,
-  a lookup took about 205 ms before and 29 ms after. It finds the same element as before.
+- When usabl looks up an element by selector, it now fetches only the document node and its
+  direct children. On a test page with 7,206 elements, both methods found the same elements.
+  Across 20 lookups per method, the average length of the recorded JSON fell by about 92%.
+  On that page, a lookup took about 205 ms before and 29 ms after.
 - A command run with no `usabl.config.json` at the path it reads, such as `usabl check` before
   `usabl init`, now exits 2 (refused) instead of 4 (run failed). The message is the same: run
   `usabl init`, or pass `--config`. A config that is there but cannot be read or parsed still

@@ -9252,12 +9252,18 @@ and its direct children (depth 1, the smallest depth the protocol documents), ag
 lookup, and keeps no node id between lookups. The browser discards node ids when a page replaces
 its document, so a kept id could name the wrong element.
 
-Until v0.3.0 each lookup fetched the whole document tree. On a large app that was about 45
-lookups and 16 percent of a 55 second screen. On a test page of 7,206 elements, 20 lookups
-each, a lookup received 1,683,595 bytes before and 137,637 bytes after. Bytes are counted, so
-machine load does not change them. On the same page a lookup took 205 ms before and 29 ms after,
-measured on a shared 8-core machine with a load average of about 11. The bytes left are the
-browser's events for the path to the match, which list the siblings of each node on that path.
+Before 0.3.0, each lookup fetched the whole document tree. On one large app, about 45 lookups
+accounted for 16 percent of a 55-second scan.
+
+The [Chromium test](../test/deps/selector-lookup.real.integration.test.ts) ran 20 lookups
+with each method on a page with 7,206 elements. Both methods found the same elements.
+The test converted browser replies and `DOM.setChildNodes` events to JSON and added up
+the lengths of the strings. JavaScript measures string length in UTF-16 code units.
+The average fell from 1,683,595 to 137,637 code units per lookup. The test did not measure
+network traffic.
+
+In a separate timing run on that page, a lookup took about 205 ms before and 29 ms after.
+These times came from a shared eight-core machine with a load average of about 11.
 
 ---
 
