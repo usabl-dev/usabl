@@ -204,21 +204,24 @@ that, and what to do.
     `build-app` builds the head with no secrets, `usabl-scan` judges the build without running
     head code, `gate-comment` posts the sticky PR comment, `usabl-policy` gives the policy
     verdict, and `usabl-required` is the aggregate that is red unless every job has the right
-    shape and the judge's verdict passes. Replace the
-    `PIN_TO_A_TRUSTED_USABL_COMMIT` sentinel with a full engine SHA. The workflow runs
+    shape and the judge's verdict passes. A clean build with a recorded commit fills
+    in the engine pin. If `PIN_TO_A_TRUSTED_USABL_COMMIT` remains, replace it with
+    the full 40-character ID of a trusted engine commit.
+    The workflow runs
     `usabl check --ci --trusted-ref origin/<base-ref>`; the trusted ref is what stops a
     PR from rewriting the floor and approving itself, because policy is read from the
     trusted base and the `usabl-policy` job never checks out PR head. The same command
     writes `.github/workflows/usabl-history.yml`, which scans main after each merge and once
     a day and records what it saw on the `usabl/history` branch. That is what turns on
-    automatic debt tracking. Pin the engine there too. Its `history-append` job needs
+    automatic debt tracking. Check the engine pin in both workflows.
+    Its `history-append` job needs
     `contents: write`, the one permission tracking needs, and it runs no application code. A
     team that cannot grant it leaves the file out: every run then says tracking is off.
 14. (human) Turn on branch protection so the `usabl-required` check is required, then run
-    `usabl install --branch-rule`. That target is read-only: it verifies through the
-    GitHub API that `main` requires the check and writes nothing. Require `usabl-required`,
-    not `usabl-policy`: `usabl-policy` returns success whenever no guarded path diverged, so
-    on its own it can be green while an accessibility regression merges.
+    `usabl install --branch-rule`. The command reads the protection rules for the
+    branch named in the gate workflow. It makes no changes. Require `usabl-required`
+    because `usabl-policy` alone can pass when the scan finds a regression.
+    See the [CI gate guide](guides/ci-gate.md) for the possible results.
 15. (human, `usabl doctor`) Run the read-only health check across every wired surface.
     It reports each as wired, missing, drifted, or unknown, and always exits 0.
 
@@ -346,7 +349,7 @@ pin the engine and turn on branch protection.
 
 | Entry point | Command | What it wires | Value |
 |---|---|---|---|
-| **CI gate** | `usabl install --ci` | Writes `.github/workflows/usabl-gate.yml`, a six-job draft (an untrusted `build-app`, the trusted judge `usabl-scan`, `gate-comment`, `usabl-policy`, and the required `usabl-required` aggregate, fed by `usabl-engine`), and `.github/workflows/usabl-history.yml`, which records each scan of main on the `usabl/history` branch. The engine ref is left as the `PIN_TO_A_TRUSTED_USABL_COMMIT` sentinel for you to replace with a full commit SHA. | Sticky PR comment, a fail-closed gate, and automatic debt tracking |
+| **CI gate** | `usabl install --ci` | Writes `.github/workflows/usabl-gate.yml`, a six-job draft (an untrusted `build-app`, the trusted judge `usabl-scan`, `gate-comment`, `usabl-policy`, and the required `usabl-required` aggregate, fed by `usabl-engine`), and `.github/workflows/usabl-history.yml`, which records each scan of main on the `usabl/history` branch. Check the recorded engine commit in each file. Replace any placeholder with a trusted commit ID. | Sticky PR comment, a fail-closed gate, and automatic debt tracking |
 | **Dev-server overlay** | `usabl install --overlay` | Wires the advisory Vite or webpack plugin. Detects the bundler first. Writes a Vite draft when a Vite app has no config, no-ops when already wired, refuses to edit an existing config and prints the lines instead, and refuses when it finds both bundlers or neither. | Advisory findings badge while coding |
 | **Assistant hook** | `usabl install --claude` | Wires a Stop hook running `npm exec --no -- usabl stop-hook` into `.claude/settings.json`, with a `timeout` of 600 seconds that its command passes to usabl, so usabl answers before Claude Code ends the hook. When usabl is not installed, the hook prints one line that says so and exits 1, which Claude Code treats as a hook error that does not block. | Blocks the first stop on a blocking verdict unless a one-use bypass was issued |
 | **Assistant skill** | `usabl install --claude-skill` | Writes the on-demand `/usabl-check` skill to `.claude/skills/usabl-check/SKILL.md`. It first runs `npm exec --no -- usabl brief --json --files <paths>` with the files the task will edit, then the advisory `npm exec --no -- usabl check --self-check`. Writes a draft when absent, no-ops when it matches, rewrites the file the previous release wrote (which ran `npx usabl`), and refuses to clobber any other differing file. | The assistant knows the screens a task reaches and what done means before it starts, and can self-check mid-task without leaving the editor |

@@ -1,10 +1,11 @@
 # Guides
 
-Start with the [usabl walkthrough](../usabl-walkthrough.html). Read
-[How usabl works](../how-usabl-works.html) when you need the system mechanics,
-result rules, trust model, or product surface details. Read the
-[code walkthrough](../code-walkthrough.html) when you want to read the source and
-choose one of the eight systems to work on.
+Start with the [README](../../README.md) for setup and the
+[release notes](../releases/v0.3.0.md) for upgrade steps.
+
+The [walkthrough](../usabl-walkthrough.html),
+[system guide](../how-usabl-works.html) and
+[code walkthrough](../code-walkthrough.html) describe version 0.2.2.
 
 ## Choose the job you are doing
 

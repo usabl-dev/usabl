@@ -63,9 +63,8 @@ command line is refused, such as for an unknown flag.
 The overlay is advisory. Its display exit code is always 0, and it never changes what
 the gate decides.
 
-**Rip-out moment:** The overlay is dismissed and never reopened.
-**Prevention:** Single-flight runs; deduped findings; per-finding dismiss rather than a
-global kill switch; the same severity order as the CLI.
+If the overlay gets in the way, check whether it repeats findings after each
+save. Fixing a barrier should remove the corresponding finding on the next scan.
 
 ---
 

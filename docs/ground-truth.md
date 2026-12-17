@@ -134,10 +134,10 @@ what a screen reader actually hears.
   surface is built.
 - Reports (accessible docs output): generate alt-text manifests, announcement snippets,
   and keyboard paths, bound to the receipt.
-- Evidence labels on every Draft (`evidenceClass`). In v0.2 everything is
-  `deterministic`.
-- Design intake: RequirementBundle schema and YAML normalize. Wiring intake-derived
-  providers is in v0.2 scope; ingesting Figma/CSV is a seam.
+- Each draft records its evidence class in `evidenceClass`. The gate can use
+  deterministic findings to block a change. Preview findings are advisory.
+- usabl reads requirements from YAML. `usabl import figma` drafts YAML from a
+  Figma file for review. There is no CSV importer.
 - Page capabilities wired in the deps interface (viewport, zoom, reduced motion,
   computed style, screenshot) even though the default checks do not use them.
 
@@ -3405,13 +3405,14 @@ this PR. Coverage grows as the team works, not as a boil-the-ocean inventory.
 
 ### Documented limits
 
-- Bundler aliases (`@/`, `~/`) are not resolved. They become `unresolvedFiles`.
-- Computed import specifiers (`import(variable)`) are not resolved.
-- Comment stripping in the import graph is regex-based and imperfect.
-- A route the router reader cannot resolve is a named gap with its file and line (see below).
-
-Those four are honest `not_covered` outcomes, not silent passes. The next section says exactly
-what the router reader reads, what it reports, and what it still does not see.
+- usabl can follow imports such as `@/components/Card` when it can read the
+  alias from the app's TypeScript, JavaScript or Vite configuration.
+  The prefix alone does not identify a directory.
+- When an import path depends on a value computed at run time, usabl may
+  have to check more screens because it cannot identify the file.
+- The router reader reports routes it cannot resolve with a file and line
+  when it can identify the route. The next section describes what it reads
+  and which routes it can miss.
 
 #### Reading routes out of router source
 
@@ -9203,29 +9204,35 @@ the full list.
 
 ## 18. Performance
 
-### Strategy
+### What the scan waits for
 
-- One warm browser per long-lived process, new context per screen.
-- Receipt fast-path before any browser work.
-- Per-screen cache keyed on (screen id, content hash), version-stamped.
-- Page-ready: bounded network-idle wait capped at 2-3 seconds.
-- Fan-out: parallelize affected screens. Do not subsample. If the hook cannot finish
-  every affected surface inside the budget, the verdict is `not_covered`, not a sampled
-  `verified`. Never mint a receipt on a partial scan. CI scans the same full set and
-  may take longer.
-- Tiered short-circuit: receipt, then axe, then rulepack, then walk. The hook may stop
-  early once a blocking `regression` is known. CI still collects a complete finding
-  set for the comment when practical.
-- Single-flight per repo so the hook and overlay do not storm contexts.
-- Block fonts, images, and analytics during scans.
+A quiet network cannot show that a scripted app screen is ready. The CLI and
+`checkPage` require a `reachedWhen` signal for these screens. A missing signal
+leaves a coverage gap. Section 8 explains how to choose a signal.
 
-### Budgets
+In the isolated CI check, usabl limits browser requests to allowed origins.
+A font, image or analytics request can still load from an allowed origin.
 
-- Receipt hit: under 20 ms.
-- Fast loop (one warm surface, cache-cold): under 1.5 seconds.
-- Full loop (all affected, parallel, under 10 screens): under 30 seconds.
-- Per-screen cold: 1-4 seconds (dominated by the walk).
-- CI wall-clock: under 3 minutes with browser binary cached.
+### Proposed optimizations
+
+The design calls for reusing a warm browser with a fresh context per screen,
+checking receipts before launching a browser, caching results per screen and
+running independent screens in parallel. A hook and an overlay in the same
+repository could share work. A hook could stop early on a confirmed regression.
+A partial scan must never produce a verified receipt.
+
+### Performance targets
+
+These times are targets. Actual scan times depend on the app and the runner.
+
+- Receipt hit under 20 ms.
+- One warm screen without a cached result under 1.5 seconds.
+- All affected screens under 30 seconds for fewer than 10 screens.
+- One cold screen in 1 to 4 seconds.
+- CI under 3 minutes with the browser binary cached.
+
+### Measurements
+
 - Scrubbing page text: time in proportion to its length on the input shapes measured, through
   every exported function in `src/surfaces/scrub.ts` that takes page text, with no cut to a length.
   This is measured on those shapes, not proven for every input. The dense 1 MB page in
@@ -9667,36 +9674,19 @@ The five focus/interaction rules (1-5) carry the proof loop. The three structura
 
 ### Current limits
 
-- Only relative import paths are followed.
-- Bundler aliases (`@/`, `~/`, tsconfig paths) are not resolved.
-- Computed import specifiers (`import(variable)`) are not resolved.
-- Routes built from a data table or registered dynamically are not extracted. Each is named
-  as a gap with its file and line when it sits in the router file (section 8).
-- Comment stripping in the import graph is regex-based and imperfect.
+usabl follows relative imports and supported path aliases. It reads TypeScript
+paths and Vite `resolve.alias` entries without running the app's configuration.
+It can also read static route arrays. Section 8 lists the supported forms and
+explains how usabl handles imports and routes it cannot resolve.
 
-These produce honest `not_covered`, never silent passes.
+### Possible improvements
 
-### Improvement path (in priority order)
-
-1. **tsconfig/vite alias resolution.** Read `tsconfig.json` paths and
-   `vite.config` resolve.alias, then resolve non-relative specifiers against
-   them. This covers the majority of alias patterns in real PF apps.
-2. **Runtime route dump.** Start the app, extract the full route list from the
-   running router (React Router exposes this), and use it instead of (or to
-   supplement) the static parser. Handles dynamic and data-driven routes.
-3. **Discovery diagnostics.** When a file lands in `unresolvedFiles`, emit a
-   structured reason: "could not resolve `@/components/Foo` because no alias
-   configuration was found." Give the developer a clear fix path.
-4. **Storybook surface generation.** Auto-generate surface-map entries from
-   Storybook stories, removing the mapping tax for teams that already use
-   Storybook. A later **Storybook addon** (section 11.8) would run the same
-   CLI check per story URL.
-
-### Candidate pull-in
-
-If real-repo `not_covered` is high, pull the runtime route dump (item 2 above)
-forward. It is the single highest-leverage coverage improvement and has
-more impact on trust than adding another deterministic rule.
+1. Compare the routes registered by a running app with the routes found in
+   source. This could reveal routes built from data at run time.
+2. Explain why each unresolved import could not be mapped. For example, show
+   which configuration files usabl checked for a missing alias.
+3. Generate screen entries from Storybook stories. A Storybook addon could
+   then run the CLI check for each story URL (section 11.8).
 
 ### The trust cliff
 
@@ -10053,8 +10043,8 @@ Credibility checks before publishing a recording:
 | Storybook addon | Later seam (section 11.8). |
 | How many PF rules | Eight, with a cut line (structural rules first). |
 | Validation reader | Orca on Linux; its spoken output is read as text from its debug log and compared offline with usabl's transcript by `usabl verify calibration` (section 26). Live Orca capture is not built yet. |
-| Evidence labels | On every Draft from day 1. v0.2 = all deterministic. |
-| Design intake in scope | Schema + YAML normalize in v0.2. Figma/CSV ingest is a seam. |
+| Evidence labels | Each draft records its evidence class. Preview findings are advisory. |
+| Design intake in scope | usabl reads YAML requirements. The Figma importer drafts YAML for review. |
 | Reports in scope | Generate the three artifacts, bound to receipt. |
 | Documentation checking | Shipped in v0.2.1. Same engine, `profile: 'docs'`, activated by a `usabl.docs.json` manifest. One verdict, or none, across app and docs. |
 

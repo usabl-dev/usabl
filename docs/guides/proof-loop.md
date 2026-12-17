@@ -5,9 +5,9 @@ walks you through the whole loop on a small PatternFly sample app with known
 accessibility barriers. It is the single source for setup, commands, expected
 results, repair, and recovery.
 
-Start with the [usabl walkthrough](../usabl-walkthrough.html). Read
-[How usabl works](../how-usabl-works.html) when you need the result model, trust
-boundary, or system design.
+For setup in your own app, see the [README](../../README.md).
+The [walkthrough](../usabl-walkthrough.html) and
+[system guide](../how-usabl-works.html) describe version 0.2.2.
 
 The sample app README guides you through:
 

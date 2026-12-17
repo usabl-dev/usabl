@@ -11,7 +11,7 @@ A `verified` result means the checks found no blocking issues on the screens the
 tested. The result applies only to those screens and checks. Review the coverage
 report to see which screens usabl checked and which it could not check.
 
-[Read the walkthrough](https://usabl-dev.github.io/usabl/usabl-walkthrough.html) to see a sample check.
+[Read the 0.2.2 walkthrough](https://usabl-dev.github.io/usabl/usabl-walkthrough.html) to see a sample check.
 
 [Release candidate notes and upgrade steps](docs/releases/v0.3.0.md)
 
@@ -169,13 +169,11 @@ sample, the checks blocked a change that introduced a barrier and verified the r
 
 ## Documentation
 
-- [Walkthrough](https://usabl-dev.github.io/usabl/usabl-walkthrough.html): the whole product in one page.
-- [How usabl works](https://usabl-dev.github.io/usabl/how-usabl-works.html): result
-  rules, the trust model, and the surfaces.
-- [Code walkthrough](https://usabl-dev.github.io/usabl/code-walkthrough.html): the
-  source, system by system.
-- [Guides](https://github.com/usabl-dev/usabl/tree/main/docs/guides): run the proof
-  loop, test and report, and how the project is developed.
+- [0.2.2 walkthrough](https://usabl-dev.github.io/usabl/usabl-walkthrough.html) shows a sample check.
+- [How usabl works in 0.2.2](https://usabl-dev.github.io/usabl/how-usabl-works.html) explains the verdicts and trust model.
+- [0.2.2 code walkthrough](https://usabl-dev.github.io/usabl/code-walkthrough.html) describes the source code.
+- The [guides](https://github.com/usabl-dev/usabl/tree/main/docs/guides) cover setup,
+  screen mapping, design requirements, testing and pull request checks.
 - [Changelog](CHANGELOG.md)
 
 ## Contributing

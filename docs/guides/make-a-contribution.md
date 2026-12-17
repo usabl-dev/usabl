@@ -210,10 +210,19 @@ Link the issue. Add screenshots only when they prove visible behavior.
 
 ## 9. Release a version
 
-Only the maintainer releases. A pushed `v*` tag runs `.github/workflows/publish.yml`, which
-builds the package and stages it on npm. A staged package is not public until the maintainer
-approves it on npm with two-factor sign-in. The run summary lists the stage id and the package's
-sha256 digest.
+Only the maintainer releases. Before pushing a release tag, check these settings.
+
+- On GitHub, restrict creation, updates and deletion of `refs/tags/v*` to the owner.
+  Allow deployments to the `npm` environment only from tags matching `v*`.
+- On npm, check that the trusted publisher for `usabl` names the repository
+  `usabl-dev/usabl`, workflow `publish.yml` and environment `npm`. Allow staging only.
+  Require two-factor sign-in for publishing and disallow publishing with tokens.
+
+If any setting is missing, stop before pushing the tag. A pushed `v*` tag runs
+`.github/workflows/publish.yml`, which builds the package and stages it on npm.
+The maintainer must approve the staged package on npm with two-factor sign-in
+to make it public. The run summary lists the stage ID and the package's SHA-256
+digest.
 
 The summary alone is not enough. A changed copy of the workflow controls what the summary says.
 So run these checks before you approve, from your own up-to-date clone of main, on a machine you
