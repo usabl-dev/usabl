@@ -130,7 +130,9 @@ export async function collectEngineFiles(
 // hash over usabl's own files does not cover them, and scannerVersions names only the scanners.
 // @babel/parser reads route files and import edges, so its output decides which screens a change
 // touches, and the source location the overlay shows.
-const ENGINE_DEPENDENCIES = ["@babel/parser"] as const;
+// js-yaml reads requirements and workspace manifests. A change in how it reads the same
+// files can change which requirements or packages the scan sees.
+const ENGINE_DEPENDENCIES = ["@babel/parser", "js-yaml"] as const;
 
 /**
  * The engine identity: the hash of usabl's own files, joined with the version of each dependency

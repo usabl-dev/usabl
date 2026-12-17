@@ -6209,19 +6209,17 @@ different starting commit, an engine or scanner change, a move of the history br
 end of a waiver it applied, or a change to a local file it binds.
 
 Scope and limits, stated plainly so the proof is not oversold:
-- The engine hash covers first-party engine code, not the `node_modules` dependency
-  bytes. Dependency identity is bound by version, not by a content hash: axe-core,
-  Playwright, and Chromium through `scannerVersions`, and the source parser,
-  `@babel/parser`, through the engine identity in `runnerVersion`. The parser reads route
-  files and import edges, so its output decides which screens a change touches, and
-  `package.json` pins it exactly, but an override or a hand install could still swap it. So
-  `runnerVersion` is `<package version>+<hash>`, where the hash joins the hash of the engine
-  files with the parser's version (`engineIdentityHash` in `src/deps/build.ts`). A receipt
-  made with one parser version does not match a run with another. When the parser's version
-  cannot be read, building the run fails, as it does when the engine files cannot be found,
-  so no receipt binds an engine it cannot name. Upgrading to the release that added the
-  parser version changes every engine identity once, so existing receipts stop matching
-  once. Folding a lockfile content-hash into the fingerprint is a planned follow-up.
+- The engine hash covers usabl's files. For dependencies, the receipt records versions.
+  `scannerVersions` identifies axe-core, Playwright and Chromium. The engine identity
+  in `runnerVersion` includes the versions of two parsers. `@babel/parser` reads routes
+  and imports. `js-yaml` reads requirements and workspace manifests. The same input
+  files can produce different results when a parser changes.
+- `runnerVersion` is `<package version>+<hash>`. The hash combines the engine file
+  hash and both parser versions (`engineIdentityHash` in `src/deps/build.ts`).
+  If either version changes, the old receipt no longer matches. If usabl cannot
+  read either version, it stops before scanning. After upgrading, run the check
+  again to replace receipts that used the previous format. A change to dependency
+  contents under the same version remains outside this check.
 - The hash keys on relative paths normalized to `/`, so it is identical across
   operating systems. Mint and verify must use the same deployment shape: a receipt
   minted from a source run and one minted from the built package carry different engine
