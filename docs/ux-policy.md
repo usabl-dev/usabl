@@ -60,10 +60,9 @@ Display order:
 Within a group, findings sort by `screen | layer | rule | element key` for stable diffs
 across runs.
 
-There is no wired model-judgment lane in v0.2.0. Every provider that runs emits
-`deterministic` evidence. The `model-judgment` and `human-confirmed` classes exist in the
-type system but no producer feeds them into a run, so no finding currently reaches the
-operator as advisory-only.
+Preview findings are advisory. These include findings from the optional Deque
+and Evinced checks. Voice findings are advisory unless the team promotes the
+specific requirement in trusted configuration.
 
 ---
 
@@ -90,20 +89,20 @@ layer). OpenShift measurement pass: track findings per surface for calibration.
 
 ## First-run experience
 
-**Goal:** One command to first finding in **under five minutes**, no custom config.
+**Goal**
 
-**Path (target):**
+Help a new user reach a first finding in under five minutes.
 
-1. Add usabl to the app as the README describes. For 0.3.0, run
-   `npx usabl install --browser` in the app root to install the matching Chromium build.
-2. Run `npx usabl init` to scaffold `usabl.config.json` and `usabl.routes.json` for your
-   app, or clone the [usabl-app](https://github.com/usabl-dev/usabl-app) sample, which
-   ships `usabl.config.json`.
-3. `npm run dev` to start the app the config points at, then `npx usabl check`. Targets
-   come from `usabl.config.json`; `check` takes no URL argument.
+**Setup**
 
-**Success metric:** time from install to the first actionable finding, with no custom
-configuration beyond the documented defaults.
+1. Follow the [README](../README.md) to install usabl and its matching Chromium build.
+2. Run `npx usabl init` and review the screen map. For each scripted app screen,
+   set `reachedWhen` to a control or message specific to the loaded screen.
+3. Start the app on the configured port. Follow the README to record a baseline,
+   make a change and run `npx usabl check`. For a guided example with known
+   barriers, use [usabl-app](https://github.com/usabl-dev/usabl-app).
+
+Measure the time spent on setup as part of the time to the first finding.
 
 **Stranger test:** Have someone new to usabl follow the README quickstart; record time and
 blockers in an issue.
@@ -195,10 +194,10 @@ silent pass.
    run reads "NO VERDICT: RUN FAILED (exit 4)" and never names the word "verified" in any
    form, so it cannot be skimmed as a pass. It says to run again or check by hand, then
    gives the reason.
-3. **Timeouts:** the shipped bounds are the keyboard-walk 15s wall-clock cap and the 50-tab
-   transcript cap. A timed-out scan becomes a gap and lands on `not_covered`, which blocks.
-   There is no timeout-as-warn mode and no configurable per-surface budget yet; usabl is on
-   or off.
+3. **Keyboard limits.** The keyboard walk defaults to 15 seconds and 200 Tab
+   presses. Set `wallClockMs` and `tabCap` under `keyboardWalk.perSurface.<id>`
+   to change a screen's limits. A walk cut short leaves a coverage gap.
+   The separate transcript uses 50 Tab steps by default.
 4. **Overlay failure:** if the harness cannot connect to the dev server, the overlay shows
    a single-line status, "usabl could not load a result, so it can say nothing about this
    screen. Check the dev server log." No phantom findings.
