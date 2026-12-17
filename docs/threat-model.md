@@ -3462,49 +3462,37 @@ gave the same tar and different gzip bytes. That step works because the package 
 reproducible: two clean clones of the same commit, each with its own `npm ci`, built and packed
 tarballs with the same sha256 on one machine. The build job packs with the npm 10 that ships with
 Node.js 22. On one machine, npm 10.9.7, 11.12.1, and 11.19.1 packed the same files into the same
-tar. The build was not measured across machines, and the build runner's exact npm 10 release and
-npm 11.21.3 were not measured.
+tar. The tests did not isolate the effect of the runner's exact npm 10 version or
+of packing with npm 11.21.3.
 
-**Not confirmed:**
+**What the first publication showed**
 
-- That the provenance attestation is kept when a staged package is approved. npm's
-  documentation does not say so. What is known: npm 11.21.3 signs the attestation in the staging
-  run and sends it with the staged upload (its `libnpmpublish` source). A user report on npm's
-  issue tracker ([npm/cli issue 9405](https://github.com/npm/cli/issues/9405)) says that three
-  packages staged with `--provenance` and then approved carry attestations that verify. Those
-  packages are not named there, and this was not checked here. The `verify` run is what proves it
-  for each release, and it runs only after the package is public.
-- Whether a stage counts as the first use of a new trusted publisher. npm's documentation says a
-  new trusted publisher entry expires unless its first successful publish happens within two
-  days. It does not say whether a stage is that publish or only an approved one is.
-- That npm stages from this workflow through trusted publishing, with provenance, and refuses a
-  direct publish from it, and npm's error text when it refuses.
-- How long a staged package waits before npm removes it.
-- Whether the registry checks the provenance statement against its certificate when it takes
-  the upload. `verify` does not rely on it.
-- Whether `verify` passes on a real signing certificate. It has never run on a real usabl
-  attestation.
-- Whether the stage job's failure note runs after a job timeout. Its condition includes
-  `cancelled()`, and whether that is true after a timeout was not checked.
-- Whether the checklist's local build gives the same content on the owner's machine as on the
-  build runner.
-- That GitHub starts a manual run from `--ref refs/heads/main` on the branch main. GitHub's
-  documentation says the ref can be a branch or tag name and does not mention a full ref name.
-  This was not run here. The checklist tells the owner to check the run's branch.
-- That a release candidate staged under `next` leaves `latest` where it was after approval.
-  On 2026-12-09 the registry had `latest` at `0.0.0`.
-- That a GitHub-hosted runner sets none of the npm keys or environment variables the stage
-  job refuses. If one does, the job stops before staging, and no release can stage until that
-  setting is removed.
-- That the stage job's own read of the published versions works on a GitHub-hosted runner.
-  On 2026-12-10 the same read, run once from a workstation with the `fetch` of Node 22.22.2 and
-  no token, got status 200 and a package document of 3269 bytes whose `versions` object has
-  the keys `0.0.0-stage` and `0.0.0`. If the read fails on the runner, the job stops before
-  staging.
+On 17 December 2026, the [GitHub runner](https://github.com/usabl-dev/usabl/actions/runs/50154467655)
+passed the npm configuration checks, read the published versions and staged
+`0.3.0-rc.1` through the trusted publisher. A separate local build of the tagged
+commit produced the same uncompressed tar archive. After approval, the public
+download matched the staged file byte for byte. npm assigned `next` to the
+candidate and left `latest` at `0.0.0`.
 
-Only a first real release can prove these. So the checklist says the first release should be a
-release candidate under an npm dist-tag other than `latest`, so these are proven before a
-release that users install by default. npm 11 refuses to stage a prerelease version without
+npm retained the signed provenance attestation. Starting [the verification
+run](https://github.com/usabl-dev/usabl/actions/runs/50161854170) with `--ref refs/heads/main`
+selected the branch `main`. The run verified the signature and checked the
+signing certificate against the repository, workflow, tag and commit.
+Each release needs its own verification after publication.
+
+**What the candidate did not test**
+
+- Whether npm refuses a direct publish attempt and what error it returns.
+- Whether staging alone meets the two-day deadline for a new trusted publisher.
+- How long npm keeps a staged package.
+- Whether the registry checks the attestation against the certificate on upload.
+  The verification job checks it independently.
+- Whether the failure message runs when the staging job times out.
+- Whether npm assigns `latest` after approval of a plain version.
+
+**How npm selects a version**
+
+npm 11 refuses to stage a prerelease version without
 `--tag` (read in `lib/commands/publish.js` of the pinned npm 11.21.3, not run). The
 `npm stage publish` command is a subclass of that command. So the stage job passes `--tag next` for a release
 candidate. For a plain version it passes no `--tag`. npm then applies `latest`, and it refuses
@@ -3530,16 +3518,16 @@ token, and stops when that read fails, and it counts deprecated versions too. np
 the second layer, and the checklist still tells the owner to reject a version lower than the
 current `latest`.
 
-**Settings someone must make. None of these is made yet:**
+**Release safeguards**
 
-- On npmjs.com: the trusted publisher for `usabl`, with owner `usabl-dev`, repository `usabl`,
-  workflow `publish.yml`, environment `npm`, and staging only (direct publish not allowed). Also
-  set the package's publishing access to require two-factor sign-in and disallow tokens. A new
-  trusted publisher entry expires unless its first successful publish happens within two days,
-  and it is not confirmed that a stage counts. So make it shortly before the first release tag,
-  and approve the first staged package within two days.
-- On GitHub: a tag ruleset on `refs/tags/v*` that lets only the owner create, update, or delete
-  those tags, and the `npm` environment limited to `v*` tags by a deployment rule.
+- The npm trusted publisher for `usabl` names `usabl-dev/usabl`, workflow
+  `publish.yml` and environment `npm`. It grants permission to stage packages.
+  The maintainer checks that publishing requires two-factor authentication and
+  that tokens cannot bypass it.
+- GitHub restricts creation, updates and deletion of `refs/tags/v*` to repository
+  admins. The `npm` environment accepts only tags matching `v*`.
+
+Check these settings before each release.
 
 **What stays open:** a `v*` tag pushed on a commit that is not on main runs that commit's copy of
 the workflow, and that copy may lack every check above. It can still only stage: the npm
@@ -3568,10 +3556,8 @@ folder holds only the expected tarball. That is accepted because the artifact co
 run. The owner is the only maintainer, so the approval is self-approval: it proves a person with
 the owner's npm two-factor device acted, not that a second person reviewed the release. The
 trusted publisher names the repository by owner and name, so renaming or transferring the
-repository needs it set again. The workflow has not run on a real runner yet. The Sigstore check
-in `verify` has not run on a real usabl attestation: the tests give it a stand-in verifier, and
-the real verifier was run here only on another project's public attestation, with the older
-Sigstore library of a different npm.
+repository needs it set again. The automated tests use a stand-in verifier. The candidate run above
+checked a real usabl attestation.
 
 ---
 

@@ -212,7 +212,7 @@ Link the issue. Add screenshots only when they prove visible behavior.
 
 Only the maintainer releases. Before pushing a release tag, check these settings.
 
-- On GitHub, restrict creation, updates and deletion of `refs/tags/v*` to the owner.
+- On GitHub, restrict creation, updates and deletion of `refs/tags/v*` to repository admins.
   Allow deployments to the `npm` environment only from tags matching `v*`.
 - On npm, check that the trusted publisher for `usabl` names the repository
   `usabl-dev/usabl`, workflow `publish.yml` and environment `npm`. Allow staging only.
@@ -340,7 +340,7 @@ sha256=TARBALL_SHA256_FROM_THE_RUN_SUMMARY
    The exact npm 10 release on the build runner and the pinned npm 11.21.3 were not measured.
 
    If "same content as the staged package" is missing, reject, or do not approve until you know
-   why. The reproducible build was measured on one machine only.
+   why. The local build of `0.3.0-rc.1` matched the contents of the GitHub build.
 
 6. Approve it, or reject it if any check failed. npm asks for your two-factor code:
 
@@ -361,35 +361,26 @@ The run uses the workflow file at the ref it starts on. So the command names mai
 `refs/heads/main`: a tag named `main` on another commit could hold a copy of the workflow whose
 `verify` only prints a pass. On the run's page, check that it ran on the branch `main`.
 
+### What the first publication showed
+
+On 17 December 2026, the [GitHub workflow](https://github.com/usabl-dev/usabl/actions/runs/50154467655)
+read the registry and staged `0.3.0-rc.1` through the trusted publisher. After the
+maintainer approved it, npm assigned the candidate to `next`. The default label
+`latest` stayed at `0.0.0`. The public download matched the staged file byte for byte.
+
+npm kept the signed build record, also called the provenance attestation. The
+[verification run](https://github.com/usabl-dev/usabl/actions/runs/50161854170)
+started from `refs/heads/main` and checked the signature and signing certificate.
+Repeat these checks for each version.
+
 ### Not yet proven
 
-These can only be proven by a first real release:
+The candidate did not test how npm handles a plain version under `latest` or a
+direct publish attempt. It also left these questions open.
 
-- That npm stages from the workflow through trusted publishing, with provenance, and refuses a
-  direct publish from it.
-- Whether a stage counts as the first use of a new trusted publisher, which npm requires within
-  two days.
-- Whether the provenance attestation is kept when a staged package is approved.
-- Whether `verify` passes on a real signing certificate. It has never run on a real usabl
-  attestation.
-- Whether the stage job's failure note, which runs on `cancelled()`, also runs after the job
-  runs out of time.
-- Whether step 5 gives the same content on your machine as on the build runner.
-- How long a staged package waits before npm removes it.
-- Whether GitHub runs `verify` on the branch `main` when it is started with
-  `--ref refs/heads/main`.
-
-So the first release should be a release candidate, such as `0.3.0-rc.1`, under an npm
-dist-tag (the name `npm install` uses to pick a version) other than `latest`, such as `next`.
-Then these are proven before a release that users install by default. npm 11 refuses to stage a
-prerelease version without `--tag` (read in `lib/commands/publish.js` of the pinned npm 11.21.3,
-not run). So the workflow passes `--tag next` for a version with a hyphen, such as
-`0.3.0-rc.1`. It passes no `--tag` for any other version, so npm applies `latest` and keeps its
-own check against a lower version, after the workflow's own check against every published
-version. It takes the tag from the version in the tag name, never
-from an input, and it refuses a package.json with a `tag` field, which npm would use in place
-of either. Whether `npm install usabl` then still picks the last plain version, and not
-the release candidate, can only be checked on the registry.
+- Does staging alone meet npm's two-day deadline for a new trusted publisher?
+- How long does npm keep a staged package?
+- Does the stage job show the failure message if it times out?
 
 ## Reports and feedback
 

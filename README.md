@@ -1,6 +1,6 @@
 # usabl
 
-![Version](https://img.shields.io/badge/version-0.3.0--rc.1-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.3.0-blue?style=flat-square)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)](LICENSE)
 [![CI](https://github.com/usabl-dev/usabl/actions/workflows/usabl.yml/badge.svg?branch=main)](https://github.com/usabl-dev/usabl/actions/workflows/usabl.yml)
 
@@ -13,7 +13,7 @@ report to see which screens usabl checked and which it could not check.
 
 [Read the 0.2.2 walkthrough](https://usabl-dev.github.io/usabl/usabl-walkthrough.html) to see a sample check.
 
-[Release candidate notes and upgrade steps](docs/releases/v0.3.0.md)
+[0.3.0 release notes and upgrade steps](docs/releases/v0.3.0.md)
 
 ## How it works
 
@@ -33,14 +33,16 @@ report to see which screens usabl checked and which it could not check.
 
 ## Install
 
-This draft describes `0.3.0-rc.1`. The npm commands below apply once the candidate
-is available. For the current source release, see the
+Check [npm](https://www.npmjs.com/package/usabl?activeTab=versions) for `0.3.0`.
+Until npm lists it, use `usabl@0.3.0-rc.1` in the command below. An install
+without a version selects the `0.0.0` placeholder until `latest` changes.
+For the previous source release, see the
 [0.2.2 instructions](https://github.com/usabl-dev/usabl/tree/v0.2.2#readme).
 
 Use Node.js 22 or later and Git 2.30 or later. In your app directory, run
 
 ```bash
-npm install --save-dev --save-exact usabl@0.3.0-rc.1
+npm install --save-dev --save-exact usabl@0.3.0
 npx usabl install --browser
 ```
 
@@ -150,8 +152,8 @@ from `usabl.config.json`. See the [CI gate guide](docs/guides/ci-gate.md).
 
 ## Status
 
-This is a release candidate. CI runs unit tests
-and integration tests in Chromium. On the [usabl-app](https://github.com/usabl-dev/usabl-app)
+Version 0.3.0 is intended for team pilots. CI runs unit tests and integration
+tests in Chromium. On the [usabl-app](https://github.com/usabl-dev/usabl-app)
 sample, the checks blocked a change that introduced a barrier and verified the repair.
 
 ### Known limits
