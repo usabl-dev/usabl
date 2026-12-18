@@ -39,6 +39,7 @@
         --success: #8dc7aa;
         --issue: #ff9b91;
         --sky: #a5caef;
+        --mark: #56d364;
         --paper: #fff;
         --tint: #f6f6f6;
         --ink: #151515;
@@ -381,6 +382,21 @@
       .foot { border-top: 1px solid var(--stroke); gap: 1.5rem; padding-block: 1.8rem; flex-wrap: wrap; }
       .foot .brand { margin-right: auto; }
       .foot > :not(.brand) { color: var(--mist); font-size: 0.94rem; }
+      /* Hero emphasis: one green marks the key phrase and the top of the results card.
+         Findings sit in tinted pills and the verdict row is tinted. All flat colors,
+         so axe can measure every text contrast. */
+      h1 span { color: var(--mark); }
+      .scan { border-top: 4px solid var(--mark); }
+      .run-switch input:checked + label { border-bottom-color: var(--mark); }
+      .run-state { padding: 0.2rem 0.6rem; border-radius: 99rem; background: rgb(141 199 170 / 0.09); }
+      .run-state.issue { background: rgb(255 155 145 / 0.12); }
+      .run-summary {
+        margin-inline: calc(-1 * var(--inset));
+        padding-inline: var(--inset);
+        border-radius: 0 0 0.5rem 0.5rem;
+        background: rgb(141 199 170 / 0.08);
+      }
+      .run-summary:has(strong.issue:not([hidden])) { background: rgb(255 155 145 / 0.09); }
       @media (max-width: 67rem) {
         .intro { gap: 2rem; }
         h1 { font-size: 4.9vw; }
@@ -830,7 +846,6 @@ npx usabl install --browser</code></pre>
           <a href="https://github.com/usabl-dev/usabl/issues/new/choose">Report an issue</a>
           <a href="https://github.com/usabl-dev/usabl/blob/main/SECURITY.md">Security</a>
           <a href="https://github.com/usabl-dev/usabl/blob/main/LICENSE">Apache License 2.0</a>
-          <span>Copyright 2026 Ed Parenti</span>
         </div>
       </div>
     </footer>
