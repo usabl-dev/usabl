@@ -158,7 +158,7 @@
         padding: 1.1rem 0.45rem;
         border-block: 2px solid transparent;
       }
-      .run-switch input:checked + label { border-bottom-color: currentColor; color: white; }
+      .run-switch input:checked + label { border-bottom-color: var(--mark); color: white; }
       .run-switch label:hover { color: white; text-decoration: underline; text-underline-offset: 0.25em; }
       .run-switch input:focus + label { outline-offset: -2px; }
       .scan-body { padding: 1.6rem var(--inset) 0; }
@@ -219,7 +219,7 @@
         line-height: 1.035;
         letter-spacing: -0.04em;
       }
-      h1 span { display: block; color: var(--mist); }
+      h1 span { display: block; color: var(--mark); }
       .pitch p {
         font-size: clamp(1.05rem, 1.38vw, 1.225rem);
         color: var(--mist);
@@ -382,21 +382,26 @@
       .foot { border-top: 1px solid var(--stroke); gap: 1.5rem; padding-block: 1.8rem; flex-wrap: wrap; }
       .foot .brand { margin-right: auto; }
       .foot > :not(.brand) { color: var(--mist); font-size: 0.94rem; }
-      /* Hero emphasis: one green marks the key phrase and the top of the results card.
-         Findings sit in tinted pills and the verdict row is tinted. All flat colors,
-         so axe can measure every text contrast. */
-      h1 span { color: var(--mark); }
+      /* Hero emphasis: one green marks the key phrase, the top edge of the results
+         card and the selected tab. Each screen's result sits in a tinted pill and
+         the verdict row is tinted. All flat colors, so axe can measure every text
+         contrast. */
       .scan { border-top: 4px solid var(--mark); }
-      .run-switch input:checked + label { border-bottom-color: var(--mark); }
-      .run-state { padding: 0.2rem 0.6rem; border-radius: 99rem; background: rgb(141 199 170 / 0.09); }
+      .run-state { padding: 0.2rem 0.6rem; border-radius: 0.9rem; background: rgb(141 199 170 / 0.09); }
       .run-state.issue { background: rgb(255 155 145 / 0.12); }
       .run-summary {
         margin-inline: calc(-1 * var(--inset));
         padding-inline: var(--inset);
         border-radius: 0 0 0.5rem 0.5rem;
-        background: rgb(141 199 170 / 0.08);
       }
-      .run-summary:has(strong.issue:not([hidden])) { background: rgb(255 155 145 / 0.09); }
+      /* The tint follows the verdict, so it needs :has(). Without it the row stays plain. */
+      @supports selector(:has(*)) {
+        .run-summary { background: rgb(141 199 170 / 0.08); }
+        .run-summary:has(strong.issue:not([hidden])) { background: rgb(255 155 145 / 0.09); }
+      }
+      /* With scripts off, a paragraph follows the verdict row inside the card. */
+      .scan noscript p { padding-top: 1.1rem; }
+      @media (scripting: none) { .run-summary { border-radius: 0; } }
       @media (max-width: 67rem) {
         .intro { gap: 2rem; }
         h1 { font-size: 4.9vw; }
@@ -468,10 +473,14 @@
         .run-switch label { padding-block: 0.8rem; }
         .result-row { padding-left: 1.4rem; font-size: 0.91rem; }
         .result-row::before { width: 0.9rem; }
-        .run-state { font-size: 0.83rem; gap: 0.34rem; }
+        .run-state { font-size: 0.83rem; gap: 0.34rem; padding-inline: 0.45rem; }
         .run-summary { font-size: 0.86rem; }
         .run-source { font-size: 0.93rem; }
         .scan-body { padding-top: 1.15rem; }
+      }
+      /* Below this width a padded result wraps where an unpadded one fits. */
+      @media (max-width: 22rem) {
+        .run-state { padding-inline: 0.2rem; }
       }
       @media (forced-colors: active) {
         .scan svg { stroke: CanvasText; }
