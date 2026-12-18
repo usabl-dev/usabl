@@ -76,7 +76,8 @@
       a, button, summary, label { touch-action: manipulation; }
       button, summary, label { cursor: pointer; }
       button { font: inherit; color: inherit; background: none; border: 0; padding: 0; }
-      :focus-visible, input:focus-visible + label {
+      /* WebKit can drop :focus-visible when arrow keys move focus between radios. */
+      :focus-visible, input:focus + label {
         outline: 3px solid var(--focus, var(--action));
         outline-offset: 4px;
       }
@@ -158,7 +159,7 @@
       }
       .run-switch input:checked + label { border-bottom-color: currentColor; color: white; }
       .run-switch label:hover { color: white; text-decoration: underline; text-underline-offset: 0.25em; }
-      .run-switch input:focus-visible + label { outline-offset: -2px; }
+      .run-switch input:focus + label { outline-offset: -2px; }
       .scan-body { padding: 1.6rem var(--inset) 0; }
       .run-source { gap: 0.72rem; min-width: 0; font-size: 1rem; }
       .run-source a { text-decoration-color: #979797; }
@@ -461,7 +462,7 @@
         .run-switch input:checked + label { border-bottom-color: Highlight; }
         .run-switch input:checked + label::before { content: "✓ "; }
         .primary, .terminal, .report { border: 1px solid ButtonText; }
-        .choice input:checked + label { outline: 2px solid Highlight; outline-offset: -4px; }
+        .choice input:focus + label { outline: 3px solid CanvasText; outline-offset: 2px; }
         .choice input:checked + label::before { content: "✓ "; }
       }
       /*

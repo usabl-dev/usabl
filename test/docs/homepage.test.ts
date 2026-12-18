@@ -96,6 +96,18 @@ it('switches the finding and its fix by keyboard without losing focus', async ()
   });
 }, 15_000);
 
+it('shows a focus outline on each selected label even without focus-visible', async () => {
+  await onHomepage(async page => {
+    for (const id of ['after', 'restored']) {
+      await page.locator(`label[for="${id}"]`).click();
+      expect(await page.locator(':focus').getAttribute('id')).toBe(id);
+      expect(await page.evaluate("getComputedStyle(document.activeElement.labels[0]).outlineStyle")).toBe('solid');
+      await page.keyboard.press('ArrowLeft');
+      expect(await page.evaluate("getComputedStyle(document.activeElement.labels[0]).outlineStyle")).toBe('solid');
+    }
+  });
+}, 15_000);
+
 it('gives screen readers one complete status sentence for each selection', async () => {
   await onHomepage(async page => {
     for (const [group, first, fixed, broken] of [
