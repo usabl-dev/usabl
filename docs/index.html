@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; script-src 'sha256-M0cFF+TKGP/tXRk4i814qAYTVtEzaGhFM3iHQhrt+n0='; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; script-src 'sha256-mBoKompJDjkjFdPJ3WsDKvupGdYbpM7+WjsqmwDBxk0='; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <meta name="referrer" content="no-referrer" />
     <meta name="robots" content="noindex, nofollow, noarchive" />
@@ -747,7 +747,10 @@ npx usabl install --browser</code></pre>
           location.replace(next.href);
         }
       }
-      window.addEventListener("hashchange", openWalkthroughSection);
+      window.addEventListener("hashchange", event => {
+        // A newer bookmark can be active before the browser delivers this event.
+        if (event.newURL === location.href) openWalkthroughSection();
+      });
       openWalkthroughSection();
     </script>
   </body>
