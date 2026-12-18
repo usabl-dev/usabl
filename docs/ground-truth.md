@@ -1,164 +1,122 @@
-# usabl: consolidated design
+# usabl 0.3.0 technical reference
 
-Status: working draft. Author: eparenti. August 2026.
+This document describes [usabl 0.3.0 on npm](https://www.npmjs.com/package/usabl/v/0.3.0),
+released on 17 December 2026 for team pilots. It covers the engine, checks,
+configuration and reports. The [tagged source](https://github.com/usabl-dev/usabl/tree/v0.3.0)
+defines the behavior of this release. Sections 20, 23, 24 and 25 include plans
+and proposed measurements. Section 28 distinguishes shipped checks from proposals.
 
-This is the project ground truth for the usabl product. It is one document that covers
-the check-agnostic core, evidence labels, design intake, Reports, and the on/off
-adoption model.
+Start with the [quick start](../README.md#quick-start) or the
+[sample app](guides/proof-loop.md). See the [release notes](releases/v0.3.0.md)
+for upgrade steps. To propose a change, read the
+[contribution guide](../CONTRIBUTING.md).
 
-This document describes usabl v0.3.0, an Apache-2.0 accessibility proof engine packaged
-as ESM for Node.js 22 or later, with a single bin `usabl` mapped to `./dist/cli.js`. Its
-library exports are `usabl`, `usabl/vite`, `usabl/webpack`, `usabl/playwright`, `usabl/docs`,
-and `usabl/measure`, each listed in the `exports` field of `package.json`. Where this
-document and the source disagree, the source is authoritative.
-
----
-
-## 1. Product thesis and name
-
-**Name:** usabl. Tagline: "usable by default." Supporting line: "don't ship until
-it's usabl."
-
-**Problem.** AI tools now write a large share of UI screens, and they often build
-things a screen reader cannot use. A scanner on its own points out problems; it does
-not confirm a fix worked, and on its own it does not stop the AI from calling work "done"
-when a screen reader still cannot use it. Meanwhile, James uses a screen reader daily
-and waits releases for fixes. Priya builds the UI with great intentions but misses
-things because it is hard to know everything.
-
-**What usabl is.** A proof engine for accessibility in product development workflows.
-It checks whether the screens mapped from the changed UI files have any machine-checkable
-accessibility barrier that is new against a reviewed evidence floor and not covered by an
-active waiver, before work can be called done. When it checked something, it gives one of
-four answers (a run that checked nothing, or that crashed, gives no verdict; see below):
-
-| Verdict | Meaning |
-|---|---|
-| `verified` | No new distinguishable identity, and no count growth at a recorded one, under the reviewed floor and outside active waivers, on the screens mapped from the changed UI files. |
-| `regression` | A new problem appeared. |
-| `not_covered` | Could not identify or exercise what the change touched. |
-| `approval_required` | Policy changed; the tool will not judge itself. |
-
-The AI can suggest fixes. It does not get to grade its own work.
-
-Idle is not a fifth verdict. When there is no UI-touching change, usabl allows with
-an explicit informational outcome: `Result.verdict` is `null`, exit 0, no findings,
-and `summary` says "nothing to check." `not_covered` means there *was* something to
-prove and the tool could not. A change that touches no covered surface (no UI files,
-and no documentation page under a `usabl.docs.json` manifest) is idle, not `not_covered`.
-
-`verdict: null` is overloaded, so it is never treated as a verdict. It means either idle
-(`coverage.nothingToCheck` is true, exit 0) or a crash and fail-open (exit 4, disclosed,
-`nothingToCheck` false). The two are distinguished by `coverage.nothingToCheck`, not by
-the null itself.
-
-**The gate always decides. Surfaces choose whether to enforce.** Overlay and the
-advisory lane display the Result without blocking. The stop hook enforces. CI
-enforces only when the `usabl-required` check is a required status (branch protection or
-a ruleset). On this repository it is required by the main-branch ruleset.
-
-**One check, several places it shows up.** The same engine runs behind all of these.
-Every surface is a thin wrapper over one CLI entry point that returns `Result`.
-
-| Surface | Value (why it exists) |
-|---|---|
-| **CLI** | Run the full engine on demand: baseline a brownfield app, debug locally, CI invokes this, and the agent mid-task self-check (`usabl check` via Bash). Scanner-shaped entry, proof-engine semantics. |
-| **Stop hook** | Block the AI's first stop on a blocking verdict unless a one-use bypass was issued. The headline. |
-| **Overlay** | Show findings while hand-coding in the browser. Advises only. |
-| **CI / PR comment** | Team-visible gate on merge. Policy read from the trusted base ref. |
-| **Mid-task self-check** | Let the agent check itself while context is warm, before Stop. **CLI is sufficient** (Bash); MCP is an optional transport for discoverability (section 11.5). Stop still decides. |
-| **Reports** | Publish approved accessibility artifacts (alt-text manifests, snippets, keyboard paths) bound to verified evidence. Command: `usabl docs`. |
-| **Playwright helper** | Same check inside tests teams already run. |
-
-v0.2 builds CLI, stop hook, overlay, CI, Reports, and mid-task self-check via
-CLI. An MCP wrapper is optional and not built (section 11.5); add it only if
-discoverability matters.
-
-**One engine, two target surfaces.** The table above is about *where the engine runs*.
-On the other axis, *what it checks*, usabl covers two surfaces with the same engine and
-one verdict, or none: the application UI (sections 7-8) and, since v0.2.1, the product's own
-documentation pages (sections 3, 7.6, 8). Documentation checking is not a second product
-or a separate command; it is the same `usabl check` run over a second set of scan targets.
+usabl uses the Apache License 2.0. It ships as a JavaScript module for Node.js
+22 or later. The [package manifest](https://github.com/usabl-dev/usabl/blob/v0.3.0/package.json)
+maps the `usabl` command to `./dist/cli.js`. The library entry points are
+`usabl`, `usabl/vite`, `usabl/webpack`, `usabl/playwright`, `usabl/docs` and
+`usabl/measure`.
 
 ---
 
-## 2. What is new
+## 1. What usabl checks
 
-The core idea: a scanner gives advice a human may or may not read. usabl's gate decides,
-and the stop hook blocks the AI's first stop on a blocking verdict unless a one-use bypass
-was issued, so a machine-checkable barrier that is new against the reviewed floor on the
-mapped screens is not called done in silence. The overlay and the advisory lane still show findings without
-blocking. That is display, not a second decision-maker.
+usabl maps changed files to screens, checks the screens in Chromium and
+reports which checks it could complete. A team can record existing barriers
+in a reviewed baseline called the **evidence floor**. The gate compares the
+current findings with that baseline, applies active waivers and checks any
+deadlines the team enforces for existing barriers.
 
-The specific things that are new, each against what exists today:
+### Reading a result
 
-1. It re-checks the change as well as finding the problem. usabl compares the next run
-   against the floor and reports what it no longer observes. It observes absence; it
-   does not witness the fix.
-2. It discloses every gap it detected. It reports "we could not check this" as a real
-   answer instead of quietly passing.
-3. A verified answer can be re-checked. A verified receipt is bound to the exact source
-   tree, policy, runner version, and scanner versions, and re-verification compares those
-   bindings against the current tree without a re-scan.
-4. It shows what a screen reader would actually say, on the change. Simulating
-   screen-reader output is a gap the field names itself, and surfacing that
-   announcement as re-checkable evidence on a code change is new. The preview is
-   current-run today; an automated before/after diff against a base run is a planned
-   follow-up, not a v0.2.0 claim.
-5. It has rules for a real design system. usabl ships composition rules for PatternFly,
-   an open-source design system used across many enterprise products.
-6. The rules cannot be silently weakened. Locally, policy edits are tamper-evident and
-   leave a reviewable commit trail (`approval_required`). In CI with trusted-ref reads
-   and required checks, policy tampering is blocked before merge.
+Only the [gate](../src/gate/index.ts) decides a verdict. Read the coverage
+report even when a run finds a regression. A blocking failure can appear
+alongside gaps.
 
-What is honestly not new: general scanning exists, and blocking only new problems
-against a baseline exists. The CLI can be invoked like a scanner on an existing
-codebase (`usabl check`), but that is adoption plumbing, not the product claim. A
-scanner reports findings; usabl decides a verdict, diffs against a floor, and its Stop
-hook blocks the first stop on a blocking verdict (unless a one-use bypass was issued or the
-host reports that continuation is already active). The design goal is putting all of
-that into one loop that gates an AI on evidence you can re-check and that is grounded in
-what a screen reader actually hears.
+| Verdict | Exit code for `usabl check` | Meaning |
+|---|---|---|
+| `verified` | 0 | The run covered the required screens and found no blocking barrier. Existing and advisory findings can remain. |
+| `regression` | 1 | A deterministic failure is new or exceeds the accepted count, or enforced overdue debt blocks the change on a known affected screen. |
+| `approval_required` | 2 | A guarded path differs from trusted policy or requirements could not load. Read the separate accessibility result too. |
+| `not_covered` | 3 | Coverage is incomplete or a blocking check could not decide. No higher priority verdict applies. |
+
+The gate reports `approval_required` first when it applies. The
+`accessibilityVerdict` and `accessibilityExitCode` fields preserve the
+separate scan outcome. The [CI guide](guides/ci-gate.md) explains how
+continuous integration (CI) handles approvals and requirements that fail to
+load. An approval cannot clear a regression.
+
+A null verdict has two common causes. When there is nothing to check,
+`coverage.nothingToCheck` is true and the command exits 0. A failed run
+can return a null verdict with exit code 4. Neither gives evidence of a pass.
+Section 9 describes the decision order and section 11 covers each command.
+
+### Where the results appear
+
+| Entry point | What it does |
+|---|---|
+| Command line | `usabl check` evaluates a change. `usabl check --self-check` gives an assistant a result during a task. |
+| Stop hook | Claude Code and Cursor can run usabl when an assistant tries to finish. Section 11.2 explains when the hook blocks, allows a continuation or honors a one-use bypass. |
+| Browser overlay | The app shows results during development. The overlay is advisory. |
+| Pull request | A separate job checks the proposed build with a pinned engine and trusted policy. The comment explains the result. Requiring `usabl-required` in the repository rules makes it a merge check. |
+| Playwright | `checkPage` checks a page in an existing browser test. Section 11.6 explains how its inputs and providers differ from the command line. |
+| Reports | `usabl docs` generates JSON or HTML. Section 14 explains how to tell whether a report has a receipt and is current. |
+
+The same run can check application screens and rendered documentation.
+A `usabl.docs.json` manifest adds documentation pages to `usabl check`.
+The `usabl docs` command generates reports.
+
+---
+
+## 2. What a check establishes
+
+- **Scope.** The verdict applies to the screens and checks in the result.
+  A missing readiness signal on a scripted app screen leaves a gap. usabl
+  discards findings from a screen it could not confirm (section 8).
+- **Change.** A run can show that it no longer observed a recorded barrier.
+  That observation alone cannot establish why the barrier disappeared.
+- **Evidence.** A verified receipt identifies the source tree, policy and
+  tool versions used for the run. Rechecking those details can reveal a stale
+  receipt without scanning the app again (section 10).
+- **Speech.** The keyboard transcript records what Chromium exposed at each
+  stop. The announcement preview predicts what a screen reader might say.
+  To establish what people heard, test with a real screen reader. Section 26
+  explains what the calibration command can compare.
+- **Policy.** In CI, the pull request cannot choose the rules used to judge
+  it. Reviewers can see both required approvals and the accessibility result.
 
 ---
 
 ## 3. Scope
 
-### Built in v0.2
+### Included in 0.3.0
 
-- The check-agnostic core (gate, coverage, guard, receipts, evidence labels).
-- Three scan layers behind one provider interface: axe-core, PatternFly rulepack,
-  pattern-aware keyboard walk.
-- Surfaces: CLI, stop hook, overlay, CI/PR comment, Playwright helper, mid-task
-  self-check (CLI). CI, overlay, and hooks all call the same engine core; no MCP
-  surface is built.
-- Reports (accessible docs output): generate alt-text manifests, announcement snippets,
-  and keyboard paths, bound to the receipt.
-- Each draft records its evidence class in `evidenceClass`. The gate can use
-  deterministic findings to block a change. Preview findings are advisory.
-- usabl reads requirements from YAML. `usabl import figma` drafts YAML from a
-  Figma file for review. There is no CSV importer.
-- Page capabilities wired in the deps interface (viewport, zoom, reduced motion,
-  computed style, screenshot) even though the default checks do not use them.
-
-Overlay and Reports are built. Mid-task self-check is built via the CLI. The MCP
-wrapper is optional: add it only if agent discoverability in Claude Code is worth a
-fourth transport (section 11.5).
+- The core maps changed files to screens, checks policy, evaluates evidence
+  and issues receipts for verified runs.
+- The default providers include axe-core, the PatternFly and Red Hat Design
+  System (RHDS) rules, documentation checks and a keyboard walk. Each runs
+  where applicable (section 7).
+- Teams can define requirements in YAML. `usabl import figma` drafts
+  requirements for review. Section 13 describes the supported inputs.
+- Voice checks are advisory by default. A team can promote a supported
+  obligation class in trusted configuration. The optional Deque and Evinced
+  integrations produce advisory findings only (sections 7.5 and 7.7).
+- The command line, stop hooks, overlay, Playwright helper, pull request
+  checks and reports are available separately. There is no built-in Model
+  Context Protocol (MCP) server.
 
 ### Documentation checking (shipped in v0.2.1)
 
-usabl checks two target surfaces, not one: the application UI and the product's own
-documentation pages. This shipped in v0.2.1, after the scope above was written,
-and it reuses the same engine rather than adding a second product. One `usabl check`
-run scans both surfaces and returns one verdict, or none; there is no separate docs command and
-no `--docs` check flag.
+Documentation checks share the application scan and its verdict. There is
+no `--docs` flag on `usabl check`.
 
 - Activation: a `usabl.docs.json` manifest. Absent means no docs surface; present means
   the run scans the pages it lists. The manifest is a guarded policy file.
 - Profile: each scanned documentation page carries `profile: 'docs'`. Providers read
   `ctx.profile ?? 'app'` and adjust (section 7.6): axe-core scopes to the WCAG 2.2 AA
   tag set, the docs-content rulepack adds `docs-heading-order`, the keyboard walk runs
-  unchanged, and the PatternFly rulepack is a no-op.
+  on that page, and PatternFly checks skip it. RHDS rules can apply to both
+  app and documentation screens.
 - Coverage: a changed `.adoc` file maps to the pages whose source closure includes it,
   built from real `include::` transclusions (section 8). Unmapped `.adoc` files are
   honest `not_covered`, not silent passes.
@@ -170,18 +128,13 @@ no `--docs` check flag.
   a docs gate workflow; `usabl baseline` floors existing docs debt alongside UI debt.
 
 Do not confuse this with Reports (section 14): checking scans docs for barriers, while
-Reports generates publishable artifacts from a verified run.
+Reports generates documents and labels the evidence available for each one.
 
-### Bloat-proof rule
+### Adding an integration
 
-Add a surface or provider only when it solves a problem nothing else solves. Every
-surface wraps `run()` → `Result`; it does not reimplement gate logic. If two surfaces
-would show the same Result the same way, keep one. Later seams are documented
-so the architecture is extensible; they are not a commitment to build everything.
-
-**Explicitly out:** IDE extensions and LSP diagnostics. The dev-server overlay covers
-hand-coding in the browser; the CLI covers on-demand runs. A separate editor plugin
-duplicates both without a new verdict path.
+Use the gate's result when you add a way to run or display checks.
+Section 11 describes the existing entry points. Editor extensions and
+language server diagnostics remain outside the current scope.
 
 ### Stretch (deterministic, candidates once the core is solid)
 
@@ -190,27 +143,22 @@ duplicates both without a new verdict path.
 
 Do not add these to the fixture oracle. Delete them if they destabilize the loop.
 
-### Easy to add later (deterministic checks we can call verified)
+### Proposed checks
 
 - Text resize and reflow at 200 percent.
-- Target size for touch and pointer.
+- A general target size check across a page. Section 13.1 covers the shipped
+  `target-size` check for a control named in a requirement.
 - Consistent navigation across screens.
 - Captions present.
 
-Each is a new provider returning `Draft[]` with `evidenceClass: 'deterministic'`.
-The page capabilities are already wired; adding a check never touches the gate.
+These are proposals. Section 28 lists the limits of the current checks.
 
-### Advisory lane (model-judgment, never verified)
+### Advisory findings
 
-A separate, clearly labeled lane where a model judges meaning and a person decides:
-
-- Plain language and reading level.
-- Whether alt text actually says something useful.
-- Whether link text, headings, and error messages are clear.
-
-These produce `Draft[]` with `evidenceClass: 'model-judgment'`. They are surfaced in
-the overlay, the PR comment, and the CLI. They never block. They never produce
-`verified`. A person decides.
+Preview findings can help a person decide what to test. They do not change
+the verdict. usabl also understands `model-judgment` findings in an input
+result, but 0.3.0 does not call an AI model to generate them. Section 16
+describes possible future uses, such as reviewing the meaning of image text.
 
 ### What this product will never do
 
@@ -229,40 +177,24 @@ the overlay, the PR comment, and the CLI. They never block. They never produce
 
 ### Five architectural decisions
 
-These make "easy to add later" real. They are non-negotiable constraints on the build.
-
-1. **Keep the deciding part simple and general.** The gate, coverage, guard, and
-   receipt engine works with nothing more than a plain list of Drafts. It does not know
-   or care what kind of problem a Draft describes. Adding a new kind of check never
-   means touching the part that decides the answer.
-
-2. **Every check just reports problems. Only the core decides.** A screen-reader check,
-   a contrast check, and a future layout check all hand back the same shape: `Draft[]`.
-   None of them gets to decide the verdict. That stays with the gate.
-
-3. **Label each problem with what kind of evidence it is.** On every Draft, a label:
-   `deterministic` (a hard, repeatable check), `preview` (an approximation that is
-   useful in the loop but is not a screen reader), `model-judgment` (an AI model's
-   assessment), or `human-confirmed` (something a person verified). `preview` is a
-   fourth provenance class, not a fifth verdict. Word-matching announcement drafts are
-   `preview` by default. A human can promote a listed class in config; the engine never
-   promotes itself.
-
-4. **Only deterministic checks can produce a verified.** The gate filters on
-   `evidenceClass` before computing the verdict. Preview, model-judgment, and
-   human-confirmed findings are surfaced but never count toward or against `verified`.
-   One of them can never slip into a verified answer by accident.
-
-5. **Give the page tool a few extra abilities now.** Even though the default checks do
-   not use them yet, the Page interface supports changing the zoom and window size,
-   reading computed styles, taking a screenshot, and enabling reduced-motion preference.
-   Setting these up now is what makes later checks cheap to add.
+1. **Keep the decision in the gate.** The gate reads the coverage, draft findings, policy, floor, waivers and any debt deadlines. A new check
+   can use the existing contract when it needs the same decision rules.
+2. **Collect evidence in providers.** A provider can report a draft finding,
+   explain why a rule applies or record a gap. It cannot decide a verdict.
+3. **Label the evidence.** A draft records `deterministic`, `preview`,
+   `model-judgment` or `human-confirmed` evidence. The label tells the reader
+   where the evidence came from.
+4. **Use deterministic findings for enforcement.** The gate also considers
+   incomplete coverage and policy changes. A preview stays advisory unless
+   a supported class is promoted in trusted configuration. Once promoted,
+   that check emits deterministic evidence.
+5. **Share browser operations.** The `Page` interface lets providers read
+   browser state and interact with the page. See section 6.
 
 ### Module map
 
-This is the source layout on main, one line per folder: what it holds, not every file in it.
-Dedup is not a separate module; it runs inside the gate (see section 9). There is no built MCP
-surface (section 11.5); an MCP wrapper stays an optional transport.
+The [release source](https://github.com/usabl-dev/usabl/tree/v0.3.0/src)
+contains the modules below. The gate combines duplicate findings (section 9).
 
 ```
 src/
@@ -273,7 +205,7 @@ src/
   contracts/          the shared types: Draft, Finding, Result, config, and the injected deps
   primitives/         small pure helpers: hashing, identity, globs, CODEOWNERS matching, accessible names, neutralize
   deps/               adapters for git, the file system, the browser (real.ts, ax-tree.ts, axe-world.ts), the session, the sandbox, and scanner versions, plus fakes for tests
-  providers/          the evidence collectors and the check runner; they emit drafts only
+  providers/          the checks and their runner, including draft findings and coverage gaps
     axe/              axe-core (section 7.1)
     rulepack/         the PatternFly rulepack, one pf-*.ts file per rule (section 7.2)
     rhds/             the Red Hat Design System rulepack, one rhds-*.ts file per rule (section 7.2.1)
@@ -286,7 +218,7 @@ src/
   evidence/           the evidence floor, the waivers, and the verified receipt with what it binds
   intake/             config, route, and requirement loading and validation, and the design check providers (section 13)
   voicing/            the voice lane and the silent change rule (section 7.5)
-  history/            the debt history, usabl debt, and usabl debt ledger (measurement only, section 9)
+  history/            debt history, deadlines and reporting (section 9)
   judge/              the trusted judge: build extract, the static build server, the isolated browser's request filter, and its disclosure (section 11.4)
   import/             usabl import figma: Figma files to draft requirements, written as YAML (section 13)
   surfaces/           CLI commands, stop hook, overlay, pull request comment, CI enforce, Playwright helper, self-check, docs output, and scrub.ts (section 11)
@@ -307,391 +239,106 @@ src/
 fixtures/
 test/
 usabl.config.json
-usabl.routes.json
-usabl.docs.json
-.usabl-evidence.json
-.usabl-waivers.json
-.github/workflows/usabl.yml        (engine dogfood CI: gitleaks, pre-commit, semgrep, npm run check)
-.github/workflows/usabl-gate.yml   (engine PR gate; see section 11.4)
-.github/workflows/codeql.yml       (CodeQL code scanning; not a required check)
-.github/workflows/pages.yml        (publishes the approved public docs pages, run by hand)
+ci/usabl-gate.sh                  the gate for CI systems outside GitHub Actions
+.github/workflows/usabl.yml       tests, build, package and docs checks
+.github/workflows/usabl-gate.yml  pull request gate for this repository
+.github/workflows/codeql.yml      code scanning
+.github/workflows/dco.yml         checks contributor sign-offs
+.github/workflows/pages.yml       publishes four approved HTML pages when a maintainer runs it
+.github/workflows/publish.yml     stages tagged packages on npm and verifies approved releases
 ```
+
+An application can also have `usabl.routes.json`, `usabl.docs.json`,
+`.usabl-evidence.json` and `.usabl-waivers.json`. See section 12 for setup
+and the [release checklist](guides/make-a-contribution.md#9-release-a-version)
+for package publication.
 
 ### Check-agnostic data flow
 
-```
-Providers (axe, rulepack, docs-rulepack, walk, intake-derived, future)
-    │
-    │  each returns Draft[] with evidenceClass
-    ▼
-Gate (the single verdict authority)
-    │  filters: only evidenceClass=deterministic counts
-    │  applies: identity, dedup across layers, differential, waivers
-    │  computes: verdict
-    ▼
-Result (the whole serializable output)
-    │
-    ├── CLI (run on demand; all other surfaces call this)
-    ├── Stop hook (block/allow)
-    ├── Overlay (show; same engine, does not block)
-    ├── CI/PR comment (comment; block merge when required)
-    ├── Playwright helper (return Result)
-    ├── Mid-task self-check (CLI; optional MCP transport)
-    └── Reports (publish artifacts)
-```
+1. [The run](../src/run.ts) checks policy and plans which screens to visit.
+2. [The check runner](../src/providers/check-runner.ts) collects evidence
+   from the providers and records gaps in coverage.
+3. [The gate](../src/gate/index.ts) assigns finding identities, compares
+   deterministic findings with the floor and applies policy. It returns the
+   verdict and the separate accessibility outcome.
+4. A verified run needs a receipt. The command line, hooks, overlay, reports
+   and CI use the result for different purposes. The Playwright helper
+   checks a page supplied by its caller (section 11.6).
 
 ---
 
 ## 5. Contracts
 
-These are the shapes that cross module boundaries. Freeze them day 1. Every list is
-sorted by a stable key before it is hashed or snapshotted.
+The [0.3.0 TypeScript declarations](https://github.com/usabl-dev/usabl/blob/v0.3.0/src/contracts/index.ts)
+define the types exported by `usabl`. Use those definitions when writing an
+integration. The table explains what to look for.
 
-```ts
-export type Severity = 'critical' | 'serious' | 'moderate' | 'minor';
-// Evidence class is provenance, not authority. Preview and model-judgment never gate.
-export type EvidenceClass =
-  | 'deterministic'
-  | 'preview'
-  | 'model-judgment'
-  | 'human-confirmed';
-export type Verdict = 'verified' | 'regression' | 'not_covered' | 'approval_required';
-export type AccessibilityVerdict = Exclude<Verdict, 'approval_required'>;
-export type AccessibilityExitCode = 0 | 1 | 3 | 4;
-export type FactSource = 'ax-tree' | 'attribute';
-export type IdentityBasis = 'name' | 'structural' | 'count';
+| Types | What they record |
+|---|---|
+| `Draft`, `Finding`, `IdentityBasis` | A provider reports a draft. The gate adds identity and status. The identity basis can be `name`, `structural`, `count` or `row`. |
+| `ScreenScan`, `TranscriptStop`, `AnnouncementToken` | What ran on one screen, where focus moved and which tokens the browser exposed. |
+| `Coverage`, `AffectedScreen`, `AdditionalScreen`, `CoverageGap` | Which screens a change affects, which extra screens were checked and what could not be checked. |
+| `GateInput`, `GateOutput` | The evidence and policy given to the gate and its decision. Section 9 explains how it combines them. |
+| `Result` | The `usabl.result.v1` record. It includes the verdict, exit codes, findings, coverage, screens and any receipt. It can carry debt and CI details. |
+| `Receipt`, `ScannerVersions` | Version 2 receipts identify the source tree, base revision, history, policy, runner and scanners. Waiver expiry and debt deadlines can limit reuse. |
+| `Requirement`, `RequirementBundle` | Reviewed and draft requirements from the design files. Section 13 explains which checks they run. |
+| `DocArtifact` | A report with entries, their approval state and any evidence references. It can identify stale output (section 14). |
 
-export interface Fact<T = string | null> {
-  value: T;
-  source: FactSource;
-  fromTree: boolean;              // not the verdict word `verified`
-}
+The nine values of `RequirementKind` are `content`, `flow`, `doc`, `voice`,
+`name`, `heading`, `landmark`, `focus-order` and `target-size`.
 
-export interface EvidenceFacts {
-  name?: Fact;
-  role?: Fact;
-  state?: Record<string, Fact<unknown>>;
-  extra?: Record<string, unknown>;
-}
-
-export interface Draft {
-  rule: string;
-  layer: string;                  // open; built-in layers are `axe` | `pf` | `walk`
-  severity: Severity;
-  evidenceClass: EvidenceClass;   // the seam
-  screenId: string;
-  elementPath: string;
-  elementName: string | null;
-  role: string | null;
-  whatUserExperiences: string;
-  why: string;
-  fix: string;
-  evidence: EvidenceFacts;
-  confidence: 'fail' | 'unverified';
-}
-
-export interface Finding extends Draft {
-  elementKey: string | null;      // null when identityBasis is `count`
-  identityBasis: IdentityBasis;
-  status: 'new' | 'carried' | 'fixed' | 'waived';
-}
-
-export interface AnnouncementToken {
-  kind: 'name' | 'role' | 'state' | 'live';
-  text: string | null;
-  fromTree: boolean;
-  source: FactSource;
-}
-
-export interface TranscriptStop {
-  index: number;
-  elementPath: string;
-  announcement: AnnouncementToken[];
-  // Set only when the body had focus at this stop. The blank-page detector reads it, because a
-  // body with an id has that id as its path.
-  onBody?: true;
-}
-
-export interface ScreenScan {
-  screenId: string;
-  url: string;
-  stops: TranscriptStop[];
-  drafts: Draft[];
-  gaps: CoverageGap[];
-  notes?: ProviderNote[];          // every engine scan sets it; absent reads as no notes
-}
-
-// A provider's disclosure about a screen, for example design-system markup its rules did not
-// read. Disclosure only: never a verdict input and never a coverage gap. The gate never reads
-// it, so it cannot block a screen or mark one checked. Engine words and counts, no page text.
-// Providers return notes in ProviderOutput.notes beside drafts, applicability, and gaps.
-export interface ProviderNote {
-  ref: string;                     // provider:<pack id>/<subject>
-  reason: string;
-}
-
-export interface AffectedScreen {
-  screenId: string;
-  url: string;
-  provenance: 'route-graph' | 'wide-blast' | 'manual';
-  importChain?: string[];
-  reason?: string; // wide blast from a dependency change only: names each file and why it counts
-}
-
-export interface CoverageGap {
-  ref: string;
-  state: 'unresolved' | 'not-covered' | 'skipped' | 'capability-denied';
-  reason: string;
-}
-
-export interface Coverage {
-  changedFiles: string[];
-  affected: AffectedScreen[];
-  unresolvedFiles: string[];
-  gaps: CoverageGap[];
-  nothingToCheck: boolean;        // no UI-touching files; not a verdict
-  excludedFiles?: ExcludedFile[]; // disclosure only: test files nothing usabl found can load
-  discoveryNotes?: DiscoveryNote[]; // disclosure only: what screen discovery had to assume
-}
-
-// A changed file that matches uiFileGlobs but that the planner left out on purpose. Today that is
-// a test file (named like a test, or in a test folder) that no file outside the tests imports and
-// no import usabl could not follow could load. Not a gap: the gate never reads it. Absent and
-// empty both mean nothing was excluded.
-export interface ExcludedFile {
-  ref: string;    // repository path
-  reason: string; // why it was left out, and what would make it count
-}
-
-// What screen discovery had to assume, about one file. Today that is an alias import that the
-// app configs and the repository root configs map to different places, which usabl follows both
-// ways when a changed file is reached through it. Not a gap: the gate never reads it. Absent and
-// empty both mean nothing to disclose.
-export interface DiscoveryNote {
-  ref: string;    // repository path of the importing file
-  reason: string; // what was assumed, and what would remove the doubt
-}
-
-export interface Receipt {
-  schemaVersion: 2;
-  sourceTree: string;             // the tree read before planning, unchanged after the scan
-  baseRevision: string | null;    // the commit the changed list was taken from, or null
-  historyHead: string | null;     // the debt history commit the run read
-  policyHash: string;
-  localFilesHash?: string;        // the .env*, localFiles, and config bytes; absent on older receipts
-  runnerVersion: string;
-  scannerVersions: { axeCore: string; playwright: string; chromium: string; engines?: Record<string, string> };
-  surfaces: string[];
-  coverage: { checked: string[]; notCovered: string[] };
-  applicability: { screenId: string; applied: number; abstained: number }[];
-  verdict: 'verified';
-  findingsSummary: { new: number; carried: number; fixed: number; unverified: number };
-  activeWaivers: number;
-  waiverExpiresAt?: string | null; // earliest end of the waivers applied; absent on older receipts
-  debtDueAt?: string | null;      // next overdue debt deadline on a checked screen; only with the policy on
-  signature?: string;             // reserved for later signed attestation; unused today
-  mintedAt: string;
-}
-
-export interface Result {
-  schemaVersion: 'usabl.result.v1';
-  verdict: Verdict | null;        // null when idle or fail-open disclosure
-  summary: string;                // for idle: "nothing to check"
-  screens: ScreenScan[];
-  coverage: Coverage;
-  findings: Finding[];
-  receipt: Receipt | null;
-  dirtyGuardedPaths: string[];
-  exitCode: 0 | 1 | 2 | 3 | 4 | 5;
-  accessibilityVerdict: AccessibilityVerdict | null;
-  accessibilityExitCode: AccessibilityExitCode;
-  paidDownCount: number;          // floor entries whose barrier this run did not observe on
-                                  // a cleanly scanned screen; not a count of fixes;
-                                  // projection only, never gates
-}
-
-// exitCode: 0 verified or nothing-to-check; 1 regression; 2 approval_required;
-// 3 not_covered; 4 unhandled error (fail open with disclosure);
-// 5 reserved for an opt-in judgment soft-gate (off by default). The default install never emits 5.
-// accessibilityExitCode is the same scale without 2. CI uses it for the accessibility
-// required check so an approved policy change can merge without turning the Result green.
-
-// Design intake
-export type RequirementKind = 'content' | 'flow' | 'doc' | 'voice';
-
-export interface Requirement {
-  id: string;
-  kind: RequirementKind;
-  surface: string;
-  description: string;
-  assertion: ContentAssertion | FlowAssertion | DocAssertion | VoiceAssertion;
-  owner?: string;
-  approved: boolean;
-}
-
-export interface ContentAssertion {
-  type: 'content';
-  selector: string;
-  expectedText?: string;
-  mustNotBe?: 'decorative' | 'empty';
-}
-
-export interface FlowAssertion {
-  type: 'flow';
-  steps: Array<{ do: string; [key: string]: unknown }>;
-  expectedAnnouncement?: string;
-}
-
-export interface DocAssertion {
-  type: 'doc';
-  artifact: 'alt-text-manifest' | 'announcement-snippets' | 'keyboard-paths';
-}
-
-export interface VoiceAssertion {
-  type: 'voice';
-  steps: Step[];                   // the interaction contract steps
-  obligations: SpeechObligation[]; // what a screen reader user must hear, per step window
-  maxTabPath?: number;
-}
-
-export interface RequirementBundle {
-  version: 1;
-  requirements: Requirement[];
-}
-
-// Reports (accessible docs output)
-export interface DocArtifact {
-  kind: 'alt-text-manifest' | 'announcement-snippets' | 'keyboard-paths';
-  surface: string;
-  entries: Array<{
-    element: string;
-    content: string;
-    status: 'draft' | 'approved';
-    evidenceRef?: string;
-    origin?: 'page';               // drafted from the page; always a draft, never evidence
-  }>;
-  generatedAt: string;
-  boundToReceipt?: string;
-}
-```
+A `Result` can have `verdict: null`. Use the exit code and coverage to tell
+an idle run from a failure. A `paidDownCount` tells you how many recorded
+barriers the run no longer observed on screens it checked cleanly. It cannot
+tell you how many fixes a developer made.
 
 ---
 
 ## 6. Injected dependencies
 
-The engine is a pure function over data plus this Deps object. Real implementations
-live in `deps/real.ts`, in-memory fakes in `deps/fakes.ts`. Every test runs on fakes.
+The [`Deps` interface](https://github.com/usabl-dev/usabl/blob/v0.3.0/src/contracts/index.ts#L1465)
+supplies a clock, browser, Git reader, file system, check runner, version
+information and requirements. A history reader can supply the evidence
+needed to track debt. The [dependency builder](../src/deps/build.ts)
+connects these services for a run.
 
-```ts
-export interface Deps {
-  clock: () => string;
-  browser: BrowserDriver;
-  git: GitReader;
-  fs: FsGlob;
-  checkRunner: CheckRunner;
-  runnerVersion: string;
-  scannerVersions: { axeCore: string; playwright: string; chromium: string };
-  requirements: RequirementBundle; // intake bundle loaded once at build time (trusted-ref overlaid)
-}
+- `BrowserDriver` opens a `Page`. The page exposes focus, accessibility
+  information, keyboard actions and other browser operations. The keyboard
+  walk can distinguish an element that moved from a replacement element.
+- `GitReader` and `FsGlob` read repository and working tree inputs.
+  Section 10 defines when policy must come from a trusted revision.
+- `CheckRunner.scan` accepts a screen ID, URL and optional `app` or `docs`
+  profile. It returns a `ScreenScan`.
+- `ScannerVersions` records axe-core, Playwright, Chromium and any optional
+  engines. The runner also accounts for the parser versions used to read
+  source and YAML files.
 
-export interface BrowserDriver {
-  open(url: string): Promise<Page>;
-  close(): Promise<void>;
-}
-
-export interface Page {
-  gotoReady(): Promise<void>;
-  focusBody(): Promise<void>;
-  tab(): Promise<void>;
-  press(key: string): Promise<void>;
-  click(selector: string): Promise<void>;
-  activeElementIs(selector: string): Promise<boolean>;
-  activeElementWithin(selector: string): Promise<boolean>;
-  armAnnouncementCapture(): Promise<void>;
-  drainAnnouncements(): Promise<string[]>;
-  activeNode(): Promise<AxNode | null>;
-  activePath(): Promise<string>;
-  // The browser's node id for the focused element, or null. It stays the same while the element
-  // is in the document, so the keyboard walk can tell a moved control from a new one.
-  activeElementKey(): Promise<string | null>;
-  axAt(selector: string): Promise<AxNode | null>;
-  getAttribute(selector: string, name: string): Promise<string | null>;
-  // Named attributes of the element and each element above it, nearest first, along the flat tree,
-  // through open and closed shadow roots. Also reports an element it could not find and a walk that
-  // stopped at 512 elements.
-  ancestorAttributes(selector: string, names: readonly string[]): Promise<AncestorAttributesRead>;
-  queryAll(selector: string): Promise<ElementRef[]>;
-  close(): Promise<void>;
-  // Capabilities wired for future checks (not used by the built-in providers)
-  setViewport(width: number, height: number): Promise<void>;
-  setZoom(percent: number): Promise<void>;
-  setReducedMotion(enabled: boolean): Promise<void>;
-  getComputedStyle(selector: string, property: string): Promise<string>;
-  screenshot(selector?: string): Promise<Buffer>;
-}
-
-export interface AxNode {
-  name: string | null;
-  role: string | null;
-  states: Record<string, unknown>;
-}
-export interface ElementRef { selector: string; }
-
-export interface GitReader {
-  writeTree(): Promise<string>;
-  show(ref: string, path: string): Promise<string | null>;
-  statusZ(): Promise<Array<{ code: string; path: string }>>;
-  diffNameOnly(ref: string): Promise<string[]>; // merge-base..HEAD changed files, from checked trees
-  checkoutState(): Promise<Record<string, string>>; // sparse state and empty submodule folders, for the pins
-  checkoutFacts(): Promise<{ state: Record<string, string>; facts: string | null }>; // the same read, with the facts the first stop stores
-  sparseRepository(prefix: string): Promise<SparseRepository>; // the git reads of one repository, for the checkout drift judgment
-  lsTree(ref: string, paths: string[]): Promise<Record<string, string>>; // from checked trees
-  lsFiles(ref: string, prefix: string): Promise<string[]>; // from checked trees
-  lsFilesUnder(ref: string, prefixes: string[]): Promise<string[]>; // one checked listing; '' is the whole tree
-  headRef(): Promise<string>;
-}
-
-export interface FsGlob {
-  readFile(path: string): Promise<string | null>;
-  glob(patterns: string[]): Promise<string[]>;
-}
-
-export interface CheckRunner {
-  scan(screen: { id: string; url: string }): Promise<ScreenScan>;
-}
-```
+[In-memory dependencies](../src/deps/fakes.ts) support unit tests.
+Integration and sensitivity tests also run in Chromium. The
+[contributor guide](guides/make-a-contribution.md#4-commands-to-know)
+lists the test commands.
 
 ---
 
 ## 7. Scan layers
 
-Three layers, one `Provider` interface. The gate does not know or care how many
-providers exist.
+The [provider contract](https://github.com/usabl-dev/usabl/blob/v0.3.0/src/contracts/index.ts#L1715-L1789)
+defines `ProviderContext`, `Provider` and `ProviderOutput`. A provider reads
+the page, screen, configuration and profile. Its `run` method returns
+`Promise<Draft[] | ProviderOutput>`. A structured output can include rule
+applicability, coverage gaps, notes and a keyboard walk alongside the drafts.
 
-```ts
-export type Capability = 'live' | 'network' | 'secrets' | 'filesystem-write';
-
-export interface ProviderContext {
-  page: Page;
-  screen: { id: string; url: string };
-  config: UsablConfig;
-}
-
-export interface Provider {
-  id: string;
-  layer: string;
-  capabilities: Capability[];
-  run(ctx: ProviderContext): Promise<Draft[]>;
-}
-```
-
-The rulepack does not use a separate `RuleModule` type. Each PatternFly rule is a plain
-function `(ctx: ProviderContext) => Promise<Draft[]>` that the provider composes; see
-section 7.2.
+The [core provider list](../src/providers/core-stack.ts) includes axe-core,
+PatternFly, RHDS, documentation checks and the keyboard walk. The profile,
+page and configuration determine what runs. The runner schedules checks
+that change the page after checks that need its original state. The CLI
+can add optional engines. The Playwright helper uses the shared providers
+without those optional engines.
 
 ### 7.1 axe-core provider
 
-Wraps axe-core so it returns `Draft[]`. It owns color contrast, alt text, and general
+The provider returns drafts, rule applicability and any gaps from unchecked frames.
+It covers color contrast, alt text and other
 WCAG-mapped checks. A curated notes table overrides axe's default `why`/`fix` text for
 common rules with plain-language PatternFly-specific guidance. Every Draft has
 `evidenceClass: 'deterministic'`.
@@ -2476,7 +2123,7 @@ usabl cannot read one of the two commits, which files differ is not known. The l
 every file of the commit it can read and the path with a slash after it, so the run is NOT
 COVERED (exit 3), never VERIFIED, unless no glob can reach the path (see the folder path rule
 above). That happens in a clone that never fetched the commit, such as a CI checkout that sets up
-no submodule (the workflow `usabl install ci` writes sets them up when the repository has a
+no submodule (the workflow `usabl install --ci` writes sets them up when the repository has a
 `.gitmodules` file at install time; see "Submodules in CI" in 11.4), or one with a shallow
 submodule clone, and for a gitlink that names a commit no repository holds. The
 working tree list reads a submodule's files against the commit HEAD records, so a submodule checked
@@ -2785,7 +2432,7 @@ Other git reads at a ref read no gate policy through the git reader. The debt hi
 history branch with `git ls-tree` and `git cat-file blob`. The effective allowance can fall as fixes are confirmed and rise again when
 the same source tree gives inconsistent counts. The committed floor sets the maximum. On a local run, though, a record removed, or a history ref rewound or deleted,
 gives a closed slot back, so it can make a run greener; the threat model states this as open
-(Threat 13). `usabl ledger` reads the floor's history with
+(Threat 13). `usabl debt ledger` reads the floor's history with
 `git log` and `git cat-file blob` for a report that decides no verdict. The Stop hook's search
 for a trusted branch reads root trees with `git ls-tree`, which checks a root tree, and the
 config on other branches of origin, which only tells a stale trusted branch apart. `usabl
@@ -3958,17 +3605,12 @@ cap, a page whose selector never matched ended after about 17.1 seconds with no 
 settled in about 1.5 seconds and ended as the same gap after a walk and the checks. A screen whose
 selector matches pays nothing extra.
 
-**Without a signal the pause is still not covered.** Measured through the same real browser with
-no `reachedWhen`, the 1.8, 2.1, and 4.0 second pauses were graded on the shell and returned no gap.
-Raising `readyTimeoutMs` does not help, because readiness believes the page is done and returns
-before the budget runs out. Comparing what a screen showed with what it showed on an earlier run
-would need a trusted record of that earlier run, and usabl has none that fits. The evidence floor
-is trusted, because CI reads it from the trusted ref and a code owner reviews it, but it records
-accepted barriers, not how many controls a screen rendered, and a screen with no accepted barrier
-has no entry at all. The local receipt is not trusted for this: it is written by the stop hook on
-the developer's machine, only after a verified run, it is not present in CI, and it records rule
-counts, not controls. A run that was itself graded on the shell would write the shell as the
-record. The answer for a screen with a late or slow mount is to declare `reachedWhen`.
+**Earlier runs without a signal.** Before usabl required a readiness signal for
+scripted app screens, the browser checked the loading screen during pauses of
+1.8, 2.1 and 4.0 seconds. None of those runs reported a gap. Raising
+`readyTimeoutMs` could not help because the loading screen had already settled.
+In 0.3.0, a scripted app screen without a signal leaves a coverage gap.
+Choose a `reachedWhen` signal that only the intended screen can satisfy.
 
 `usabl init` recommends a signal for every surface it drafts when the application looks
 login-gated: when `USABL_STORAGE_STATE` is set while init runs, when `usabl session` has saved a
@@ -5650,11 +5292,10 @@ file reader usabl builds for the guard has it.
 ### Config-guards-itself
 
 Check the config file's own integrity against the anchor before trusting its contents
-to build the guarded set. Four policy files are always forced into the guarded set
-regardless of what config says: `usabl.config.json`, `.usabl-evidence.json`,
-`.usabl-waivers.json`, and `usabl.routes.json` (`ALWAYS_GUARDED` in `src/trust/guard.ts`);
-the requirements directory is added when config sets `requirements`. Ordering is
-load-bearing: integrity check before reading contents.
+to build the guarded set. The `ALWAYS_GUARDED` list in `src/trust/guard.ts`
+protects five files even when the config omits them. They are `usabl.config.json`,
+`.usabl-evidence.json`, `.usabl-waivers.json`, `usabl.docs.json` and
+`usabl.routes.json`. Setting `requirements` also protects that directory.
 
 ### Session pinning
 
@@ -6240,20 +5881,16 @@ check is required by the main-branch ruleset.
 
 ## 11. Surfaces
 
-Every surface calls the same CLI core (`usabl check` or equivalent library export).
-Surfaces differ only in **when** they run, **who** sees the output, and **whether**
-they enforce. See the bloat-proof rule in section 3.
+The command line, browser integrations and CI share the gate. Each has
+its own inputs and enforcement behavior. A pull request comment displays an
+existing result. The Playwright helper starts with a page the test has opened.
 
 ### 11.1 CLI (foundation)
 
-The canonical entry point. Runs coverage → providers → gate → `Result`. Prints or
-exits with `exitCode`. Everything else is a wrapper.
-
-**Why it exists.** Brownfield adoption: a team can run `usabl check` against an
-existing PatternFly app the same way they would run axe or Lighthouse - get findings,
-establish an evidence floor, then turn on the stop hook and CI. It is scanner-shaped
-invocation, not scanner semantics: output is a full `Result` with verdict, differential,
-coverage honesty, and optional receipt minting.
+`usabl check` maps the change to screens, runs the applicable checks and
+reports the gate's result. Use `--json` for the full `Result`. Use `usabl baseline`
+to record existing barriers for review. Running `usabl check` alone does not
+accept them.
 
 **Command surface.** `main` recognizes these commands: `check`, `brief`, `comment`, `bypass`,
 `init`, `baseline`, `floor`, `drift`, `enforce`, `install`, `stop-hook`, `doctor`, `docs`,
@@ -6442,13 +6079,11 @@ lines.
   any git call. A shorter value can also be a branch name, which git would read as that branch.
   It exits 2, the code it uses for an event file it cannot use, and the message names the field
   but not the value.
-- Library: the stop hook, overlay, and an optional MCP wrapper import `run()` directly.
-  No MCP surface is built today (section 11.5).
+- The stop hook and overlay call the library's `run()` function directly.
+  Section 11.5 describes the proposed MCP integration.
 
-Does not replace the stop hook for the AI-gating story. It enables the baseline pass
-that makes the ratchet meaningful. `usabl init` still does not write
-`.usabl-evidence.json` or waivers, while `usabl baseline` drafts the evidence floor
-as a working-tree diff for review and merge.
+`usabl init` leaves the evidence file and waivers alone. Run
+`usabl baseline` to draft the evidence file as a working-tree diff for review and merge.
 
 ### 11.2 Stop hook (headline)
 
@@ -7757,10 +7392,11 @@ the same way `usabl check` does.
 A documented entry point that returns the core Result. Teams can call the same check
 from the tests they already run. A starting point, not the main surface.
 
-`checkPage(page, options)` runs the same provider list the CLI runs on a screen. Both build
-it through `makeScanProviders` in `src/providers/core-stack.ts`: the core stack, then one
-provider per design requirement of any kind but doc, the name, heading, landmark, focus order,
-and target size checks included (section 13.1). `checkPage` reads `usabl.config.json` from
+`checkPage(page, options)` and the CLI use `makeScanProviders` in
+`src/providers/core-stack.ts` for the core providers and design checks.
+The helper leaves out the optional Deque and Evinced integrations. A `doc`
+requirement describes output and does not add a scan provider (section 13).
+`checkPage` reads `usabl.config.json` from
 `options.projectRoot` (default: the working directory) and loads the requirements directory it
 names through the same loader as the CLI. It reads the working tree; it does not apply a
 trusted ref. It never searches parent directories. When the caller passes `projectRoot` and
@@ -8163,22 +7799,42 @@ counts in the header.
 
 ## 12. Adoption model
 
-### On or off
+### Installing and configuring usabl
 
-usabl is installed (CLI + stop hook + CI + overlay + Reports, one standard) or
-the team is not using usabl. Mid-task self-check uses the CLI; an MCP wrapper is
-optional. There is no "partial" mode and no per-surface strictness.
+Use Node.js 22 or later and Git 2.30 or later. In the app repository, install
+the package and the matching browser.
 
-Onboarding uses two distinct commands. `usabl init` scaffolds policy: it writes
-`usabl.config.json` and `usabl.routes.json` only (never the evidence floor or waivers)
-and refuses to overwrite without `--force`. `usabl install <target>` wires integrations,
-exactly one per run: `--overlay` (the Vite or webpack plugin; see section 11.3), `--claude` (a Stop hook running `npm exec --no -- usabl
-stop-hook` in `.claude/settings.json`, with a `timeout` of 600 seconds that its command also
-passes to the runner; see section 11.2, Stop time), `--ci` (the generated PR-gate workflow), or
-`--branch-rule` (a read-only check that the protected branch requires the `usabl-required`
-status check and review from code owners, which prints the setting and the `CODEOWNERS` lines
-for `.github/workflows/` and the guarded paths). `init` does not wire CI or overlays, and `install` does not
-scaffold policy.
+```bash
+npm install --save-dev --save-exact usabl@0.3.0
+npx usabl install --browser
+```
+
+Run the app's development server. Use `npx usabl init` for an app or
+`npx usabl init --app packages/web` for a particular app in a monorepo.
+Review the generated configuration and any route manifest. Match the URLs to
+the server. Set `reachedWhen` for each scripted app screen. Choose a selector
+for content unique to the loaded screen (section 8). Commit the configuration
+and routes before running `npx usabl baseline`. Review the new
+`.usabl-evidence.json` before accepting it.
+
+`usabl init --docs` drafts a documentation manifest. After installation, use
+`usabl install` with one target per invocation. Pick the integrations you need.
+They use the same decision rules.
+
+| Target | What it does |
+|---|---|
+| `--browser` | Installs the Chromium revision used by the package. |
+| `--overlay` | Sets up the Vite overlay or gives the webpack configuration steps. |
+| `--claude` | Adds the Claude Code Stop hook. |
+| `--claude-skill` | Adds the `/usabl-check` and `/usabl-fix` skills. |
+| `--cursor` | Adds the Cursor stop hook, command and rule. |
+| `--ci` | Writes the GitHub Actions gate and debt history workflows. |
+| `--docs-ci` | Writes the documentation gate workflow. |
+| `--branch-rule` | Checks the repository's branch rules without changing them. |
+
+Run `npx usabl doctor` to inspect the setup. See the [CI guide](guides/ci-gate.md)
+for engine pinning, code owner review and required checks. Other CI systems
+can use [the shell script](../ci/usabl-gate.sh) from the pinned engine checkout.
 
 `usabl init` looks for the router in `src/App.tsx`, `src/App.jsx`, `src/routes.tsx`,
 `src/router.tsx`, `src/app/routes.tsx`, and `src/app/routes.jsx`, in that order, under the app
@@ -8350,43 +8006,37 @@ Stop hook at the repository root. The Playwright helper reads the
 config only for its design requirements and checks the one page a test hands it, so a run of
 it never reads as idle and it does not apply this rule.
 
-### Brownfield adoption (prove what you touch)
+### Adding usabl to an existing app
 
-A team in year four of a 400-screen console adopts usabl on Monday without mapping 400
-screens on Monday.
+1. Review the screen map and readiness signals. Fix gaps before recording a
+   baseline. The [screen mapping guide](guides/map-screens.md) covers apps
+   where discovery cannot identify a route.
+2. Run `usabl baseline`. By default it scans twice and refuses to record a
+   baseline with coverage gaps. `--partial` records only cleanly scanned
+   screens. It does not make a partially checked change verified.
+3. Review the baseline with a code owner. It records accepted barriers.
+   A change to a guarded file requires review even if it touches no UI.
+4. Edit a mapped file and run `usabl check`. A new deterministic failure can
+   block the change. A gap can leave the result `not_covered`. The result
+   distinguishes both from an idle run.
 
-1. Install usabl (on): CLI, stop hook, CI, overlay, Reports. One standard.
-2. Optional first step: `usabl check` on a surface to see findings and accept an
-   evidence floor before the stop hook blocks anyone.
-3. Most PRs that do not touch UI: non-blocking "nothing to check" outcome.
-4. First UI PR on a page discovery cannot map: `not_covered` until a surface map
-   entry or a parseable route exists. Pages the router already lists do not need a
-   hand-written map entry.
-5. First check of that page: likely a pile of existing findings. A code owner accepts
-   the evidence floor (and maybe a few waivers). That is one `approval_required` commit.
-6. Next PR on that page: full default stack. A problem at an identity the floor does not
-   hold, or above the count it recorded there, blocks. Recorded ones stay visible debt. A
-   fix that two scans of main confirm closes its slot on its own (see Debt history in
-   section 9); the committed floor comes down only through `usabl floor prune` or a new
-   baseline. A waiver becomes inert on its expiry date and never edits the floor.
+### Existing barriers and deadlines
 
-Coverage grows as the team works. It does not require Design to declare epic scope.
+`usabl floor prune` can lower the committed floor after a clean scan shows
+fewer barriers. `usabl baseline` can replace it under review. If debt history
+is available, two confirming scans of the default branch can lower what the
+gate accepts without editing the committed file (section 9).
 
-### Ratchet
-
-Same full check every time. Existing findings are the floor. New findings are
-regressions. The committed floor changes only when `usabl floor prune` writes a new one
-after a clean scan observed fewer barriers, or when `usabl baseline` re-drafts it under
-review, and it never silently grows. What a run accepts can only shrink without review:
-once two scans of main confirm a fix, the debt history lowers the accepted count for that
-identity (section 9). Accepting new debt stays human.
+A team can enforce deadlines on accepted barriers. Overdue debt on a screen
+known to be affected can block a change. Debt on an additional screen checked
+for shared code produces a warning. See section 9 for the rules on missing
+history, fixed barriers and active waivers.
 
 ### Waivers
 
-One finding, owned, expiring. Not "this page is advisory." Required fields: rule,
-surface, scope, owner, reason, approvedBy, created, expires. An expired waiver is inert:
-the finding is then carried if the evidence floor holds its identity, and blocks only if
-it is new against the floor.
+A waiver records the rule, surface, scope, owner, reason, approver and creation
+and expiry dates. After expiry, the gate applies the current floor and any
+enforced deadlines again. A waiver never edits the floor.
 
 ### What adoption is NOT
 
@@ -8899,32 +8549,35 @@ was scanned.
 
 ## 14. Reports (accessible docs output)
 
-The deck calls this surface "Reports." It is distinct from documentation checking
-(sections 3, 7.6, 8): checking scans product docs for barriers, while Reports generates
-publishable accessibility artifacts from an already-verified run. The command is
-`usabl docs`.
+`usabl docs` generates a report from a run. It can produce output even when
+the run has no receipt. Use `usabl check` to assess a change, including
+changes to documentation pages listed in `usabl.docs.json`.
 
 ### What it generates
 
-After a verified run, produce published documentation from verified evidence plus
-approved content requirements:
+- **Alt-text manifest.** Content requirements supply the text and approval
+  state. For screens without those requirements, usabl can draft entries
+  from images it found. A page-derived entry always remains a draft.
+  Coverage of a screen alone cannot prove the text matched one selector.
+- **Announcement snippets.** Each entry contains the tokens recorded at a
+  keyboard stop. These are previews generated from browser observations.
+- **Keyboard paths.** Each path records the order of the stops, the elements
+  and the observations at those stops.
 
-- **Alt-text manifest:** element, approved text, status (draft/approved), evidence link.
-- **Announcement snippets:** per surface, what a screen reader would announce at each
-  interactive stop.
-- **Keyboard paths:** the Tab order through each surface with the announcement at each
-  stop.
+### Drafts and approvals
 
-### AI drafts, humans approve
-
-AI can propose alt text or doc copy. usabl publishes only entries with
-`status: 'approved'`. Draft entries are visible but clearly labeled.
+The report can contain both draft and approved entries. A person reviews
+content requirements before marking them approved. The transcript entries
+remain drafts. An evidence reference on a keyboard stop links it to a
+covered screen in a verified run. It cannot establish what a particular
+screen reader spoke.
 
 ### Bound to evidence
 
-Each DocArtifact is bound to the code state via `boundToReceipt`, and records the git tree
-it was made from in `sourceTree`: the receipt's tree when the run minted one, otherwise the
-tree `usabl docs` read before the run. A report is marked stale wherever it is listed or read
+An artifact can link to a verified receipt through `boundToReceipt`.
+If the report links to a receipt, the `sourceTree` field identifies the source
+files that receipt covers. Otherwise it identifies the files `usabl docs`
+read before the run. A report is marked stale wherever it is listed or read
 against a tree other than its own, and also when it records no tree or the current tree cannot
 be read: the artifact gets `stale: true` and a `staleReason` that names both trees and says to
 run `usabl docs` again. `usabl docs` reads the tree before and after the run, so a file saved
@@ -8955,11 +8608,12 @@ change the tree and does not mark a report stale.
 
 ### How to run it
 
-`usabl docs` runs a full check and prints an `{ artifacts: [...] }` JSON envelope on
+`usabl docs` runs checks and prints an `{ artifacts: [...] }` JSON envelope on
 stdout, or, with `--html`, renders the same artifacts as one accessible, self-contained
 HTML page. It is a generator, not a gate: it always exits 0 and never mints a verdict.
 Announcement snippets and keyboard paths come from the run transcript; the alt-text
-manifest comes from configured content requirements. Surfaces the run did not verify
+manifest comes from configured content requirements or the images on a
+page. Surfaces the run did not verify
 carry no `evidenceRef`, so unverified state cannot masquerade as proof. The same
 projection is available to library callers as `projectDocs` and `collectDocArtifacts`
 from the `usabl/docs` export.
@@ -9008,15 +8662,14 @@ not see, gets no drafted manifest.
 
 ---
 
-## 15. Future checks (easy to add)
+## 15. Proposed checks
 
-What makes them cheap to add:
+These are ideas for additional checks. Section 13.1 describes the target size
+check that already runs for approved design requirements. The proposal here
+would measure interactive elements without a written requirement.
 
-- The Page interface already supports viewport, zoom, reduced motion, computed style,
-  and screenshot.
-- The provider interface is open (any `layer` string, returns `Draft[]`).
-- The gate filters on `evidenceClass`, not on a closed list of layers.
-- Adding a provider never requires touching gate, guard, coverage, or receipts.
+A provider can return `Draft[]` or a `ProviderOutput` with additional evidence.
+The gate uses `evidenceClass` to decide which findings can block a change.
 
 ### Sketches
 
@@ -9269,49 +8922,54 @@ These times came from a shared eight-core machine with a load average of about 1
 
 ## 19. Fixture app and oracle
 
-A small PatternFly console with real routes: Overview, Clusters, Workloads, Settings,
-on a shared AppShell, plus a shared StatusBadge used by two pages (proves coverage
-fan-out). One switch (`?variant=broken` or `?variant=clean`) toggles only the planted
-defects.
+The [sample app at the tested commit](https://github.com/usabl-dev/usabl-app/tree/238f2e6d0f8e88fab66df825a6d032e61ba2d210)
+has four screens. The [demo integration test](../test/integration/hero-bug-flip.test.ts)
+defines the expected results, also called the test oracle. The
+[sample app guide](guides/proof-loop.md) shows how to reproduce the check
+using the published package.
 
-- Clean: zero findings (no false positives).
-- Broken: exactly the planted count (any drift is a harness bug).
+In the sample app, `npm run demo:break` edits `src/demo/scenarios.ts`. All four
+screens depend on that file. A preview URL by itself leaves the tracked
+source unchanged. Run `npm exec --no -- usabl check` after the edit.
 
-Planted defects on the broken Clusters page:
+### Expected results for 0.3.0
 
-1. A kebab row-action toggle with no accessible name (catches `pf-icon-button-name`).
-2. That same toggle missing aria-expanded (catches `pf-kebab-expanded-state`).
-3. A modal that does not return focus on Escape (catches `pf-modal-focus-return`).
-4. A success toast with no live region (catches `pf-toast-live-region`).
-5. Every row's action button named "Actions" (catches `pf-row-action-name-unique`).
+The broken state returned `regression`, exit 1 and no receipt. These were the
+ten new findings. Several rules can flag the same control.
 
-Planted defects on the broken Workloads page (so rules 3, 6, and 8 have an oracle):
+| Screen | Rule | Count |
+|---|---|---|
+| Clusters | `pf-focus-into-dialog` | 1 |
+| Deployments | `button-name` | 1 |
+| Deployments | `keyboard-walk-unnamed-interactive` | 1 |
+| Deployments | `pf-icon-button-name` | 1 |
+| Deployments | `pf-kebab-expanded-state` | 1 |
+| Deployments | `pf-row-action-name-unique` | 3 |
+| Deployments | `pf-toolbar-labeled-when-repeated` | 2 |
 
-6. A dialog or menu that does not move focus inside on open (catches
-   `pf-focus-into-dialog`).
-7. A table whose headers are not associated, or an empty/loading state that is not
-   announced (catches `pf-table-header-assoc`).
-8. Two repeated toolbars with no distinguishing accessible name (catches
-   `pf-toolbar-labeled-when-repeated`).
+Overview and Settings had no findings. After `npm run demo:repair`, the same
+check returned `verified`, exit 0 and a receipt. The repair keeps the demo
+label changed so usabl still has a change to check. Both runs reached all
+four screens without coverage gaps.
 
-Keep Settings identical in both variants to prove no false positives. The `?variant=`
-switch lives in the fixture app, not on `ScreenScan`.
+Compare the affected and scanned screens, gaps, rule names and counts. A
+matching total alone can hide a missed rule. These results describe this
+fixture and version. Section 25 covers the separate sensitivity catalog.
 
 ---
 
 ## 20. Build priorities
 
-When scope must shrink, detection breadth goes first. Overlay and Reports stay.
-Mid-task self-check via CLI stays; the MCP wrapper is optional (section 11.5).
+The original build plan prioritized the gate, receipt checks, policy review,
+four verdicts, announcement preview, overlay, reports and command-line
+self-check. It allowed fewer PatternFly checks if time ran short. The 0.3.0
+release includes all eight rules listed in section 7.2.
 
-### Cut line (dropped first)
-
-1. `pf-toolbar-labeled-when-repeated`.
-2. `pf-row-action-name-unique` and `pf-table-header-assoc`.
-3. MCP wrapper (if the core loop is not solid yet).
-
-Never cut: the gate, receipt fast-path, config-guards-itself, CODEOWNERS, four-verdict
-output, announcement preview, overlay, Reports, CLI mid-task self-check.
+[The release notes](releases/v0.3.0.md) describe the shipped changes.
+Pilot work still includes independent onboarding, manual keyboard and
+screen reader testing, adoption on another project, voice calibration and
+measuring outcomes. The demo results in section 19 do not settle those
+questions.
 
 ---
 
@@ -9335,8 +8993,9 @@ output, announcement preview, overlay, Reports, CLI mid-task self-check.
 - Local enforcement is tamper-evident, not tamper-proof. CI reads policy from the trusted
   base ref, so a pull request cannot change the policy it is judged against; the head code
   it scans is still the pull request's own.
-- Discovery misses bundler aliases, computed imports, and unparseable routes. Those
-  are honest `not_covered`, never silent passes.
+- Discovery reads supported TypeScript paths and Vite aliases. Computed
+  imports and routes can still leave gaps. Check the screen map and the
+  coverage report. Section 8 lists what the discovery code can infer.
 - Identity-weak rules (missing accessible name) use count-based identity because you
   cannot honestly key an unnamed element by name.
 - Session pinning is best-effort (stored in a private per-user dir, clearable by the OS
@@ -9347,40 +9006,106 @@ output, announcement preview, overlay, Reports, CLI mid-task self-check.
 
 ## 22. Config file
 
+This is the [sample app configuration](https://github.com/usabl-dev/usabl-app/blob/238f2e6d0f8e88fab66df825a6d032e61ba2d210/usabl.config.json)
+used for the release test in section 19. Each scripted screen has a
+`reachedWhen` selector. For your app, run `usabl init` and choose selectors
+specific to your screens. The sample's selectors depend on its own markup.
+
 ```json
 {
   "appBaseUrl": "http://127.0.0.1:5173",
-  "uiFileGlobs": ["fixtures/app/src/**"],
+  "uiFileGlobs": [
+    "src/App.tsx",
+    "src/index.css",
+    "src/pages/*.tsx",
+    "src/components/DemoControls.tsx",
+    "src/components/DemoModal.tsx",
+    "src/components/PageHeader.tsx",
+    "src/components/StatusBadge.tsx",
+    "src/demo/scenarios.ts",
+    "src/lib/variant.ts"
+  ],
   "discovery": {
-    "routerFile": "fixtures/app/src/App.tsx",
+    "routerFile": "src/App.tsx",
     "wideBlastGlobs": [
-      "fixtures/app/src/main.tsx",
-      "fixtures/app/src/App.tsx",
-      "fixtures/app/src/**/*.css",
-      "fixtures/app/index.html",
-      "fixtures/app/vite.config.ts"
+      "src/App.tsx",
+      "src/main.tsx",
+      "src/**/*.css",
+      "index.html",
+      "vite.config.ts"
     ]
   },
   "surfaces": [
     {
+      "id": "overview",
+      "url": "http://127.0.0.1:5173/",
+      "reachedWhen": "#environment-title",
+      "overridesDiscoveredRoute": true,
+      "files": [
+        "src/App.tsx",
+        "src/index.css",
+        "src/pages/Overview.tsx",
+        "src/components/DemoControls.tsx",
+        "src/components/PageHeader.tsx",
+        "src/components/StatusBadge.tsx",
+        "src/demo/scenarios.ts"
+      ]
+    },
+    {
+      "id": "deployments",
+      "url": "http://127.0.0.1:5173/deployments",
+      "reachedWhen": "#deployment-search",
+      "overridesDiscoveredRoute": true,
+      "files": [
+        "src/App.tsx",
+        "src/index.css",
+        "src/pages/Deployments.tsx",
+        "src/components/DemoControls.tsx",
+        "src/components/PageHeader.tsx",
+        "src/components/StatusBadge.tsx",
+        "src/demo/scenarios.ts"
+      ]
+    },
+    {
       "id": "clusters",
       "url": "http://127.0.0.1:5173/clusters",
-      "files": ["fixtures/app/src/ClustersPage.tsx"]
+      "reachedWhen": "#cluster-list-title",
+      "overridesDiscoveredRoute": true,
+      "files": [
+        "src/App.tsx",
+        "src/index.css",
+        "src/pages/Clusters.tsx",
+        "src/components/DemoControls.tsx",
+        "src/components/DemoModal.tsx",
+        "src/components/PageHeader.tsx",
+        "src/components/StatusBadge.tsx",
+        "src/demo/scenarios.ts",
+        "src/lib/variant.ts"
+      ]
+    },
+    {
+      "id": "settings",
+      "url": "http://127.0.0.1:5173/settings",
+      "reachedWhen": "#notification-email",
+      "overridesDiscoveredRoute": true,
+      "files": [
+        "src/App.tsx",
+        "src/index.css",
+        "src/pages/Settings.tsx",
+        "src/components/DemoControls.tsx",
+        "src/components/PageHeader.tsx",
+        "src/demo/scenarios.ts"
+      ]
     }
   ],
-  "requirements": "requirements/",
   "guardedPaths": [
     "usabl.config.json",
     "usabl.routes.json",
-    "src/providers/rulepack",
-    "src/gate",
-    "src/trust",
     ".usabl-evidence.json",
     ".usabl-waivers.json",
-    ".github/workflows/usabl-gate.yml",
-    "requirements/"
-  ],
-  "readyTimeoutMs": 60000
+    ".github/workflows",
+    ".github/CODEOWNERS"
+  ]
 }
 ```
 
@@ -9531,16 +9256,17 @@ refused until it declares the override or takes a different id. There is no safe
 answer, which is why usabl asks instead of guessing. Configs written by `usabl init` before this
 change need `"overridesDiscoveredRoute": true` added to their surfaces.
 
-`guardedPaths` is additive. The four policy files (`usabl.config.json`,
-`usabl.routes.json`, `.usabl-evidence.json`, `.usabl-waivers.json`) are force-guarded by
-`ALWAYS_GUARDED` whether or not they are listed here, and the requirements directory is
-added when `requirements` is set. Listing rule modules, the gate, the trust code, and the
-gate workflow puts them under the same `approval_required` review.
+`guardedPaths` adds paths to the five files usabl always protects.
+Those files are `usabl.config.json`, `usabl.docs.json`, `usabl.routes.json`,
+`.usabl-evidence.json` and `.usabl-waivers.json`. Setting `requirements`
+also protects that directory. Changes to protected paths need approval.
 
-`surfaces[].reachedWhen` is optional. It is the screen's readiness signal: a CSS selector string,
-or an object with a `selector`, a `response` path, or both, every one of which has to hold for the
-screen to count as seen. See "Limits of detecting that a screen was not reached signed in" in
-section 8 for exactly when each part holds, what the loader refuses, and what it does not prove.
+Set `surfaces[].reachedWhen` for each scripted app screen. The config accepts
+a missing field, but a scripted app screen without a signal leaves a coverage
+gap. Static pages and documentation screens can omit the signal.
+Use a CSS selector string or an object with a `selector`, a `response` path
+or both. Every signal you specify must match. Section 8 explains how usabl
+checks the signals and what they can establish.
 
 `readyTimeoutMs` is optional and defaults to 60000. It is the whole budget for one screen
 to navigate, for its network to go quiet, for its DOM to stop changing, and, when the surface
@@ -9635,6 +9361,9 @@ There is no `notCovered` mode key. When usabl is on, `not_covered` blocks. Idle
 
 ## 23. Rule validation and prioritization
 
+This section proposes a study of real bugs. It has no measured detection
+rate yet. The demo and the sensitivity catalog use deliberate defects.
+
 ### Data sources
 
 - PatternFly GitHub issues labeled accessibility or a11y.
@@ -9652,25 +9381,19 @@ explicitly allowed data. No customer names in the repo.
 3. Run the current rule set against reproductions of the bugs where possible.
 4. Count: of N real bugs, the rules catch M. Report that number honestly.
 
-### Why this matters
+### How to use the results
 
-"We ran these rules against 30 real PatternFly bugs and caught 22 of them" is
-evidence a reader can check. It validates the rule set against real pain, not
-contrived fixtures. It also prioritizes: if a class of bug appears ten times in
-the sample and no rule catches it, that rule goes to the top of the backlog.
+Report which bugs the tests reproduced and which they missed. Keep cases
+that could not be tested separate. Use recurring misses to prioritize new
+rules. Compare checks on the same input because different rules can find
+the same barrier.
 
 ### Rule selection rationale
 
-The eight PF rules were chosen because they represent composition mistakes that:
-- Are outside what the axe-core provider reports. The rulepack is a separate provider,
-  and the focus rules need the component exercised. The one recorded comparison: a
-  standalone axe run reported zero violations on the broken fixture dialog while
-  `pf-focus-into-dialog` and `pf-modal-focus-return` failed.
-- Real screen-reader users encounter regularly in PatternFly apps.
-- Can be shown in a short run (visible on screen, audible in the transcript).
-
-The five focus/interaction rules (1-5) carry the proof loop. The three structural rules
-(6-8) add breadth. The cut line drops structural rules first.
+The eight PatternFly rules cover how components work together. Six inspect
+the rendered page. Two interact with it to check focus (section 7.2).
+For example, the Clusters test in section 19 checks whether focus moves
+into a dialog when it opens.
 
 ---
 
@@ -9709,18 +9432,17 @@ If too many files are `not_covered`, teams lose trust in the tool. Mitigations:
 
 ### Verified-verdict-rate
 
-The fraction of **UI-touching** changes the tool can actually verify (versus marking
-`not_covered`). Idle / nothing-to-check runs are not in the denominator. Measured on
-a real PatternFly surface, not the fixture app.
-
-- **Target:** state whatever the number is, honestly. A rate above 70%
-  on a real surface is strong. Below 50% needs explanation.
-- **Measured by:** the maintainer, on a real-repo smoke pass.
-- **Reported as:** one number, cited honestly.
+This proposed measure asks how often usabl can verify a UI change on a real
+project. Exclude idle runs. Report the number of UI changes, the outcome
+counts and which changes lacked coverage. A regression and a gap have
+different causes. The [PatternFly example](releases/v0.3.0.md#a-button-loses-its-name)
+checked one deliberate edit. It provides no estimate of that rate.
 
 ### Stop-hook policy gate for `not_covered`
 
-Do not lock this by philosophy alone. Tie behavior to the real-repo number:
+The current hook can block a first stop on `not_covered` (section 11.2).
+The following thresholds were proposed for a future review. The hook does
+not switch behavior based on a measured rate.
 
 - If `not_covered` is rare (for example, <=10% of UI-touching runs), keep hard block.
 - If `not_covered` is common, switch to the existing one-continuation loud allow path
@@ -9891,13 +9613,11 @@ the file. Preview rules are not listed.
 
 ## 26. Screen-reader validation
 
-**Validation reader (Orca on Linux).** Orca is the first reference reader. guidepup
-automates VoiceOver and NVDA only, not Orca, so Orca is captured another way: Orca runs
-with no speech server and writes each utterance it sends to speech as a `SPEECH OUTPUT`
-line in its debug log, and the harness reads those lines as text. No audio is produced
-or recorded. This replaces the two options this section named before, a
-speech-dispatcher log module and a manual transcription pass: the debug log is what Orca
-sent to speech, needs no sound device, and was stable across runs in the Phase 0 spike.
+**Reference reader.** The initial experiment used Orca on Linux. It read
+`SPEECH OUTPUT` lines from Orca's debug log without recording audio. That
+experiment ran outside usabl. The npm package does not start Orca, NVDA or
+VoiceOver. To compare recorded captures, supply them to
+`usabl verify calibration --transcripts`.
 
 **The calibration harness (`usabl verify calibration`).** It lives in
 `src/measure/calibration/` and is measurement only: nothing on the run or gate path
@@ -9981,32 +9701,24 @@ imports it, and a test proves that. What exists:
   from recorded files says so and carries the first 12 characters of each file's
   SHA-256. The command mints no verdict and no receipt.
 
-What does not exist yet:
+### What remains open
 
-- Live Orca capture. On a machine with Orca, the harness still reports Orca as "not
-  implemented". It needs a private display, a session bus, and the accessibility bus;
-  on the development machine the session bus could not be started without the
-  `dbus-daemon` package. It is planned for a Linux CI runner.
-- NVDA and VoiceOver capture through guidepup on Windows and macOS runners, planned
-  after the v0.3.0 release. They plug into the same source shape with no change to the
-  report.
-- The `stop-role` rule. Its corpus cases are in place; until the rule lands, the report
-  says the class has no usabl data.
-- A measurement. The harness has not measured any screen reader. With no reader capture,
-  `usabl verify calibration` says so, writes nothing, claims no agreement, and exits 3.
-  The only Orca numbers are the Phase 0 spike's, taken outside the product, and no
-  obligation class is promoted.
+- **Live capture.** The [reader sources](../src/measure/calibration/source.ts)
+  report live Orca, NVDA and VoiceOver capture as unimplemented. With no capture
+  files, `usabl verify calibration` exits 3 without writing a report or giving
+  an agreement score.
+- **Keyboard stop roles.** The [keyboard walk](../src/providers/keyboard-walk/stop-role.ts)
+  includes the `stop-role` check (section 7.5.2). It is advisory by default.
+  The [calibration source](../src/measure/calibration/usabl-source.ts) records
+  `silent-change` outcomes and does not yet record `stop-role` outcomes.
+  The corpus has stop-role cases, but that comparison reports `no-usabl-data`.
+- **Human validation.** The 0.3.0 release evidence contains no measured
+  agreement from a real reader using this command. The repository's
+  `promotedObligations` list is empty.
 
-The in-run announcement preview is derived from the accessibility tree captured during
-the transcript, not from a real screen reader; its honesty class is "preview, not real
-AT." usabl also ships its own headless virtual screen reader provider
-(`makeVirtualSrProvider`, the voicing lane), which runs the voice requirements a team
-writes and emits preview evidence unless an obligation class is promoted (section 7.5); it is
-usabl's own code, not the npm
-`@guidepup/virtual-screen-reader` package, which is not a dependency in v0.2.0. The
-engine is screen-reader-agnostic; the validation harness measures the virtual-SR
-transcript's fidelity to a real reader, not to one product. That harness is described
-above; it has not measured a reader yet.
+The in-run announcement preview comes from browser observations. The
+`makeVirtualSrProvider` export checks a team's voice requirements. It does
+not capture a screen reader's speech. See section 7.5 for promotion rules.
 
 If text-to-speech is used in a recording, label it "synthesized from the announcement
 transcript" and never imply it is live screen-reader output.
@@ -10027,39 +9739,24 @@ Credibility checks before publishing a recording:
 
 ## 27. Settled decisions
 
-| Decision | Answer |
+| Topic | Status in 0.3.0 |
 |---|---|
-| Product name | usabl |
-| AI coding assistant for stop hook | Claude Code (Stop lifecycle event) |
-| Target design system | PatternFly v6 |
-| Repo | github.com/usabl-dev/usabl (public, Apache-2.0) |
-| Stack | TypeScript on Node 22, Vitest, Playwright, axe-core |
-| Adoption model | On or off. No modes. Advisory findings surface and never block (advisory lane, not a mode). |
-| Idle vs not_covered | Nothing to check is explicit informational allow, not `not_covered`. |
-| Partial scans | Forbidden for `verified`. Full affected set or `not_covered`. |
-| notCovered behavior | Not a config knob. Default hard block; recalibrate from the real-repo `not_covered` rate. |
-| Overlay / Reports | Built. Not on the cut line. |
-| CLI | Built. Foundation; all surfaces call it. |
-| Mid-task self-check | Built via CLI (Bash). Same Result as MCP. |
-| MCP wrapper | Optional, not built. Discoverability vs a fourth transport (section 11.5). |
-| IDE / LSP extension | Out. Overlay + CLI cover hand-coding. |
-| Other assistants (Cursor, Copilot) | Seam: same CLI + hook/MCP adapter. Claude Code and Cursor ship today (section 11.7). |
-| Storybook addon | Later seam (section 11.8). |
-| How many PF rules | Eight, with a cut line (structural rules first). |
-| Validation reader | Orca on Linux; its spoken output is read as text from its debug log and compared offline with usabl's transcript by `usabl verify calibration` (section 26). Live Orca capture is not built yet. |
-| Evidence labels | Each draft records its evidence class. Preview findings are advisory. |
-| Design intake in scope | usabl reads YAML requirements. The Figma importer drafts YAML for review. |
-| Reports in scope | Generate the three artifacts, bound to receipt. |
-| Documentation checking | Shipped in v0.2.1. Same engine, `profile: 'docs'`, activated by a `usabl.docs.json` manifest. One verdict, or none, across app and docs. |
+| Distribution | [usabl on npm](https://www.npmjs.com/package/usabl/v/0.3.0), Apache-2.0, Node.js 22 or later. |
+| Development | [Public repository](https://github.com/usabl-dev/usabl). [Outside contributions](../CONTRIBUTING.md) are welcome. |
+| Stack | TypeScript, Vitest, Playwright, Chromium and axe-core. |
+| Design systems | Eight PatternFly rules and seven RHDS rules. Sections 7.2 and 7.2.1 describe when they run. |
+| Enforcement | Section 1 lists the verdicts. An incomplete scan cannot verify a change. Advisory findings do not decide a verdict. |
+| Integrations | Teams choose the command line, Playwright, browser overlay, pull request checks and assistant integrations they need. Claude Code and Cursor have stop hooks. |
+| Mid-task check | The command line supports `usabl check --self-check`. An MCP server, editor extension and Storybook add-on remain outside the release. |
+| Design input | YAML requirements and a Figma importer that produces drafts for review. |
+| Documentation | A manifest adds rendered pages to a scan. `usabl docs` generates reports with evidence references when available. |
+| Screen reader validation | The calibration command accepts recorded captures. Live capture and measured agreement remain open (section 26). |
 
 ### Still to decide
 
-| Decision | Who decides | When |
-|---|---|---|
-| Real PatternFly repo for the smoke pass | The maintainer | Open |
-| Verified-verdict-rate target to state publicly | The maintainer | After measurement |
-| Real bug sample for rule validation | The maintainer | Open |
-| MCP wrapper vs Bash-only mid-task check | The maintainer | Open |
+- Which real bugs to include in the validation study (section 23).
+- Which project and measurement period to use for the pilot metrics (section 25).
+- Whether a separate MCP integration would help beyond the current command line.
 
 ---
 
