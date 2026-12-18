@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; script-src 'sha256-uc6jp+u5qwhS8Y39g493CRFKfvyOZGx2CHXqvxhounE='; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; script-src 'sha256-qwxuN2HTOpJ9w98js1WYxTjOr/D+fylAfgSGAuK3nM0='; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <meta name="referrer" content="no-referrer" />
     <meta name="robots" content="noindex, nofollow, noarchive" />
@@ -650,7 +650,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
                     <span class="run-state"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#pass"/></svg>No new findings</span>
                   </li>
                 </ul>
-                <div class="run-summary" role="status" aria-atomic="true">
+                <div class="run-summary">
                   <strong class="issue" data-before>Regression</strong>
                   <strong data-after hidden>Verified</strong>
                   <span data-before>4 screens, 10 new findings</span>
@@ -694,7 +694,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
               <label for="restored">Name restored</label>
             </fieldset>
             <div class="file"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#file"/></svg><code>src/app/Dashboard/Dashboard.tsx:6</code></div>
-            <div role="status" aria-atomic="true">
+            <div>
               <div id="missing-result">
                 <div class="snippet">
                   <code><span>&lt;button&gt;</span><br />&nbsp;&nbsp;&lt;RefreshIcon /&gt;<br /><span>&lt;/button&gt;</span></code>
@@ -835,12 +835,37 @@ npx usabl install --browser</code></pre>
     </footer>
     <div role="status" id="copy-status" aria-atomic="true"></div>
     <script>
+      // Announce a single text change. Showing and hiding several nodes can drop or join words.
+      function resultStatus(controls, initial) {
+        const status = document.createElement("span");
+        status.className = "visually-hidden";
+        status.setAttribute("role", "status");
+        status.setAttribute("aria-atomic", "true");
+        status.setAttribute("aria-live", "off");
+        status.textContent = initial;
+        controls.after(status);
+        // Keep the sample verdict quiet until the reader reaches these controls.
+        controls.addEventListener("focusin", () => status.setAttribute("aria-live", "polite"), { once: true });
+        return message => {
+          if (status.textContent !== message) status.textContent = message;
+        };
+      }
+
       const sample = document.getElementById("sample");
       const runs = sample.querySelector(".run-switch");
+      const summary = sample.querySelector(".run-summary");
+      function runMessage() {
+        const verdict = summary.querySelector("strong:not([hidden])").textContent;
+        const counts = summary.querySelector("span:not([hidden])").textContent;
+        return verdict + ". " + counts + ".";
+      }
+      const announceRun = resultStatus(runs, runMessage());
+      summary.setAttribute("aria-hidden", "true");
       function showRun() {
         const repaired = document.getElementById("after").checked;
         sample.querySelectorAll("[data-before]").forEach(item => { item.hidden = repaired; });
         sample.querySelectorAll("[data-after]").forEach(item => { item.hidden = !repaired; });
+        announceRun(runMessage());
       }
       runs.addEventListener("change", showRun);
       window.addEventListener("pageshow", showRun);
@@ -849,9 +874,16 @@ npx usabl install --browser</code></pre>
 
       const choices = document.querySelector(".choice");
       const restored = document.getElementById("restored");
+      function exampleMessage() {
+        return restored.checked
+          ? "Verified. The button is named Refresh list."
+          : "Regression. The button has no accessible name.";
+      }
+      const announceExample = resultStatus(choices, exampleMessage());
       function showResult() {
         document.getElementById("missing-result").hidden = restored.checked;
         document.getElementById("fixed-result").hidden = !restored.checked;
+        announceExample(exampleMessage());
       }
       choices.addEventListener("change", showResult);
       window.addEventListener("pageshow", showResult);

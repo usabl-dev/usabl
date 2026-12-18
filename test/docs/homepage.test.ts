@@ -52,6 +52,7 @@ it('shows the recorded sample app findings before and after repair by keyboard',
     const after = scan.getByRole('radio', { name: 'After repair' });
     const summary = scan.getByRole('status');
     expect(await before.isChecked()).toBe(true);
+    expect(await scan.locator('.run-summary').innerText()).toContain('4 screens, 10 new findings');
     expect(await rows.count()).toBe(4);
     expect(await rows.nth(0).innerText()).toMatch(/Deployments\s*9 new findings/);
     expect(await rows.nth(1).innerText()).toMatch(/Clusters\s*1 new finding/);
@@ -64,6 +65,7 @@ it('shows the recorded sample app findings before and after repair by keyboard',
     expect(await page.locator(':focus').getAttribute('id')).toBe(await after.getAttribute('id'));
     expect(await summary.innerText()).toContain('Verified');
     expect(await summary.innerText()).toContain('4 screens, 0 new findings');
+    expect(await scan.locator('.run-summary').innerText()).toContain('4 screens, 0 new findings');
     expect((await rows.allInnerTexts()).filter(row => row.includes('No new findings'))).toHaveLength(4);
     expect(await scan.getByText('9 new findings').isVisible()).toBe(false);
     await page.keyboard.press('ArrowLeft');
@@ -85,8 +87,31 @@ it('switches the finding and its fix by keyboard without losing focus', async ()
     expect(await fixed.isChecked()).toBe(true);
     expect(await page.locator(':focus').getAttribute('id')).toBe(await fixed.getAttribute('id'));
     expect(await example.getByRole('status').innerText()).toContain('Verified');
+    expect(await example.locator('#fixed-result').isVisible()).toBe(true);
+    expect(await example.locator('#missing-result').isVisible()).toBe(false);
     await page.keyboard.press('ArrowLeft');
+    expect(await example.locator('#missing-result').isVisible()).toBe(true);
+    expect(await example.locator('#fixed-result').isVisible()).toBe(false);
     expect(await example.getByRole('status').innerText()).toContain('Regression');
+  });
+}, 15_000);
+
+it('gives screen readers one complete status sentence for each selection', async () => {
+  await onHomepage(async page => {
+    for (const [group, first, fixed, broken] of [
+      ['#sample', 'Before repair', 'Verified. 4 screens, 0 new findings.', 'Regression. 4 screens, 10 new findings.'],
+      ['#example', 'Name removed', 'Verified. The button is named Refresh list.', 'Regression. The button has no accessible name.'],
+    ] as const) {
+      const section = page.locator(group);
+      const status = section.getByRole('status');
+      expect(await status.getAttribute('aria-live')).toBe('off');
+      await section.getByRole('radio', { name: first }).focus();
+      expect(await status.getAttribute('aria-live')).toBe('polite');
+      await page.keyboard.press('ArrowRight');
+      expect(await status.textContent()).toBe(fixed);
+      await page.keyboard.press('ArrowLeft');
+      expect(await status.textContent()).toBe(broken);
+    }
   });
 }, 15_000);
 
