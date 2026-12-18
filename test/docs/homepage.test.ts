@@ -83,3 +83,21 @@ it('keeps homepage sections on the page and sends legacy bookmarks to the walkth
     expect(await page.locator('#p4').count()).toBe(1);
   });
 }, 15_000);
+
+it('opens the walkthrough only once when two bookmarks change in the same task', async () => {
+  await onHomepage(async page => {
+    const session = await page.context().newCDPSession(page);
+    await session.send('Page.enable');
+    const target = new URL('usabl-walkthrough.html#p4', home).href;
+    const requests: string[] = [];
+    session.on('Page.frameRequestedNavigation', event => {
+      if (event.url === target) requests.push(event.url);
+    });
+    await Promise.all([
+      page.waitForURL(target),
+      page.evaluate("location.hash = 'start'; location.hash = 'p4'"),
+    ]);
+    expect(requests).toEqual([target]);
+    expect(await page.locator('#p4').count()).toBe(1);
+  });
+}, 15_000);
