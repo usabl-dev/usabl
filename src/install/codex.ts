@@ -26,13 +26,14 @@ export const CODEX_STOP_TIMEOUT_SECONDS = 600;
 export const CODEX_STOP_HOOK_DISPLAY = 'npm exec --no -- usabl stop-hook --codex';
 
 /**
- * The notice the hook command prints when usabl could not run. Codex shows a systemMessage as a
- * warning, and it would not show a line on stderr, so the command prints this inside one JSON
- * object and exits 0. The stop goes on, and the person sees that nothing was checked.
+ * The notice the hook command prints when the usabl Stop hook did not finish. Codex shows a
+ * systemMessage as a warning, and it would not show a line on stderr, so the command prints this
+ * inside one JSON object and exits 0. The stop goes on, and the person sees that nothing was checked.
  *
- * Every failure before usabl answers reaches this same notice, so it names what to check for each
- * cause: npm not found in the shell Codex runs the hook in, usabl not installed in the project, an
- * older usabl that does not know --codex and exits 2, and a usabl that failed before it answered.
+ * The fallback runs whenever the command before it exits with a code other than 0: npm not found in
+ * the shell Codex runs the hook in, usabl not installed in the project, an older usabl that does not
+ * know --codex and exits 2, and a usabl that started and then failed. So the text says the hook did
+ * not finish, which is true for each cause, and names what to check for each.
  *
  * This text is part of the hook command, and so is every other part of codexStopHookCommand.
  * Codex ties a developer's trust to the exact command text. A change to any of it makes every
@@ -40,21 +41,24 @@ export const CODEX_STOP_HOOK_DISPLAY = 'npm exec --no -- usabl stop-hook --codex
  * they do. It is a constant of its own, not the not-installed line the other hosts share, so a
  * rewording there cannot change this command.
  *
- * It holds only letters, digits, spaces, and the characters . , - so it needs no escape in JSON
- * or inside a single-quoted shell word, and a person can read the command as Codex shows it.
+ * It holds only letters, spaces, commas, periods, and hyphens, so every shell reads the command the
+ * same way, it needs no escape in JSON or inside a single-quoted shell word, and a person can read
+ * the command as Codex shows it.
  */
 export const CODEX_HOOK_NOT_RUN_TEXT =
-  'NOT verified - the usabl Stop hook could not run, so nothing was checked on this stop. ' +
+  'NOT verified - the usabl Stop hook did not finish, so this stop was not checked. ' +
   'Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, ' +
-  'and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor.';
+  'and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor. ' +
+  'If doctor finds nothing wrong, run usabl check --self-check in a terminal and read what it prints.';
 
 // Everything in the command after the time limit. Codex runs it with the session's shell and -c
 // (bash, zsh, or sh), or with $SHELL -lc (or /bin/sh -lc) when the session has no detected shell,
 // so it uses only syntax that bash, zsh, and sh read the same way, and needs no login profile: one
 // level of single quotes and no backslash. npm exec --no runs the usabl installed in the project,
 // or a global one, and never downloads a package. npm's own output is silenced. usabl's stop-hook
-// command exits 0 when it answers, so the echo runs only when usabl did not run. It is written out
-// here, not built from the prefix the other hosts share, so no change elsewhere can move it.
+// command exits 0 when it answers, so the echo runs only when the command did not exit 0: usabl
+// did not start, or it started and failed. It is written out here, not built from the prefix the
+// other hosts share, so no change elsewhere can move it.
 const CODEX_STOP_RUN =
   `npm_config_loglevel=silent npm exec --no -- usabl stop-hook --codex || echo '{"systemMessage":"${CODEX_HOOK_NOT_RUN_TEXT}"}'`;
 

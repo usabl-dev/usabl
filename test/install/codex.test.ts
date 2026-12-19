@@ -24,23 +24,24 @@ import {
 import { STOP_HOOK_TIMEOUT_ENV } from '../../src/surfaces/stop-hook-deadline.js';
 import { quotedOffInputs, TOML_BACKSLASH } from './codex-hooks-off-inputs.js';
 
-// The notice the command prints when usabl could not run, typed out in full.
+// The notice the command prints when the usabl Stop hook did not finish, typed out in full.
 const NOTICE =
-  'NOT verified - the usabl Stop hook could not run, so nothing was checked on this stop. ' +
+  'NOT verified - the usabl Stop hook did not finish, so this stop was not checked. ' +
   'Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, ' +
-  'and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor.';
+  'and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor. ' +
+  'If doctor finds nothing wrong, run usabl check --self-check in a terminal and read what it prints.';
 
 // The command for a limit of 600 seconds, typed out in full. It is not built from the source's
 // constants, so a change to any of them shows here. Codex asks every developer to trust a changed
 // command again, so this string must not change without a release note that says so.
 const PINNED_600 =
   'USABL_STOP_HOOK_TIMEOUT=600 npm_config_loglevel=silent npm exec --no -- usabl stop-hook --codex || echo ' +
-  `'{"systemMessage":"NOT verified - the usabl Stop hook could not run, so nothing was checked on this stop. Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor."}'`;
+  `'{"systemMessage":"NOT verified - the usabl Stop hook did not finish, so this stop was not checked. Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor. If doctor finds nothing wrong, run usabl check --self-check in a terminal and read what it prints."}'`;
 
 // The same command for a limit of 900 seconds, typed out in full.
 const PINNED_900 =
   'USABL_STOP_HOOK_TIMEOUT=900 npm_config_loglevel=silent npm exec --no -- usabl stop-hook --codex || echo ' +
-  `'{"systemMessage":"NOT verified - the usabl Stop hook could not run, so nothing was checked on this stop. Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor."}'`;
+  `'{"systemMessage":"NOT verified - the usabl Stop hook did not finish, so this stop was not checked. Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor. If doctor finds nothing wrong, run usabl check --self-check in a terminal and read what it prints."}'`;
 
 // The file usabl writes to a project with none, typed out in full.
 const CANONICAL_FILE = `{
@@ -136,8 +137,10 @@ describe('the Codex Stop hook command', () => {
 
   it('prints a notice that names what to check, and needs no escape in JSON or in a single-quoted shell word', () => {
     expect(CODEX_HOOK_NOT_RUN_TEXT).toBe(NOTICE);
-    expect(NOTICE).toMatch(/^[A-Za-z0-9 .,-]+$/);
-    expect(CODEX_HOOK_NOT_RUN_TEXT).toMatch(/^[A-Za-z0-9 .,-]+$/);
+    // Only letters, spaces, commas, periods, and hyphens, so every shell reads the command the same
+    // way and the echoed text is valid JSON.
+    expect(NOTICE).toMatch(/^[A-Za-z .,-]+$/);
+    expect(CODEX_HOOK_NOT_RUN_TEXT).toMatch(/^[A-Za-z .,-]+$/);
     expect(CODEX_HOOK_NOT_RUN_TEXT.startsWith('NOT verified - ')).toBe(true);
     const echoed = CODEX_STOP_HOOK_COMMAND.slice(CODEX_STOP_HOOK_COMMAND.indexOf("'") + 1, CODEX_STOP_HOOK_COMMAND.lastIndexOf("'"));
     expect(JSON.parse(echoed)).toEqual({ systemMessage: CODEX_HOOK_NOT_RUN_TEXT });
