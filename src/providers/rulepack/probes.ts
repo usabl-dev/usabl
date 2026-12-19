@@ -267,6 +267,22 @@ async function menuOpenFor(ctx: ProviderContext, toggle: ElementRef): Promise<bo
   return false;
 }
 
+// What the menu focus finding says. The probe opens the menu with a mouse click (page.click) and
+// reads focus. It presses no key before it looks, so the text names the click and where focus was,
+// and says nothing about Tab or any other way to reach the items. A focus read that fails gives
+// the text that is known to hold, focus outside the menu, so the read can never turn the finding
+// into a probe failure.
+async function menuFocusLeftText(ctx: ProviderContext, toggleSelector: string): Promise<string> {
+  let onToggle = false;
+  try {
+    onToggle = await ctx.page.activeElementIs(toggleSelector);
+  } catch {
+    onToggle = false;
+  }
+  const where = onToggle ? 'on the toggle' : 'outside the menu';
+  return `The check opened this menu with a mouse click on the toggle. Focus did not move into the menu in the time the check waited. When the check looked, focus was ${where}. The check did not test other ways to reach the menu items.`;
+}
+
 export async function probeMenus(ctx: ProviderContext): Promise<Draft[]> {
   const toggles = await ctx.page.queryAll(SEL.menuToggle);
   const drafts: Draft[] = [];
@@ -373,7 +389,7 @@ export async function probeMenus(ctx: ProviderContext): Promise<Draft[]> {
             'pf-kebab-expanded-state',
             toggle.selector,
             'fail',
-            'Opening this menu leaves keyboard focus behind; users cannot reach the menu items.',
+            await menuFocusLeftText(ctx, toggle.selector),
             'The ARIA menu button pattern moves focus into the menu on open.',
             'Focus the first menu item when the PatternFly menu opens.',
           ),
