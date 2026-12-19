@@ -305,6 +305,14 @@ describe('planCodex and writeCodex', () => {
     expect(fs.store[CODEX_HOOKS_PATH]).toBe(contents);
   });
 
+  it.each([
+    ['only a matcher', '{"hooks": {"Stop": [{"matcher": "x"}]}}\n'],
+    ['an empty hooks list', '{"hooks": {"Stop": [{"hooks": []}]}}\n'],
+  ])('gives the refusal for a Stop entry with %s its own cause', async (_name, contents) => {
+    const plan = await planCodex(memoryFs({ [CODEX_HOOKS_PATH]: contents }));
+    expect(plan).toMatchObject({ action: 'refuse', path: CODEX_HOOKS_PATH, cause: 'empty-stop-entry' });
+  });
+
   it('is already wired when an entry with no hooks comes before the usabl hook', async () => {
     const contents = fileWith({ Stop: [{ matcher: 'x' }, { hooks: [{ type: 'command', command: PINNED_600, timeout: 600 }] }] });
     const fs = memoryFs({ [CODEX_HOOKS_PATH]: contents });
@@ -355,8 +363,8 @@ describe('hooks declared inline in .codex/config.toml', () => {
     expect(tomlDeclaresHooks(text)).toBe(true);
   });
 
-  // A quoted key with a backslash could hold an escape that decodes to hooks, such as \u006f for o.
-  // The backslash is built with String.fromCharCode so no escape in this file can drop it.
+  // A double-quoted key with a backslash could hold an escape that decodes to hooks, such as
+  // \u006f for o. The backslash is built with String.fromCharCode so no escape in this file can drop it.
   const BACKSLASH = String.fromCharCode(92);
   const ESCAPED_HOOKS = `"ho${BACKSLASH}u006fks"`;
 
@@ -372,6 +380,38 @@ describe('hooks declared inline in .codex/config.toml', () => {
     expect(text).toContain(BACKSLASH);
     expect(tomlDeclaresHooks(text)).toBe(true);
   });
+
+  // A single-quoted TOML key is a literal string: TOML reads no escape in it, so a backslash there
+  // is only a backslash, and the key names hooks only when its text is exactly hooks.
+  const LITERAL_ESCAPED = `'ho${BACKSLASH}u006fks'`;
+
+  it.each([
+    [`[${ESCAPED_HOOKS}]\n`, 'a double-quoted table header', true],
+    [`${ESCAPED_HOOKS}.Stop = []\n`, 'a double-quoted key at the start of a line', true],
+    [`[${LITERAL_ESCAPED}]\n`, 'a single-quoted table header', false],
+    [`[[${LITERAL_ESCAPED}.Stop]]\n`, 'a single-quoted table array header', false],
+    [`${LITERAL_ESCAPED}.Stop = []\n`, 'a single-quoted key at the start of a line', false],
+    [`${LITERAL_ESCAPED} = true\n`, 'a single-quoted key line set to true', false],
+  ])('reads %j, a key with a backslash in %s, as a declaration: %s', (text, _where, declares) => {
+    expect(LITERAL_ESCAPED).toHaveLength(12);
+    expect([...LITERAL_ESCAPED]).toEqual(["'", 'h', 'o', BACKSLASH, 'u', '0', '0', '6', 'f', 'k', 's', "'"]);
+    expect(text).toContain(BACKSLASH);
+    expect(tomlDeclaresHooks(text)).toBe(declares);
+  });
+
+  it.each(["['hooks']\n", "[['hooks'.Stop]]\n", "['hooks'.Stop]\n", "'hooks'.Stop = []\n", "'hooks' = { Stop = [] }\n"])(
+    'counts %j, a single-quoted key that is exactly hooks, as a declaration',
+    (text) => {
+      expect(tomlDeclaresHooks(text)).toBe(true);
+    },
+  );
+
+  it.each(["['hooks'.state]\n", "'hooks'.state.\"k\".trusted_hash = \"abc\"\n"])(
+    'does not count %j, the trust state under a single-quoted hooks key',
+    (text) => {
+      expect(tomlDeclaresHooks(text)).toBe(false);
+    },
+  );
 
   it('prints the hook as TOML with no offer to move the hooks to hooks.json', async () => {
     const fs = memoryFs({ [CODEX_CONFIG_TOML_PATH]: '[[hooks.Stop]]\n' });

@@ -765,6 +765,19 @@ async function collectCodexStopHook(deps: DoctorDeps): Promise<SurfaceReport> {
   if (plan.cause === 'unmatchable') {
     return { id, label, state: 'drifted', nextStep: CODEX_TIMEOUT_STEPS.unmatchable };
   }
+  if (plan.cause === 'empty-stop-entry') {
+    // The file has no usabl hook, so the row is missing. The step names the entry that stops the
+    // install, since the generic step below would speak of a Stop hook that is not there.
+    return {
+      id,
+      label,
+      state: 'missing',
+      nextStep:
+        `${CODEX_HOOKS_PATH} has no usabl Stop hook, and its Stop list has an entry with no hooks. ` +
+        'usabl adds its hook only to an empty Stop list. Remove the entry, then run "usabl install --codex", ' +
+        'and trust the hook with /hooks in Codex.',
+    };
+  }
   if (plan.cause === 'inline-hooks') {
     return {
       id,

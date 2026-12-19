@@ -86,7 +86,8 @@ export type CodexTimeoutProblem = 'missing' | 'below-minimum' | 'unmatchable' | 
 
 // Why a refusal happened, for read-only callers. inline-hooks: .codex/config.toml declares hooks,
 // which usabl cannot read. unmatchable: the usabl hook's timeout is one usabl cannot match.
-export type CodexRefusalCause = 'inline-hooks' | 'unmatchable' | 'other';
+// empty-stop-entry: the file has no usabl hook, and its Stop list has an entry with no hooks.
+export type CodexRefusalCause = 'inline-hooks' | 'unmatchable' | 'empty-stop-entry' | 'other';
 
 // hooksTurnedOff: .codex/config.toml sets hooks or codex_hooks to false (see tomlTurnsHooksOff).
 // The installer still writes the hook, and its message warns that Codex may not run it.
@@ -257,8 +258,10 @@ function refuse(reason: string, cause: CodexRefusalCause = 'other'): CodexPlan {
 }
 
 // The first segment of a TOML key as written, with the quotes of a quoted key taken off, and the
-// rest after the first dot. `escaped` is true when a quoted first segment holds a backslash: an
-// escape such as \u006f can decode to a letter, so the segment may name hooks without spelling it.
+// rest after the first dot. `escaped` is true when a double-quoted first segment holds a
+// backslash: an escape such as \u006f can decode to a letter, so the segment may name hooks
+// without spelling it. A single-quoted segment is a literal string, and TOML reads no escape in
+// it, so it names hooks only when its text is exactly hooks, and `escaped` is false for it.
 // Only what the line test below needs; it is not a TOML parser.
 function splitTomlKey(text: string): { first: string; rest: string; escaped: boolean } {
   const trimmed = text.trim();
@@ -266,11 +269,11 @@ function splitTomlKey(text: string): { first: string; rest: string; escaped: boo
   if (quote === '"' || quote === "'") {
     const end = trimmed.indexOf(quote, 1);
     if (end < 0) {
-      return { first: trimmed, rest: '', escaped: trimmed.includes('\\') };
+      return { first: trimmed, rest: '', escaped: quote === '"' && trimmed.includes('\\') };
     }
     const first = trimmed.slice(1, end);
     const after = trimmed.slice(end + 1).trim();
-    return { first, rest: after.startsWith('.') ? after.slice(1) : after, escaped: first.includes('\\') };
+    return { first, rest: after.startsWith('.') ? after.slice(1) : after, escaped: quote === '"' && first.includes('\\') };
   }
   const dot = trimmed.indexOf('.');
   return dot < 0
@@ -278,8 +281,8 @@ function splitTomlKey(text: string): { first: string; rest: string; escaped: boo
     : { first: trimmed.slice(0, dot).trim(), rest: trimmed.slice(dot + 1), escaped: false };
 }
 
-// True when a key names hooks, or may: hooks itself outside the trust state table, or a quoted
-// first segment with a backslash.
+// True when a key names hooks, or may: hooks itself outside the trust state table, or a
+// double-quoted first segment with a backslash.
 function namesHooks(key: { first: string; rest: string; escaped: boolean }): boolean {
   return key.escaped || (key.first === 'hooks' && !isTrustState(key.rest));
 }
@@ -299,9 +302,10 @@ function isTrustState(rest: string): boolean {
  * cannot see. usabl has no TOML parser, so it tests each line: a table header whose key starts
  * with hooks, or a key at the start of a line that starts with hooks. The trust state table,
  * [hooks.state...], does not count, and neither does a bare hooks = true or hooks = false line,
- * which is the switch under [features]. A quoted first key segment with a backslash counts, since
- * it may decode to hooks. A line inside a multi-line string can match too, and then the installer
- * refuses: when in doubt, refuse.
+ * which is the switch under [features]. A double-quoted first key segment with a backslash counts,
+ * since it may decode to hooks. A single-quoted one is a literal string with no escapes, so it
+ * counts only when its text is exactly hooks. A line inside a multi-line string can match too, and
+ * then the installer refuses: when in doubt, refuse.
  */
 export function tomlDeclaresHooks(text: string): boolean {
   for (const raw of text.split(/\r?\n/)) {
@@ -469,6 +473,7 @@ export async function planCodex(fs: InstallFs, probes: CodexProbes = {}): Promis
     return refuse(
       `Refusing to change ${CODEX_HOOKS_PATH}: its Stop list has an entry with no hooks. Codex ties its trust to a hook's place ` +
         'in that list, so usabl adds its hook only to an empty list. Remove the entry, then run usabl install --codex again.',
+      'empty-stop-entry',
     );
   }
   const ownedTimeout = original?.['timeout'];

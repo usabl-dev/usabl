@@ -218,4 +218,19 @@ describe('doctor and the Codex Stop hook', () => {
     const row = await codexRow(WIRED_FILE, extra);
     expect(row).toEqual({ id: 'codex-stop-hook', label: LABEL, state: 'wired', nextStep: WIRED_STEP });
   });
+
+  // The step for a Stop list that has an entry with no hooks, typed out in full. The file has no
+  // usabl hook, so the row is missing, and the step names the entry that stops the install.
+  const EMPTY_ENTRY_STEP =
+    '.codex/hooks.json has no usabl Stop hook, and its Stop list has an entry with no hooks. ' +
+    'usabl adds its hook only to an empty Stop list. Remove the entry, then run "usabl install --codex", ' +
+    'and trust the hook with /hooks in Codex.';
+
+  it.each([
+    ['only a matcher', '{"hooks": {"Stop": [{"matcher": "x"}]}}\n'],
+    ['an empty hooks list', '{"hooks": {"Stop": [{"hooks": []}]}}\n'],
+  ])('reports a Stop list whose entry has %s as missing, and names the entry', async (_name, contents) => {
+    const row = await codexRow({ [CODEX_HOOKS_PATH]: contents });
+    expect(row).toEqual({ id: 'codex-stop-hook', label: LABEL, state: 'missing', nextStep: EMPTY_ENTRY_STEP });
+  });
 });
