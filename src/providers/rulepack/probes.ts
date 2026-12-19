@@ -273,7 +273,8 @@ async function menuOpenFor(ctx: ProviderContext, toggle: ElementRef): Promise<bo
 //
 // Where focus was comes from reads made after the wait gave up, in a fixed order, so each sentence
 // rests on one read at one moment: the toggle first, then the menu, with the same read the wait
-// polls. Focus that reaches the menu late gives the "in the menu" sentence and keeps the finding.
+// polls. Focus that reaches the menu late gives the "in the menu" sentence, which says the rule
+// still reports it, and keeps the finding.
 // A read that fails gives the sentence that says so, so the read never turns the finding into a
 // probe failure.
 async function menuFocusLeftText(ctx: ProviderContext, toggleSelector: string, openedMenus: readonly ElementRef[]): Promise<string> {
@@ -282,7 +283,7 @@ async function menuFocusLeftText(ctx: ProviderContext, toggleSelector: string, o
     if (await ctx.page.activeElementIs(toggleSelector)) {
       where = 'When the check looked after the wait, focus was on the toggle.';
     } else if (await focusWithinAny(ctx, openedMenus)) {
-      where = 'When the check looked after the wait, focus was in the menu.';
+      where = 'When the check looked again after the wait, focus was in the menu. Focus arrived later than the check waits, so the rule still reports it.';
     } else {
       where = 'When the check looked after the wait, focus was outside the menu.';
     }
@@ -402,7 +403,7 @@ export async function probeMenus(ctx: ProviderContext): Promise<Draft[]> {
             toggle.selector,
             'fail',
             await menuFocusLeftText(ctx, toggle.selector, openedMenus),
-            'The ARIA menu and menubar pattern says that focus moves to an item inside a menu when the menu opens.',
+            'The ARIA menu and menubar pattern says that when a menu opens, focus should move to an item inside the menu.',
             'Focus the first menu item when the PatternFly menu opens.',
           ),
         );

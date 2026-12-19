@@ -531,13 +531,15 @@ describe('rulepack interaction probes', { timeout: REAL_TIMER_WAIT_LIMIT_MS }, (
 // items. Where focus was rests on one read at one moment after the wait gave up.
 const MENU_FOCUS_ON_TOGGLE =
   'The check opened this menu with a mouse click on the toggle. This rule expects focus to move into the menu when the menu opens. Focus did not move into the menu in the time the check waited. When the check looked after the wait, focus was on the toggle. The check did not test other ways to reach the menu items.';
+// Focus that arrives after the wait still fails the rule, so this text says so and cannot read as a
+// pass.
 const MENU_FOCUS_IN_MENU =
-  'The check opened this menu with a mouse click on the toggle. This rule expects focus to move into the menu when the menu opens. Focus did not move into the menu in the time the check waited. When the check looked after the wait, focus was in the menu. The check did not test other ways to reach the menu items.';
+  'The check opened this menu with a mouse click on the toggle. This rule expects focus to move into the menu when the menu opens. Focus did not move into the menu in the time the check waited. When the check looked again after the wait, focus was in the menu. Focus arrived later than the check waits, so the rule still reports it. The check did not test other ways to reach the menu items.';
 const MENU_FOCUS_OUTSIDE =
   'The check opened this menu with a mouse click on the toggle. This rule expects focus to move into the menu when the menu opens. Focus did not move into the menu in the time the check waited. When the check looked after the wait, focus was outside the menu. The check did not test other ways to reach the menu items.';
 const MENU_FOCUS_UNREAD =
   'The check opened this menu with a mouse click on the toggle. This rule expects focus to move into the menu when the menu opens. Focus did not move into the menu in the time the check waited. The check could not read where focus was after the wait. The check did not test other ways to reach the menu items.';
-const MENU_FOCUS_WHY = 'The ARIA menu and menubar pattern says that focus moves to an item inside a menu when the menu opens.';
+const MENU_FOCUS_WHY = 'The ARIA menu and menubar pattern says that when a menu opens, focus should move to an item inside the menu.';
 const MENU_FOCUS_FIX = 'Focus the first menu item when the PatternFly menu opens.';
 // The evidence the finding carries: the toggle's name and role from the accessibility tree, and
 // the row read before the click. The text read after the wait adds nothing to it.
