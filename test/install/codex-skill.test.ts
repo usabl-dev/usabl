@@ -34,7 +34,7 @@ Run \`npm exec --no -- usabl check --self-check\` from the repository root.
 
 If npm says it could not determine the executable to run, or that npx canceled due to missing packages, usabl is not installed in this project. Tell the user. Do not install or download a package named usabl to work around it.
 
-The check starts a browser and loads the app from its local address. If the command ran in the Codex sandbox and the browser could not start, or the app could not be reached, the run proves nothing about the change. Ask the user to approve running the command outside the sandbox or with network access, then run it again.
+The check starts a browser and loads the app from its local address. If the command ran in the Codex sandbox and the browser could not start, or the app could not be reached, the run proves nothing about the change. Ask the user to approve running the command outside the sandbox or with network access, then run it again. If the user does not approve, stop and tell the user that the check did not run. Do not report a verdict or findings from that run.
 
 Report:
 
@@ -56,7 +56,7 @@ description: Fix the accessibility barriers usabl reports, one at a time, from s
 
 Fix the accessibility barriers usabl reports on the current change.
 
-1. Run \`npm exec --no -- usabl check --self-check\` from the repository root to get the current findings. If npm says it could not determine the executable to run, or that npx canceled due to missing packages, usabl is not installed in this project. Tell the user. Do not install or download a package named usabl to work around it. The check starts a browser and loads the app from its local address. If the command ran in the Codex sandbox and the browser could not start, or the app could not be reached, the run proves nothing about the change. Ask the user to approve running the command outside the sandbox or with network access, then run it again.
+1. Run \`npm exec --no -- usabl check --self-check\` from the repository root to get the current findings. If npm says it could not determine the executable to run, or that npx canceled due to missing packages, usabl is not installed in this project. Tell the user. Do not install or download a package named usabl to work around it. The check starts a browser and loads the app from its local address. If the command ran in the Codex sandbox and the browser could not start, or the app could not be reached, the run proves nothing about the change. Ask the user to approve running the command outside the sandbox or with network access, then run it again. If the user does not approve, stop and tell the user that the check did not run. Do not report a verdict or findings from that run.
 2. If the verdict is verified, there is nothing to fix. Say so and stop.
 3. For each deterministic finding, in order:
    a. Read the finding's \`rule\`, \`why\`, and \`fix\`, and the \`source\` file (or the \`candidates\` when the owning file is ambiguous).
@@ -132,6 +132,16 @@ describe('the Codex skill files', () => {
       expect(expected).not.toContain('Claude');
     });
   }
+
+  it('tells the assistant in both skills to stop and say the check did not run when the user does not approve', () => {
+    // Without this, an assistant whose sandboxed run checked nothing could report a result.
+    for (const { expected } of SKILLS) {
+      expect(expected).toContain('If the user does not approve, stop and tell the user that the check did not run.');
+    }
+    for (const contents of [CODEX_CHECK_SKILL_CONTENTS, CODEX_FIX_SKILL_CONTENTS]) {
+      expect(contents).toContain('If the user does not approve, stop and tell the user that the check did not run.');
+    }
+  });
 
   it('keeps the untrusted text paragraph in the usabl-fix skill', () => {
     expect(EXPECTED_FIX).toContain('[BEGIN UNTRUSTED TEXT');

@@ -3,10 +3,12 @@
  * usabl-check and usabl-fix, where OpenAI's Codex CLI reads a repository's skills:
  * .agents/skills/<name>/SKILL.md. The plan and write contract is the shared one in
  * skill-file.ts: absent file, write it; identical file, no-op; a file that differs, refuse.
- * The text differs from the Claude skills in three ways only. There is no allowed-tools line,
- * because Codex documents only name and description in the frontmatter. The Stop hook line
- * names Codex. And each skill says what to do when the Codex sandbox kept the check from
- * reaching a browser or the app, so a run that proved nothing is never read as a result.
+ * The text differs from the Claude skills in these ways. There is no allowed-tools line,
+ * because Codex documents only name and description in the frontmatter. Both skills carry the
+ * sandbox guidance: what to do when a check run in the Codex sandbox could not start a browser
+ * or reach the app, and what to do when the user does not approve a run outside the sandbox, so
+ * a run that proved nothing is never read as a result. And in usabl-check the closing paragraph
+ * names Codex and adds that Codex runs the Stop hook only after the user has trusted it.
  */
 import type { InstallFs, InstallResult } from './index.js';
 import { USABL_MISSING_GUIDANCE, USABL_RUN } from './usabl-command.js';
@@ -19,12 +21,10 @@ const CODEX_SKILL_INSTALL_COMMAND = 'usabl install --codex-skill';
 // network access off and asks before a command that needs it. The check starts a browser and
 // loads the app from a local address, so in the sandbox it can fail before it checks anything.
 // Such a run is no evidence either way, and the assistant must ask the user to approve a run
-// outside the sandbox instead of reporting it.
-export const CODEX_SANDBOX_GUIDANCE =
-  'The check starts a browser and loads the app from its local address. ' +
-  'If the command ran in the Codex sandbox and the browser could not start, or the app could not be reached, ' +
-  'the run proves nothing about the change. ' +
-  'Ask the user to approve running the command outside the sandbox or with network access, then run it again.';
+// outside the sandbox instead of reporting it. When the user does not approve, the assistant
+// stops and says the check did not run, so it never reports a verdict or findings from a run
+// that checked nothing.
+export const CODEX_SANDBOX_GUIDANCE = 'The check starts a browser and loads the app from its local address. If the command ran in the Codex sandbox and the browser could not start, or the app could not be reached, the run proves nothing about the change. Ask the user to approve running the command outside the sandbox or with network access, then run it again. If the user does not approve, stop and tell the user that the check did not run. Do not report a verdict or findings from that run.';
 
 // The folders under .agents/skills are created by the install filesystem before the write.
 export const CODEX_CHECK_SKILL_PATH = '.agents/skills/usabl-check/SKILL.md';
