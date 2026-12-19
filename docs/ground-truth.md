@@ -7813,11 +7813,14 @@ adapter**, not a new product.
 **Codex skills (`usabl install --codex-skill`).** The command writes
 `.agents/skills/usabl-check/SKILL.md` and `.agents/skills/usabl-fix/SKILL.md`, where Codex reads a
 repository's skills. A person runs one by typing `$usabl-check` or `$usabl-fix` in Codex, or with
-`/skills`. The skills hold the same steps as the Claude Code skills, with two differences. They
-have no `allowed-tools` line, because Codex documents only `name` and `description`. And each
+`/skills`. The skills hold the same steps as the Claude Code skills, with these differences.
+They have no `allowed-tools` line, because Codex documents only `name` and `description`. Each
 skill says what to do when the check ran in the Codex sandbox and could not start a browser or
 reach the app: such a run proves nothing about the change, and the assistant asks the user to
-approve a run outside the sandbox or with network access, then runs it again. By default Codex
+approve a run outside the sandbox or with network access, then runs it again. When the user does
+not approve, the assistant stops, tells the user that the check did not run, and reports no
+verdict or findings from that run. In usabl-check, the closing paragraph names Codex and says
+that Codex runs the Stop hook only after the user has trusted it. By default Codex
 runs commands with network access off, and the check starts a browser and loads the app from its
 local address. The skills are advisory: the usabl Stop hook decides whether Codex can finish. In
 Codex's default sandbox, `.agents` is read-only for commands the agent runs, so a person runs
