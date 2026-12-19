@@ -257,8 +257,11 @@ function tomlManualStep(): string {
   ].join('\n');
 }
 
+// A refusal ends with the manual step, except for a Stop entry with no hooks: a hook added by hand
+// after that entry would recreate the case refused, so that refusal ends after its own sentence.
 function refuse(reason: string, cause: CodexRefusalCause = 'other'): CodexPlan {
-  return { action: 'refuse', path: CODEX_HOOKS_PATH, reason: `${reason}\n${manualStep()}`, cause };
+  const message = cause === 'empty-stop-entry' ? reason : `${reason}\n${manualStep()}`;
+  return { action: 'refuse', path: CODEX_HOOKS_PATH, reason: message, cause };
 }
 
 // The first segment of a TOML key as written, with the quotes of a quoted key taken off, and the

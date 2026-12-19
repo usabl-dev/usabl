@@ -281,8 +281,6 @@ describe('planCodex and writeCodex', () => {
     ],
     ['a timeout usabl cannot match', stopWith({ type: 'command', command: PINNED_600, timeout: 600.5 }), 'which is not a whole number of seconds from 60 to 999999'],
     ['a timeout above 999999 seconds', stopWith({ type: 'command', command: PINNED_600, timeout: 1_000_000 }), 'which is not a whole number of seconds from 60 to 999999'],
-    ['a Stop entry with only a matcher', '{"hooks": {"Stop": [{"matcher": "x"}]}}\n', EMPTY_ENTRY_REFUSAL],
-    ['a Stop entry with an empty hooks list', '{"hooks": {"Stop": [{"hooks": []}]}}\n', EMPTY_ENTRY_REFUSAL],
   ];
 
   it.each(refusals)('refuses %s, leaves the file as it was, and prints the manual step', async (_name, contents, reason) => {
@@ -305,7 +303,10 @@ describe('planCodex and writeCodex', () => {
     expect(plan).toMatchObject({ action: 'refuse', path: CODEX_HOOKS_PATH });
     const result = await writeCodex(fs, plan);
     expect(result).toMatchObject({ exitCode: 2, action: 'refused' });
-    expect(result.message.startsWith(`${EMPTY_ENTRY_REFUSAL}\nAdd this Stop hook to .codex/hooks.json by hand:\n`)).toBe(true);
+    // The refusal ends after its own sentence. A hook added by hand after the empty entry would
+    // recreate the case it refuses, so it gives no manual step.
+    expect(result.message).toBe(EMPTY_ENTRY_REFUSAL);
+    expect(result.message).not.toContain('by hand');
     expect(fs.store[CODEX_HOOKS_PATH]).toBe(contents);
   });
 
