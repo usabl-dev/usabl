@@ -295,13 +295,13 @@ describe('the generated hooks with usabl missing, and with usabl installed', { t
   });
 });
 
-// True when this machine has the shell. Codex runs a hook with the person's login shell, so the
-// Codex command is run in every common shell that is installed here.
+// True when this machine has the shell. Codex runs a hook with the session's shell, so the Codex
+// command is run in every common shell that is installed here.
 function hasShell(name: string): boolean {
   return spawnSync('sh', ['-c', `command -v ${name}`], { stdio: 'ignore' }).status === 0;
 }
 
-describe('the Codex Stop hook command in a login shell, with usabl missing', { timeout: 60_000 }, () => {
+describe('the Codex Stop hook command in each shell form Codex uses, with usabl missing', { timeout: 60_000 }, () => {
   let dir = '';
   let home = '';
   let emptyPrefix = '';
@@ -335,8 +335,14 @@ describe('the Codex Stop hook command in a login shell, with usabl missing', { t
     npm_config_update_notifier: 'false',
   });
 
-  // Codex runs `$SHELL -lc <command>`. fish takes the two options apart.
+  // In a normal session Codex runs `<the session's shell> -c <command>` for bash, zsh, and sh. With
+  // no shell detected for the session, it runs `$SHELL -lc <command>`. fish takes the two options
+  // apart, and only the second form can reach it.
   const shells: Array<[string, string[]]> = [
+    ['bash', ['-c']],
+    ['sh', ['-c']],
+    ['zsh', ['-c']],
+    ['dash', ['-c']],
     ['bash', ['-lc']],
     ['sh', ['-lc']],
     ['zsh', ['-lc']],
@@ -345,7 +351,7 @@ describe('the Codex Stop hook command in a login shell, with usabl missing', { t
   ];
 
   for (const [shell, options] of shells) {
-    it.runIf(hasShell(shell))(`${shell} prints one systemMessage object and exits 0`, () => {
+    it.runIf(hasShell(shell))(`${shell} ${options.join(' ')} prints one systemMessage object and exits 0`, () => {
       // No usabl on PATH either, so the run proves the fallback and not a usabl found some other way.
       const lookup = spawnSync(shell, [...options, 'command -v usabl'], { cwd: dir, env: env(), encoding: 'utf8', timeout: 60_000 });
       expect(lookup.stdout).toBe('');
@@ -372,24 +378,26 @@ describe('the Codex Stop hook command in a login shell, with usabl missing', { t
     });
   }
 
-  it.runIf(hasShell('bash'))('runs the local usabl with --codex, the limit, and the stdin it was given', async () => {
-    const pkg = join(dir, 'node_modules', 'usabl');
-    await mkdir(join(pkg, 'bin'), { recursive: true });
-    await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'app', version: '1.0.0' }));
-    await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'usabl', version: '0.0.0', bin: { usabl: 'bin/usabl.js' } }));
-    await writeFile(
-      join(pkg, 'bin', 'usabl.js'),
-      "#!/usr/bin/env node\nlet input = '';\nprocess.stdin.on('data', (c) => (input += c));\nprocess.stdin.on('end', () => { process.stdout.write(`local usabl ${process.argv.slice(2).join(' ')} ${process.env.USABL_STOP_HOOK_TIMEOUT} ${input}`); });\n",
-    );
-    await chmod(join(pkg, 'bin', 'usabl.js'), 0o755);
-    await mkdir(join(dir, 'node_modules', '.bin'), { recursive: true });
-    const { symlink } = await import('node:fs/promises');
-    await symlink('../usabl/bin/usabl.js', join(dir, 'node_modules', '.bin', 'usabl'));
+  for (const options of [['-c'], ['-lc']]) {
+    it.runIf(hasShell('bash'))(`bash ${options.join(' ')} runs the local usabl with --codex, the limit, and the stdin it was given`, async () => {
+      const pkg = join(dir, 'node_modules', 'usabl');
+      await mkdir(join(pkg, 'bin'), { recursive: true });
+      await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'app', version: '1.0.0' }));
+      await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'usabl', version: '0.0.0', bin: { usabl: 'bin/usabl.js' } }));
+      await writeFile(
+        join(pkg, 'bin', 'usabl.js'),
+        "#!/usr/bin/env node\nlet input = '';\nprocess.stdin.on('data', (c) => (input += c));\nprocess.stdin.on('end', () => { process.stdout.write(`local usabl ${process.argv.slice(2).join(' ')} ${process.env.USABL_STOP_HOOK_TIMEOUT} ${input}`); });\n",
+      );
+      await chmod(join(pkg, 'bin', 'usabl.js'), 0o755);
+      await mkdir(join(dir, 'node_modules', '.bin'), { recursive: true });
+      const { symlink } = await import('node:fs/promises');
+      await symlink('../usabl/bin/usabl.js', join(dir, 'node_modules', '.bin', 'usabl'));
 
-    const ran = spawnSync('bash', ['-lc', CODEX_STOP_HOOK_COMMAND], { cwd: dir, env: env(), input: '{"x":1}', encoding: 'utf8', timeout: 60_000 });
-    expect(ran.status).toBe(0);
-    expect(ran.stdout).toBe('local usabl stop-hook --codex 600 {"x":1}');
-  });
+      const ran = spawnSync('bash', [...options, CODEX_STOP_HOOK_COMMAND], { cwd: dir, env: env(), input: '{"x":1}', encoding: 'utf8', timeout: 60_000 });
+      expect(ran.status).toBe(0);
+      expect(ran.stdout).toBe('local usabl stop-hook --codex 600 {"x":1}');
+    });
+  }
 });
 
 describe('the installers rewrite an old npx usabl file as their own', () => {
