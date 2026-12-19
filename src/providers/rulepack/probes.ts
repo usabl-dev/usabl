@@ -268,19 +268,38 @@ async function menuOpenFor(ctx: ProviderContext, toggle: ElementRef): Promise<bo
 }
 
 // What the menu focus finding says. The probe opens the menu with a mouse click (page.click) and
-// reads focus. It presses no key before it looks, so the text names the click and where focus was,
-// and says nothing about Tab or any other way to reach the items. A focus read that fails gives
-// the text that is known to hold, focus outside the menu, so the read can never turn the finding
-// into a probe failure.
-async function menuFocusLeftText(ctx: ProviderContext, toggleSelector: string): Promise<string> {
-  let onToggle = false;
+// reads focus. It presses no key before it looks, so the text names the click, what the rule
+// expects, and where focus was, and says nothing about Tab or any other way to reach the items.
+//
+// Where focus was comes from reads made after the wait gave up, in a fixed order, so each sentence
+// rests on one read at one moment: the toggle first, then the menu, with the same read the wait
+// polls. Focus that reaches the menu late gives the "in the menu" sentence and keeps the finding.
+// A read that fails gives the sentence that says so, so the read never turns the finding into a
+// probe failure.
+async function menuFocusLeftText(ctx: ProviderContext, toggleSelector: string, openedMenus: readonly ElementRef[]): Promise<string> {
+  let where: string;
   try {
-    onToggle = await ctx.page.activeElementIs(toggleSelector);
+    if (await ctx.page.activeElementIs(toggleSelector)) {
+      where = 'When the check looked after the wait, focus was on the toggle.';
+    } else if (await focusWithinAny(ctx, openedMenus)) {
+      where = 'When the check looked after the wait, focus was in the menu.';
+    } else {
+      where = 'When the check looked after the wait, focus was outside the menu.';
+    }
   } catch {
-    onToggle = false;
+    where = 'The check could not read where focus was after the wait.';
   }
-  const where = onToggle ? 'on the toggle' : 'outside the menu';
-  return `The check opened this menu with a mouse click on the toggle. Focus did not move into the menu in the time the check waited. When the check looked, focus was ${where}. The check did not test other ways to reach the menu items.`;
+  return `The check opened this menu with a mouse click on the toggle. This rule expects focus to move into the menu when the menu opens. Focus did not move into the menu in the time the check waited. ${where} The check did not test other ways to reach the menu items.`;
+}
+
+// Whether focus is inside any of the menus the click opened.
+async function focusWithinAny(ctx: ProviderContext, menus: readonly ElementRef[]): Promise<boolean> {
+  for (const menu of menus) {
+    if (await ctx.page.activeElementWithin(menu.selector)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export async function probeMenus(ctx: ProviderContext): Promise<Draft[]> {
@@ -372,14 +391,7 @@ export async function probeMenus(ctx: ProviderContext): Promise<Draft[]> {
 
       // Focus can arrive a frame after the menu mounts, so poll, but only against the menu that
       // opened. A stale or unrelated menu is excluded, so its focus cannot pass for this toggle.
-      const focusEnteredMenu = await waitFor(async () => {
-        for (const menu of openedMenus) {
-          if (await ctx.page.activeElementWithin(menu.selector)) {
-            return true;
-          }
-        }
-        return false;
-      });
+      const focusEnteredMenu = await waitFor(() => focusWithinAny(ctx, openedMenus));
 
       if (!focusEnteredMenu) {
         drafts.push(
@@ -389,8 +401,8 @@ export async function probeMenus(ctx: ProviderContext): Promise<Draft[]> {
             'pf-kebab-expanded-state',
             toggle.selector,
             'fail',
-            await menuFocusLeftText(ctx, toggle.selector),
-            'The ARIA menu button pattern moves focus into the menu on open.',
+            await menuFocusLeftText(ctx, toggle.selector, openedMenus),
+            'The ARIA menu and menubar pattern says that focus moves to an item inside a menu when the menu opens.',
             'Focus the first menu item when the PatternFly menu opens.',
           ),
         );
