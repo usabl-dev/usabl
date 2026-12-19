@@ -112,7 +112,7 @@ it('gives screen readers one complete status sentence for each selection', async
   await onHomepage(async page => {
     for (const [group, first, fixed, broken] of [
       ['#sample', 'Before repair', 'Verified. 4 screens, 0 new findings.', 'Regression. 4 screens, 10 new findings.'],
-      ['#example', 'Name removed', 'Verified. The button is named Refresh list.', 'Regression. The button has no accessible name.'],
+      ['#example', 'Name removed', 'Verified. The button is named Clear filters.', 'Regression. The button has no accessible name.'],
     ] as const) {
       const section = page.locator(group);
       const status = section.getByRole('status');
