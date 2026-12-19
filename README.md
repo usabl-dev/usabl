@@ -71,6 +71,7 @@ npx usabl install --claude        # Claude Code Stop hook
 npx usabl install --claude-skill  # /usabl-check and /usabl-fix skills
 npx usabl install --cursor        # Cursor stop hook, command and rule
 npx usabl install --codex         # Codex Stop hook
+npx usabl install --codex-skill   # $usabl-check and $usabl-fix skills for Codex
 npx usabl install --ci            # pull request checks in GitHub Actions
 npx usabl doctor
 ```

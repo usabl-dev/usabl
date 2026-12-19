@@ -11,6 +11,17 @@
   unknown, when `.codex/config.toml` sets `hooks` or `codex_hooks` to false. In a linked Git
   worktree, where Codex reads the hooks file of the main checkout, the installer prints a note
   that says so and doctor reports the hook as unknown.
+- `usabl install --codex-skill` writes the usabl-check and usabl-fix skills for Codex to
+  `.agents/skills/usabl-check/SKILL.md` and `.agents/skills/usabl-fix/SKILL.md`, where Codex reads
+  a repository's skills. A person runs one by typing `$usabl-check` or `$usabl-fix` in Codex, or
+  with `/skills`. The skills hold the same steps as the Claude Code skills, with no `allowed-tools`
+  line, because Codex documents only `name` and `description`. Each skill says that a check that
+  ran in the Codex sandbox and could not start a browser or reach the app proves nothing, and that
+  the assistant then asks the user to approve a run outside the sandbox or with network access.
+  The skills are advisory; the Stop hook decides whether Codex can finish. In Codex's default
+  sandbox, `.agents` is read-only for commands the agent runs, so run `usabl install --codex-skill`
+  in your own terminal. The installer writes a file that is absent, changes nothing when the file
+  matches, and refuses a file that differs. `usabl doctor` reports each skill on its own row.
 - The [homepage](https://usabl-dev.github.io/usabl/) shows how a button loses
   its accessible name and what changes when the name is restored.
 - We welcome outside pull requests. The [contributor guide](docs/guides/make-a-contribution.md)

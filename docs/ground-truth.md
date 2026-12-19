@@ -5942,7 +5942,7 @@ lines.
   wrote, and it refuses to overwrite existing files unless `--force` is given (`--force`
   is init-only draft overwrite, not a gate bypass).
 - Integration wiring: `usabl install <target>` wires exactly one integration surface per
-  run. The targets are `--overlay`, `--claude`, `--claude-skill`, `--cursor`, `--codex`, `--ci`,
+  run. The targets are `--overlay`, `--claude`, `--claude-skill`, `--cursor`, `--codex`, `--codex-skill`, `--ci`,
   `--docs-ci`, and `--branch-rule`; zero or more
   than one refuses with exit 2. `init` scaffolds policy; `install` wires integrations; they
   are different commands (see section 12).
@@ -7474,7 +7474,8 @@ The gate stays at Stop. Neither path lets the agent grade its own work.
 `npm exec --no -- usabl brief --json --files <paths>` with the files the task will edit. At that point the
 tree is usually clean, so a brief of the changed files would have nothing to check. The
 installed `/usabl-check` skill and the Cursor rule open with that step, and the skill's
-`allowed-tools` lists `Bash(npm exec --no -- usabl brief --json --files:*)`. The brief
+`allowed-tools` lists `Bash(npm exec --no -- usabl brief --json --files:*)`. The Codex
+usabl-check skill opens with the same step and has no `allowed-tools` line. The brief
 names the screens the task's files reach and how each is reached, one entry per check the scan
 would run on each screen, and what counts as done. A check entry says whether it applies and,
 when that is not plain, why: an intake requirement (any kind but doc) applies only to
@@ -7799,7 +7800,7 @@ can integrate the same gate:
 | Assistant | Integration shape | What we ship |
 |---|---|---|
 | **Claude Code** | Stop hook → `usabl check`; mid-task via Bash (built) or MCP wrapper (optional) | Shipped |
-| **Codex** | `usabl install --codex` writes a Stop hook in `.codex/hooks.json` that runs `usabl stop-hook --codex`, which answers in Claude Code's protocol. Codex runs it only after each developer trusts it with `/hooks` | Shipped |
+| **Codex** | `usabl install --codex` writes a Stop hook in `.codex/hooks.json` that runs `usabl stop-hook --codex`, which answers in Claude Code's protocol. Codex runs it only after each developer trusts it with `/hooks`. `usabl install --codex-skill` writes the advisory `usabl-check` and `usabl-fix` skills to `.agents/skills` | Shipped |
 | **Cursor** | `usabl install --cursor` writes the stop hook (`hooks.json` plus an adapter script) that loops the agent through Cursor's `followup_message` protocol, the `/usabl-check` command for advisory mid-task scans, and a UI-scoped rule | Shipped |
 | **GitHub Copilot** | Extension calls CLI on save or on "agent done" if/when that event exists | Seam documented |
 | **Any MCP host** | Optional on-demand tool; gate stays at task-complete lifecycle event | Not built; MCP wrapper is optional |
@@ -7808,6 +7809,22 @@ Implementation is always the same three pieces: (1) detect UI-touching diff or
 surface list, (2) invoke `run()` → `Result`, (3) enforce or display per that host's
 rules. No second gate, no forked rulepack. A new assistant is a new **surface
 adapter**, not a new product.
+
+**Codex skills (`usabl install --codex-skill`).** The command writes
+`.agents/skills/usabl-check/SKILL.md` and `.agents/skills/usabl-fix/SKILL.md`, where Codex reads a
+repository's skills. A person runs one by typing `$usabl-check` or `$usabl-fix` in Codex, or with
+`/skills`. The skills hold the same steps as the Claude Code skills, with two differences. They
+have no `allowed-tools` line, because Codex documents only `name` and `description`. And each
+skill says what to do when the check ran in the Codex sandbox and could not start a browser or
+reach the app: such a run proves nothing about the change, and the assistant asks the user to
+approve a run outside the sandbox or with network access, then runs it again. By default Codex
+runs commands with network access off, and the check starts a browser and loads the app from its
+local address. The skills are advisory: the usabl Stop hook decides whether Codex can finish. In
+Codex's default sandbox, `.agents` is read-only for commands the agent runs, so a person runs
+`usabl install --codex-skill` in their own terminal. The installer follows the rules of
+`usabl install --claude-skill`: it writes a file that is absent, changes nothing when the file
+matches, and refuses a file that differs, with the manual step. No earlier release wrote Codex
+skills, so no other file is taken as usabl's own.
 
 ### 11.8 Later surfaces (documented, not built)
 
@@ -7825,7 +7842,7 @@ integration surface. It always exits 0, because a missing surface is information
 failure; its filesystem port throws on any write so an accidental write fails loudly. It
 reports these surfaces: config, authenticated session, playwright chromium, chromium sandbox, git,
 route manifest, evidence floor, readiness signals, waivers, overlay, stop-hook, the usabl-check
-and usabl-fix skills, cursor, the codex stop hook, ci, branch-rule, workflow owners, and policy scope, each with a state such as wired,
+and usabl-fix skills, cursor, the codex stop hook, the codex usabl-check and usabl-fix skills, ci, branch-rule, workflow owners, and policy scope, each with a state such as wired,
 missing, drifted, or unknown. With the overdue debt policy on, it also reports that policy: wired
 when it sets a deadline, missing when it sets none, with the sentence that says nothing is overdue
 and how to set one. With the policy off the report is the one it was before. When more than one
@@ -7918,6 +7935,12 @@ entry, then run "usabl install --codex", and trust the hook with /hooks in Codex
 drifted for the time limit problems the Claude Code row reports, each step adding that Codex treats
 a changed hook as a new one that each developer trusts again, and unknown for a Stop hook usabl does
 not recognize, for anything else the installer refuses, or when `.codex/config.toml` declares hooks. Doctor never mints a verdict or a receipt.
+The codex usabl-check and usabl-fix skill surfaces read `.agents/skills/usabl-check/SKILL.md` and
+`.agents/skills/usabl-fix/SKILL.md` the way `usabl install --codex-skill` does, one row each, right
+after the codex stop hook. Each is wired with no next step when the file holds the canonical
+skill, missing with no file, and drifted when the file differs, and each next step names
+`usabl install --codex-skill`. The Claude Code skill rows are read the same way and name
+`usabl install --claude-skill`.
 
 After the surfaces, doctor prints an `optional engines` section (section 7.7). It opens with the line
 "Tested against the vendor's documented result format. Not yet run on a licensed SDK. Engine findings
@@ -7962,6 +7985,7 @@ They use the same decision rules.
 | `--claude-skill` | Adds the `/usabl-check` and `/usabl-fix` skills. |
 | `--cursor` | Adds the Cursor stop hook, command and rule. |
 | `--codex` | Adds the Codex Stop hook. |
+| `--codex-skill` | Adds the `$usabl-check` and `$usabl-fix` skills for Codex. |
 | `--ci` | Writes the GitHub Actions gate and debt history workflows. |
 | `--docs-ci` | Writes the documentation gate workflow. |
 | `--branch-rule` | Checks the repository's branch rules without changing them. |
