@@ -522,3 +522,83 @@ describe('a .codex/config.toml that turns hooks off', () => {
     }
   });
 });
+
+describe('a linked Git worktree', () => {
+  // The note a write, update, or already-wired message gives in a linked Git worktree, typed out
+  // in full. Codex reads a linked worktree's hooks from the main checkout, so without this line a
+  // person would believe the hook in this worktree runs.
+  const LINKED_NOTE =
+    "Note: this folder is a linked Git worktree. Codex does not read a linked worktree's own hooks file. " +
+    'It reads the one in the main checkout. So Codex runs the hook in this worktree only after the main checkout has ' +
+    '.codex/hooks.json with the hook. Commit the file and bring it into the main checkout.';
+
+  const WROTE =
+    'Wrote .codex/hooks.json to run the usabl Stop hook (npm exec --no -- usabl stop-hook --codex). ' +
+    "The hook's timeout is 600 seconds, and USABL_STOP_HOOK_TIMEOUT in its command matches it, so usabl answers before Codex ends the hook. " +
+    `${TRUST_STEPS} Review this file before you commit it.`;
+  const ALREADY =
+    '.codex/hooks.json already runs the usabl Stop hook (npm exec --no -- usabl stop-hook --codex). No change. ' +
+    'usabl cannot see whether Codex trusts the hook. To check, start Codex in this repository and run /hooks.';
+
+  const linked = { linkedWorktree: async () => true };
+
+  it('marks a write as in a linked worktree, and adds the note after the message', async () => {
+    const fs = memoryFs({});
+    const plan = await planCodex(fs, linked);
+    expect(plan).toMatchObject({ action: 'write', linkedWorktree: true, hooksTurnedOff: false });
+    const result = await writeCodex(fs, plan);
+    expect(result).toMatchObject({ exitCode: 0, action: 'written', path: CODEX_HOOKS_PATH });
+    expect(fs.store[CODEX_HOOKS_PATH]).toBe(CANONICAL_FILE);
+    expect(result.message).toBe(`${WROTE}\n${LINKED_NOTE}`);
+  });
+
+  it('adds the note to an update', async () => {
+    const fs = memoryFs({ [CODEX_HOOKS_PATH]: '{"hooks": {}}\n' });
+    const plan = await planCodex(fs, linked);
+    expect(plan).toMatchObject({ action: 'update', reason: 'add-missing', linkedWorktree: true });
+    const result = await writeCodex(fs, plan);
+    expect(result).toMatchObject({ exitCode: 0, action: 'written' });
+    expect(result.message.endsWith(`Review the diff before you commit it.\n${LINKED_NOTE}`)).toBe(true);
+  });
+
+  it('adds the note to an already-wired file', async () => {
+    const fs = memoryFs({ [CODEX_HOOKS_PATH]: CANONICAL_FILE });
+    const plan = await planCodex(fs, linked);
+    expect(plan).toEqual({ action: 'already-wired', path: CODEX_HOOKS_PATH, hooksTurnedOff: false, linkedWorktree: true });
+    const result = await writeCodex(fs, plan);
+    expect(result).toMatchObject({ exitCode: 0, action: 'already-wired' });
+    expect(result.message).toBe(`${ALREADY}\n${LINKED_NOTE}`);
+  });
+
+  it('puts the note before the hooks-off warning when both apply', async () => {
+    const off = { [CODEX_CONFIG_TOML_PATH]: '[features]\nhooks = false\n' };
+    const written = memoryFs({ ...off });
+    const writePlan = await planCodex(written, linked);
+    expect(writePlan).toMatchObject({ action: 'write', linkedWorktree: true, hooksTurnedOff: true });
+    expect((await writeCodex(written, writePlan)).message).toBe(`${WROTE}\n${LINKED_NOTE}\n${HOOKS_OFF_WARNING}`);
+
+    const updated = memoryFs({ ...off, [CODEX_HOOKS_PATH]: '{"hooks": {}}\n' });
+    const updateMessage = (await writeCodex(updated, await planCodex(updated, linked))).message;
+    expect(updateMessage.endsWith(`Review the diff before you commit it.\n${LINKED_NOTE}\n${HOOKS_OFF_WARNING}`)).toBe(true);
+
+    const wired = memoryFs({ ...off, [CODEX_HOOKS_PATH]: CANONICAL_FILE });
+    expect((await writeCodex(wired, await planCodex(wired, linked))).message).toBe(`${ALREADY}\n${LINKED_NOTE}\n${HOOKS_OFF_WARNING}`);
+  });
+
+  it.each([
+    ['answers false', { linkedWorktree: async (): Promise<boolean | null> => false }],
+    ['answers null', { linkedWorktree: async (): Promise<boolean | null> => null }],
+    ['is absent from the probes', {}],
+    ['is not passed', undefined],
+  ] as const)('marks no plan as in a linked worktree, and adds no note, when the probe %s', async (_name, probes) => {
+    for (const hooksJson of [undefined, '{"hooks": {}}\n', CANONICAL_FILE]) {
+      const fs = memoryFs(hooksJson === undefined ? {} : { [CODEX_HOOKS_PATH]: hooksJson });
+      const plan = await planCodex(fs, probes);
+      expect(plan).toMatchObject({ linkedWorktree: false });
+      const result = await writeCodex(fs, plan);
+      expect(result.exitCode).toBe(0);
+      expect(result.message).not.toContain('linked Git worktree');
+      expect(result.message).not.toContain('\n');
+    }
+  });
+});

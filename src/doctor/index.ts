@@ -193,6 +193,10 @@ export interface DoctorDeps {
   headFiles?: (prefix: string) => Promise<string[]>;
   // Runs `git --version`. The CLI always passes it. A caller that leaves it out gets no git report.
   probeGitVersion?: () => Promise<GitVersionProbe>;
+  // Runs `git rev-parse --git-dir --git-common-dir` to learn whether the folder is inside a linked
+  // Git worktree, or null when git cannot tell. The CLI always passes it. A caller that leaves it
+  // out gets no worktree check in the Codex Stop hook row.
+  linkedWorktree?: () => Promise<boolean | null>;
   // Reads a gate workflow for the branch rule check, the way "usabl install --branch-rule" reads
   // it: null only when nothing is at the path, and a throw for a folder or a file usabl cannot
   // read. fs.readFile reads a folder as no file, which would turn a gate usabl cannot read into a
@@ -697,10 +701,11 @@ const CODEX_TIMEOUT_STEPS: Record<CodexTimeoutProblem, string> = {
 async function collectCodexStopHook(deps: DoctorDeps): Promise<SurfaceReport> {
   // planCodex answers as planClaude does, and doctor maps it the same way: already-wired is wired,
   // a file with no usabl hook or no file is missing, a usabl hook whose limit usabl cannot plan to
-  // is drifted, and anything planCodex refuses is unknown, never wired.
+  // is drifted, and anything planCodex refuses is unknown, never wired. A right file is unknown
+  // too when config.toml turns hooks off or the folder is a linked Git worktree.
   const id = 'codex-stop-hook';
   const label = CODEX_STOP_HOOK_LABEL;
-  const plan = await planCodex(deps.fs);
+  const plan = await planCodex(deps.fs, deps.linkedWorktree === undefined ? {} : { linkedWorktree: deps.linkedWorktree });
   if (plan.action === 'already-wired') {
     if (plan.hooksTurnedOff) {
       // The file is right, but a line in config.toml may turn Codex hooks off. A line test cannot
@@ -712,6 +717,19 @@ async function collectCodexStopHook(deps: DoctorDeps): Promise<SurfaceReport> {
         nextStep:
           `usabl cannot confirm that Codex runs this hook: ${CODEX_CONFIG_TOML_PATH} sets hooks or codex_hooks to false. ` +
           'Under [features], that setting turns Codex hooks off. Remove the line, or set it to true.',
+      };
+    }
+    if (plan.linkedWorktree) {
+      // In a linked Git worktree Codex reads the main checkout's hooks file, not this one, so the
+      // file here may not be what Codex runs. The row is unknown, never wired.
+      return {
+        id,
+        label,
+        state: 'unknown',
+        nextStep:
+          'usabl cannot confirm that Codex runs this hook here: this folder is a linked Git worktree. ' +
+          "Codex does not read a linked worktree's own hooks file. It reads the one in the main checkout. " +
+          'Run usabl doctor in the main checkout, and run /hooks in Codex to check that the hook is trusted.',
       };
     }
     // The file is right, but usabl cannot read Codex's trust state, and Codex skips a hook nobody

@@ -22,7 +22,7 @@ function readOnlyFs(files: Record<string, string>): InstallFs {
   };
 }
 
-async function reports(files: Record<string, string>): Promise<SurfaceReport[]> {
+async function reports(files: Record<string, string>, extra: Partial<DoctorDeps> = {}): Promise<SurfaceReport[]> {
   const deps: DoctorDeps = {
     fs: readOnlyFs(files),
     readWorkflow: (path) => readOnlyFs(files).readFile(path),
@@ -31,12 +31,13 @@ async function reports(files: Record<string, string>): Promise<SurfaceReport[]> 
     probePlaywrightChromium: async () => 'wired',
     probeChromiumSandbox: async () => 'available',
     env: {},
+    ...extra,
   };
   return collectDoctorReport(deps);
 }
 
-async function codexRow(files: Record<string, string>): Promise<SurfaceReport> {
-  const found = (await reports(files)).find((r) => r.id === 'codex-stop-hook');
+async function codexRow(files: Record<string, string>, extra: Partial<DoctorDeps> = {}): Promise<SurfaceReport> {
+  const found = (await reports(files, extra)).find((r) => r.id === 'codex-stop-hook');
   if (found === undefined) {
     throw new Error('no codex stop hook report');
   }
@@ -175,5 +176,46 @@ describe('doctor and the Codex Stop hook', () => {
         expect(row.nextStep).not.toContain(word);
       }
     }
+  });
+
+  // The step for a right file in a linked Git worktree, typed out in full. Codex reads a linked
+  // worktree's hooks from the main checkout, so the file here may not be the one Codex runs.
+  const LINKED_STEP =
+    'usabl cannot confirm that Codex runs this hook here: this folder is a linked Git worktree. ' +
+    "Codex does not read a linked worktree's own hooks file. It reads the one in the main checkout. " +
+    'Run usabl doctor in the main checkout, and run /hooks in Codex to check that the hook is trusted.';
+  const linked: Partial<DoctorDeps> = { linkedWorktree: async () => true };
+
+  it('reports a right file in a linked Git worktree as unknown, never wired', async () => {
+    const row = await codexRow(WIRED_FILE, linked);
+    expect(row).toEqual({ id: 'codex-stop-hook', label: LABEL, state: 'unknown', nextStep: LINKED_STEP });
+  });
+
+  it('keeps the hooks-off step when hooks are off in a linked Git worktree', async () => {
+    const row = await codexRow({ ...WIRED_FILE, [CODEX_CONFIG_TOML_PATH]: '[features]\nhooks = false\n' }, linked);
+    expect(row).toEqual({ id: 'codex-stop-hook', label: LABEL, state: 'unknown', nextStep: HOOKS_OFF_STEP });
+  });
+
+  it('keeps the missing and drifted rows as they are in a linked Git worktree', async () => {
+    const plain = [
+      {},
+      { [CODEX_HOOKS_PATH]: '{"hooks": {}}\n' },
+      hooksFile({ type: 'command', command: CODEX_STOP_HOOK_COMMAND }),
+      hooksFile({ type: 'command', command: CODEX_STOP_HOOK_COMMAND, timeout: 900 }),
+    ];
+    for (const files of plain) {
+      const row = await codexRow(files, linked);
+      expect(row).toEqual(await codexRow(files));
+      expect(['missing', 'drifted']).toContain(row.state);
+    }
+  });
+
+  it.each([
+    ['answers false', { linkedWorktree: async (): Promise<boolean | null> => false }],
+    ['answers null', { linkedWorktree: async (): Promise<boolean | null> => null }],
+    ['is left out', {}],
+  ] as const)('keeps a right file wired when the worktree probe %s', async (_name, extra) => {
+    const row = await codexRow(WIRED_FILE, extra);
+    expect(row).toEqual({ id: 'codex-stop-hook', label: LABEL, state: 'wired', nextStep: WIRED_STEP });
   });
 });

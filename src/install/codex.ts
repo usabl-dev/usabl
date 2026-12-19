@@ -90,8 +90,10 @@ export type CodexRefusalCause = 'inline-hooks' | 'unmatchable' | 'other';
 
 // hooksTurnedOff: .codex/config.toml sets hooks or codex_hooks to false (see tomlTurnsHooksOff).
 // The installer still writes the hook, and its message warns that Codex may not run it.
+// linkedWorktree: the folder is inside a linked Git worktree, where Codex reads the hooks file of
+// the main checkout instead of this one. It is true only when the probe said so.
 export type CodexPlan =
-  | { action: 'write'; path: string; contents: string; hooksTurnedOff: boolean }
+  | { action: 'write'; path: string; contents: string; hooksTurnedOff: boolean; linkedWorktree: boolean }
   | {
       action: 'update';
       path: string;
@@ -99,8 +101,9 @@ export type CodexPlan =
       reason: CodexUpdateReason;
       timeoutProblem?: CodexTimeoutProblem;
       hooksTurnedOff: boolean;
+      linkedWorktree: boolean;
     }
-  | { action: 'already-wired'; path: string; hooksTurnedOff: boolean }
+  | { action: 'already-wired'; path: string; hooksTurnedOff: boolean; linkedWorktree: boolean }
   | { action: 'refuse'; path: string; reason: string; cause: CodexRefusalCause };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -208,6 +211,14 @@ const TRUST_STEPS =
   'Codex prints a warning when it starts if a hook needs review. The approval lasts across usabl upgrades. ' +
   "Codex asks again when the hook's command or timeout changes, when its place among the Stop hooks in this file changes, " +
   'or when the repository moves to another folder.';
+
+// The line a write, update, or already-wired message gives in a linked Git worktree, before any
+// hooks-off warning. In a linked worktree Codex reads the main checkout's hooks file, so a hook
+// that exists only here does not run, and Codex shows nothing.
+const LINKED_WORKTREE_NOTE =
+  "Note: this folder is a linked Git worktree. Codex does not read a linked worktree's own hooks file. " +
+  'It reads the one in the main checkout. So Codex runs the hook in this worktree only after the main checkout has ' +
+  `${CODEX_HOOKS_PATH} with the hook. Commit the file and bring it into the main checkout.`;
 
 // The last line of a write, update, or already-wired message when .codex/config.toml turns hooks
 // off. A line test cannot tell which table the line is in, so it says "Under [features]".
@@ -383,7 +394,17 @@ function usablHooks(stop: unknown[]): Array<Record<string, unknown>> {
   return found;
 }
 
-export async function planCodex(fs: InstallFs): Promise<CodexPlan> {
+/**
+ * What planCodex may ask beyond the project's files. linkedWorktree answers whether the folder is
+ * inside a linked Git worktree, or null when it cannot tell. Without it, no worktree is assumed.
+ */
+export interface CodexProbes {
+  linkedWorktree?: () => Promise<boolean | null>;
+}
+
+export async function planCodex(fs: InstallFs, probes: CodexProbes = {}): Promise<CodexPlan> {
+  // Asked only for a plan that writes or confirms the hook. Only a plain true counts.
+  const inLinkedWorktree = async (): Promise<boolean> => (await probes.linkedWorktree?.()) === true;
   const toml = await fs.readFile(CODEX_CONFIG_TOML_PATH);
   const hooksTurnedOff = toml !== null && tomlTurnsHooksOff(toml);
   if (toml !== null && tomlDeclaresHooks(toml)) {
@@ -400,7 +421,7 @@ export async function planCodex(fs: InstallFs): Promise<CodexPlan> {
 
   const raw = await fs.readFile(CODEX_HOOKS_PATH);
   if (raw === null) {
-    return { action: 'write', path: CODEX_HOOKS_PATH, contents: draftContents(), hooksTurnedOff };
+    return { action: 'write', path: CODEX_HOOKS_PATH, contents: draftContents(), hooksTurnedOff, linkedWorktree: await inLinkedWorktree() };
   }
 
   let parsed: unknown;
@@ -479,7 +500,7 @@ export async function planCodex(fs: InstallFs): Promise<CodexPlan> {
   }
 
   if (JSON.stringify(updated) === JSON.stringify(parsed)) {
-    return { action: 'already-wired', path: CODEX_HOOKS_PATH, hooksTurnedOff };
+    return { action: 'already-wired', path: CODEX_HOOKS_PATH, hooksTurnedOff, linkedWorktree: await inLinkedWorktree() };
   }
   const problem = original === undefined ? null : codexStopHookTimeoutProblem(original);
   return {
@@ -489,6 +510,7 @@ export async function planCodex(fs: InstallFs): Promise<CodexPlan> {
     reason: owned === undefined ? 'add-missing' : 'timeout',
     ...(problem === null ? {} : { timeoutProblem: problem }),
     hooksTurnedOff,
+    linkedWorktree: await inLinkedWorktree(),
   };
 }
 
@@ -516,9 +538,10 @@ function limitNote(contents: string): string {
   );
 }
 
-// The warning line a message ends with when .codex/config.toml turns hooks off, or nothing.
-function hooksTurnedOffLine(plan: { hooksTurnedOff: boolean }): string {
-  return plan.hooksTurnedOff ? `\n${HOOKS_TURNED_OFF_WARNING}` : '';
+// The lines that end a message: the linked worktree note, then the hooks-off warning, each only
+// when it applies.
+function endLines(plan: { hooksTurnedOff: boolean; linkedWorktree: boolean }): string {
+  return (plan.linkedWorktree ? `\n${LINKED_WORKTREE_NOTE}` : '') + (plan.hooksTurnedOff ? `\n${HOOKS_TURNED_OFF_WARNING}` : '');
 }
 
 export async function writeCodex(fs: InstallFs, plan: CodexPlan): Promise<InstallResult> {
@@ -530,7 +553,7 @@ export async function writeCodex(fs: InstallFs, plan: CodexPlan): Promise<Instal
       path: plan.path,
       message:
         `Wrote ${plan.path} to run the usabl Stop hook (${CODEX_STOP_HOOK_DISPLAY}).${limitNote(plan.contents)} ` +
-        `${TRUST_STEPS} Review this file before you commit it.${hooksTurnedOffLine(plan)}`,
+        `${TRUST_STEPS} Review this file before you commit it.${endLines(plan)}`,
     };
   }
   if (plan.action === 'update') {
@@ -547,7 +570,7 @@ export async function writeCodex(fs: InstallFs, plan: CodexPlan): Promise<Instal
       path: plan.path,
       message:
         `Updated the live ${plan.path} to run the usabl Stop hook (${CODEX_STOP_HOOK_DISPLAY}).${limitNote(plan.contents)} ` +
-        `${TRUST_STEPS}${change} Review the diff before you commit it.${hooksTurnedOffLine(plan)}`,
+        `${TRUST_STEPS}${change} Review the diff before you commit it.${endLines(plan)}`,
     };
   }
   if (plan.action === 'already-wired') {
@@ -558,7 +581,7 @@ export async function writeCodex(fs: InstallFs, plan: CodexPlan): Promise<Instal
       message:
         `${plan.path} already runs the usabl Stop hook (${CODEX_STOP_HOOK_DISPLAY}). No change. ` +
         'usabl cannot see whether Codex trusts the hook. To check, start Codex in this repository and run /hooks.' +
-        hooksTurnedOffLine(plan),
+        endLines(plan),
     };
   }
   return { exitCode: 2, action: 'refused', path: plan.path, message: plan.reason };

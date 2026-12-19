@@ -22,6 +22,7 @@ import { buildDeps, readCoreVersions, readPackageVersion } from './deps/build.js
 import { makeFsGlob, makeWorkflowReader } from './deps/fs.js';
 import { gitProcess, trustedProcess } from './deps/git-environment.js';
 import { gitIgnoreState, readStorageStateEnv } from './deps/session.js';
+import { isLinkedGitWorktree } from './deps/linked-git-worktree.js';
 import { openSessionBrowser, runSession, waitForPerson } from './session/index.js';
 import { formatInitReport, inferInit, writeInitDrafts, type InitFs } from './init/index.js';
 import { shownError } from './init/shown-text.js';
@@ -504,7 +505,8 @@ async function runInstall(opts: CliOptions): Promise<number> {
     const uiFileGlobs = await readCursorUiFileGlobs(installFs, opts.configPath);
     result = await writeCursor(installFs, await planCursor(installFs, uiFileGlobs));
   } else if (opts.installTarget === 'codex') {
-    result = await writeCodex(installFs, await planCodex(installFs));
+    // Read-only: git rev-parse, so the message can say when Codex reads another checkout's hooks.
+    result = await writeCodex(installFs, await planCodex(installFs, { linkedWorktree: () => isLinkedGitWorktree(process.cwd()) }));
   } else if (opts.installTarget === 'docs-ci') {
     // The engine pin comes from this usabl's build record, or stays the placeholder without one. git
     // reads the default branch the docs gate runs on, only locally.
@@ -1072,6 +1074,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       probeChromiumSandbox: () => probeChromiumSandbox(),
       // Read-only: git --version, so doctor can say when git is older than usabl needs.
       probeGitVersion,
+      // Read-only: git rev-parse, so the Codex row can say when Codex reads another checkout's hooks.
+      linkedWorktree: () => isLinkedGitWorktree(process.cwd()),
       // Read-only: a git listing of the last commit, so doctor can say a guarded entry names nothing.
       headFiles: (prefix) => makeGitReader().lsFilesUnder('HEAD', [prefix]),
       // Read-only: git ls-files and check-ignore, and a stat for the permission bits.
