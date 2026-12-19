@@ -149,9 +149,9 @@ export interface SurfaceReport {
   id: string;
   label: string;
   state: SurfaceState;
-  // The one honest next step for this surface. Empty when wired (no action). May embed a
-  // file-derived value such as the operator-supplied config path, so formatDoctorReport
-  // neutralizes it at print time.
+  // The one honest next step for this surface. Empty when wired (no action), except the Codex
+  // Stop hook row, whose wired step says what usabl cannot see. May embed a file-derived value
+  // such as the operator-supplied config path, so formatDoctorReport neutralizes it at print time.
   nextStep: string;
 }
 
@@ -702,15 +702,27 @@ async function collectCodexStopHook(deps: DoctorDeps): Promise<SurfaceReport> {
   const label = CODEX_STOP_HOOK_LABEL;
   const plan = await planCodex(deps.fs);
   if (plan.action === 'already-wired') {
+    if (plan.hooksTurnedOff) {
+      // The file is right, but a line in config.toml may turn Codex hooks off. A line test cannot
+      // tell which table holds it, so the row is unknown, never wired.
+      return {
+        id,
+        label,
+        state: 'unknown',
+        nextStep:
+          `usabl cannot confirm that Codex runs this hook: ${CODEX_CONFIG_TOML_PATH} sets hooks or codex_hooks to false. ` +
+          'Under [features], that setting turns Codex hooks off. Remove the line, or set it to true.',
+      };
+    }
     // The file is right, but usabl cannot read Codex's trust state, and Codex skips a hook nobody
-    // trusted without a word. So this one wired row keeps a next step.
+    // trusted and shows nothing. So this one wired row keeps a next step.
     return {
       id,
       label,
       state: 'wired',
       nextStep:
-        'usabl cannot see whether Codex trusts this hook, and Codex skips a hook it does not trust without a word. ' +
-        'To check, run /hooks in Codex.',
+        'usabl cannot see whether Codex trusts this hook. Codex skips a hook it does not trust and shows nothing when it stops. ' +
+        'It loads project hooks only in a project you trust. To check, run /hooks in Codex.',
     };
   }
   if (plan.action === 'update') {

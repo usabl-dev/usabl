@@ -115,6 +115,49 @@ describe('doctor and the Codex Stop hook', () => {
     expect(row.nextStep).toContain('usabl install --codex');
   });
 
+  const WIRED_STEP =
+    'usabl cannot see whether Codex trusts this hook. Codex skips a hook it does not trust and shows nothing when it stops. ' +
+    'It loads project hooks only in a project you trust. To check, run /hooks in Codex.';
+  const HOOKS_OFF_STEP =
+    'usabl cannot confirm that Codex runs this hook: .codex/config.toml sets hooks or codex_hooks to false. ' +
+    'Under [features], that setting turns Codex hooks off. Remove the line, or set it to true.';
+  const WIRED_FILE = hooksFile({ type: 'command', command: CODEX_STOP_HOOK_COMMAND, timeout: 600 });
+
+  it('gives the wired row the step that says what usabl cannot see, in full', async () => {
+    const row = await codexRow(WIRED_FILE);
+    expect(row).toEqual({ id: 'codex-stop-hook', label: LABEL, state: 'wired', nextStep: WIRED_STEP });
+  });
+
+  it('keeps the row wired when config.toml sets hooks to true under [features]', async () => {
+    const row = await codexRow({ ...WIRED_FILE, [CODEX_CONFIG_TOML_PATH]: '[features]\nhooks = true\n' });
+    expect(row).toEqual({ id: 'codex-stop-hook', label: LABEL, state: 'wired', nextStep: WIRED_STEP });
+  });
+
+  it.each(['[features]\nhooks = false\n', '[features]\ncodex_hooks = false\n', 'features.hooks = false\n'])(
+    'reports a right file as unknown, never wired, when config.toml holds %j',
+    async (toml) => {
+      const row = await codexRow({ ...WIRED_FILE, [CODEX_CONFIG_TOML_PATH]: toml });
+      expect(row).toEqual({ id: 'codex-stop-hook', label: LABEL, state: 'unknown', nextStep: HOOKS_OFF_STEP });
+    },
+  );
+
+  it('keeps the steps of the other states, in full', async () => {
+    expect((await codexRow({})).nextStep).toBe(
+      'No .codex/hooks.json. Run "usabl install --codex" to wire the usabl Stop hook, then trust it with /hooks in Codex.',
+    );
+    expect((await codexRow({ [CODEX_HOOKS_PATH]: '{"hooks": {}}\n' })).nextStep).toBe(
+      '.codex/hooks.json exists but has no usabl Stop hook. Run "usabl install --codex" to add it, then trust it with /hooks in Codex.',
+    );
+    expect((await codexRow({ [CODEX_CONFIG_TOML_PATH]: '[[hooks.Stop]]\n' })).nextStep).toBe(
+      'usabl cannot confirm the Codex Stop hook: .codex/config.toml declares hooks, and usabl does not read TOML. ' +
+        'Check its Stop hooks by hand. "usabl install --codex" prints the usabl Stop hook as TOML to add there.',
+    );
+    expect((await codexRow(hooksFile({ type: 'command', command: 'echo stop' }))).nextStep).toBe(
+      'usabl cannot confirm the Codex Stop hook: .codex/hooks.json has a Stop hook usabl does not recognize or cannot parse. ' +
+        'Reconcile it by hand; see "usabl install --codex".',
+    );
+  });
+
   it('names no other host in any next step', async () => {
     const cases: Array<Record<string, string>> = [
       {},
@@ -124,6 +167,7 @@ describe('doctor and the Codex Stop hook', () => {
       hooksFile({ type: 'command', command: 'echo stop' }),
       { [CODEX_CONFIG_TOML_PATH]: '[hooks]\n' },
       hooksFile({ type: 'command', command: CODEX_STOP_HOOK_COMMAND, timeout: 600 }),
+      { ...hooksFile({ type: 'command', command: CODEX_STOP_HOOK_COMMAND, timeout: 600 }), [CODEX_CONFIG_TOML_PATH]: '[features]\nhooks = false\n' },
     ];
     for (const files of cases) {
       const row = await codexRow(files);
