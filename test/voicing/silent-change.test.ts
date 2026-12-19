@@ -26,6 +26,7 @@ import { runProviders } from '../../src/providers/index.js';
 import { summarizePageCheck } from '../../src/surfaces/playwright-helper.js';
 import { judgeActionStep, SILENT_CHANGE_RULE, type ActionStepObservation } from '../../src/voicing/silent-change.js';
 import { draftsOf, testConfig } from '../helpers.js';
+import { surfaceText } from '../support/surface-text.js';
 
 const SCREEN = { id: 'clusters', url: 'http://127.0.0.1:5173/clusters' };
 
@@ -199,7 +200,7 @@ describe('the silent change rule in a flow requirement', () => {
         elementPath: '#save',
         elementName: null,
         role: 'button',
-        fix: 'Announce the outcome in a live region that is shown and inside the open modal, or move focus to a control whose name states it.',
+        fix: 'Check this step with a screen reader. If it does not announce the outcome, announce it in a live region that is shown and inside the open modal, or move focus to a control whose name states it.',
         evidence: {
           extra: {
             step: { do: 'click', selector: '#save' },
@@ -715,5 +716,112 @@ describe('judgeActionStep', () => {
   it('reads speech when the drain before the first step held text of unknown source as background', () => {
     const drain = { texts: ['Saved'], undecidable: null, sources: [{ region: 1, removalOnly: false }] };
     expect(judgeActionStep(observation({ drain }), { regions: new Set(), unknown: true })).toEqual({ kind: 'gap', reason: 'background announcements' });
+  });
+});
+
+// The finding says what the browser showed in the time the check watched. The check reads the
+// accessibility tree, a live region record, and focus. It runs no screen reader, so the text never
+// says what one announced, and the fix depends on what the tester hears.
+const SILENT_EXPERIENCE =
+  "After step 0 (click #save), the page changed outside the control's own state. In the time the check watched, it saw no live region message and no focus move to a named control. The check does not run a screen reader, so it cannot say what one announced.";
+const SILENT_FIX =
+  'Check this step with a screen reader. If it does not announce the outcome, announce it in a live region that is shown and inside the open modal, or move focus to a control whose name states it.';
+
+function silentWhy(counts: string): string {
+  return `The step changed the accessibility tree outside the control's own state (nodes: ${counts}). The check does not count a change to the control's own state, such as aria-expanded, and a screen reader may announce that change.`;
+}
+
+// A disclosure button: Save (3) becomes expanded and shows a details text with no aria-controls
+// relation, so the text is a change outside the control's own state.
+const expandsAndReveals: Effect = (world) => {
+  world.tree = [...world.tree.map((entry) => (entry.nodeId === 3 ? { ...entry, states: { expanded: 'true' } } : entry)), node(7, 6, 'StaticText', 'Pet details')];
+};
+const collapsedSave = { tree: savePage().map((entry) => (entry.nodeId === 3 ? { ...entry, states: { expanded: 'false' } } : entry)) };
+
+describe('what the silent change finding says', () => {
+  it('reports an expanded control that reveals content, and says only what the browser showed', async () => {
+    const drafts = await flowDrafts({ '#save': expandsAndReveals }, undefined, collapsedSave);
+
+    expect(drafts).toEqual([
+      {
+        rule: 'voicing/silent-change',
+        layer: 'voicing',
+        severity: 'serious',
+        evidenceClass: 'preview',
+        screenId: SCREEN.id,
+        elementPath: '#save',
+        elementName: null,
+        role: 'button',
+        whatUserExperiences: SILENT_EXPERIENCE,
+        why: silentWhy('1 added, 0 removed, 0 changed'),
+        fix: SILENT_FIX,
+        evidence: {
+          extra: {
+            step: { do: 'click', selector: '#save' },
+            added: { StaticText: 1 },
+            removed: {},
+            changed: {},
+            addedNames: ['Pet details'],
+          },
+        },
+        confidence: 'fail',
+      },
+    ]);
+  });
+
+  it('reports nothing when a status region announces the update', async () => {
+    const statusUpdate: Effect = (world) => {
+      world.tree = [...world.tree, node(8, 2, 'status', ''), node(9, 8, 'StaticText', 'Saved')];
+      say(world, 'Saved');
+    };
+
+    expect(await flowDrafts({ '#save': statusUpdate })).toEqual([]);
+  });
+
+  it('reports nothing when focus moves to a named control', async () => {
+    expect(await flowDrafts({ '#save': (world) => (expandsAndReveals(world), (world.focus = 5)) }, undefined, collapsedSave)).toEqual([]);
+  });
+
+  it('gives a gap, never the finding, for a step it cannot judge, and its words do not change', async () => {
+    const drafts = await flowDrafts({ '#save': (world) => (expandsAndReveals(world), (world.settled = false)) }, undefined, collapsedSave);
+
+    expect(drafts).toEqual([
+      expect.objectContaining({
+        rule: 'voicing/silent-change',
+        evidenceClass: 'preview',
+        confidence: 'unverified',
+        elementPath: '#save',
+        whatUserExperiences: 'Whether a screen reader user hears what step 0 (click #save) changed is unknown.',
+        why: 'usabl could not judge the step: the page was still changing at the end of the settle window, so the read after the step may be early.',
+        fix: 'Check this step by hand with a screen reader. A page that stops changing soon after the action can be judged.',
+        evidence: { extra: { step: { do: 'click', selector: '#save' }, reason: 'not settled' } },
+      }),
+    ]);
+  });
+
+  it('makes no claim about what a screen reader said', () => {
+    for (const text of [SILENT_EXPERIENCE, silentWhy('1 added, 0 removed, 0 changed'), SILENT_FIX]) {
+      expect(text).not.toMatch(/hears nothing|hears|heard|nothing told|told assistive technology/i);
+    }
+  });
+
+  it('shows the same words in the CLI, the inspector, and the pull request comment', async () => {
+    const [draft] = await flowDrafts({ '#save': expandsAndReveals }, undefined, collapsedSave);
+    if (draft === undefined) throw new Error('no silent change draft');
+    const why = silentWhy('1 added, 0 removed, 0 changed');
+
+    const shown = surfaceText(draft);
+
+    expect(shown.cli).toContain(SILENT_EXPERIENCE);
+    expect(shown.cli).toContain(SILENT_FIX);
+    expect(shown.prComment).toContain(SILENT_EXPERIENCE);
+    expect(shown.prComment).toContain(why);
+    expect(shown.prComment).toContain(SILENT_FIX);
+    expect(shown.inspector.whatUserExperiences).toContain(SILENT_EXPERIENCE);
+    expect(shown.inspector.why).toContain(why);
+    expect(shown.inspector.fix).toContain(SILENT_FIX);
+    for (const text of [shown.cli, shown.prComment, JSON.stringify(shown.inspector)]) {
+      expect(text).not.toContain('hears nothing');
+    }
   });
 });

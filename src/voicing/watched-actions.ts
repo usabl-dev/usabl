@@ -17,7 +17,10 @@ import { scrubOutboundData } from '../surfaces/scrub.js';
 import {
   GAP_TEXT,
   judgeActionStep,
+  OWN_STATE_NOT_COUNTED,
+  SILENT_CHANGE_FIX,
   SILENT_CHANGE_RULE,
+  SILENT_CHANGE_SEEN,
   type ActionStepObservation,
   type BackgroundRegions,
   type SilentChangeGap,
@@ -370,9 +373,9 @@ function findingDraft(entry: WatchedAction, change: TreeChange, screenId: string
   const counts = `${total(change.added)} added, ${total(change.removed)} removed, ${total(change.changed)} changed`;
   return {
     ...base(entry, screenId),
-    whatUserExperiences: `After the test's ${describeAction(entry)}, the page changed, but a screen reader user hears nothing: no live region announced it, and focus did not move to a named control.`,
-    why: `The action changed the accessibility tree outside the control's own state (nodes: ${counts}), and nothing in the window after it told assistive technology about it.${entry.controlLeftPage ? LEFT_PAGE : ''}`,
-    fix: 'Announce the outcome in a live region that is shown and inside the open modal, or move focus to a control whose name states it.',
+    whatUserExperiences: `After the test's ${describeAction(entry)}, the page changed outside the control's own state. ${SILENT_CHANGE_SEEN}`,
+    why: `The action changed the accessibility tree outside the control's own state (nodes: ${counts}). ${OWN_STATE_NOT_COUNTED}${entry.controlLeftPage ? LEFT_PAGE : ''}`,
+    fix: `Check this action with a screen reader. ${SILENT_CHANGE_FIX}`,
     evidence: {
       extra: {
         action: actionEvidence(entry),

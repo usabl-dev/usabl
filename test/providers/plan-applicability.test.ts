@@ -95,7 +95,7 @@ describe('providerProves', () => {
       .filter((provider) => provider.id.startsWith('intake:'))
       .map((provider) => providerProves(provider));
     const RULE =
-      'It also runs the silent change rule on each click and activate step: a step that changes the page, is not announced, and does not move focus to a named control is a preview finding.';
+      'It also runs the silent change rule on each click and activate step: a step that changes the page while the check sees no live region message and no focus move to a named control is a preview finding.';
     expect(proves[0]).not.toContain('silent change');
     expect(proves[1]).toContain(RULE);
     expect(proves[2]).toContain(RULE);

@@ -1,6 +1,7 @@
 /**
- * The silent change rule: an action step that changes the page, is not announced, and does not
- * move focus to a named control. It needs no contract. It runs inside the loops that already drive
+ * The silent change rule: an action step that changes the page while the check sees no live region
+ * message and no focus move to a named control. It needs no contract. It runs no screen reader, so
+ * its finding says what the browser showed and asks for a check with one. It runs inside the loops that already drive
  * steps, the flow provider's loop and the contract step runner, and only reads around each step
  * those loops drive: it never drives a step itself, adds none, and makes no network call.
  *
@@ -195,6 +196,17 @@ function total(counts: Record<string, number>): number {
 
 const MANUAL_CHECK = 'Check this step by hand with a screen reader.';
 
+// What a finding says the check saw, what it does not count, and what to do. The check reads the
+// browser's accessibility tree, a live region record, and focus. It runs no screen reader, so the
+// text never says what one announced, and the fix depends on what the tester hears. The watch of a
+// test's own actions reuses these.
+export const SILENT_CHANGE_SEEN =
+  'In the time the check watched, it saw no live region message and no focus move to a named control. The check does not run a screen reader, so it cannot say what one announced.';
+export const OWN_STATE_NOT_COUNTED =
+  "The check does not count a change to the control's own state, such as aria-expanded, and a screen reader may announce that change.";
+export const SILENT_CHANGE_FIX =
+  'If it does not announce the outcome, announce it in a live region that is shown and inside the open modal, or move focus to a control whose name states it.';
+
 /** Why each gap was not judged, and what to do. The watch of a test's own actions reuses it. */
 export const GAP_TEXT: Record<SilentChangeGap, { why: string; fix: string }> = {
   navigated: {
@@ -266,9 +278,9 @@ function findingDraft(place: DraftPlace, change: TreeChange): Draft {
     elementPath: place.elementPath,
     elementName: null,
     role: place.role,
-    whatUserExperiences: `After step ${place.index} (${describeStep(place.step)}), the page changed, but a screen reader user hears nothing: no live region announced it, and focus did not move to a named control.`,
-    why: `The step changed the accessibility tree outside the control's own state (nodes: ${counts}), and nothing in the step's window told assistive technology about it.`,
-    fix: 'Announce the outcome in a live region that is shown and inside the open modal, or move focus to a control whose name states it.',
+    whatUserExperiences: `After step ${place.index} (${describeStep(place.step)}), the page changed outside the control's own state. ${SILENT_CHANGE_SEEN}`,
+    why: `The step changed the accessibility tree outside the control's own state (nodes: ${counts}). ${OWN_STATE_NOT_COUNTED}`,
+    fix: `Check this step with a screen reader. ${SILENT_CHANGE_FIX}`,
     evidence: {
       extra: {
         step: stepEvidence(place.step),

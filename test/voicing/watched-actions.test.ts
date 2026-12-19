@@ -298,6 +298,17 @@ function records(actions: WatchedAction[], extra: Partial<WatchRecords> = {}): W
 
 const change = { added: { StaticText: 1, status: 1 }, removed: {}, changed: {}, addedNames: ['Invited alice@example.com'] };
 
+// The finding says what the browser showed in the time the watch looked. The check runs no screen
+// reader, so the text never says what one announced, and the fix depends on what the tester hears.
+const WATCHED_EXPERIENCE =
+  "After the test's action 1, click on #save, the page changed outside the control's own state. In the time the check watched, it saw no live region message and no focus move to a named control. The check does not run a screen reader, so it cannot say what one announced.";
+const WATCHED_FIX =
+  'Check this action with a screen reader. If it does not announce the outcome, announce it in a live region that is shown and inside the open modal, or move focus to a control whose name states it.';
+
+function watchedWhy(counts: string): string {
+  return `The action changed the accessibility tree outside the control's own state (nodes: ${counts}). The check does not count a change to the control's own state, such as aria-expanded, and a screen reader may announce that change.`;
+}
+
 describe('the drafts of a watch', () => {
   it('gives a finding as a preview fail draft on the control, with counts and no page text', () => {
     const drafts = watchedActionDrafts(records([action(1, { kind: 'finding', change })]), 'clusters');
@@ -320,7 +331,9 @@ describe('the drafts of a watch', () => {
       removed: {},
       changed: {},
     });
-    expect(draft.fix).toBe('Announce the outcome in a live region that is shown and inside the open modal, or move focus to a control whose name states it.');
+    expect(draft.fix).toBe(WATCHED_FIX);
+    expect(draft.whatUserExperiences).toBe(WATCHED_EXPERIENCE);
+    expect(draft.why).toBe(watchedWhy('2 added, 0 removed, 0 changed'));
     // The scrubber removes credentials and tokens, not email addresses, so no added text is shown.
     expect(JSON.stringify(drafts)).not.toContain('alice');
     expect(JSON.stringify(drafts)).not.toContain('Invited');
@@ -330,6 +343,10 @@ describe('the drafts of a watch', () => {
     const drafts = watchedActionDrafts(records([action(2, { kind: 'finding', change }, { input: 'Enter', controlLeftPage: true })]), 'page');
     expect(drafts[0]?.evidence.extra).toMatchObject({ action: { number: 2, input: 'Enter', control: '#save' }, controlLeftPage: true });
     expect(drafts[0]?.why).toContain('left the page');
+    expect(drafts[0]?.why).toBe(`${watchedWhy('2 added, 0 removed, 0 changed')} The control left the page during the action.`);
+    expect(drafts[0]?.whatUserExperiences).toBe(
+      "After the test's action 2, Enter key on #save, the page changed outside the control's own state. In the time the check watched, it saw no live region message and no focus move to a named control. The check does not run a screen reader, so it cannot say what one announced.",
+    );
   });
 
   it('gives a gap as an unverified preview draft that names the reason', () => {
