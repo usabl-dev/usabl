@@ -32,6 +32,7 @@ import {
   CURSOR_STOP_SCRIPT,
   CURSOR_STOP_SCRIPT_PATH,
 } from '../../src/install/cursor.js';
+import { CODEX_HOOKS_PATH, CODEX_STOP_HOOK_COMMAND, CODEX_STOP_TIMEOUT_SECONDS } from '../../src/install/codex.js';
 import { testConfig } from '../helpers.js';
 import { emptyUiFileGlobsRefusal } from '../../src/intake/ui-file-globs.js';
 import {
@@ -200,6 +201,11 @@ const FULLY_WIRED_FILES: Record<string, string> = {
   [CURSOR_STOP_SCRIPT_PATH]: CURSOR_STOP_SCRIPT,
   [CURSOR_COMMAND_PATH]: CURSOR_COMMAND_CONTENTS,
   [CURSOR_RULE_PATH]: buildCursorRuleContents(['fixtures/app/src/**']),
+  [CODEX_HOOKS_PATH]: `${JSON.stringify(
+    { hooks: { Stop: [{ hooks: [{ type: 'command', command: CODEX_STOP_HOOK_COMMAND, timeout: CODEX_STOP_TIMEOUT_SECONDS }] }] } },
+    null,
+    2,
+  )}\n`,
   '.github/workflows/usabl-gate.yml': PINNED_WORKFLOW,
   // CODEOWNERS gates only always-guarded ledgers here, so guardedPaths covers it and policy-scope
   // reads wired. Every guarded path has a user owner, so usabl enforce policy can pass a change.

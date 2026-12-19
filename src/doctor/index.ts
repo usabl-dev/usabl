@@ -23,6 +23,13 @@ import {
 } from '../surfaces/stop-hook-deadline.js';
 import { planClaudeSkill, CLAUDE_SKILLS, type ClaudeSkillDescriptor } from '../install/claude-skill.js';
 import { CURSOR_HOOKS_JSON_PATH, CURSOR_STOP_SCRIPT_PATH, planCursor, readCursorUiFileGlobs, type CursorTimeoutProblem } from '../install/cursor.js';
+import {
+  CODEX_CONFIG_TOML_PATH,
+  CODEX_HOOKS_PATH,
+  CODEX_STOP_TIMEOUT_SECONDS,
+  planCodex,
+  type CodexTimeoutProblem,
+} from '../install/codex.js';
 import { legacyDownloadDrift } from '../install/usabl-command.js';
 import {
   classifyGateWorkflow,
@@ -106,6 +113,7 @@ function claudeSkillLabel(skill: ClaudeSkillDescriptor): string {
   return `claude ${skill.humanName} skill (${skill.path})`;
 }
 const CURSOR_LABEL = 'cursor stop hook + assistant (.cursor/hooks + commands + rules)';
+const CODEX_STOP_HOOK_LABEL = `codex stop hook (${CODEX_HOOKS_PATH})`;
 const CI_LABEL = 'ci gate workflow (.github/workflows/usabl-gate.yml)';
 const HISTORY_CI_LABEL = `ci history workflow (${USABL_HISTORY_WORKFLOW_PATH})`;
 const DOCS_CI_LABEL = `ci docs gate workflow (${USABL_DOCS_GATE_WORKFLOW_PATH})`;
@@ -659,6 +667,93 @@ const CURSOR_TIMEOUT_STEPS: Record<CursorTimeoutProblem, string> = {
     `${CURSOR_HOOKS_JSON_PATH}, so usabl plans its deadline to a different limit than the one Cursor enforces. ` +
     `Run "usabl install --cursor" to make the script match the timeout.`,
 };
+
+// Codex ties a developer's trust in a hook to its exact command and timeout, so every fix below
+// switches the hook off for each developer until they trust it again. A step that left this out
+// would end with a hook the person believes runs and Codex skips without a word.
+const CODEX_TRUST_AGAIN = 'Codex treats a changed hook as a new one, so after the fix each developer trusts it again with /hooks in Codex.';
+
+const CODEX_TIMEOUT_STEPS: Record<CodexTimeoutProblem, string> = {
+  missing:
+    `The usabl Stop hook in ${CODEX_HOOKS_PATH} sets no timeout, so Codex ends it at its own default, which may not match ` +
+    `${STOP_HOOK_TIMEOUT_ENV} in its command. ${ENDED_STOP_GOES_ON} Run "usabl install --codex" to set a timeout that ` +
+    `matches the command. ${CODEX_TRUST_AGAIN}`,
+  'below-minimum':
+    `The usabl Stop hook in ${CODEX_HOOKS_PATH} has a time limit below ${MIN_HOST_TIMEOUT_SECONDS} seconds, which leaves ` +
+    'usabl too little time to check a change and answer before Codex ends the hook. ' +
+    `Run "usabl install --codex" to set it to ${CODEX_STOP_TIMEOUT_SECONDS} seconds. ${CODEX_TRUST_AGAIN}`,
+  unmatchable:
+    `The usabl Stop hook in ${CODEX_HOOKS_PATH} has a timeout usabl cannot match: it is not a whole number of seconds ` +
+    `from ${MIN_HOST_TIMEOUT_SECONDS} to 999999, the limits ${STOP_HOOK_TIMEOUT_ENV} can carry, so usabl plans its own deadline ` +
+    'to a different limit than the one Codex uses. usabl install --codex leaves such a timeout as it is. ' +
+    `Set "timeout" to whole seconds, then run "usabl install --codex" to make the command match it. ${CODEX_TRUST_AGAIN}`,
+  mismatch:
+    `The timeout of the usabl Stop hook in ${CODEX_HOOKS_PATH} does not match ${STOP_HOOK_TIMEOUT_ENV} in its command, ` +
+    'so usabl plans its own deadline to a different limit than the one Codex uses. ' +
+    'A larger number than the timeout lets Codex end the hook first, and then the stop goes on with nothing checked. ' +
+    `Run "usabl install --codex" to make the command match the timeout. ${CODEX_TRUST_AGAIN}`,
+};
+
+async function collectCodexStopHook(deps: DoctorDeps): Promise<SurfaceReport> {
+  // planCodex answers as planClaude does, and doctor maps it the same way: already-wired is wired,
+  // a file with no usabl hook or no file is missing, a usabl hook whose limit usabl cannot plan to
+  // is drifted, and anything planCodex refuses is unknown, never wired.
+  const id = 'codex-stop-hook';
+  const label = CODEX_STOP_HOOK_LABEL;
+  const plan = await planCodex(deps.fs);
+  if (plan.action === 'already-wired') {
+    // The file is right, but usabl cannot read Codex's trust state, and Codex skips a hook nobody
+    // trusted without a word. So this one wired row keeps a next step.
+    return {
+      id,
+      label,
+      state: 'wired',
+      nextStep:
+        'usabl cannot see whether Codex trusts this hook, and Codex skips a hook it does not trust without a word. ' +
+        'To check, run /hooks in Codex.',
+    };
+  }
+  if (plan.action === 'update') {
+    if (plan.reason === 'add-missing') {
+      return {
+        id,
+        label,
+        state: 'missing',
+        nextStep: `${CODEX_HOOKS_PATH} exists but has no usabl Stop hook. Run "usabl install --codex" to add it, then trust it with /hooks in Codex.`,
+      };
+    }
+    return { id, label, state: 'drifted', nextStep: CODEX_TIMEOUT_STEPS[plan.timeoutProblem ?? 'missing'] };
+  }
+  if (plan.action === 'write') {
+    return {
+      id,
+      label,
+      state: 'missing',
+      nextStep: `No ${CODEX_HOOKS_PATH}. Run "usabl install --codex" to wire the usabl Stop hook, then trust it with /hooks in Codex.`,
+    };
+  }
+  if (plan.cause === 'unmatchable') {
+    return { id, label, state: 'drifted', nextStep: CODEX_TIMEOUT_STEPS.unmatchable };
+  }
+  if (plan.cause === 'inline-hooks') {
+    return {
+      id,
+      label,
+      state: 'unknown',
+      nextStep:
+        `usabl cannot confirm the Codex Stop hook: ${CODEX_CONFIG_TOML_PATH} declares hooks, and usabl does not read TOML. ` +
+        'Check its Stop hooks by hand. "usabl install --codex" prints the usabl Stop hook as TOML to add there.',
+    };
+  }
+  return {
+    id,
+    label,
+    state: 'unknown',
+    nextStep:
+      `usabl cannot confirm the Codex Stop hook: ${CODEX_HOOKS_PATH} has a Stop hook usabl does not recognize or cannot parse. ` +
+      'Reconcile it by hand; see "usabl install --codex".',
+  };
+}
 
 async function collectStopHook(deps: DoctorDeps): Promise<SurfaceReport> {
   // planClaude answers "write, update, no-op, or refuse?"; doctor needs the finer question of
@@ -1611,7 +1706,8 @@ async function collectPolicyScope(deps: DoctorDeps): Promise<SurfaceReport> {
 
 export async function collectDoctorReport(deps: DoctorDeps): Promise<SurfaceReport[]> {
   // Order mirrors the slice: config, authenticated session, playwright chromium, its sandbox, routes,
-  // evidence floor, readiness signals for the screens it holds debt on, waivers, overlay, stop hook, usabl-check skill, cursor assistant, ci
+  // evidence floor, readiness signals for the screens it holds debt on, waivers, overlay, stop hook, usabl-check skill, cursor assistant,
+  // codex stop hook, ci
   // workflow, branch rule. The session sits second because it decides what every later scan
   // actually measures. Each
   // collector is self-contained health logic with no printing,
@@ -1649,6 +1745,7 @@ export async function collectDoctorReport(deps: DoctorDeps): Promise<SurfaceRepo
     await guardRead('stop-hook', STOP_HOOK_LABEL, () => collectStopHook(deps)),
     ...skillReports,
     await guardRead('cursor', CURSOR_LABEL, () => collectCursor(deps)),
+    await guardRead('codex-stop-hook', CODEX_STOP_HOOK_LABEL, () => collectCodexStopHook(deps)),
     await guardRead('ci', labels.ci, () => collectCi(deps, labels.ci)),
     await guardRead('docs-ci', labels.docsCi, () => collectDocsCi(deps, labels.docsCi)),
     await guardRead('history-ci', labels.historyCi, () => collectHistoryCi(deps, labels.historyCi)),
