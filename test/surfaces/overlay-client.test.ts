@@ -4533,6 +4533,12 @@ const SECOND_TITLE = 'Focus does not return to the trigger after the dialog clos
 const FOCUS_LOST_TEXT =
   'The finding you were on is not in the new result. Keyboard focus moved to the usabl panel. '
   + 'Press Tab to go on from the top of the panel.';
+const FOCUS_LOST_NO_RESULT_TEXT =
+  'The new check did not return a result, so the finding you were on is not listed. '
+  + 'Keyboard focus moved to the usabl panel. Press Tab to go on from the top of the panel.';
+const FOCUS_LOST_NO_LIST_TEXT =
+  'The new result does not list findings for this screen, so the finding you were on is not shown. '
+  + 'Keyboard focus moved to the usabl panel. Press Tab to go on from the top of the panel.';
 
 describe('a refresh keeps keyboard focus where the developer left it', { timeout: 60_000 }, () => {
   it('keeps focus in the panel through a Check again refresh until the result lands', async () => {
@@ -4670,6 +4676,87 @@ describe('a refresh keeps keyboard focus where the developer left it', { timeout
     expect(await focusedElement(page)).toBe('inspector:panel');
     expect(await locateStatus(page)).toBe(FOCUS_LOST_TEXT);
     expect(await expandedRowTitles(page)).toEqual([]);
+
+    await page.context().close();
+  });
+
+  it('says the new check returned no result when the refresh fails while a finding has focus', async () => {
+    const page = await mount(null, {
+      path: '/clusters',
+      hot: true,
+      payloads: [projectOverlay(result()), null],
+    });
+    const panel = await openPanel(page);
+    const second = panel.getByRole('button', { name: new RegExp(SECOND_TITLE) });
+    await second.click();
+    await second.focus();
+
+    // The read fails, so the panel shows no result and no rows at all. There is no new result that
+    // lacks the finding, so the status must not say there is.
+    await pushRefresh(page);
+    await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('!Not verified');
+    expect(await panel.locator('.finding-button').count()).toBe(0);
+    expect(await panel.getByText('No result to show', { exact: true }).isVisible()).toBe(true);
+    expect(await focusedElement(page)).toBe('inspector:panel');
+    expect(await locateStatus(page)).toBe(FOCUS_LOST_NO_RESULT_TEXT);
+    expect(await expandedRowTitles(page)).toEqual([]);
+
+    await page.context().close();
+  });
+
+  it('says the new result lists no findings here when this screen became a coverage gap', async () => {
+    const base = result();
+    const withGap = result({
+      coverage: {
+        ...base.coverage,
+        gaps: [{ ref: 'clusters', state: 'not-covered', reason: 'route did not load within 30s' }],
+      },
+    });
+    const page = await mount(null, {
+      path: '/clusters',
+      hot: true,
+      payloads: [projectOverlay(base), projectOverlay(withGap)],
+    });
+    const panel = await openPanel(page);
+    const second = panel.getByRole('button', { name: new RegExp(SECOND_TITLE) });
+    await second.click();
+    await second.focus();
+
+    await pushRefresh(page);
+    await expect
+      .poll(async () => panel.locator('.current-screen').innerText(), { timeout: 10_000 })
+      .toContain('usabl could not check this screen: route did not load within 30s. There is nothing to list.');
+    expect(await panel.locator('.finding-button').count()).toBe(0);
+    expect(await focusedElement(page)).toBe('inspector:panel');
+    expect(await locateStatus(page)).toBe(FOCUS_LOST_NO_LIST_TEXT);
+    expect(await expandedRowTitles(page)).toEqual([]);
+
+    await page.context().close();
+  });
+
+  it('says the new result lists no findings here when this page matches more than one screen', async () => {
+    const base = result();
+    const ambiguous = result({
+      coverage: {
+        ...base.coverage,
+        additionalScreens: [{ screenId: 'clusters-copy', url: 'http://127.0.0.1:5173/clusters', reason: 'Shared code' }],
+      },
+    });
+    const page = await mount(null, {
+      path: '/clusters',
+      hot: true,
+      payloads: [projectOverlay(base), projectOverlay(ambiguous)],
+    });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: new RegExp(SECOND_TITLE) }).focus();
+
+    await pushRefresh(page);
+    await expect
+      .poll(async () => panel.locator('.current-screen').innerText(), { timeout: 10_000 })
+      .toContain('This page matches more than one screen.');
+    expect(await panel.locator('.finding-button').count()).toBe(0);
+    expect(await focusedElement(page)).toBe('inspector:panel');
+    expect(await locateStatus(page)).toBe(FOCUS_LOST_NO_LIST_TEXT);
 
     await page.context().close();
   });

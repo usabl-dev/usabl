@@ -201,6 +201,10 @@ export const overlayClientSource = `(() => {
     renderedRowCount: 0,
     // Builds one more page of rows on the current screen. Null when every row is built.
     showMoreRows: null,
+    // Every keyed finding the panel lists for the current screen, built or not. Null when the panel
+    // lists no findings for this screen: no result, a coverage gap, an unmatched or ambiguous
+    // screen, or no verdict.
+    screenEntries: null,
     liveStatus: null,
     verdictStatus: null,
     lastVerdictAnnouncement: '',
@@ -3065,6 +3069,8 @@ export const overlayClientSource = `(() => {
 
     heading.appendChild(make('span', 'section-count', countLabel(split.here.length, 'finding') + ' total'));
     section.appendChild(heading);
+    const entries = keyedFindings(split.hereBlocking, split.hereRecorded, split.hereAdvisory);
+    state.screenEntries = entries;
 
     // The floor notice is about the floor file, not about this screen, so it is rendered before the
     // early return below. Without that, the same Result showed the notice while a developer stood
@@ -3084,7 +3090,6 @@ export const overlayClientSource = `(() => {
     }
 
     const scroll = make('div', 'finding-scroll');
-    const entries = keyedFindings(split.hereBlocking, split.hereRecorded, split.hereAdvisory);
     // Each group is built whenever it has findings, and its heading always carries the true count
     // for that group, whether or not the paging below has built its rows yet.
     let blockingList = null;
@@ -3697,6 +3702,7 @@ export const overlayClientSource = `(() => {
     state.split = split;
     state.rows = [];
     state.showMoreRows = null;
+    state.screenEntries = null;
 
     renderBadge(host, payload, split);
     renderHeader(host, payload, split);
@@ -3797,12 +3803,23 @@ export const overlayClientSource = `(() => {
     }
     panel.focus();
     if (gone) {
-      setLocateStatus(
-        'The finding you were on is not in the new result. Keyboard focus moved to the usabl panel. '
-          + 'Press Tab to go on from the top of the panel.',
-        '',
-      );
+      setLocateStatus(goneFindingText(), '');
     }
+  }
+
+  // Why the row that had focus was not rebuilt. Only a result that lists findings for this screen
+  // can be said to lack the finding. A failed read has no result, and a gap, an unmatched or
+  // ambiguous screen, or a run with no verdict lists nothing here.
+  function goneFindingText() {
+    const after = ' Keyboard focus moved to the usabl panel. Press Tab to go on from the top of the panel.';
+    if (state.error) {
+      return 'The new check did not return a result, so the finding you were on is not listed.' + after;
+    }
+    if (state.screenEntries === null) {
+      return 'The new result does not list findings for this screen, so the finding you were on is not shown.'
+        + after;
+    }
+    return 'The finding you were on is not in the new result.' + after;
   }
 
   // A re-scan keeps the last result on screen and marks the panel as scanning. Wiping the panel back
