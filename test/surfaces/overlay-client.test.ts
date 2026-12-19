@@ -4405,6 +4405,8 @@ describe('Move focus to it reports only a focus move that happened', { timeout: 
   it('says focus did not move once the page disables the element, and arms no Escape shortcut', async () => {
     const page = await mount(projectOverlay(result()), { path: '/clusters' });
     const panel = await openPanel(page);
+    // The panel must not cover the element, or a later frame adds a sentence to the status read below.
+    expect(await panelCovers(page, '#cluster-details')).toBe(false);
     await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
     const move = panel.getByRole('button', { name: 'Move focus to it' });
 
@@ -4498,6 +4500,8 @@ describe('Move focus to it reports only a focus move that happened', { timeout: 
   it('puts focus back on the action and says so when the page blurs the element as it takes focus', async () => {
     const page = await mount(projectOverlay(result()), { path: '/clusters' });
     const panel = await openPanel(page);
+    // The panel must not cover the element, or a later frame adds a sentence to the status read below.
+    expect(await panelCovers(page, '#cluster-details')).toBe(false);
     await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
     // The element takes focus and drops it at once, so focus falls to the document.
     await page.evaluate(() => {
@@ -4515,6 +4519,8 @@ describe('Move focus to it reports only a focus move that happened', { timeout: 
   it('moves focus to the panel when the page removes the element and rebuilds the panel on a route change', async () => {
     const page = await mount(projectOverlay(result()), { path: '/clusters' });
     const panel = await openPanel(page);
+    // The panel must not cover the element, or a later frame adds a sentence to the status read below.
+    expect(await panelCovers(page, '#cluster-details')).toBe(false);
     await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
     // The focus handler removes the element and pushes a route. The route change rebuilds the
     // panel, so the action that was pressed is gone too, and focus falls to the document.
@@ -4540,6 +4546,8 @@ describe('Move focus to it reports only a focus move that happened', { timeout: 
   it('says no element holds focus when the page removes the element and makes the panel inert', async () => {
     const page = await mount(projectOverlay(result()), { path: '/clusters' });
     const panel = await openPanel(page);
+    // The panel must not cover the element, or a later frame adds a sentence to the status read below.
+    expect(await panelCovers(page, '#cluster-details')).toBe(false);
     await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
     // A page that opens its own modal on focus can mark everything outside it inert. Then neither
     // the action nor the panel can take focus back, and focus stays on the document.
