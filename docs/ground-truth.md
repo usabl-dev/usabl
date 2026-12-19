@@ -1164,8 +1164,8 @@ signal catches a live region whose text changes late with no element added and n
 The wait has its own cap of 6 seconds, far below the page-load budget; a page that settles
 returns as soon as it does, so only a page that never settles pays the whole cap. Before the
 first step the runner drops what earlier checks left in the record. A window where the page
-was still changing at the cap, or whose drain cannot say what a screen reader heard (section
-11.6), decides nothing: each obligation in it becomes one `window-undecided` draft,
+was still changing at the cap, or whose live region record could not show whether an open
+modal dialog hid its messages (section 11.6), decides nothing: each obligation in it becomes one `window-undecided` draft,
 `unverified`, that names the contract, the step, and the cause, never a miss and never a pass.
 It is preview unless the obligation class is promoted; promoted, it is a deterministic
 `unverified` draft, so the run reads `not_covered`. The draft carries no wait time, so the
