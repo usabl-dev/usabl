@@ -4566,10 +4566,13 @@ describe('Move focus to it reports only a focus move that happened', { timeout: 
       ),
       { path: '/clusters' },
     );
-    // A custom field whose real control lives in its shadow root. The host hands focus to it.
+    // A custom field whose real control lives in its shadow root. The host hands focus to it. It is
+    // narrow, so the panel never covers it. A covered field makes the panel try to dodge, and a few
+    // frames later the status gains a sentence about that, which a read right after the click races.
     await page.evaluate(() => {
       const field = document.createElement('div');
       field.id = 'shadow-field';
+      field.style.width = '200px';
       const root = field.attachShadow({ mode: 'open', delegatesFocus: true });
       const input = document.createElement('input');
       input.id = 'inner-input';
@@ -4578,6 +4581,13 @@ describe('Move focus to it reports only a focus move that happened', { timeout: 
       document.querySelector('main')?.appendChild(field);
     });
     const panel = await openPanel(page);
+    const overlaps = await page.evaluate((selector) => {
+      const field = (document.getElementById('shadow-field') as HTMLElement).getBoundingClientRect();
+      const inspector = (document.querySelector(selector) as HTMLElement).getBoundingClientRect();
+      return field.left < inspector.right && inspector.left < field.right
+        && field.top < inspector.bottom && inspector.top < field.bottom;
+    }, OVERLAY);
+    expect(overlaps).toBe(false);
     await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
     const move = panel.getByRole('button', { name: 'Move focus to it' });
 
