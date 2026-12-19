@@ -720,8 +720,8 @@ async function collectCodexStopHook(deps: DoctorDeps): Promise<SurfaceReport> {
       };
     }
     if (plan.linkedWorktree) {
-      // In a linked Git worktree Codex reads the main checkout's hooks file, not this one, so the
-      // file here may not be what Codex runs. The row is unknown, never wired.
+      // In a linked Git worktree Codex reads the hooks file of the main checkout. The file here
+      // may not be what Codex runs, so the row is unknown, never wired.
       return {
         id,
         label,
