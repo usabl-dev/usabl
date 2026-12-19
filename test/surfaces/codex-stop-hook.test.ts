@@ -296,21 +296,35 @@ const OUT_OF_TIME =
   'so usabl stopped the check before it could check the change. Nothing is proven about this change, and no receipt was saved.';
 const NEXT = 'Next: narrow the change and stop again, or run usabl check by hand, or raise the limit in the hook settings. ';
 const TRUST_AGAIN = 'Codex treats a changed hook as a new one: it skips the hook until each developer trusts it again with /hooks in Codex.';
+// The step for a command that sets no limit. It names the missing variable, and it names no file,
+// since the hook that ran may come from a file other than this project's .codex/hooks.json.
+const GET_COMMAND =
+  'Replace it with that command, and set the hook\'s "timeout" to the number of seconds in the command. ' +
+  'To get the command, run usabl install --codex. When it refuses, it prints the command, except when the refusal is for ' +
+  'a Stop entry with no hooks: remove that entry, then run it again. When it does not refuse, the command is in ' +
+  '.codex/hooks.json when it finishes. ';
 const REPLACE_STEP =
-  'The hook command in .codex/hooks.json is not the one usabl install --codex writes, so usabl install --codex will not change it. ' +
-  'Replace the command with the one usabl install --codex prints, and set the hook\'s "timeout" to the number of seconds in that command. ' +
+  'The command that ran this hook does not set USABL_STOP_HOOK_TIMEOUT, so it is not the command usabl install --codex writes, ' +
+  'and usabl install --codex will not change it. ' +
+  GET_COMMAND +
+  TRUST_AGAIN;
+// The same step when the variable was set to a value usabl ignored, so it does not say "does not set".
+const REPLACE_IGNORED_STEP =
+  'The command that ran this hook does not set USABL_STOP_HOOK_TIMEOUT to a value usabl can use, so it is not the command ' +
+  'usabl install --codex writes, and usabl install --codex will not change it. ' +
+  GET_COMMAND +
   TRUST_AGAIN;
 const UNSET_SOURCE = "Codex's default, because the hook command sets no USABL_STOP_HOOK_TIMEOUT";
 const IGNORED_SOURCE =
   "Codex's default, because USABL_STOP_HOOK_TIMEOUT was set to a value that is not a whole number of seconds from 1 to 999999, so usabl ignored it";
 const CONTINUATION = 'usabl let this stop through without blocking again (continuation already active).';
 
-function codexDefaultMessage(source: string, continuation: boolean): string {
+function codexDefaultMessage(source: string, continuation: boolean, step: string = REPLACE_STEP): string {
   return [
     OUT_OF_TIME,
     `usabl's limit is the hook's limit of 600 seconds (${source}), less 30 seconds to answer before the assistant ends the hook.`,
     ...(continuation ? [CONTINUATION] : []),
-    NEXT + REPLACE_STEP,
+    NEXT + step,
   ].join('\n');
 }
 
@@ -319,14 +333,15 @@ function occurrences(text: string, part: string): number {
 }
 
 describe('the Codex deadline message', () => {
-  for (const [name, setting, source] of [
-    ['unset', undefined, UNSET_SOURCE],
-    ['set to a value usabl ignores', 'abc', IGNORED_SOURCE],
+  for (const [name, setting, source, step] of [
+    ['unset', undefined, UNSET_SOURCE, REPLACE_STEP],
+    ['set to a value usabl ignores', 'abc', IGNORED_SOURCE, REPLACE_IGNORED_STEP],
   ] as const) {
     it(`says to replace a command whose limit is ${name}, in full`, () => {
       for (const continuation of [false, true]) {
         const text = deadlineMessage({ limit: hostLimit(setting, 'codex'), host: 'codex', continuation, checkCommand: 'usabl check' });
-        expect(text).toBe(codexDefaultMessage(source, continuation));
+        expect(text).toBe(codexDefaultMessage(source, continuation, step));
+        expect(text).not.toContain('The hook command in .codex/hooks.json');
       }
     });
   }

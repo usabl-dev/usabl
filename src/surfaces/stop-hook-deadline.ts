@@ -182,10 +182,18 @@ const CODEX_TRUST_AGAIN =
 function raiseStep(limit: HostLimit, host: StopHookHost): string {
   if (host === 'codex' && limit.source === 'codex-default') {
     // The command sets no usable limit, so it is not the one usabl install --codex writes, and
-    // that command refuses to change it. Running it again would fix nothing.
+    // that command does not change it. Running it again would fix nothing. The hook that ran may
+    // come from a file other than this project's .codex/hooks.json, so the step names no file for
+    // it. usabl install --codex prints the command in every refusal but the one for a Stop entry
+    // with no hooks, and otherwise leaves the command in .codex/hooks.json.
+    const unset = limit.ignored ? `does not set ${STOP_HOOK_TIMEOUT_ENV} to a value usabl can use` : `does not set ${STOP_HOOK_TIMEOUT_ENV}`;
     return (
-      'The hook command in .codex/hooks.json is not the one usabl install --codex writes, so usabl install --codex will not change it. ' +
-      'Replace the command with the one usabl install --codex prints, and set the hook\'s "timeout" to the number of seconds in that command. ' +
+      `The command that ran this hook ${unset}, so it is not the command usabl install --codex writes, ` +
+      'and usabl install --codex will not change it. ' +
+      'Replace it with that command, and set the hook\'s "timeout" to the number of seconds in the command. ' +
+      'To get the command, run usabl install --codex. When it refuses, it prints the command, except when the refusal is for ' +
+      'a Stop entry with no hooks: remove that entry, then run it again. When it does not refuse, the command is in ' +
+      '.codex/hooks.json when it finishes. ' +
       CODEX_TRUST_AGAIN
     );
   }
