@@ -175,7 +175,7 @@ it('points every link within the page at one element that is not an icon', async
   });
 }, 15_000);
 
-it('loads each embedded screenshot and gives it a text alternative', async () => {
+it('loads each embedded screenshot and gives it a short text alternative', async () => {
   await onHomepage(async page => {
     const shots = await page.evaluate(`Promise.all([...document.querySelectorAll('main img')].map(async image => {
       image.loading = 'eager';
@@ -186,6 +186,8 @@ it('loads each embedded screenshot and gives it a text alternative', async () =>
     for (const shot of shots) {
       expect(shot.width).toBeGreaterThan(0);
       expect(shot.alt).toMatch(/usabl accessibility inspector/);
+      // A screen reader reads a description in one piece, so the detail belongs in the caption.
+      expect(shot.alt.length, shot.alt).toBeLessThanOrEqual(150);
       expect(shot.caption.trim()).not.toBe('');
     }
   });
@@ -215,6 +217,99 @@ it('moves focus through the header in reading order at phone, tablet and desktop
         expect(sameRow ? current.left > previous.left : current.row > previous.row,
           `${width}px: focus went from ${previous.name} to ${current.name}`).toBe(true);
       }
+    }
+  });
+}, 15_000);
+
+it('starts with a skip link in the banner and lists the section links in the main navigation', async () => {
+  await onHomepage(async page => {
+    await page.keyboard.press('Tab');
+    const skip = await page.evaluate(`(() => {
+      const link = document.activeElement;
+      return { text: link.textContent.trim(), inBanner: link.closest('header') !== null, top: link.getBoundingClientRect().top };
+    })()`) as { text: string; inBanner: boolean; top: number };
+    expect(skip.text).toBe('Skip to content');
+    expect(skip.inBanner).toBe(true);
+    expect(skip.top).toBeGreaterThanOrEqual(0);
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Tab');
+    expect(await page.evaluate(`document.activeElement.closest('main') !== null && document.activeElement.textContent.trim()`))
+      .toBe(`v${version} on npm`);
+    const nav = page.getByRole('banner').getByRole('navigation', { name: 'Main' });
+    expect(await nav.getByRole('list').count()).toBe(1);
+    expect(await nav.getByRole('listitem').getByRole('link').count()).toBe(6);
+    expect(await page.locator('#guides').getByRole('listitem').getByRole('link').count()).toBe(10);
+  });
+}, 15_000);
+
+it('keeps the whole focus ring on screen at every Tab stop', async () => {
+  await onHomepage(async page => {
+    for (const width of [360, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(home);
+      const cut: string[] = [];
+      let first = '';
+      let stops = 0;
+      for (; stops < 120; stops += 1) {
+        await page.keyboard.press('Tab');
+        const stop = await page.evaluate(`(() => {
+          const control = document.activeElement;
+          if (control === document.body) return null;
+          // A radio is drawn by its label, and the label carries the ring.
+          const shown = control.matches('input[type=radio]') ? control.nextElementSibling : control;
+          const style = getComputedStyle(shown);
+          const ring = style.outlineStyle === 'none' ? 0 : parseFloat(style.outlineWidth);
+          const reach = ring + parseFloat(style.outlineOffset);
+          const box = shown.getBoundingClientRect();
+          return { key: control.outerHTML.slice(0, 120), name: (control.getAttribute('aria-label') || shown.textContent).replace(/\\s+/g, ' ').trim(),
+            ring, above: reach - box.top, below: box.bottom + reach - innerHeight };
+        })()`) as { key: string; name: string; ring: number; above: number; below: number } | null;
+        if (!stop || stop.key === first) break;
+        if (!first) first = stop.key;
+        expect(stop.ring, `${width}px: ${stop.name}`).toBeGreaterThanOrEqual(2);
+        if (stop.above > 0.5 || stop.below > 0.5) cut.push(`${width}px: ${stop.name}`);
+      }
+      expect(stops).toBeGreaterThan(50);
+      // The browser scrolls a control into view, and its ring reaches past the control's own box.
+      expect(cut).toEqual([]);
+    }
+  });
+}, 30_000);
+
+it('gives every link and button a target at least 24 pixels wide and tall', async () => {
+  await onHomepage(async page => {
+    for (const width of [360, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      // WCAG 2.5.8 exempts a link inside a sentence, where the line of text sets its height.
+      const small = await page.evaluate(`[...document.querySelectorAll('a[href], button, input[type=radio] + label')]
+        .filter(target => target.getClientRects().length > 0)
+        .filter(target => !(target.tagName === 'A' && target.parentElement.matches('p, li, dd')
+          && [...target.parentElement.childNodes].some(node => node.nodeType === 3 && node.textContent.trim().length > 3)))
+        .map(target => ({ name: (target.getAttribute('aria-label') || target.textContent).replace(/\\s+/g, ' ').trim(), box: target.getBoundingClientRect() }))
+        .filter(({ box }) => box.width < 24 || box.height < 24)
+        .map(({ name, box }) => name + ' ' + Math.round(box.width) + 'x' + box.height.toFixed(1))`) as string[];
+      expect(small, `${width}px`).toEqual([]);
+    }
+  });
+}, 15_000);
+
+it('lets a reader double the size of every text style by zooming', async () => {
+  await onHomepage(async page => {
+    // Zoom on a 1280 pixel window divides the viewport width. Text sized only by the viewport
+    // width stays the same size on screen, which fails WCAG 1.4.4.
+    const styles = ['h1', 'h2', '.stop h3', '.kinds h3', '.pitch p', '.prose p', 'nav a', '.caption', '.out p'];
+    const onScreen = async (zoom: number) => {
+      await page.setViewportSize({ width: Math.round(1280 / zoom), height: 800 });
+      return await page.evaluate(`${JSON.stringify(styles)}.map(style =>
+        parseFloat(getComputedStyle(document.querySelector(style)).fontSize) * ${zoom})`) as number[];
+    };
+    const plain = await onScreen(1);
+    const doubled = await onScreen(2);
+    const reflowed = await onScreen(4);
+    // The headline is the largest text, so it has the least room to grow. It doubles at 200 percent.
+    expect(doubled[0]! / plain[0]!).toBeGreaterThanOrEqual(2);
+    for (const [index, style] of styles.entries()) {
+      expect(reflowed[index]! / plain[index]!, `${style} at 400 percent`).toBeGreaterThanOrEqual(2);
     }
   });
 }, 15_000);
