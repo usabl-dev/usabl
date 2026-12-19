@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `usabl install --codex` writes a Stop hook for the Codex CLI to `.codex/hooks.json`. The hook
+  runs `usabl stop-hook --codex`, which answers in the format Codex reads. Codex runs the hook
+  only after each developer trusts it with `/hooks` in Codex, and asks again when the hook's
+  command or timeout changes. `usabl doctor` reports the hook, but it cannot see whether Codex
+  trusts it.
 - The [homepage](https://usabl-dev.github.io/usabl/) shows how a button loses
   its accessible name and what changes when the name is restored.
 - We welcome outside pull requests. The [contributor guide](docs/guides/make-a-contribution.md)
