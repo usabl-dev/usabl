@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { AxTreeNode, AxTreeRead, Draft } from '../../src/contracts/index.js';
+import { TEXT_CAPS } from '../../src/output/bounded-text.js';
 import { runProviders } from '../../src/providers/index.js';
 import { SILENT_CHANGE_RULE, type ActionStepObservation, type BackgroundRegions } from '../../src/voicing/silent-change.js';
 import {
@@ -22,6 +23,7 @@ import {
 } from '../../src/voicing/watched-actions.js';
 import { draftsOf, testConfig } from '../helpers.js';
 import { makeFakePage } from '../../src/deps/fakes.js';
+import { surfaceText } from '../support/surface-text.js';
 
 function node(nodeId: number, parentId: number | null, role: string, name: string | null, extra: Partial<AxTreeNode> = {}): AxTreeNode {
   return { nodeId, parentId, role, name, ignored: false, states: {}, busy: false, controls: [], ...extra };
@@ -300,10 +302,16 @@ const change = { added: { StaticText: 1, status: 1 }, removed: {}, changed: {}, 
 
 // The finding says what the browser showed in the time the watch looked. The check runs no screen
 // reader, so the text never says what one announced, and the fix depends on what the tester hears.
-const WATCHED_EXPERIENCE =
-  "After the test's action 1, click on #save, the page changed outside the control's own state. In the time the check watched, it saw no live region message and no focus move to a named control. The check does not run a screen reader, so it cannot say what one announced.";
+// Every fixed sentence comes before the action, whose path can be long, so a surface that cuts the
+// text at its cap cuts the path and keeps the sentences that limit the claim.
+const WATCHED_CHANGED = "The page changed outside the control's own state after an action in the test.";
+const WATCHED_SAW = 'In the time the check watched, it saw no live region message, no focus move to a named control, and no new name on the control that kept focus.';
+const WATCHED_NO_SCREEN_READER = 'The check does not run a screen reader, so it cannot say what one announced.';
+const WATCHED_EXPERIENCE = `${WATCHED_CHANGED} ${WATCHED_SAW} ${WATCHED_NO_SCREEN_READER} The action was the test's action 1, click on #save.`;
 const WATCHED_FIX =
-  'Check this action with a screen reader. If it does not announce the outcome, announce it in a live region that is shown and inside the open modal, or move focus to a control whose name states it.';
+  'Check this action with a screen reader. If the screen reader does not announce the outcome, announce the outcome in a live region that is shown, or move focus to a control whose name states the outcome. When a modal is open, put the live region inside the modal.';
+// A control path of 300 characters, as a path read from a deep page can be.
+const LONG_PATH = `${'div:nth-child(2) > '.repeat(15)}button#save-row`;
 
 function watchedWhy(counts: string): string {
   return `The action changed the accessibility tree outside the control's own state (nodes: ${counts}). The check does not count a change to the control's own state, such as aria-expanded, and a screen reader may announce that change.`;
@@ -345,8 +353,86 @@ describe('the drafts of a watch', () => {
     expect(drafts[0]?.why).toContain('left the page');
     expect(drafts[0]?.why).toBe(`${watchedWhy('2 added, 0 removed, 0 changed')} The control left the page during the action.`);
     expect(drafts[0]?.whatUserExperiences).toBe(
-      "After the test's action 2, Enter key on #save, the page changed outside the control's own state. In the time the check watched, it saw no live region message and no focus move to a named control. The check does not run a screen reader, so it cannot say what one announced.",
+      `${WATCHED_CHANGED} ${WATCHED_SAW} ${WATCHED_NO_SCREEN_READER} The action was the test's action 2, Enter key on #save.`,
     );
+  });
+
+  it('names a control it could not read in the last sentence', () => {
+    const [draft] = watchedActionDrafts(records([action(3, { kind: 'finding', change }, { input: null, path: null })]), 'page');
+
+    expect(draft).toMatchObject({ rule: SILENT_CHANGE_RULE, confidence: 'fail', elementPath: 'action-3', evidence: { extra: { action: { number: 3, input: null, control: null } } } });
+    expect(draft?.whatUserExperiences).toBe(
+      `${WATCHED_CHANGED} ${WATCHED_SAW} ${WATCHED_NO_SCREEN_READER} The action was the test's action 3, input on a control usabl could not read.`,
+    );
+  });
+
+  it('keeps every fixed sentence whole in the CLI and the pull request comment when the control path is long', () => {
+    expect(LONG_PATH).toHaveLength(300);
+    const [draft] = watchedActionDrafts(records([action(1, { kind: 'finding', change }, { path: LONG_PATH, controlLeftPage: true })]), 'clusters');
+    if (draft === undefined) throw new Error('no silent change draft');
+
+    // The finding itself is the same one, on the same control, with the same evidence.
+    expect(draft).toMatchObject({
+      rule: SILENT_CHANGE_RULE,
+      layer: 'voicing',
+      severity: 'serious',
+      evidenceClass: 'preview',
+      confidence: 'fail',
+      elementPath: LONG_PATH,
+    });
+    expect(draft.evidence.extra).toEqual({
+      action: { number: 1, input: 'click', control: LONG_PATH },
+      added: { StaticText: 1, status: 1 },
+      removed: {},
+      changed: {},
+      controlLeftPage: true,
+    });
+    expect(draft.whatUserExperiences).toBe(`${WATCHED_CHANGED} ${WATCHED_SAW} ${WATCHED_NO_SCREEN_READER} The action was the test's action 1, click on ${LONG_PATH}.`);
+    // The text is longer than the cap, so both surfaces cut it.
+    expect(draft.whatUserExperiences.length).toBeGreaterThan(TEXT_CAPS.experience);
+
+    const shown = surfaceText(draft);
+
+    for (const surface of [shown.cli, shown.prComment]) {
+      expect(surface).toContain('[shortened,');
+      for (const sentence of [WATCHED_CHANGED, WATCHED_SAW, WATCHED_NO_SCREEN_READER]) {
+        expect(surface).toContain(sentence);
+      }
+    }
+  });
+
+  it('keeps the why and the fix under their caps, so no surface cuts them', () => {
+    // The longest why: the control left the page, which adds a sentence.
+    const [draft] = watchedActionDrafts(records([action(1, { kind: 'finding', change }, { path: LONG_PATH, controlLeftPage: true })]), 'clusters');
+    if (draft === undefined) throw new Error('no silent change draft');
+
+    expect(draft.why.length).toBeLessThanOrEqual(TEXT_CAPS.why);
+    expect(draft.fix.length).toBeLessThanOrEqual(TEXT_CAPS.fix);
+    const shown = surfaceText(draft);
+    // The CLI prints the fix and never the why. The pull request comment prints both.
+    expect(shown.cli).toContain(WATCHED_FIX);
+    expect(shown.prComment).toContain(draft.why);
+    expect(shown.prComment).toContain(WATCHED_FIX);
+  });
+
+  it('says only what the live region record could not show when it cannot decide', () => {
+    const [draft] = watchedActionDrafts(records([action(1, { kind: 'gap', reason: 'announcements undecidable', detail: null })]), 'clusters');
+
+    expect(draft).toEqual({
+      rule: SILENT_CHANGE_RULE,
+      layer: 'voicing',
+      severity: 'serious',
+      evidenceClass: 'preview',
+      screenId: 'clusters',
+      elementPath: '#save',
+      elementName: null,
+      role: 'button',
+      whatUserExperiences: "Whether a screen reader user hears what the test's action 1, click on #save changed is unknown.",
+      why: 'usabl could not judge the action: the live region record could not show whether an open modal dialog hid a message, or which live region wrote each message.',
+      fix: 'Check this action by hand with a screen reader.',
+      evidence: { extra: { action: { number: 1, input: 'click', control: '#save' }, reason: 'announcements undecidable' } },
+      confidence: 'unverified',
+    });
   });
 
   it('gives a gap as an unverified preview draft that names the reason', () => {

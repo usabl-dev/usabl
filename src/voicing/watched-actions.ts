@@ -373,7 +373,7 @@ function findingDraft(entry: WatchedAction, change: TreeChange, screenId: string
   const counts = `${total(change.added)} added, ${total(change.removed)} removed, ${total(change.changed)} changed`;
   return {
     ...base(entry, screenId),
-    whatUserExperiences: `After the test's ${describeAction(entry)}, the page changed outside the control's own state. ${SILENT_CHANGE_SEEN}`,
+    whatUserExperiences: `The page changed outside the control's own state after an action in the test. ${SILENT_CHANGE_SEEN} The action was the test's ${describeAction(entry)}.`,
     why: `The action changed the accessibility tree outside the control's own state (nodes: ${counts}). ${OWN_STATE_NOT_COUNTED}${entry.controlLeftPage ? LEFT_PAGE : ''}`,
     fix: `Check this action with a screen reader. ${SILENT_CHANGE_FIX}`,
     evidence: {
