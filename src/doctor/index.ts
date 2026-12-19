@@ -21,7 +21,9 @@ import {
   MIN_HOST_TIMEOUT_SECONDS,
   STOP_HOOK_TIMEOUT_ENV,
 } from '../surfaces/stop-hook-deadline.js';
-import { planClaudeSkill, CLAUDE_SKILLS, type ClaudeSkillDescriptor } from '../install/claude-skill.js';
+import { CLAUDE_SKILLS } from '../install/claude-skill.js';
+import { CODEX_SKILLS } from '../install/codex-skill.js';
+import { planSkill, type SkillDescriptor } from '../install/skill-file.js';
 import { CURSOR_HOOKS_JSON_PATH, CURSOR_STOP_SCRIPT_PATH, planCursor, readCursorUiFileGlobs, type CursorTimeoutProblem } from '../install/cursor.js';
 import {
   CODEX_CONFIG_TOML_PATH,
@@ -104,13 +106,15 @@ const DEBT_POLICY_LABEL = 'overdue debt policy (debtPolicy in usabl.config.json)
 const OVERLAY_LABEL = 'dev overlay plugin (Vite or webpack)';
 const STOP_HOOK_LABEL = 'claude stop hook (.claude/settings.json)';
 // One report per installed skill, so a missing or drifted usabl-fix skill is not hidden behind
-// the usabl-check skill's state. The id and label are derived from the descriptor so a new skill
-// added to CLAUDE_SKILLS is reported without a further doctor edit.
-function claudeSkillId(skill: ClaudeSkillDescriptor): string {
-  return `claude-skill:${skill.humanName}`;
+// the usabl-check skill's state. The id and label are derived from the host and the descriptor
+// so a new skill added to CLAUDE_SKILLS or CODEX_SKILLS is reported without a further doctor edit.
+// Both hosts write skills named usabl-check and usabl-fix, so the host keeps their ids apart.
+type SkillHost = 'claude' | 'codex';
+function skillId(host: SkillHost, skill: SkillDescriptor): string {
+  return `${host}-skill:${skill.humanName}`;
 }
-function claudeSkillLabel(skill: ClaudeSkillDescriptor): string {
-  return `claude ${skill.humanName} skill (${skill.path})`;
+function skillLabel(host: SkillHost, skill: SkillDescriptor): string {
+  return `${host} ${skill.humanName} skill (${skill.path})`;
 }
 const CURSOR_LABEL = 'cursor stop hook + assistant (.cursor/hooks + commands + rules)';
 const CODEX_STOP_HOOK_LABEL = `codex stop hook (${CODEX_HOOKS_PATH})`;
@@ -868,19 +872,22 @@ async function collectStopHook(deps: DoctorDeps): Promise<SurfaceReport> {
   };
 }
 
-async function collectClaudeSkill(
+async function collectSkill(
   deps: DoctorDeps,
-  skill: ClaudeSkillDescriptor,
+  host: SkillHost,
+  skill: SkillDescriptor,
 ): Promise<SurfaceReport> {
-  // Each skill is a whole-file surface, so it drives off planClaudeSkill's plan the way overlay
+  // Each skill is a whole-file surface, so it drives off the shared skill plan the way overlay
   // does, not planClaude's finer discriminator. already-wired is the only wired mapping. write
   // means the file is absent, a confident absence. refuse means a file is present but differs
   // from the canonical skill (an operator edit or an older engine version), which is drift,
-  // never a false wired. install --claude-skill writes every skill, so it is the step in each
+  // never a false wired. rewrite means a file an earlier release wrote; only a Claude skill has
+  // one. The host's install command writes every one of its skills, so it is the step in each
   // message even for a single missing or drifted skill.
-  const id = claudeSkillId(skill);
-  const label = claudeSkillLabel(skill);
-  const plan = await planClaudeSkill(deps.fs, skill);
+  const id = skillId(host, skill);
+  const label = skillLabel(host, skill);
+  const install = skill.installCommand;
+  const plan = await planSkill(deps.fs, skill);
   if (plan.action === 'already-wired') {
     return { id, label, state: 'wired', nextStep: '' };
   }
@@ -889,7 +896,7 @@ async function collectClaudeSkill(
       id,
       label,
       state: 'drifted',
-      nextStep: legacyDownloadDrift(`the ${skill.humanName} skill in ${plan.path}`, 'usabl install --claude-skill'),
+      nextStep: legacyDownloadDrift(`the ${skill.humanName} skill in ${plan.path}`, install),
     };
   }
   if (plan.action === 'refuse') {
@@ -897,14 +904,14 @@ async function collectClaudeSkill(
       id,
       label,
       state: 'drifted',
-      nextStep: `${plan.path} is present but is not the canonical ${skill.humanName} skill. Reconcile it by hand, or delete it and run "usabl install --claude-skill".`,
+      nextStep: `${plan.path} is present but is not the canonical ${skill.humanName} skill. Reconcile it by hand, or delete it and run "${install}".`,
     };
   }
   return {
     id,
     label,
     state: 'missing',
-    nextStep: `No ${skill.humanName} skill. Run "usabl install --claude-skill" to write it.`,
+    nextStep: `No ${skill.humanName} skill. Run "${install}" to write it.`,
   };
 }
 
@@ -1750,7 +1757,7 @@ async function collectPolicyScope(deps: DoctorDeps): Promise<SurfaceReport> {
 export async function collectDoctorReport(deps: DoctorDeps): Promise<SurfaceReport[]> {
   // Order mirrors the slice: config, authenticated session, playwright chromium, its sandbox, routes,
   // evidence floor, readiness signals for the screens it holds debt on, waivers, overlay, stop hook, usabl-check skill, cursor assistant,
-  // codex stop hook, ci
+  // codex stop hook, codex skills, ci
   // workflow, branch rule. The session sits second because it decides what every later scan
   // actually measures. Each
   // collector is self-contained health logic with no printing,
@@ -1762,7 +1769,13 @@ export async function collectDoctorReport(deps: DoctorDeps): Promise<SurfaceRepo
   // list; the group sits where the single claude-skill report used to, after the stop hook.
   const skillReports = await Promise.all(
     CLAUDE_SKILLS.map((skill) =>
-      guardRead(claudeSkillId(skill), claudeSkillLabel(skill), () => collectClaudeSkill(deps, skill)),
+      guardRead(skillId('claude', skill), skillLabel('claude', skill), () => collectSkill(deps, 'claude', skill)),
+    ),
+  );
+  // The Codex skills, one report each, sit right after the Codex Stop hook.
+  const codexSkillReports = await Promise.all(
+    CODEX_SKILLS.map((skill) =>
+      guardRead(skillId('codex', skill), skillLabel('codex', skill), () => collectSkill(deps, 'codex', skill)),
     ),
   );
   const labels = await readBranchLabels(deps);
@@ -1789,6 +1802,7 @@ export async function collectDoctorReport(deps: DoctorDeps): Promise<SurfaceRepo
     ...skillReports,
     await guardRead('cursor', CURSOR_LABEL, () => collectCursor(deps)),
     await guardRead('codex-stop-hook', CODEX_STOP_HOOK_LABEL, () => collectCodexStopHook(deps)),
+    ...codexSkillReports,
     await guardRead('ci', labels.ci, () => collectCi(deps, labels.ci)),
     await guardRead('docs-ci', labels.docsCi, () => collectDocsCi(deps, labels.docsCi)),
     await guardRead('history-ci', labels.historyCi, () => collectHistoryCi(deps, labels.historyCi)),
