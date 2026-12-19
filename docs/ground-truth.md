@@ -1577,8 +1577,8 @@ or another key, which have no hover:
   both reads when it closes or hides in the click's window, but only if it opened while the pointer
   was on that control. This includes a CSS hover hint visible on arrival and hidden on departure. When the pointer moves from one control with a hint straight to the
   next, the first hint closes after the snapshot on the second control, so without this rule its
-  closing would be a change outside the control's own state, with no live region message and no
-  focus move. A node shown all along is no hint the hover opened: when
+  closing would be a change outside the control's own state, with no live region message, no
+  focus move, and no new name on the control. A node shown all along is no hint the hover opened: when
   the next control hides it, as a Dismiss button hides a message that Details names, that is a
   finding, the same as with the pointer coming from anywhere else. Nothing else about that node is
   exempt: a hint that changes and stays shown counts.
@@ -1632,7 +1632,7 @@ Outcomes measured in real Chromium (`test/surfaces/playwright-watch.real.integra
   and the action is a finding.
 - A menu toggle with no `aria-controls` that shows a list of links and keeps focus is a finding:
   with no relation, the list is a change outside the control's own state, with no live region
-  message and no focus move.
+  message, no focus move, and no new name on the control.
 - A click inside an open shadow root is judged, even with a selector the flow driver's lookup
   cannot resolve, because the watch reads the composed path. A silent one is a finding. Only a
   closed shadow root is an `unreadable control` gap.
