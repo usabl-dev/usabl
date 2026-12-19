@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium, type Browser, type Page } from 'playwright';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { PF_RULES } from '../../src/providers/rulepack/index.js';
 
 const home = pathToFileURL(resolve('docs/index.html')).href;
 const { version } = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string };
@@ -153,6 +154,86 @@ it('keeps homepage sections on the page and sends legacy bookmarks to the walkth
     await page.goto(home + '#p4');
     await page.waitForURL('**/usabl-walkthrough.html#p4');
     expect(await page.locator('#p4').count()).toBe(1);
+  });
+}, 15_000);
+
+it('points every link within the page at one element that is not an icon', async () => {
+  await onHomepage(async page => {
+    // A link to an id the page lacks would send the reader to the walkthrough. An id shared
+    // with an icon in the sprite would scroll to the icon, which has no place on the page.
+    const links = await page.evaluate(`[...document.querySelectorAll('a[href^="#"]')].map(link => {
+      const id = link.getAttribute('href').slice(1);
+      const targets = [...document.querySelectorAll('[id]')].filter(element => element.id === id);
+      return { id, count: targets.length, icon: targets.some(element => element.closest('svg') !== null) };
+    })`) as Array<{ id: string; count: number; icon: boolean }>;
+    expect(links.length).toBeGreaterThan(10);
+    expect(links.filter(link => link.count !== 1 || link.icon)).toEqual([]);
+    for (const id of ['browser', 'assistant', 'tests', 'cli', 'pull-request', 'design']) {
+      expect(links.map(link => link.id)).toContain(id);
+      expect(await page.locator(`#${id}`).getByRole('heading', { level: 3 }).count()).toBe(1);
+    }
+  });
+}, 15_000);
+
+it('loads each embedded screenshot and gives it a text alternative', async () => {
+  await onHomepage(async page => {
+    const shots = await page.evaluate(`Promise.all([...document.querySelectorAll('main img')].map(async image => {
+      image.loading = 'eager';
+      await image.decode();
+      return { width: image.naturalWidth, alt: image.alt, caption: image.closest('figure')?.querySelector('figcaption')?.textContent ?? '' };
+    }))`) as Array<{ width: number; alt: string; caption: string }>;
+    expect(shots).toHaveLength(2);
+    for (const shot of shots) {
+      expect(shot.width).toBeGreaterThan(0);
+      expect(shot.alt).toMatch(/usabl accessibility inspector/);
+      expect(shot.caption.trim()).not.toBe('');
+    }
+  });
+}, 15_000);
+
+it('moves focus through the header in reading order at phone, tablet and desktop widths', async () => {
+  await onHomepage(async page => {
+    for (const width of [360, 760, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.getByRole('link', { name: 'usabl home' }).focus();
+      const stops: Array<{ name: string; row: number; left: number }> = [];
+      for (let stop = 0; stop < 8; stop += 1) {
+        stops.push(await page.evaluate(`(() => {
+          const link = document.activeElement;
+          const box = link.getBoundingClientRect();
+          return { name: link.closest('header') ? link.textContent.trim() : '', row: box.top + box.height / 2, left: box.left };
+        })()`) as { name: string; row: number; left: number });
+        await page.keyboard.press('Tab');
+      }
+      // The header shows eight links at every width. Each takes focus once.
+      expect(stops.map(stop => stop.name).sort()).toEqual(
+        ['Checks', 'Contribute', 'GitHub', 'Guides', 'Quick start', 'Security', 'Workflow', 'usabl.']);
+      for (let index = 1; index < stops.length; index += 1) {
+        const previous = stops[index - 1]!;
+        const current = stops[index]!;
+        const sameRow = Math.abs(current.row - previous.row) < 12;
+        expect(sameRow ? current.left > previous.left : current.row > previous.row,
+          `${width}px: focus went from ${previous.name} to ${current.name}`).toBe(true);
+      }
+    }
+  });
+}, 15_000);
+
+it('states the same counts as the code and docs they come from', async () => {
+  const words = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+  const sentenceStart = (count: number) => words[count]!.replace(/^./, letter => letter.toUpperCase());
+  const { dependencies } = JSON.parse(readFileSync('package.json', 'utf8')) as { dependencies: Record<string, string> };
+  const axeCore = /^(\d+\.\d+)\./.exec(dependencies['axe-core']!)![1];
+  const rhdsRules = readFileSync('src/providers/rhds/index.ts', 'utf8').match(/\{ name: 'rhds-[a-z-]+', run:/g)!.length;
+  const threats = readFileSync('docs/threat-model.md', 'utf8').match(/^## Threat \d+:/gm)!.length;
+  await onHomepage(async page => {
+    const checks = await page.locator('#checks').innerText();
+    expect(checks).toContain(`axe-core ${axeCore} checks`);
+    expect(checks).toContain(`${sentenceStart(PF_RULES.length)} rules: focus moves into a dialog`);
+    expect(checks).toContain(`${sentenceStart(rhdsRules)} rules for its elements`);
+    const security = await page.locator('#security').innerText();
+    expect(security).toContain(`names ${threats} threats`);
+    expect(security).toContain(`${words[Object.keys(dependencies).length]} runtime dependencies`);
   });
 }, 15_000);
 
