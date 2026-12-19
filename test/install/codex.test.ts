@@ -22,6 +22,7 @@ import {
   writeCodex,
 } from '../../src/install/codex.js';
 import { STOP_HOOK_TIMEOUT_ENV } from '../../src/surfaces/stop-hook-deadline.js';
+import { quotedOffInputs, TOML_BACKSLASH } from './codex-hooks-off-inputs.js';
 
 // The notice the command prints when usabl could not run, typed out in full.
 const NOTICE =
@@ -560,6 +561,64 @@ describe('a .codex/config.toml that turns hooks off', () => {
         expect(result.message).not.toContain('\n');
       }
     }
+  });
+});
+
+describe('a quoted key in .codex/config.toml that turns hooks off', () => {
+  it.each(quotedOffInputs())('is found in %j', (text) => {
+    expect(tomlTurnsHooksOff(text)).toBe(true);
+  });
+
+  it.each([
+    `features."ho${TOML_BACKSLASH}u006fks" = false\n`,
+    `"fe${TOML_BACKSLASH}u0061tures".hooks = false\n`,
+    `features = { "codex${TOML_BACKSLASH}u005fhooks" = false }\n`,
+    `[features]\n"ho${TOML_BACKSLASH}u006fks" = false\n`,
+  ])('is found in %j, where a double-quoted segment holds a backslash', (text) => {
+    expect(text).toContain(TOML_BACKSLASH);
+    expect(TOML_BACKSLASH.charCodeAt(0)).toBe(92);
+    expect(tomlTurnsHooksOff(text)).toBe(true);
+  });
+
+  it.each([
+    'hooks = true\n',
+    '"hooks" = true\n',
+    "'hooks' = true\n",
+    '[features]\n"hooks" = true\n',
+    'features."hooks" = true\n',
+    'features = { "hooks" = true }\n',
+    '[hooks.state]\n',
+    '[hooks.state."/repo/.codex/hooks.json:stop:0:0"]\ntrusted_hash = "abc"\n',
+    "['hooks'.state]\n",
+    '# "hooks" = false\n',
+    "  # features.'codex_hooks' = false\r\n",
+    'other.hooks = false\n',
+    '"other".hooks = false\n',
+    "other.'codex_hooks' = false\n",
+    'features.hooks_extra = false\n',
+    'features."hooks_extra" = false\n',
+    'features = { hooks_extra = false }\n',
+    '"hooks_extra" = false\n',
+    'features.hooks = "false"\n',
+  ])('is not found in %j', (text) => {
+    expect(tomlTurnsHooksOff(text)).toBe(false);
+  });
+
+  it.each(['"hooks" = false\n', "'hooks' = true\n", '[features]\n"hooks" = false # off\n', "[features]\r\n  'hooks'=true\r\n"])(
+    'reads %j, whose whole key is hooks, as the switch and not as a hook declaration',
+    (text) => {
+      expect(tomlDeclaresHooks(text)).toBe(false);
+    },
+  );
+
+  it.each(quotedOffInputs())('writes the hook with the hooks-off warning when config.toml holds %j', async (toml) => {
+    const fs = memoryFs({ [CODEX_CONFIG_TOML_PATH]: toml });
+    const plan = await planCodex(fs);
+    expect(plan).toMatchObject({ action: 'write', hooksTurnedOff: true });
+    const result = await writeCodex(fs, plan);
+    expect(result).toMatchObject({ exitCode: 0, action: 'written', path: CODEX_HOOKS_PATH });
+    expect(fs.store[CODEX_HOOKS_PATH]).toBe(CANONICAL_FILE);
+    expect(result.message.endsWith(`\n${HOOKS_OFF_WARNING}`)).toBe(true);
   });
 });
 

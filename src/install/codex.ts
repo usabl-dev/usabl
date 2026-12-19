@@ -287,9 +287,81 @@ function namesHooks(key: { first: string; rest: string; escaped: boolean }): boo
   return key.escaped || (key.first === 'hooks' && !isTrustState(key.rest));
 }
 
-// A line that sets the bare key hooks, with no dot after it, to true or false. It is Codex's
+// One segment of a TOML key as written, with the quotes of a quoted segment taken off. `escaped`
+// is true for a double-quoted segment that holds a backslash, which may decode to any name.
+interface TomlKeySegment {
+  text: string;
+  escaped: boolean;
+}
+
+// The key at the start of `text`, one segment per dot, and the text after it. Each segment is bare,
+// single-quoted, or double-quoted, with spaces allowed around each dot. Null when `text` does not
+// start with a key. Only what the line tests below need; it is not a TOML parser.
+function readTomlKey(text: string): { segments: TomlKeySegment[]; rest: string } | null {
+  const segments: TomlKeySegment[] = [];
+  let at = 0;
+  for (;;) {
+    while (text[at] === ' ' || text[at] === '\t') {
+      at += 1;
+    }
+    const quote = text[at];
+    if (quote === "'") {
+      const end = text.indexOf("'", at + 1);
+      if (end < 0) {
+        return null;
+      }
+      segments.push({ text: text.slice(at + 1, end), escaped: false });
+      at = end + 1;
+    } else if (quote === '"') {
+      let end = at + 1;
+      let escaped = false;
+      while (end < text.length && text[end] !== '"') {
+        if (text[end] === '\\') {
+          escaped = true;
+          end += 1;
+        }
+        end += 1;
+      }
+      if (end >= text.length) {
+        return null;
+      }
+      segments.push({ text: text.slice(at + 1, end), escaped });
+      at = end + 1;
+    } else {
+      const bare = /^[A-Za-z0-9_-]+/.exec(text.slice(at));
+      if (bare === null) {
+        return null;
+      }
+      segments.push({ text: bare[0], escaped: false });
+      at += bare[0].length;
+    }
+    while (text[at] === ' ' || text[at] === '\t') {
+      at += 1;
+    }
+    if (text[at] !== '.') {
+      return { segments, rest: text.slice(at) };
+    }
+    at += 1;
+  }
+}
+
+// True when a key segment is this name, or may be: a double-quoted segment with a backslash.
+function segmentIs(segment: TomlKeySegment | undefined, name: string): boolean {
+  return segment !== undefined && (segment.escaped || segment.text === name);
+}
+
+// True when a key segment names the hooks feature, by its name or by its older name.
+function namesHooksFeature(segment: TomlKeySegment | undefined): boolean {
+  return segmentIs(segment, 'hooks') || segmentIs(segment, 'codex_hooks');
+}
+
+// True for a line whose whole key is hooks, bare or quoted, set to true or false. It is Codex's
 // documented switch for hooks under [features], not a hook declaration.
-const HOOKS_SWITCH_LINE = /^hooks\s*=\s*(?:true|false)\s*(?:#.*)?$/;
+function isHooksSwitchLine(line: string): boolean {
+  const key = readTomlKey(line);
+  const only = key !== null && key.segments.length === 1 ? key.segments[0] : undefined;
+  return only !== undefined && !only.escaped && only.text === 'hooks' && /^=\s*(?:true|false)\s*(?:#.*)?$/.test(key?.rest ?? '');
+}
 
 // True when a key path names Codex's trust state, [hooks.state...], which is not a declaration.
 function isTrustState(rest: string): boolean {
@@ -301,8 +373,8 @@ function isTrustState(rest: string): boolean {
  * folder declares them in both, so a usabl hook in hooks.json would run next to a Stop hook usabl
  * cannot see. usabl has no TOML parser, so it tests each line: a table header whose key starts
  * with hooks, or a key at the start of a line that starts with hooks. The trust state table,
- * [hooks.state...], does not count, and neither does a bare hooks = true or hooks = false line,
- * which is the switch under [features]. A double-quoted first key segment with a backslash counts,
+ * [hooks.state...], does not count, and neither does a line whose whole key is hooks, bare or
+ * quoted, set to true or false, which is the switch under [features]. A double-quoted first key segment with a backslash counts,
  * since it may decode to hooks. A single-quoted one is a literal string with no escapes, so it
  * counts only when its text is exactly hooks. A line inside a multi-line string can match too, and
  * then the installer refuses: when in doubt, refuse.
@@ -317,7 +389,7 @@ export function tomlDeclaresHooks(text: string): boolean {
       }
       continue;
     }
-    if (HOOKS_SWITCH_LINE.test(line)) {
+    if (isHooksSwitchLine(line)) {
       continue;
     }
     const assignment = line.indexOf('=');
@@ -328,24 +400,51 @@ export function tomlDeclaresHooks(text: string): boolean {
   return false;
 }
 
-// The forms that set the hooks feature to false: hooks or codex_hooks (the older name), bare or
-// as features.<name>, and the inline table features = { ... }.
-const HOOKS_OFF_LINE = /^(?:features\s*\.\s*)?(?:hooks|codex_hooks)\s*=\s*false\s*(?:#.*)?$/;
-const HOOKS_OFF_INLINE = /^features\s*=\s*\{(?:[^}]*[\s{,])?(?:hooks|codex_hooks)\s*=\s*false\s*[,}]/;
+// A value of false, then the end of the line, a comment, or the comma or brace of an inline table.
+const FALSE_VALUE = /^=\s*false\s*(?:[,}#]|$)/;
+
+// True when an inline table, the text after its opening brace, may set the hooks feature to false.
+// It tries a key after the brace and after each comma, even a comma inside a string, so it may find
+// a key that is not there, and then the installer only warns.
+function inlineTurnsHooksOff(body: string): boolean {
+  for (let at = 0; at >= 0; at = body.indexOf(',', at + 1)) {
+    const key = readTomlKey(at === 0 ? body : body.slice(at + 1));
+    if (key !== null && key.segments.length === 1 && namesHooksFeature(key.segments[0]) && FALSE_VALUE.test(key.rest)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * True when a line of .codex/config.toml that is not a comment sets hooks or codex_hooks to false.
- * Under [features], that turns Codex hooks off, and Codex then runs no hook from hooks.json. This
- * is a line test, not a TOML parser: it cannot tell which table a bare hooks = false sits in, so
- * the messages that use it say "Under [features]".
+ * Under [features], that turns Codex hooks off, and Codex then runs no hook from hooks.json. TOML
+ * reads a quoted key as the same key, so each key segment is read as written: bare, single-quoted,
+ * or double-quoted. A line counts when its key is hooks or codex_hooks, alone or after features, and
+ * its value is false, or when features is given an inline table that holds such a key set to false.
+ * A double-quoted segment with a backslash counts as a match, since it may decode to the name.
+ * This is a line test, not a TOML parser: it cannot tell which table a bare hooks = false sits in,
+ * so the messages that use it say "Under [features]". When in doubt it answers true, and then the
+ * installer only prints a warning.
  */
 export function tomlTurnsHooksOff(text: string): boolean {
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
-    if (line.startsWith('#')) {
+    if (line.startsWith('#') || line.startsWith('[')) {
       continue;
     }
-    if (HOOKS_OFF_LINE.test(line) || HOOKS_OFF_INLINE.test(line)) {
+    const key = readTomlKey(line);
+    if (key === null) {
+      continue;
+    }
+    const [first, second] = key.segments;
+    const length = key.segments.length;
+    const switchKey = (length === 1 && namesHooksFeature(first)) || (length === 2 && segmentIs(first, 'features') && namesHooksFeature(second));
+    if (switchKey && FALSE_VALUE.test(key.rest)) {
+      return true;
+    }
+    const inline = /^=\s*\{(.*)$/.exec(key.rest);
+    if (length === 1 && segmentIs(first, 'features') && inline !== null && inlineTurnsHooksOff(inline[1] ?? '')) {
       return true;
     }
   }

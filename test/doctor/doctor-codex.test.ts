@@ -9,6 +9,7 @@ import { matchGlob } from '../../src/primitives/match-glob.js';
 import type { InstallFs } from '../../src/install/index.js';
 import { CODEX_CONFIG_TOML_PATH, CODEX_HOOKS_PATH, CODEX_STOP_HOOK_COMMAND, codexStopHookCommand } from '../../src/install/codex.js';
 import { collectDoctorReport, formatDoctorReport, type DoctorDeps, type SurfaceReport } from '../../src/doctor/index.js';
+import { quotedOffInputs } from '../install/codex-hooks-off-inputs.js';
 
 const LABEL = 'codex stop hook (.codex/hooks.json)';
 
@@ -141,6 +142,11 @@ describe('doctor and the Codex Stop hook', () => {
       expect(row).toEqual({ id: 'codex-stop-hook', label: LABEL, state: 'unknown', nextStep: HOOKS_OFF_STEP });
     },
   );
+
+  it.each(quotedOffInputs())('reports a right file as unknown, never wired, when config.toml holds the quoted key %j', async (toml) => {
+    const row = await codexRow({ ...WIRED_FILE, [CODEX_CONFIG_TOML_PATH]: toml });
+    expect(row).toEqual({ id: 'codex-stop-hook', label: LABEL, state: 'unknown', nextStep: HOOKS_OFF_STEP });
+  });
 
   it('keeps the steps of the other states, in full', async () => {
     expect((await codexRow({})).nextStep).toBe(
