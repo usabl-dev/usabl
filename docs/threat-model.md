@@ -554,20 +554,53 @@ re-baseline to green.
   person's own Codex config, and usabl cannot read it, so neither the installer nor `usabl doctor`
   can say whether the hook runs; both say so and name `/hooks`. usabl never writes that trust: it
   is the person's review of a command the repository brings, and a tool that records it for them
-  defeats the review. The trust covers the hook's command, its timeout, and its place in the
-  file, so the command usabl writes is fixed across releases, and a change to it, to the timeout,
-  or a Stop hook added before usabl's makes every developer trust the hook again. A block's
+  defeats the review. The trust covers the hook's command, its timeout, and its place among the
+  Stop hooks in the file, and Codex keys it by the file's path, so each developer trusts the hook
+  once for each clone. The command usabl writes is fixed across releases, and a change to it, to
+  the timeout, or to the hook's place among the Stop hooks, or a move of the repository to another
+  folder, makes every developer trust the hook again. So the installer refuses to add the hook
+  after a Stop entry with no hooks: removing that entry later would move the hook and switch it
+  off. Codex prints a warning when it starts if a hook needs review, and in `/hooks` a person can
+  also switch one hook off. Codex loads a project's hooks only in a trusted project. A block's
   reason becomes a new prompt that continues the turn as if the user sent it, so the same framing
   applies as in Claude Code: page-derived values stay inside the untrusted frame (Threat 2).
   Codex has no limit of its own on how often a Stop hook continues a turn, so the one continuation
-  usabl lets through rests on `stop_hook_active`. A failed hook shows no stderr in Codex, only
-  "hook exited with code N", so the generated command prints its not-installed notice as one
-  `systemMessage` object and exits 0 instead. Stdout that is not one JSON object marks the hook as
+  usabl lets through rests on `stop_hook_active`. A failed hook shows no stderr in Codex. It is not
+  silent: Codex shows `Hook failed` in the transcript with "hook exited with code N", "hook timed
+  out after Ns", or "hook returned invalid stop hook JSON output". A hook skipped because it is not
+  trusted shows nothing. So the generated command prints its notice as one `systemMessage` object
+  and exits 0 when usabl could not run, and the notice names what to check: npm in the hook's
+  shell, usabl installed in the project, and a usabl new enough to run `usabl stop-hook --codex`.
+  Stdout that is not one JSON object marks the hook as
   failed and the stop goes on, so in Codex mode usabl writes at most one object. Codex sets no
   project folder variable, so Codex mode never reads `CLAUDE_PROJECT_DIR`, which another tool
   may have left in the environment. A Stop hook declared in `.codex/config.toml` runs beside the
   one in `.codex/hooks.json`; usabl cannot read TOML, so the installer refuses when that file
-  declares hooks. Whether Codex runs hook commands inside its sandbox is not documented.
+  declares hooks. Its line test does not take a bare `hooks = true` or `hooks = false` line for a
+  declaration, because that is Codex's switch under `[features]`, and it counts a quoted key that
+  holds a backslash, which an escape could make spell `hooks`. `[features]` with `hooks = false`
+  turns Codex hooks off (`codex_hooks` is the older name). When the project's `.codex/config.toml`
+  sets either to false, the installer warns and `usabl doctor` reports the hook as unknown, never
+  wired. usabl does not read a person's own `~/.codex/config.toml`. Whether Codex runs hook
+  commands inside its sandbox is not documented. In the default sandbox, `.codex` is read-only
+  for commands the agent runs, so a person runs `usabl install --codex` in their own terminal.
+- Codex, how the hook starts, stated plainly. In a session with a detected shell, Codex runs the
+  command as `<that shell> -c <command>` for bash, zsh, and sh, which is not a login shell. Only
+  when the session has no detected shell does it run `$SHELL -lc <command>`, or `/bin/sh -lc`
+  when `SHELL` is unset. A shell startup file that runs in that mode can print before usabl's
+  answer. With `-c`, zsh reads `~/.zshenv`, and bash reads no startup file unless `BASH_ENV` is
+  set. A login profile runs only in the `-lc` case. Stdout is then not one JSON object, Codex
+  shows `Hook failed` with "hook returned invalid stop hook JSON output", and the stop goes on
+  with nothing checked. usabl cannot prevent this. The shell must also find npm. With `-c` it has
+  the PATH Codex was started with, and when it does not find npm, the command prints its notice.
+- Codex, where it reads the hook, stated plainly. Codex reads `.codex` folders from the project
+  root to the working directory, so a hooks file in a subfolder is not read when Codex starts
+  above it; a person runs `usabl install --codex` in the folder they start Codex in, usually the
+  repository root. The hooks page says: "In a linked Git worktree, a project layer can read hooks
+  from the corresponding directory in the main checkout." Codex does not read a linked worktree's
+  own `.codex` hook declarations. It reads them from the same folder in the main checkout, and its
+  trust key holds that path. So the hook runs in a linked worktree only when the main checkout's
+  working tree has `.codex/hooks.json` with the hook.
 - Limit, stated plainly: the Claude Code command and the Cursor script earlier releases wrote
   set no `USABL_STOP_HOOK_TIMEOUT`, so a value the assistant's process inherits wins, for
   example one a person exported in a shell profile. If it is larger than the host's limit, the

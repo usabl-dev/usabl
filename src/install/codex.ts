@@ -48,8 +48,9 @@ export const CODEX_HOOK_NOT_RUN_TEXT =
   'Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, ' +
   'and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor.';
 
-// Everything in the command after the time limit. Codex runs it with the user's login shell
-// ($SHELL -lc, or /bin/sh), so it uses only syntax that bash, zsh, and sh read the same way: one
+// Everything in the command after the time limit. Codex runs it with the session's shell and -c
+// (bash, zsh, or sh), or with $SHELL -lc (or /bin/sh -lc) when the session has no detected shell,
+// so it uses only syntax that bash, zsh, and sh read the same way, and needs no login profile: one
 // level of single quotes and no backslash. npm exec --no runs the usabl installed in the project,
 // or a global one, and never downloads a package. npm's own output is silenced. usabl's stop-hook
 // command exits 0 when it answers, so the echo runs only when usabl did not run. It is written out
