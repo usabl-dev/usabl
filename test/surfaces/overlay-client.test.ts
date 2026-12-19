@@ -4316,3 +4316,197 @@ describe('advisory findings in the overlay', { timeout: 60_000 }, () => {
     await page.context().close();
   });
 });
+
+/**
+ * Where keyboard focus is right now, read the way a keyboard user would find it. An element of the
+ * app is named by its id, with the element inside its shadow root when focus went in there. A
+ * control of the inspector is named by its text, a finding row by its title, and the panel itself
+ * as the panel. "body" means focus was lost to the document.
+ */
+async function focusedElement(page: Page): Promise<string> {
+  return page.evaluate((selector) => {
+    const active = document.activeElement;
+    if (!active || active === document.body) return 'body';
+    const inspector = document.querySelector(selector);
+    if (active === inspector) {
+      const inner = inspector.shadowRoot?.activeElement as HTMLElement | null | undefined;
+      if (!inner) return 'inspector:nothing';
+      if (inner.classList.contains('panel')) return 'inspector:panel';
+      if (inner.classList.contains('finding-button')) {
+        return 'inspector:row:' + (inner.querySelector('.finding-title')?.textContent ?? '');
+      }
+      return 'inspector:' + (inner.textContent ?? '').trim();
+    }
+    const inner = active.shadowRoot?.activeElement;
+    return '#' + active.id + (inner ? ' > ' + inner.tagName.toLowerCase() + (inner.id ? '#' + inner.id : '') : '');
+  }, OVERLAY);
+}
+
+async function locateStatus(page: Page): Promise<string> {
+  return (await page.locator(OVERLAY).locator('.locate-status').textContent()) ?? '';
+}
+
+const focusMovedText = (label: string): string =>
+  `Keyboard focus moved to ${label}. Press Escape to return to the usabl panel.`;
+const focusRefusedText = (label: string): string =>
+  `Keyboard focus did not move to ${label}. The page did not let it take focus, so it may be `
+  + 'disabled, hidden, or replaced. Keyboard focus is still in the usabl panel. '
+  + 'Check the element on the page, then try again.';
+const focusTakenText = (label: string): string =>
+  `Keyboard focus did not stay on ${label}. The page moved it to another element as soon as it `
+  + 'arrived. Check what the page does when this element gets focus, then try again.';
+
+describe('Move focus to it reports only a focus move that happened', { timeout: 60_000 }, () => {
+  it('says focus did not move once the page disables the element, and arms no Escape shortcut', async () => {
+    const page = await mount(projectOverlay(result()), { path: '/clusters' });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
+    const move = panel.getByRole('button', { name: 'Move focus to it' });
+
+    // An enabled button takes focus, the status says so, and Escape comes back to the action.
+    await move.click();
+    expect(await focusedElement(page)).toBe('#cluster-details');
+    expect(await locateStatus(page)).toBe(focusMovedText('View cluster details'));
+    await page.keyboard.press('Escape');
+    expect(await focusedElement(page)).toBe('inspector:Move focus to it');
+    expect(await locateStatus(page)).toBe('Keyboard focus returned to the usabl panel.');
+
+    // The page disables the element while the finding stays open. The browser ignores a focus
+    // request on a disabled button and throws no error, so only a check of where focus went can tell.
+    await page.evaluate(() => {
+      (document.getElementById('cluster-details') as HTMLButtonElement).disabled = true;
+    });
+    await move.click();
+    expect(await focusedElement(page)).toBe('inspector:Move focus to it');
+    expect(await locateStatus(page)).toBe(focusRefusedText('View cluster details'));
+
+    // No Escape shortcut was left on the element. Once the page enables it and focus reaches it,
+    // Escape belongs to the page again and does not pull focus back to the panel.
+    await page.evaluate(() => {
+      const target = document.getElementById('cluster-details') as HTMLButtonElement;
+      target.disabled = false;
+      target.focus();
+    });
+    await page.keyboard.press('Escape');
+    expect(await focusedElement(page)).toBe('#cluster-details');
+    expect(await locateStatus(page)).toBe(focusRefusedText('View cluster details'));
+
+    await page.context().close();
+  });
+
+  it('says focus did not move to a hidden element and hands back the tabindex it borrowed', async () => {
+    const page = await mount(
+      projectOverlay(
+        result({ findings: [finding({ elementPath: '#plain-target', elementName: 'Plain paragraph' })] }),
+      ),
+      { path: '/clusters' },
+    );
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
+    // The paragraph is not focusable, so the action borrows a tabindex for it. A hidden element
+    // cannot take focus even with one.
+    await page.evaluate(() => {
+      (document.getElementById('plain-target') as HTMLElement).style.display = 'none';
+    });
+    await panel.getByRole('button', { name: 'Move focus to it' }).click();
+
+    expect(await focusedElement(page)).toBe('inspector:Move focus to it');
+    expect(await locateStatus(page)).toBe(focusRefusedText('Plain paragraph'));
+    expect(await page.locator('#plain-target').getAttribute('tabindex')).toBeNull();
+
+    await page.context().close();
+  });
+
+  it('says the element is gone when the page removed it, and leaves focus on the action', async () => {
+    const page = await mount(projectOverlay(result()), { path: '/clusters' });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
+    await page.evaluate(() => document.getElementById('cluster-details')?.remove());
+    await panel.getByRole('button', { name: 'Move focus to it' }).click();
+
+    expect(await focusedElement(page)).toBe('inspector:Move focus to it');
+    expect(await locateStatus(page)).toBe(
+      'This was flagged here at the last scan; it is not on the page right now. #cluster-details',
+    );
+
+    await page.context().close();
+  });
+
+  it('keeps focus in the panel when the page replaces the element as it takes focus', async () => {
+    const page = await mount(projectOverlay(result()), { path: '/clusters' });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
+    // A page that re-renders on focus swaps the node out from under the focus it just took, which
+    // drops focus to the document.
+    await page.evaluate(() => {
+      const original = document.getElementById('cluster-details') as HTMLElement;
+      original.addEventListener('focus', () => original.replaceWith(original.cloneNode(true)), { once: true });
+    });
+    await panel.getByRole('button', { name: 'Move focus to it' }).click();
+
+    expect(await focusedElement(page)).toBe('inspector:Move focus to it');
+    expect(await locateStatus(page)).toBe(focusRefusedText('View cluster details'));
+
+    await page.context().close();
+  });
+
+  it('says focus did not stay when the page moves it on, and leaves it where the page put it', async () => {
+    const page = await mount(projectOverlay(result()), { path: '/clusters' });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
+    await page.evaluate(() => {
+      const target = document.getElementById('cluster-details') as HTMLElement;
+      target.addEventListener('focus', () => (document.getElementById('close-dialog') as HTMLElement).focus(), {
+        once: true,
+      });
+    });
+    await panel.getByRole('button', { name: 'Move focus to it' }).click();
+
+    expect(await focusedElement(page)).toBe('#close-dialog');
+    expect(await locateStatus(page)).toBe(focusTakenText('View cluster details'));
+
+    await page.context().close();
+  });
+
+  it('moves focus into a shadow root through its host, and says so when nothing inside can take it', async () => {
+    const page = await mount(
+      projectOverlay(
+        result({ findings: [finding({ elementPath: '#shadow-field', elementName: 'Cluster name' })] }),
+      ),
+      { path: '/clusters' },
+    );
+    // A custom field whose real control lives in its shadow root. The host hands focus to it.
+    await page.evaluate(() => {
+      const field = document.createElement('div');
+      field.id = 'shadow-field';
+      const root = field.attachShadow({ mode: 'open', delegatesFocus: true });
+      const input = document.createElement('input');
+      input.id = 'inner-input';
+      input.setAttribute('aria-label', 'Cluster name');
+      root.appendChild(input);
+      document.querySelector('main')?.appendChild(field);
+    });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
+    const move = panel.getByRole('button', { name: 'Move focus to it' });
+
+    await move.click();
+    expect(await focusedElement(page)).toBe('#shadow-field > input#inner-input');
+    expect(await locateStatus(page)).toBe(focusMovedText('Cluster name'));
+    await page.keyboard.press('Escape');
+    expect(await focusedElement(page)).toBe('inspector:Move focus to it');
+    expect(await locateStatus(page)).toBe('Keyboard focus returned to the usabl panel.');
+
+    // With the only control inside disabled, the host has nothing to hand focus to.
+    await page.evaluate(() => {
+      const input = document.getElementById('shadow-field')?.shadowRoot?.getElementById('inner-input');
+      (input as HTMLInputElement).disabled = true;
+    });
+    await move.click();
+    expect(await focusedElement(page)).toBe('inspector:Move focus to it');
+    expect(await locateStatus(page)).toBe(focusRefusedText('Cluster name'));
+    expect(await page.locator('#shadow-field').getAttribute('tabindex')).toBeNull();
+
+    await page.context().close();
+  });
+});

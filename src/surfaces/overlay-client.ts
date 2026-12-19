@@ -2619,6 +2619,17 @@ export const overlayClientSource = `(() => {
     return true;
   }
 
+  // Whether the element holds keyboard focus now. Its own root reports the focused element, which
+  // is the element itself when focus went into a shadow root it hosts. A node that left the page
+  // holds nothing.
+  function holdsFocus(target) {
+    if (!target.isConnected) {
+      return false;
+    }
+    const root = target.getRootNode();
+    return Boolean(root) && root.activeElement === target;
+  }
+
   // The explicit opt in. This moves real keyboard and assistive-technology focus onto the flagged
   // element so a screen reader user hears what the finding is about.
   function focusFinding(finding, returnTo) {
@@ -2678,11 +2689,40 @@ export const overlayClientSource = `(() => {
       }
       target.focus({ preventScroll: true });
     } catch (_error) {
+      releaseBorrowedTabindex();
       setLocateStatus('Could not move focus to this element.', found.selector);
       return;
     }
+    // A browser ignores a focus request it will not honor and throws no error. A disabled control,
+    // a hidden element, and a shadow host with nothing inside that can take focus all do this, and
+    // a page can also swap the node out or move focus on from a focus handler. So check where focus
+    // went before saying it moved or arming Escape.
+    if (!holdsFocus(target)) {
+      releaseBorrowedTabindex();
+      const active = document.activeElement;
+      // Focus fell to the document because the node left mid focus. Put it back on the action the
+      // user pressed. Focus the page moved to an element of its own stays where the page put it.
+      if ((!active || active === document.body) && returnTo && returnTo.isConnected) {
+        try {
+          returnTo.focus();
+        } catch (_error) {
+          // Nothing more to do. The status below still says what happened.
+        }
+      }
+      const label = elementLabel(finding, found.selector);
+      setLocateStatus(
+        state.host && document.activeElement === state.host
+          ? 'Keyboard focus did not move to ' + label + '. The page did not let it take focus, so it may be '
+            + 'disabled, hidden, or replaced. Keyboard focus is still in the usabl panel. '
+            + 'Check the element on the page, then try again.'
+          : 'Keyboard focus did not stay on ' + label + '. The page moved it to another element as soon as '
+            + 'it arrived. Check what the page does when this element gets focus, then try again.',
+        '',
+      );
+      return;
+    }
     // Focus landed, so wire Escape to send it back to the button that moved it. Only after a real
-    // focus, never on the failure path above.
+    // focus, never on the failure paths above.
     armFocusReturn(target, returnTo);
     setLocateStatus(dodgeOutcome === 'blocked' ? movedText + ' ' + DODGE_BLOCKED_TEXT : movedText, '');
   }
