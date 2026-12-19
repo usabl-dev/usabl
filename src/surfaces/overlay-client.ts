@@ -201,10 +201,12 @@ export const overlayClientSource = `(() => {
     renderedRowCount: 0,
     // Builds one more page of rows on the current screen. Null when every row is built.
     showMoreRows: null,
-    // Every keyed finding the panel lists for the current screen, built or not. Null when the panel
-    // lists no findings for this screen: no result, a coverage gap, an unmatched or ambiguous
-    // screen, or no verdict.
+    // Every keyed finding the panel lists for the current screen, built or not. An empty list when
+    // the screen was checked and has no findings. Null when the panel has no list for this screen:
+    // no result, a coverage gap, an unmatched or ambiguous screen, or no verdict.
     screenEntries: null,
+    // The live location the last render split the findings by.
+    splitLocation: null,
     liveStatus: null,
     verdictStatus: null,
     lastVerdictAnnouncement: '',
@@ -3727,6 +3729,7 @@ export const overlayClientSource = `(() => {
       ? emptySplit(window.location.pathname)
       : partitionByScreen(payload, window.location.pathname, liveLocationKey());
     state.split = split;
+    state.splitLocation = liveLocationKey();
     state.rows = [];
     state.showMoreRows = null;
     state.screenEntries = null;
@@ -3783,26 +3786,37 @@ export const overlayClientSource = `(() => {
     return container ? Array.from(container.querySelectorAll('button, a[href]')) : [];
   }
 
-  // What holds keyboard focus inside the inspector before a refresh redraws the panel: the finding
-  // row, or a control in the open row's detail, or a header control, by its place. Null when focus
-  // is not in the inspector, so a refresh never reaches into the app.
+  // What holds keyboard focus inside the inspector before a redraw: the finding row, or a control
+  // in the open row's detail, or a header control, by its place. It also keeps the screen the panel
+  // was showing, as the split chose it, so a redraw can tell when the page has moved on. Null when
+  // focus is not in the inspector, so a redraw never reaches into the app.
   function inspectorFocus(host) {
     const root = host && host.shadowRoot;
     if (!root || document.activeElement !== host || !root.activeElement) {
       return null;
     }
     const node = root.activeElement;
+    const screen = {
+      screenId: state.split ? state.split.currentScreenId : null,
+      location: state.splitLocation,
+    };
     for (const row of state.rows) {
       if (row.button === node) {
-        return { node, rowKey: row.key, detailIndex: -1, headerIndex: -1 };
+        return { node, screen, rowKey: row.key, detailIndex: -1, headerIndex: -1 };
       }
       if (row.detail.contains(node)) {
-        return { node, rowKey: row.key, detailIndex: panelControls(row.detail).indexOf(node), headerIndex: -1 };
+        return {
+          node,
+          screen,
+          rowKey: row.key,
+          detailIndex: panelControls(row.detail).indexOf(node),
+          headerIndex: -1,
+        };
       }
     }
     const header = root.querySelector('.panel-header');
     const headerIndex = header && header.contains(node) ? panelControls(header).indexOf(node) : -1;
-    return { node, rowKey: null, detailIndex: -1, headerIndex };
+    return { node, screen, rowKey: null, detailIndex: -1, headerIndex };
   }
 
   // A refresh replaces every row and header control, and the browser drops focus from a removed
@@ -3847,15 +3861,20 @@ export const overlayClientSource = `(() => {
     }
     panel.focus();
     if (gone) {
-      setLocateStatus(goneFindingText(), '');
+      setLocateStatus(goneFindingText(before.screen), '');
     }
   }
 
-  // Why the row that had focus was not rebuilt. Only a result that lists findings for this screen
-  // can be said to lack the finding. A failed read has no result, and a gap, an unmatched or
-  // ambiguous screen, or a run with no verdict lists nothing here.
-  function goneFindingText() {
+  // Why the row that had focus was not rebuilt. The page may have moved to another screen, and a
+  // redraw during a scan, or on a route change, is no new result at all. Only a result that lists
+  // findings for this screen can be said to lack the finding. A failed read has no result, and a
+  // gap, an unmatched or ambiguous screen, or a run with no verdict lists nothing here.
+  function goneFindingText(before) {
     const after = ' Keyboard focus moved to the usabl panel. Press Tab to go on from the top of the panel.';
+    const screenId = state.split ? state.split.currentScreenId : null;
+    if (before && before.location !== state.splitLocation && before.screenId !== screenId) {
+      return 'The page moved to another screen, so the finding you were on is not listed here.' + after;
+    }
     if (state.error) {
       return 'The new check did not return a result, so the finding you were on is not listed.' + after;
     }

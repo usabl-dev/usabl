@@ -4623,6 +4623,43 @@ const FOCUS_LOST_NO_RESULT_TEXT =
 const FOCUS_LOST_NO_LIST_TEXT =
   'The new result does not list findings for this screen, so the finding you were on is not shown. '
   + 'Keyboard focus moved to the usabl panel. Press Tab to go on from the top of the panel.';
+const FOCUS_LOST_OTHER_SCREEN_TEXT =
+  'The page moved to another screen, so the finding you were on is not listed here. '
+  + 'Keyboard focus moved to the usabl panel. Press Tab to go on from the top of the panel.';
+
+/** The two findings on clusters from result(), and one finding on a second screen, nodes. */
+const clustersAndNodes = (): Result => {
+  const base = result();
+  return result({
+    coverage: {
+      ...base.coverage,
+      affected: [
+        ...base.coverage.affected,
+        { screenId: 'nodes', url: 'http://127.0.0.1:5173/nodes', provenance: 'route-graph' },
+      ],
+    },
+    findings: [
+      ...base.findings,
+      finding({
+        screenId: 'nodes',
+        rule: 'pf-nodes-label',
+        elementPath: '#nodes-table',
+        elementName: 'Nodes table',
+        whatUserExperiences: 'Nodes barrier.',
+        elementKey: 'nodes|pf-nodes-label|name:nodes-table',
+      }),
+    ],
+  });
+};
+
+/** The titles of the finding rows the panel has built, in order. */
+async function rowTitles(page: Page): Promise<string[]> {
+  return page.locator(OVERLAY).evaluate((host) =>
+    Array.from((host as HTMLElement).shadowRoot?.querySelectorAll('.finding-title') ?? []).map(
+      (title) => title.textContent ?? '',
+    ),
+  );
+}
 
 describe('a refresh keeps keyboard focus where the developer left it', { timeout: 60_000 }, () => {
   it('keeps focus in the panel through a Check again refresh until the result lands', async () => {
@@ -4940,6 +4977,62 @@ describe('a refresh keeps keyboard focus where the developer left it', { timeout
     expect(await focusedElement(page)).toBe('inspector:panel');
     expect(await locateStatus(page)).toBe(FOCUS_LOST_TEXT);
 
+    await page.context().close();
+  });
+
+  it('says the page moved to another screen when the app changes route during a scan', async () => {
+    const rescan = deferred();
+    const page = await mount(null, {
+      path: '/clusters',
+      hot: true,
+      payloads: [projectOverlay(clustersAndNodes())],
+      holdResults: [undefined, rescan.promise],
+    });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: new RegExp(SECOND_TITLE) }).focus();
+
+    // A save starts a scan, and the app moves to nodes while it runs. The panel does not redraw on
+    // a route change during a scan, so focus is still on the clusters row.
+    await pushRefresh(page);
+    await expect.poll(async () => bannerWord(page)).toBe('…Scanning');
+    await page.evaluate(() => history.pushState({}, '', '/nodes'));
+    expect(await focusedElement(page)).toBe('inspector:row:' + SECOND_TITLE);
+
+    // The result is split by nodes. The finding is still in it, under the other screens.
+    rescan.release();
+    await expect.poll(async () => rowTitles(page), { timeout: 10_000 }).toEqual(['Nodes barrier.']);
+    await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('✕Regression');
+    expect(await focusedElement(page)).toBe('inspector:panel');
+    expect(await locateStatus(page)).toBe(FOCUS_LOST_OTHER_SCREEN_TEXT);
+
+    await page.context().close();
+  });
+
+  it('says the page moved to another screen when a queued scan redraws the old result', async () => {
+    const first = deferred();
+    const second = deferred();
+    const page = await mount(null, {
+      path: '/clusters',
+      hot: true,
+      payloads: [projectOverlay(clustersAndNodes())],
+      holdResults: [undefined, first.promise, second.promise],
+    });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: new RegExp(SECOND_TITLE) }).focus();
+
+    await pushRefresh(page);
+    await expect.poll(async () => bannerWord(page)).toBe('…Scanning');
+    await page.evaluate(() => history.pushState({}, '', '/nodes'));
+    // A second save arrives. The first response is dropped, and the queued scan redraws the old
+    // result split by nodes. There is no new result yet.
+    await pushRefresh(page);
+    first.release();
+    await expect.poll(async () => rowTitles(page), { timeout: 10_000 }).toEqual(['Nodes barrier.']);
+    expect(await bannerWord(page)).toBe('…Scanning');
+    expect(await focusedElement(page)).toBe('inspector:panel');
+    expect(await locateStatus(page)).toBe(FOCUS_LOST_OTHER_SCREEN_TEXT);
+
+    second.release();
     await page.context().close();
   });
 
