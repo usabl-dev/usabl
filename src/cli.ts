@@ -75,6 +75,7 @@ import { planOverlay, writeOverlay } from './install/overlay.js';
 import { planClaude, writeClaude } from './install/claude.js';
 import { installClaudeSkills } from './install/claude-skill.js';
 import { planCursor, readCursorUiFileGlobs, writeCursor } from './install/cursor.js';
+import { planCodex, writeCodex } from './install/codex.js';
 import { installCi } from './install/history-ci.js';
 import { installDocsCi } from './install/docs-ci.js';
 import { readEnginePin } from './install/build-info.js';
@@ -484,7 +485,7 @@ async function runInstall(opts: CliOptions): Promise<number> {
     readFile: globber.readFile,
     glob: globber.glob,
     writeFile: async (path, contents) => {
-      // Create the parent folder (.claude, .github/workflows) before writing the draft.
+      // Create the parent folder (.claude, .codex, .github/workflows) before writing the draft.
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, contents, 'utf8');
     },
@@ -502,6 +503,8 @@ async function runInstall(opts: CliOptions): Promise<number> {
   } else if (opts.installTarget === 'cursor') {
     const uiFileGlobs = await readCursorUiFileGlobs(installFs, opts.configPath);
     result = await writeCursor(installFs, await planCursor(installFs, uiFileGlobs));
+  } else if (opts.installTarget === 'codex') {
+    result = await writeCodex(installFs, await planCodex(installFs));
   } else if (opts.installTarget === 'docs-ci') {
     // The engine pin comes from this usabl's build record, or stays the placeholder without one. git
     // reads the default branch the docs gate runs on, only locally.

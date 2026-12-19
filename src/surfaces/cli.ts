@@ -10,7 +10,7 @@ import { scrubPublishedResult } from './scrub.js';
 import type { StopHookHost } from './stop-hook-deadline.js';
 
 // The one integration each install run wires. Exactly one per invocation.
-export type InstallTarget = 'browser' | 'overlay' | 'claude' | 'claude-skill' | 'cursor' | 'ci' | 'docs-ci' | 'branch-rule';
+export type InstallTarget = 'browser' | 'overlay' | 'claude' | 'claude-skill' | 'cursor' | 'codex' | 'ci' | 'docs-ci' | 'branch-rule';
 
 // The flags that name an install target, in the order the refusal message lists them.
 // --ci is dual-purpose: it keeps its CI-mode meaning on check and only names a target
@@ -18,8 +18,20 @@ export type InstallTarget = 'browser' | 'overlay' | 'claude' | 'claude-skill' | 
 // a distinct target from --ci: it wires the docs gate, which builds and serves the rendered
 // documentation rather than the app dev server. --claude-skill is a distinct target from
 // --claude: --claude wires the Stop hook that gates continuation, while --claude-skill writes
-// the on-demand /usabl-check skill the assistant runs during implementation.
-export const INSTALL_TARGET_FLAGS = ['--browser', '--overlay', '--claude', '--claude-skill', '--cursor', '--ci', '--docs-ci', '--branch-rule'] as const;
+// the on-demand /usabl-check skill the assistant runs during implementation. --codex is
+// dual-purpose like --cursor: it names the Codex Stop hook target under install, and the Codex
+// protocol on stop-hook.
+export const INSTALL_TARGET_FLAGS = [
+  '--browser',
+  '--overlay',
+  '--claude',
+  '--claude-skill',
+  '--cursor',
+  '--codex',
+  '--ci',
+  '--docs-ci',
+  '--branch-rule',
+] as const;
 
 export interface CliOptions {
   // The command name as typed. CLI_COMMANDS in ./cli-commands.ts lists every command usabl knows;
@@ -123,7 +135,17 @@ function isFlag(value: string): boolean {
 // rather than half-wiring an integration.
 function resolveInstallTarget(
   command: string,
-  seen: { browser: boolean; overlay: boolean; claude: boolean; claudeSkill: boolean; cursor: boolean; ci: boolean; docsCi: boolean; branchRule: boolean },
+  seen: {
+    browser: boolean;
+    overlay: boolean;
+    claude: boolean;
+    claudeSkill: boolean;
+    cursor: boolean;
+    codex: boolean;
+    ci: boolean;
+    docsCi: boolean;
+    branchRule: boolean;
+  },
 ): InstallTarget | null {
   if (command !== 'install') {
     return null;
@@ -141,6 +163,9 @@ function resolveInstallTarget(
   }
   if (seen.cursor) {
     selected.push('cursor');
+  }
+  if (seen.codex) {
+    selected.push('codex');
   }
   if (seen.ci) {
     selected.push('ci');
@@ -338,7 +363,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
       continue;
     }
     if (token === '--codex') {
-      // On stop-hook: answer in Codex's protocol.
+      // install target: write the Codex Stop hook. On stop-hook: answer in Codex's protocol.
       codex = true;
       continue;
     }
@@ -469,7 +494,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     }
   }
 
-  const installTarget = resolveInstallTarget(command, { browser, overlay, claude, claudeSkill, cursor, ci, docsCi, branchRule });
+  const installTarget = resolveInstallTarget(command, { browser, overlay, claude, claudeSkill, cursor, codex, ci, docsCi, branchRule });
   // --cursor or --codex on stop-hook switches the output protocol. On install, each is consumed
   // as a target flag and stopHookHost stays 'claude' so the two uses never collide.
   const stopHookHost = command === 'stop-hook' ? stopHookHostFrom(cursor, codex) : 'claude';

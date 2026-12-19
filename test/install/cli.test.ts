@@ -26,6 +26,7 @@ describe('parseCliArgs install family', () => {
     expect(parseCliArgs(['install', '--claude']).installTarget).toBe('claude');
     expect(parseCliArgs(['install', '--claude-skill']).installTarget).toBe('claude-skill');
     expect(parseCliArgs(['install', '--cursor']).installTarget).toBe('cursor');
+    expect(parseCliArgs(['install', '--codex']).installTarget).toBe('codex');
     expect(parseCliArgs(['install', '--ci']).installTarget).toBe('ci');
     expect(parseCliArgs(['install', '--docs-ci']).installTarget).toBe('docs-ci');
     expect(parseCliArgs(['install', '--branch-rule']).installTarget).toBe('branch-rule');
