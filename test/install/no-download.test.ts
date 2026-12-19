@@ -47,7 +47,7 @@ import {
   planCursor,
   writeCursor,
 } from '../../src/install/cursor.js';
-import { CODEX_HOOK_NOT_RUN_TEXT, CODEX_STOP_HOOK_COMMAND } from '../../src/install/codex.js';
+import { CODEX_STOP_HOOK_COMMAND } from '../../src/install/codex.js';
 import { USABL_NOT_INSTALLED_LINE, USABL_RUN } from '../../src/install/usabl-command.js';
 import { matchGlob } from '../../src/primitives/match-glob.js';
 import { collectDoctorReport } from '../../src/doctor/index.js';
@@ -363,7 +363,12 @@ describe('the Codex Stop hook command in a login shell, with usabl missing', { t
       expect(lines).toHaveLength(1);
       const payload = JSON.parse(lines[0] ?? '') as Record<string, unknown>;
       expect(Object.keys(payload)).toEqual(['systemMessage']);
-      expect(payload['systemMessage']).toBe(CODEX_HOOK_NOT_RUN_TEXT);
+      // Typed out in full, so the real shell run proves the exact words a person sees.
+      expect(payload['systemMessage']).toBe(
+        'NOT verified - the usabl Stop hook could not run, so nothing was checked on this stop. ' +
+          'Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, ' +
+          'and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor.',
+      );
     });
   }
 

@@ -30,6 +30,10 @@ export const CODEX_STOP_HOOK_DISPLAY = 'npm exec --no -- usabl stop-hook --codex
  * warning, and it would not show a line on stderr, so the command prints this inside one JSON
  * object and exits 0. The stop goes on, and the person sees that nothing was checked.
  *
+ * Every failure before usabl answers reaches this same notice, so it names what to check for each
+ * cause: npm not found in the shell Codex runs the hook in, usabl not installed in the project, an
+ * older usabl that does not know --codex and exits 2, and a usabl that failed before it answered.
+ *
  * This text is part of the hook command, and so is every other part of codexStopHookCommand.
  * Codex ties a developer's trust to the exact command text. A change to any of it makes every
  * developer approve the hook again with /hooks, and Codex skips the hook, and shows nothing, until
@@ -41,8 +45,8 @@ export const CODEX_STOP_HOOK_DISPLAY = 'npm exec --no -- usabl stop-hook --codex
  */
 export const CODEX_HOOK_NOT_RUN_TEXT =
   'NOT verified - the usabl Stop hook could not run, so nothing was checked on this stop. ' +
-  'usabl is not installed in this project, or it could not start. ' +
-  'Install usabl in this project, then run usabl doctor.';
+  'Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, ' +
+  'and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor.';
 
 // Everything in the command after the time limit. Codex runs it with the user's login shell
 // ($SHELL -lc, or /bin/sh), so it uses only syntax that bash, zsh, and sh read the same way: one
@@ -83,10 +87,19 @@ export type CodexTimeoutProblem = 'missing' | 'below-minimum' | 'unmatchable' | 
 // which usabl cannot read. unmatchable: the usabl hook's timeout is one usabl cannot match.
 export type CodexRefusalCause = 'inline-hooks' | 'unmatchable' | 'other';
 
+// hooksTurnedOff: .codex/config.toml sets hooks or codex_hooks to false (see tomlTurnsHooksOff).
+// The installer still writes the hook, and its message warns that Codex may not run it.
 export type CodexPlan =
-  | { action: 'write'; path: string; contents: string }
-  | { action: 'update'; path: string; contents: string; reason: CodexUpdateReason; timeoutProblem?: CodexTimeoutProblem }
-  | { action: 'already-wired'; path: string }
+  | { action: 'write'; path: string; contents: string; hooksTurnedOff: boolean }
+  | {
+      action: 'update';
+      path: string;
+      contents: string;
+      reason: CodexUpdateReason;
+      timeoutProblem?: CodexTimeoutProblem;
+      hooksTurnedOff: boolean;
+    }
+  | { action: 'already-wired'; path: string; hooksTurnedOff: boolean }
   | { action: 'refuse'; path: string; reason: string; cause: CodexRefusalCause };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -184,12 +197,22 @@ function draftContents(): string {
 }
 
 // What to do once the hook is in the file. Codex skips a hook nobody trusted, and says nothing
-// when it does, so a person who stops here would believe the hook runs.
+// when it does, so a person who stops here would believe the hook runs. Codex keys its trust by
+// the path of this file and the hook's place in its Stop list, so trust is needed for each clone.
 const TRUST_STEPS =
-  'Codex runs the hook only after you approve it: start Codex in this repository, run /hooks, review the usabl Stop hook, and trust it. ' +
-  'Each developer does this once on their own machine. Until then Codex skips the hook, shows nothing when it stops, and nothing is checked. ' +
-  'The approval lasts across usabl upgrades. Codex asks again only when the hook\'s command or timeout changes, ' +
-  'or when another Stop hook is added before it in this file.';
+  'Codex runs the hook only after you approve it. Start Codex in this repository. ' +
+  'Codex loads a project\'s hooks only in a project you trust. Then run /hooks, review the usabl Stop hook, and trust it. ' +
+  'Each developer does this once for each clone of the repository. ' +
+  'Until then Codex skips the hook, shows nothing when it stops, and nothing is checked. ' +
+  'Codex prints a warning when it starts if a hook needs review. The approval lasts across usabl upgrades. ' +
+  "Codex asks again when the hook's command or timeout changes, when its place among the Stop hooks in this file changes, " +
+  'or when the repository moves to another folder.';
+
+// The last line of a write, update, or already-wired message when .codex/config.toml turns hooks
+// off. A line test cannot tell which table the line is in, so it says "Under [features]".
+const HOOKS_TURNED_OFF_WARNING =
+  `Warning: ${CODEX_CONFIG_TOML_PATH} sets hooks or codex_hooks to false. Under [features], that setting turns Codex hooks off, ` +
+  'and Codex then does not run the usabl Stop hook. Remove the line, or set it to true.';
 
 function manualStep(): string {
   return [
@@ -213,7 +236,6 @@ function tomlManualStep(): string {
     `command = ${JSON.stringify(CODEX_STOP_HOOK_COMMAND)}`,
     `timeout = ${CODEX_STOP_TIMEOUT_SECONDS}`,
     '',
-    `Or move the hooks in ${CODEX_CONFIG_TOML_PATH} to ${CODEX_HOOKS_PATH}, then run usabl install --codex again.`,
     'Then start Codex in this repository, run /hooks, and trust the usabl Stop hook. Codex skips it until you do.',
   ].join('\n');
 }
@@ -223,21 +245,36 @@ function refuse(reason: string, cause: CodexRefusalCause = 'other'): CodexPlan {
 }
 
 // The first segment of a TOML key as written, with the quotes of a quoted key taken off, and the
-// rest after the first dot. Only what the line test below needs; it is not a TOML parser.
-function splitTomlKey(text: string): { first: string; rest: string } {
+// rest after the first dot. `escaped` is true when a quoted first segment holds a backslash: an
+// escape such as \u006f can decode to a letter, so the segment may name hooks without spelling it.
+// Only what the line test below needs; it is not a TOML parser.
+function splitTomlKey(text: string): { first: string; rest: string; escaped: boolean } {
   const trimmed = text.trim();
   const quote = trimmed[0];
   if (quote === '"' || quote === "'") {
     const end = trimmed.indexOf(quote, 1);
     if (end < 0) {
-      return { first: trimmed, rest: '' };
+      return { first: trimmed, rest: '', escaped: trimmed.includes('\\') };
     }
+    const first = trimmed.slice(1, end);
     const after = trimmed.slice(end + 1).trim();
-    return { first: trimmed.slice(1, end), rest: after.startsWith('.') ? after.slice(1) : after };
+    return { first, rest: after.startsWith('.') ? after.slice(1) : after, escaped: first.includes('\\') };
   }
   const dot = trimmed.indexOf('.');
-  return dot < 0 ? { first: trimmed, rest: '' } : { first: trimmed.slice(0, dot).trim(), rest: trimmed.slice(dot + 1) };
+  return dot < 0
+    ? { first: trimmed, rest: '', escaped: false }
+    : { first: trimmed.slice(0, dot).trim(), rest: trimmed.slice(dot + 1), escaped: false };
 }
+
+// True when a key names hooks, or may: hooks itself outside the trust state table, or a quoted
+// first segment with a backslash.
+function namesHooks(key: { first: string; rest: string; escaped: boolean }): boolean {
+  return key.escaped || (key.first === 'hooks' && !isTrustState(key.rest));
+}
+
+// A line that sets the bare key hooks, with no dot after it, to true or false. It is Codex's
+// documented switch for hooks under [features], not a hook declaration.
+const HOOKS_SWITCH_LINE = /^hooks\s*=\s*(?:true|false)\s*(?:#.*)?$/;
 
 // True when a key path names Codex's trust state, [hooks.state...], which is not a declaration.
 function isTrustState(rest: string): boolean {
@@ -249,23 +286,50 @@ function isTrustState(rest: string): boolean {
  * folder declares them in both, so a usabl hook in hooks.json would run next to a Stop hook usabl
  * cannot see. usabl has no TOML parser, so it tests each line: a table header whose key starts
  * with hooks, or a key at the start of a line that starts with hooks. The trust state table,
- * [hooks.state...], does not count. A line inside a multi-line string can match too, and then the
- * installer refuses: when in doubt, refuse.
+ * [hooks.state...], does not count, and neither does a bare hooks = true or hooks = false line,
+ * which is the switch under [features]. A quoted first key segment with a backslash counts, since
+ * it may decode to hooks. A line inside a multi-line string can match too, and then the installer
+ * refuses: when in doubt, refuse.
  */
 export function tomlDeclaresHooks(text: string): boolean {
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (line.startsWith('[')) {
       const header = /^\[\[?([^\]]*)\]/.exec(line);
-      const key = splitTomlKey(header?.[1] ?? line.replace(/^\[+/, ''));
-      if (key.first === 'hooks' && !isTrustState(key.rest)) {
+      if (namesHooks(splitTomlKey(header?.[1] ?? line.replace(/^\[+/, '')))) {
         return true;
       }
       continue;
     }
+    if (HOOKS_SWITCH_LINE.test(line)) {
+      continue;
+    }
     const assignment = line.indexOf('=');
-    const key = splitTomlKey(assignment < 0 ? line : line.slice(0, assignment));
-    if (key.first === 'hooks' && !isTrustState(key.rest)) {
+    if (namesHooks(splitTomlKey(assignment < 0 ? line : line.slice(0, assignment)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The forms that set the hooks feature to false: hooks or codex_hooks (the older name), bare or
+// as features.<name>, and the inline table features = { ... }.
+const HOOKS_OFF_LINE = /^(?:features\s*\.\s*)?(?:hooks|codex_hooks)\s*=\s*false\s*(?:#.*)?$/;
+const HOOKS_OFF_INLINE = /^features\s*=\s*\{(?:[^}]*[\s{,])?(?:hooks|codex_hooks)\s*=\s*false\s*[,}]/;
+
+/**
+ * True when a line of .codex/config.toml that is not a comment sets hooks or codex_hooks to false.
+ * Under [features], that turns Codex hooks off, and Codex then runs no hook from hooks.json. This
+ * is a line test, not a TOML parser: it cannot tell which table a bare hooks = false sits in, so
+ * the messages that use it say "Under [features]".
+ */
+export function tomlTurnsHooksOff(text: string): boolean {
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line.startsWith('#')) {
+      continue;
+    }
+    if (HOOKS_OFF_LINE.test(line) || HOOKS_OFF_INLINE.test(line)) {
       return true;
     }
   }
@@ -320,6 +384,7 @@ function usablHooks(stop: unknown[]): Array<Record<string, unknown>> {
 
 export async function planCodex(fs: InstallFs): Promise<CodexPlan> {
   const toml = await fs.readFile(CODEX_CONFIG_TOML_PATH);
+  const hooksTurnedOff = toml !== null && tomlTurnsHooksOff(toml);
   if (toml !== null && tomlDeclaresHooks(toml)) {
     return {
       action: 'refuse',
@@ -334,7 +399,7 @@ export async function planCodex(fs: InstallFs): Promise<CodexPlan> {
 
   const raw = await fs.readFile(CODEX_HOOKS_PATH);
   if (raw === null) {
-    return { action: 'write', path: CODEX_HOOKS_PATH, contents: draftContents() };
+    return { action: 'write', path: CODEX_HOOKS_PATH, contents: draftContents(), hooksTurnedOff };
   }
 
   let parsed: unknown;
@@ -375,6 +440,15 @@ export async function planCodex(fs: InstallFs): Promise<CodexPlan> {
   }
   // The usabl hook as the person wrote it, read before anything is changed.
   const original = Array.isArray(stop) ? usablHooks(stop)[0] : undefined;
+  if (original === undefined && Array.isArray(stop) && stop.length > 0) {
+    // Every entry here has no hooks, since another Stop hook was refused above. Codex keys trust
+    // by the hook's place in this list, so a usabl hook added after such an entry would move, and
+    // be switched off, once the entry is removed.
+    return refuse(
+      `Refusing to change ${CODEX_HOOKS_PATH}: its Stop list has an entry with no hooks. Codex ties its trust to a hook's place ` +
+        'in that list, so usabl adds its hook only to an empty list. Remove the entry, then run usabl install --codex again.',
+    );
+  }
   const ownedTimeout = original?.['timeout'];
   if (isUnmatchableTimeout(ownedTimeout)) {
     // The number is the person's own setting from this file, not page text.
@@ -394,8 +468,8 @@ export async function planCodex(fs: InstallFs): Promise<CodexPlan> {
   updatedHooks['Stop'] = updatedStop;
   const owned = usablHooks(updatedStop)[0];
   if (owned === undefined) {
-    // The file has no other Stop hook (that was refused above), so usabl's is the only one, and no
-    // hook sits before it to move its place in the list.
+    // The Stop list is empty (anything else was refused above), so usabl's is the only entry, and
+    // no entry sits before it to move its place in the list.
     updatedStop.push(canonicalStopEntry());
   } else {
     const seconds = rewriteLimit(owned);
@@ -404,7 +478,7 @@ export async function planCodex(fs: InstallFs): Promise<CodexPlan> {
   }
 
   if (JSON.stringify(updated) === JSON.stringify(parsed)) {
-    return { action: 'already-wired', path: CODEX_HOOKS_PATH };
+    return { action: 'already-wired', path: CODEX_HOOKS_PATH, hooksTurnedOff };
   }
   const problem = original === undefined ? null : codexStopHookTimeoutProblem(original);
   return {
@@ -413,6 +487,7 @@ export async function planCodex(fs: InstallFs): Promise<CodexPlan> {
     contents: `${JSON.stringify(updated, null, 2)}\n`,
     reason: owned === undefined ? 'add-missing' : 'timeout',
     ...(problem === null ? {} : { timeoutProblem: problem }),
+    hooksTurnedOff,
   };
 }
 
@@ -440,6 +515,11 @@ function limitNote(contents: string): string {
   );
 }
 
+// The warning line a message ends with when .codex/config.toml turns hooks off, or nothing.
+function hooksTurnedOffLine(plan: { hooksTurnedOff: boolean }): string {
+  return plan.hooksTurnedOff ? `\n${HOOKS_TURNED_OFF_WARNING}` : '';
+}
+
 export async function writeCodex(fs: InstallFs, plan: CodexPlan): Promise<InstallResult> {
   if (plan.action === 'write') {
     await fs.writeFile(plan.path, plan.contents);
@@ -449,7 +529,7 @@ export async function writeCodex(fs: InstallFs, plan: CodexPlan): Promise<Instal
       path: plan.path,
       message:
         `Wrote ${plan.path} to run the usabl Stop hook (${CODEX_STOP_HOOK_DISPLAY}).${limitNote(plan.contents)} ` +
-        `${TRUST_STEPS} Review this file before you commit it.`,
+        `${TRUST_STEPS} Review this file before you commit it.${hooksTurnedOffLine(plan)}`,
     };
   }
   if (plan.action === 'update') {
@@ -466,7 +546,7 @@ export async function writeCodex(fs: InstallFs, plan: CodexPlan): Promise<Instal
       path: plan.path,
       message:
         `Updated the live ${plan.path} to run the usabl Stop hook (${CODEX_STOP_HOOK_DISPLAY}).${limitNote(plan.contents)} ` +
-        `${TRUST_STEPS}${change} Review the diff before you commit it.`,
+        `${TRUST_STEPS}${change} Review the diff before you commit it.${hooksTurnedOffLine(plan)}`,
     };
   }
   if (plan.action === 'already-wired') {
@@ -476,7 +556,8 @@ export async function writeCodex(fs: InstallFs, plan: CodexPlan): Promise<Instal
       path: plan.path,
       message:
         `${plan.path} already runs the usabl Stop hook (${CODEX_STOP_HOOK_DISPLAY}). No change. ` +
-        'usabl cannot see whether Codex trusts the hook. To check, start Codex in this repository and run /hooks.',
+        'usabl cannot see whether Codex trusts the hook. To check, start Codex in this repository and run /hooks.' +
+        hooksTurnedOffLine(plan),
     };
   }
   return { exitCode: 2, action: 'refused', path: plan.path, message: plan.reason };

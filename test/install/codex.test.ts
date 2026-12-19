@@ -18,16 +18,28 @@ import {
   isUsablCodexStopCommand,
   planCodex,
   tomlDeclaresHooks,
+  tomlTurnsHooksOff,
   writeCodex,
 } from '../../src/install/codex.js';
 import { STOP_HOOK_TIMEOUT_ENV } from '../../src/surfaces/stop-hook-deadline.js';
+
+// The notice the command prints when usabl could not run, typed out in full.
+const NOTICE =
+  'NOT verified - the usabl Stop hook could not run, so nothing was checked on this stop. ' +
+  'Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, ' +
+  'and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor.';
 
 // The command for a limit of 600 seconds, typed out in full. It is not built from the source's
 // constants, so a change to any of them shows here. Codex asks every developer to trust a changed
 // command again, so this string must not change without a release note that says so.
 const PINNED_600 =
   'USABL_STOP_HOOK_TIMEOUT=600 npm_config_loglevel=silent npm exec --no -- usabl stop-hook --codex || echo ' +
-  `'{"systemMessage":"NOT verified - the usabl Stop hook could not run, so nothing was checked on this stop. usabl is not installed in this project, or it could not start. Install usabl in this project, then run usabl doctor."}'`;
+  `'{"systemMessage":"NOT verified - the usabl Stop hook could not run, so nothing was checked on this stop. Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor."}'`;
+
+// The same command for a limit of 900 seconds, typed out in full.
+const PINNED_900 =
+  'USABL_STOP_HOOK_TIMEOUT=900 npm_config_loglevel=silent npm exec --no -- usabl stop-hook --codex || echo ' +
+  `'{"systemMessage":"NOT verified - the usabl Stop hook could not run, so nothing was checked on this stop. Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor."}'`;
 
 // The file usabl writes to a project with none, typed out in full.
 const CANONICAL_FILE = `{
@@ -72,23 +84,41 @@ function stopHooks(raw: string): Array<Record<string, unknown>> {
   return (parsed.hooks?.Stop ?? []).flatMap((entry) => entry.hooks ?? []);
 }
 
-// The three trust steps, in the order every write and update message gives them.
-const TRUST_ORDER = ['run /hooks, review the usabl Stop hook, and trust it', 'Each developer does this once', 'The approval lasts across usabl upgrades'];
+// The trust steps every write and update message gives, typed out in full.
+const TRUST_STEPS =
+  'Codex runs the hook only after you approve it. Start Codex in this repository. ' +
+  'Codex loads a project\'s hooks only in a project you trust. Then run /hooks, review the usabl Stop hook, and trust it. ' +
+  'Each developer does this once for each clone of the repository. ' +
+  'Until then Codex skips the hook, shows nothing when it stops, and nothing is checked. ' +
+  'Codex prints a warning when it starts if a hook needs review. The approval lasts across usabl upgrades. ' +
+  "Codex asks again when the hook's command or timeout changes, when its place among the Stop hooks in this file changes, " +
+  'or when the repository moves to another folder.';
 
 function expectTrustSteps(message: string): void {
-  const positions = TRUST_ORDER.map((part) => message.indexOf(part));
-  for (const position of positions) {
-    expect(position).toBeGreaterThanOrEqual(0);
-  }
-  expect([...positions].sort((a, b) => a - b)).toEqual(positions);
-  expect(message).toContain('Until then Codex skips the hook, shows nothing when it stops, and nothing is checked.');
-  expect(message).toContain("Codex asks again only when the hook's command or timeout changes, or when another Stop hook is added before it in this file.");
+  expect(message).toContain(TRUST_STEPS);
+  expect(message).not.toContain('on their own machine');
+  expect(message).not.toContain('only when');
 }
+
+// The line every write, update, and already-wired message ends with when .codex/config.toml turns
+// hooks off, typed out in full.
+const HOOKS_OFF_WARNING =
+  'Warning: .codex/config.toml sets hooks or codex_hooks to false. Under [features], that setting turns Codex hooks off, ' +
+  'and Codex then does not run the usabl Stop hook. Remove the line, or set it to true.';
+
+// The refusal for a Stop list that has an entry with no hooks, typed out in full.
+const EMPTY_ENTRY_REFUSAL =
+  "Refusing to change .codex/hooks.json: its Stop list has an entry with no hooks. Codex ties its trust to a hook's place " +
+  'in that list, so usabl adds its hook only to an empty list. Remove the entry, then run usabl install --codex again.';
 
 describe('the Codex Stop hook command', () => {
   it('is fixed, byte for byte, for 600 seconds', () => {
     expect(codexStopHookCommand(600)).toBe(PINNED_600);
     expect(CODEX_STOP_HOOK_COMMAND).toBe(PINNED_600);
+  });
+
+  it('is fixed, byte for byte, for 900 seconds', () => {
+    expect(codexStopHookCommand(900)).toBe(PINNED_900);
   });
 
   it('sets the variable the runner reads, and runs usabl with --codex through npm exec --no', () => {
@@ -103,7 +133,9 @@ describe('the Codex Stop hook command', () => {
     expect(CODEX_STOP_HOOK_COMMAND).not.toMatch(/[`$!]/);
   });
 
-  it('prints a notice that needs no escape in JSON or in a single-quoted shell word', () => {
+  it('prints a notice that names what to check, and needs no escape in JSON or in a single-quoted shell word', () => {
+    expect(CODEX_HOOK_NOT_RUN_TEXT).toBe(NOTICE);
+    expect(NOTICE).toMatch(/^[A-Za-z0-9 .,-]+$/);
     expect(CODEX_HOOK_NOT_RUN_TEXT).toMatch(/^[A-Za-z0-9 .,-]+$/);
     expect(CODEX_HOOK_NOT_RUN_TEXT.startsWith('NOT verified - ')).toBe(true);
     const echoed = CODEX_STOP_HOOK_COMMAND.slice(CODEX_STOP_HOOK_COMMAND.indexOf("'") + 1, CODEX_STOP_HOOK_COMMAND.lastIndexOf("'"));
@@ -112,7 +144,7 @@ describe('the Codex Stop hook command', () => {
 
   it('is recognized only in its exact form', () => {
     expect(isUsablCodexStopCommand(PINNED_600)).toBe(true);
-    expect(isUsablCodexStopCommand(codexStopHookCommand(900))).toBe(true);
+    expect(isUsablCodexStopCommand(PINNED_900)).toBe(true);
     for (const other of [
       ` ${PINNED_600}`,
       `${PINNED_600} `,
@@ -136,10 +168,13 @@ describe('planCodex and writeCodex', () => {
     const result = await writeCodex(fs, plan);
     expect(result).toMatchObject({ exitCode: 0, action: 'written', path: CODEX_HOOKS_PATH });
     expect(fs.store[CODEX_HOOKS_PATH]).toBe(CANONICAL_FILE);
-    expect(result.message).toContain('600 seconds');
-    expect(result.message).toContain('Codex runs the hook only after you approve it: start Codex in this repository');
+    expect(result.message).toBe(
+      'Wrote .codex/hooks.json to run the usabl Stop hook (npm exec --no -- usabl stop-hook --codex). ' +
+        "The hook's timeout is 600 seconds, and USABL_STOP_HOOK_TIMEOUT in its command matches it, so usabl answers before Codex ends the hook. " +
+        `${TRUST_STEPS} Review this file before you commit it.`,
+    );
     expectTrustSteps(result.message);
-    expect(result.message).toContain('Review this file before you commit it.');
+    expect(result.message).not.toContain('Warning:');
   });
 
   it('is already wired once the file holds the hook, and says usabl cannot see trust', async () => {
@@ -168,7 +203,8 @@ describe('planCodex and writeCodex', () => {
     expect(merged['description']).toBe('Team hooks');
     expect(merged.hooks['PreToolUse']).toEqual([{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo pre', timeout: 5 }] }]);
     expect(merged.hooks['Stop']).toEqual([{ hooks: [{ type: 'command', command: PINNED_600, timeout: 600 }] }]);
-    // Every byte the person wrote stays where it was: the file is the old one with the Stop hook added.
+    // Every value and the key order survive. The input is already two-space JSON, so it also keeps
+    // every byte: the file is the old one with the Stop hook added.
     const expected = fileWith(
       {
         PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo pre', timeout: 5 }] }],
@@ -204,7 +240,7 @@ describe('planCodex and writeCodex', () => {
     const plan = await planCodex(fs);
     expect(plan).toMatchObject({ action: 'update', reason: 'timeout', timeoutProblem: 'mismatch' });
     await writeCodex(fs, plan);
-    expect(stopHooks(fs.store[CODEX_HOOKS_PATH] ?? '')).toEqual([{ type: 'command', command: codexStopHookCommand(900), timeout: 900 }]);
+    expect(stopHooks(fs.store[CODEX_HOOKS_PATH] ?? '')).toEqual([{ type: 'command', command: PINNED_900, timeout: 900 }]);
   });
 
   it('raises a limit below the minimum in both places to the default', async () => {
@@ -241,6 +277,8 @@ describe('planCodex and writeCodex', () => {
     ],
     ['a timeout usabl cannot match', stopWith({ type: 'command', command: PINNED_600, timeout: 600.5 }), 'which is not a whole number of seconds from 60 to 999999'],
     ['a timeout above 999999 seconds', stopWith({ type: 'command', command: PINNED_600, timeout: 1_000_000 }), 'which is not a whole number of seconds from 60 to 999999'],
+    ['a Stop entry with only a matcher', '{"hooks": {"Stop": [{"matcher": "x"}]}}\n', EMPTY_ENTRY_REFUSAL],
+    ['a Stop entry with an empty hooks list', '{"hooks": {"Stop": [{"hooks": []}]}}\n', EMPTY_ENTRY_REFUSAL],
   ];
 
   it.each(refusals)('refuses %s, leaves the file as it was, and prints the manual step', async (_name, contents, reason) => {
@@ -251,6 +289,29 @@ describe('planCodex and writeCodex', () => {
     expect(result.message).toContain(`Add this Stop hook to ${CODEX_HOOKS_PATH} by hand:`);
     expect(result.message).toContain(JSON.stringify(PINNED_600));
     expect(result.message).toContain('run /hooks, and trust the usabl Stop hook');
+    expect(fs.store[CODEX_HOOKS_PATH]).toBe(contents);
+  });
+
+  it.each([
+    ['only a matcher', '{"hooks": {"Stop": [{"matcher": "x"}]}}\n'],
+    ['an empty hooks list', '{"hooks": {"Stop": [{"hooks": []}]}}\n'],
+  ])('refuses a Stop list whose entry has %s, because adding after it would move the hook later', async (_name, contents) => {
+    const fs = memoryFs({ [CODEX_HOOKS_PATH]: contents });
+    const plan = await planCodex(fs);
+    expect(plan).toMatchObject({ action: 'refuse', path: CODEX_HOOKS_PATH });
+    const result = await writeCodex(fs, plan);
+    expect(result).toMatchObject({ exitCode: 2, action: 'refused' });
+    expect(result.message.startsWith(`${EMPTY_ENTRY_REFUSAL}\nAdd this Stop hook to .codex/hooks.json by hand:\n`)).toBe(true);
+    expect(fs.store[CODEX_HOOKS_PATH]).toBe(contents);
+  });
+
+  it('is already wired when an entry with no hooks comes before the usabl hook', async () => {
+    const contents = fileWith({ Stop: [{ matcher: 'x' }, { hooks: [{ type: 'command', command: PINNED_600, timeout: 600 }] }] });
+    const fs = memoryFs({ [CODEX_HOOKS_PATH]: contents });
+    const plan = await planCodex(fs);
+    expect(plan.action).toBe('already-wired');
+    const result = await writeCodex(fs, plan);
+    expect(result).toMatchObject({ exitCode: 0, action: 'already-wired' });
     expect(fs.store[CODEX_HOOKS_PATH]).toBe(contents);
   });
 });
@@ -280,8 +341,67 @@ describe('hooks declared inline in .codex/config.toml', () => {
     'hooks.state."k".trusted_hash = "abc"\n',
     '[profiles.hooksless]\nmodel = "x"\n',
     'hookset = 1\n',
+    // Codex's documented switch for hooks, under [features]. It declares no hook.
+    '[features]\nhooks = true\n',
+    '[features]\nhooks = false\n',
+    '[features]\nhooks=false\n',
+    '[features]\n  hooks   =   true   # on\n',
+    'hooks = false # off\n',
   ])('does not count %j', (text) => {
     expect(tomlDeclaresHooks(text)).toBe(false);
+  });
+
+  it.each(["hooks = 'false'\n", 'hooks = falsey\n', 'hooks.Stop = false\n'])('still counts %j, which is not the switch', (text) => {
+    expect(tomlDeclaresHooks(text)).toBe(true);
+  });
+
+  // A quoted key with a backslash could hold an escape that decodes to hooks, such as \u006f for o.
+  // The backslash is built with String.fromCharCode so no escape in this file can drop it.
+  const BACKSLASH = String.fromCharCode(92);
+  const ESCAPED_HOOKS = `"ho${BACKSLASH}u006fks"`;
+
+  it.each([
+    [`[${ESCAPED_HOOKS}]\n`, 'a table header'],
+    [`[[${ESCAPED_HOOKS}.Stop]]\n`, 'a table array header'],
+    [`${ESCAPED_HOOKS}.Stop = []\n`, 'a dotted key line'],
+    [`${ESCAPED_HOOKS} = true\n`, 'a key line set to true'],
+  ])('counts %j, a quoted key with a backslash in %s, as a declaration', (text) => {
+    expect(ESCAPED_HOOKS).toHaveLength(12);
+    expect([...ESCAPED_HOOKS]).toEqual(['"', 'h', 'o', BACKSLASH, 'u', '0', '0', '6', 'f', 'k', 's', '"']);
+    expect(BACKSLASH.charCodeAt(0)).toBe(92);
+    expect(text).toContain(BACKSLASH);
+    expect(tomlDeclaresHooks(text)).toBe(true);
+  });
+
+  it('prints the hook as TOML with no offer to move the hooks to hooks.json', async () => {
+    const fs = memoryFs({ [CODEX_CONFIG_TOML_PATH]: '[[hooks.Stop]]\n' });
+    const result = await writeCodex(fs, await planCodex(fs));
+    expect(result.exitCode).toBe(2);
+    const tail = [
+      'Add this Stop hook to .codex/config.toml by hand:',
+      '',
+      '[[hooks.Stop]]',
+      '',
+      '[[hooks.Stop.hooks]]',
+      'type = "command"',
+      `command = ${JSON.stringify(PINNED_600)}`,
+      'timeout = 600',
+      '',
+      'Then start Codex in this repository, run /hooks, and trust the usabl Stop hook. Codex skips it until you do.',
+    ].join('\n');
+    expect(result.message.endsWith(`\n${tail}`)).toBe(true);
+    expect(result.message).not.toContain('move the hooks');
+    expect(result.message).not.toContain('run usabl install --codex again');
+  });
+
+  it.each(['[features]\nhooks = true\n', '[features]\nhooks = false\n'])('writes the hook when config.toml holds %j', async (toml) => {
+    const fs = memoryFs({ [CODEX_CONFIG_TOML_PATH]: toml });
+    const plan = await planCodex(fs);
+    expect(plan.action).toBe('write');
+    const result = await writeCodex(fs, plan);
+    expect(result).toMatchObject({ exitCode: 0, action: 'written', path: CODEX_HOOKS_PATH });
+    expect(fs.store[CODEX_HOOKS_PATH]).toBe(CANONICAL_FILE);
+    expect(fs.store[CODEX_CONFIG_TOML_PATH]).toBe(toml);
   });
 
   it('refuses, writes nothing, and prints the hook as TOML', async () => {
@@ -318,5 +438,87 @@ describe('hooks declared inline in .codex/config.toml', () => {
     const result = await writeCodex(fs, await planCodex(fs));
     expect(result.exitCode).toBe(0);
     expect(fs.store[CODEX_HOOKS_PATH]).toBe(CANONICAL_FILE);
+  });
+});
+
+describe('a .codex/config.toml that turns hooks off', () => {
+  it.each([
+    'hooks = false\n',
+    'codex_hooks = false\n',
+    'features.hooks = false\n',
+    'features.codex_hooks = false\n',
+    'features = { hooks = false }\n',
+    'features = { codex_hooks = false }\n',
+    '[features]\nhooks = false\n',
+    '[features]\n  hooks=false   # off for now\n',
+    'model = "o3"\n\n[features]\ncodex_hooks = false\n',
+  ])('is found in %j', (text) => {
+    expect(tomlTurnsHooksOff(text)).toBe(true);
+  });
+
+  it.each([
+    '',
+    'model = "o3"\n',
+    'hooks = true\n',
+    '[features]\nhooks = true\n',
+    'features.hooks = true\n',
+    'features = { hooks = true }\n',
+    '# hooks = false\n',
+    '[features]\n# hooks = false\n',
+    '  # codex_hooks = false\n',
+  ])('is not found in %j', (text) => {
+    expect(tomlTurnsHooksOff(text)).toBe(false);
+  });
+
+  const off = { [CODEX_CONFIG_TOML_PATH]: '[features]\nhooks = false\n' };
+
+  it('still writes the hook, and adds the warning as the last line of the message', async () => {
+    const fs = memoryFs({ ...off });
+    const plan = await planCodex(fs);
+    expect(plan).toMatchObject({ action: 'write', hooksTurnedOff: true });
+    const result = await writeCodex(fs, plan);
+    expect(result).toMatchObject({ exitCode: 0, action: 'written', path: CODEX_HOOKS_PATH });
+    expect(fs.store[CODEX_HOOKS_PATH]).toBe(CANONICAL_FILE);
+    expect(result.message).toBe(
+      'Wrote .codex/hooks.json to run the usabl Stop hook (npm exec --no -- usabl stop-hook --codex). ' +
+        "The hook's timeout is 600 seconds, and USABL_STOP_HOOK_TIMEOUT in its command matches it, so usabl answers before Codex ends the hook. " +
+        `${TRUST_STEPS} Review this file before you commit it.\n${HOOKS_OFF_WARNING}`,
+    );
+  });
+
+  it('adds the warning to an update', async () => {
+    const fs = memoryFs({ ...off, [CODEX_HOOKS_PATH]: '{"hooks": {}}\n' });
+    const plan = await planCodex(fs);
+    expect(plan).toMatchObject({ action: 'update', reason: 'add-missing', hooksTurnedOff: true });
+    const result = await writeCodex(fs, plan);
+    expect(result).toMatchObject({ exitCode: 0, action: 'written' });
+    expect(result.message.endsWith(`Review the diff before you commit it.\n${HOOKS_OFF_WARNING}`)).toBe(true);
+    expectTrustSteps(result.message);
+  });
+
+  it('adds the warning to an already-wired file', async () => {
+    const fs = memoryFs({ ...off, [CODEX_HOOKS_PATH]: CANONICAL_FILE });
+    const plan = await planCodex(fs);
+    expect(plan).toMatchObject({ action: 'already-wired', hooksTurnedOff: true });
+    const result = await writeCodex(fs, plan);
+    expect(result).toMatchObject({ exitCode: 0, action: 'already-wired' });
+    expect(result.message).toBe(
+      '.codex/hooks.json already runs the usabl Stop hook (npm exec --no -- usabl stop-hook --codex). No change. ' +
+        `usabl cannot see whether Codex trusts the hook. To check, start Codex in this repository and run /hooks.\n${HOOKS_OFF_WARNING}`,
+    );
+  });
+
+  it('adds no warning when config.toml sets hooks to true, or has no such line', async () => {
+    for (const toml of ['[features]\nhooks = true\n', 'model = "o3"\n']) {
+      for (const hooksJson of [undefined, '{"hooks": {}}\n', CANONICAL_FILE]) {
+        const fs = memoryFs({ [CODEX_CONFIG_TOML_PATH]: toml, ...(hooksJson === undefined ? {} : { [CODEX_HOOKS_PATH]: hooksJson }) });
+        const plan = await planCodex(fs);
+        expect(plan).toMatchObject({ hooksTurnedOff: false });
+        const result = await writeCodex(fs, plan);
+        expect(result.exitCode).toBe(0);
+        expect(result.message).not.toContain('Warning:');
+        expect(result.message).not.toContain('\n');
+      }
+    }
   });
 });
