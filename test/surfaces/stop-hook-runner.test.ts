@@ -181,7 +181,7 @@ describe('stop-hook-runner protocol', () => {
     try {
       await runStopHookWorker(port1, {
         input: { stopHookActive: false, sessionId: null },
-        options: { cursorMode: false },
+        options: { host: 'claude' },
         repository: { root: '/repo/test', inRepository: false, ownFolderInstead: false },
       }, ports => ({
         ...ports,

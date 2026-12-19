@@ -318,7 +318,7 @@ describe('advisory findings on an allow', () => {
 
   it('Cursor gets {} and the line goes to the hook output log only', async () => {
     const h = harness({ engine: result({ findings: advisory(2) }) });
-    expect(await runStopHookFromStdin('{}', h.ports, { cursorMode: true })).toBe(0);
+    expect(await runStopHookFromStdin('{}', h.ports, { host: 'cursor' })).toBe(0);
     expect(h.stdout()).toBe('{}\n');
     expect(h.stderr().split('\n')).toContain(NOTICE);
   });
@@ -361,14 +361,14 @@ describe('Claude Stop hook output that does not change', () => {
 
   it('Cursor still gets {} on an allow that carries a notice', async () => {
     const h = harness({ bytes: { working: { status: 'missing' }, head: { status: 'missing' } } });
-    expect(await runStopHookFromStdin('{}', h.ports, { cursorMode: true })).toBe(0);
+    expect(await runStopHookFromStdin('{}', h.ports, { host: 'cursor' })).toBe(0);
     expect(h.stdout()).toBe('{}\n');
     expect(h.stderr()).toContain('usabl is not configured here');
   });
 
   it('Cursor still gets {} for input it could not read', async () => {
     const h = harness();
-    expect(await runStopHookFromStdin('{not json', h.ports, { cursorMode: true })).toBe(0);
+    expect(await runStopHookFromStdin('{not json', h.ports, { host: 'cursor' })).toBe(0);
     expect(h.stdout()).toBe('{}\n');
   });
 });

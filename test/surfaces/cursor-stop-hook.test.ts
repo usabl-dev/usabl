@@ -103,7 +103,7 @@ describe('Cursor stop-hook protocol (--cursor)', () => {
   it('emits empty object on verified (agent finishes normally)', async () => {
     const { ports, stdout, stderr } = makePorts();
 
-    const exitCode = await runStopHookFromStdin('{}', ports, { cursorMode: true });
+    const exitCode = await runStopHookFromStdin('{}', ports, { host: 'cursor' });
 
     expect(exitCode).toBe(0);
     const output = stdout.join('').trim();
@@ -142,7 +142,7 @@ describe('Cursor stop-hook protocol (--cursor)', () => {
         }),
     });
 
-    const exitCode = await runStopHookFromStdin('{}', ports, { cursorMode: true });
+    const exitCode = await runStopHookFromStdin('{}', ports, { host: 'cursor' });
 
     expect(exitCode).toBe(0);
     const output = stdout.join('').trim();
@@ -162,7 +162,7 @@ describe('Cursor stop-hook protocol (--cursor)', () => {
       },
     });
 
-    const exitCode = await runStopHookFromStdin('{}', ports, { cursorMode: true });
+    const exitCode = await runStopHookFromStdin('{}', ports, { host: 'cursor' });
 
     expect(exitCode).toBe(0);
     const output = stdout.join('').trim();
@@ -186,7 +186,7 @@ describe('Cursor stop-hook protocol (--cursor)', () => {
         }),
     });
 
-    const exitCode = await runStopHookFromStdin('{}', ports, { cursorMode: true });
+    const exitCode = await runStopHookFromStdin('{}', ports, { host: 'cursor' });
 
     expect(exitCode).toBe(0);
     expect(stdout.join('').trim()).toBe('{}');
@@ -207,7 +207,7 @@ describe('Cursor stop-hook protocol (--cursor)', () => {
     const exitCode = await runStopHookFromStdin(
       JSON.stringify({ status: 'stop', loop_count: 1 }),
       ports,
-      { cursorMode: true },
+      { host: 'cursor' },
     );
 
     expect(exitCode).toBe(0);
@@ -228,7 +228,7 @@ describe('Cursor stop-hook protocol (--cursor)', () => {
           }),
       });
 
-      await runStopHookFromStdin('{}', ports, { cursorMode: true });
+      await runStopHookFromStdin('{}', ports, { host: 'cursor' });
 
       const output = stdout.join('');
       expect(output).not.toContain('"decision"');

@@ -7,6 +7,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { GitReader, Result } from '../contracts/index.js';
 import { formatSummary } from '../output/summary.js';
 import { scrubPublishedResult } from './scrub.js';
+import type { StopHookHost } from './stop-hook-deadline.js';
 
 // The one integration each install run wires. Exactly one per invocation.
 export type InstallTarget = 'browser' | 'overlay' | 'claude' | 'claude-skill' | 'cursor' | 'ci' | 'docs-ci' | 'branch-rule';
@@ -73,9 +74,10 @@ export interface CliOptions {
   // The single install target for `usabl install`, or null when this is not an install
   // run or when zero or several target flags were given (installRefusal handles those).
   installTarget: InstallTarget | null;
-  // When true, `stop-hook` emits Cursor's followup_message protocol instead of Claude's
-  // decision: block. Set by --cursor on the stop-hook command.
-  cursorStopHook: boolean;
+  // The host whose protocol `stop-hook` answers in. 'cursor' emits Cursor's followup_message
+  // protocol instead of Claude's decision: block. Set by --cursor on the stop-hook command, and
+  // 'claude' otherwise.
+  stopHookHost: StopHookHost;
   // check-only: run the judge's browser. Chromium's sandbox required, service workers blocked, and
   // every request outside the trusted origins aborted, so a blocked screen is a coverage gap.
   isolatedBrowser: boolean;
@@ -462,8 +464,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
 
   const installTarget = resolveInstallTarget(command, { browser, overlay, claude, claudeSkill, cursor, ci, docsCi, branchRule });
   // --cursor on stop-hook switches the output protocol. On install, it is consumed as a
-  // target flag and cursorStopHook stays false so the two uses never collide.
-  const cursorStopHook = command === 'stop-hook' && cursor;
+  // target flag and stopHookHost stays 'claude' so the two uses never collide.
+  const stopHookHost: StopHookHost = command === 'stop-hook' && cursor ? 'cursor' : 'claude';
 
   return {
     command,
@@ -491,7 +493,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     ...(debtPolicyAction === undefined ? {} : { debtPolicyAction }),
     ...(due === undefined ? {} : { due }),
     installTarget,
-    cursorStopHook,
+    stopHookHost,
     isolatedBrowser,
     branchScope,
     files,

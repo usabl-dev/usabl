@@ -85,6 +85,7 @@ import {
   hostLimit,
   runnerDeadlineSeconds,
   type StopHookDeadlinePort,
+  type StopHookHost,
   type StopTimer,
 } from './stop-hook-deadline.js';
 import {
@@ -1414,8 +1415,8 @@ export interface StopHookRunnerPortOptions {
   repository?: HookRepository;
   // Which host's default limit the deadline plans to when the hook sets none. With the deadline
   // on, the git commands that find the repository are killed at the deadline, and the ports
-  // throw RepositorySearchOutOfTime.
-  cursorMode?: boolean;
+  // throw RepositorySearchOutOfTime. Absent means Claude Code.
+  host?: StopHookHost;
 }
 
 /** The repository a stop works in. See hookRepository. */
@@ -1548,7 +1549,7 @@ export function makeStopHookRunnerPorts(options: StopHookRunnerPortOptions = {})
     deadline === null
       ? undefined
       : () =>
-          runnerDeadlineSeconds(hostLimit(deadline.timeoutSetting, options.cursorMode === true).seconds) * 1000 -
+          runnerDeadlineSeconds(hostLimit(deadline.timeoutSetting, options.host ?? 'claude').seconds) * 1000 -
           deadline.elapsedMs();
   const repository = options.repository ?? hookRepository(claudeProjectDir(env), options.startDir ?? process.cwd(), budget);
   const { root, inRepository, ownFolderInstead } = repository;
@@ -1584,13 +1585,14 @@ export function makeStopHookRunnerPorts(options: StopHookRunnerPortOptions = {})
 }
 
 export interface StopHookOptions {
-  cursorMode: boolean;
+  // The assistant that runs the hook. It decides the answer format.
+  host: StopHookHost;
   // The input's stop_hook_active, set by runStopChecks for the emitters. A refused read then lets
   // the continuation through, as every other block does.
   continuation?: boolean;
 }
 
-const DEFAULT_OPTIONS: StopHookOptions = { cursorMode: false };
+const DEFAULT_OPTIONS: StopHookOptions = { host: 'claude' };
 
 // Protocol-aware block emitter. Claude uses decision: block, Cursor uses followup_message.
 async function emitProtocolBlock(ports: StopHookRunnerPorts, reason: string, options: StopHookOptions): Promise<void> {
@@ -1600,7 +1602,7 @@ async function emitProtocolBlock(ports: StopHookRunnerPorts, reason: string, opt
 }
 
 async function emitBlockAnswer(ports: StopHookRunnerPorts, reason: string, options: StopHookOptions): Promise<void> {
-  if (options.cursorMode) {
+  if (options.host === 'cursor') {
     await emitCursorBlock(ports, reason);
   } else {
     await emitBlock(ports, reason);
@@ -1702,7 +1704,7 @@ async function emitProtocolAllow(ports: StopHookRunnerPorts, given: AllowText, o
   for (const line of lines) {
     await writeStderr(ports, line);
   }
-  if (options.cursorMode) {
+  if (options.host === 'cursor') {
     await emitCursorAllow(ports);
     return;
   }
@@ -2007,7 +2009,7 @@ async function superviseStop(
   deadline: StopHookDeadlinePort,
   start: (claimed: StopHookRunnerPorts) => StopChecks,
 ): Promise<number> {
-  const limit = hostLimit(deadline.timeoutSetting, options.cursorMode);
+  const limit = hostLimit(deadline.timeoutSetting, options.host);
   const timer = deadline.startTimer(Math.max(0, runnerDeadlineSeconds(limit.seconds) * 1000 - deadline.elapsedMs()));
   const claim: AnswerClaim = { owner: 'none' };
   // The deadline takes the answer as the timer fires, before anything else hears of it, unless
@@ -2071,7 +2073,7 @@ async function superviseStop(
   }
   const message = deadlineMessage({
     limit,
-    cursorMode: options.cursorMode,
+    host: options.host,
     continuation: input.stopHookActive,
     checkCommand: checks.checkCommand(),
   });
@@ -2614,7 +2616,7 @@ export async function runStopHookFromStdin(
   let own: StopHookRunnerPorts;
   let searchOutOfTime = false;
   try {
-    own = ports ?? makeStopHookRunnerPorts({ deadline: true, cursorMode: options.cursorMode });
+    own = ports ?? makeStopHookRunnerPorts({ deadline: true, host: options.host });
   } catch (err) {
     if (!(err instanceof RepositorySearchOutOfTime)) throw err;
     // git held the search for the repository until the deadline. These ports run no git: the
@@ -2622,7 +2624,7 @@ export async function runStopHookFromStdin(
     searchOutOfTime = true;
     own = makeStopHookRunnerPorts({
       deadline: true,
-      cursorMode: options.cursorMode,
+      host: options.host,
       repository: { root: resolve(process.cwd()), inRepository: false, ownFolderInstead: false },
     });
   }
@@ -2630,7 +2632,7 @@ export async function runStopHookFromStdin(
   try {
     const parsed: unknown = JSON.parse(stdinText);
     // Cursor sends a different stdin shape (status, loop_count) than Claude (stop_hook_active, session_id).
-    input = options.cursorMode ? parseCursorStopInput(parsed) : parseStopHookInput(parsed);
+    input = options.host === 'cursor' ? parseCursorStopInput(parsed) : parseStopHookInput(parsed);
   } catch {
     await emitProtocolAllow(own, { message: INVALID_INPUT_MESSAGE }, options);
     return 0;
@@ -2916,6 +2918,6 @@ export async function runStopHookWorker(
 }
 
 export async function main(): Promise<number> {
-  const cursorMode = process.argv.includes('--cursor');
-  return runStopHookFromStdin(await readStdin(), undefined, { cursorMode });
+  const host: StopHookHost = process.argv.includes('--cursor') ? 'cursor' : 'claude';
+  return runStopHookFromStdin(await readStdin(), undefined, { host });
 }

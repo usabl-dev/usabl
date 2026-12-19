@@ -17,6 +17,12 @@
  * Claude. This module only computes numbers and fixed text. It decides no verdict.
  */
 
+/**
+ * The assistant that runs the hook, which decides the answer format and the words of each message.
+ * One value, not a flag per host, so a stop can never speak for two hosts at once.
+ */
+export type StopHookHost = 'claude' | 'cursor' | 'codex';
+
 /** The environment variable that carries the host's limit, in whole seconds. */
 export const STOP_HOOK_TIMEOUT_ENV = 'USABL_STOP_HOOK_TIMEOUT';
 
@@ -81,13 +87,13 @@ export function parseTimeoutSeconds(value: string | undefined): number | null {
 }
 
 /** The host's limit for this stop. */
-export function hostLimit(setting: string | undefined, cursorMode: boolean): HostLimit {
+export function hostLimit(setting: string | undefined, host: StopHookHost): HostLimit {
   const seconds = parseTimeoutSeconds(setting);
   if (seconds !== null) {
     return { seconds, source: 'hook', ignored: false };
   }
   const ignored = setting !== undefined;
-  return cursorMode
+  return host === 'cursor'
     ? { seconds: CURSOR_STOP_TIMEOUT_SECONDS, source: 'cursor-install', ignored }
     : { seconds: CLAUDE_DEFAULT_HOOK_TIMEOUT_SECONDS, source: 'claude-default', ignored };
 }
@@ -152,8 +158,8 @@ function limitSource(limit: HostLimit): string {
   return `Claude Code's default, ${unusedSettingReason(limit, `because the hook command sets no ${STOP_HOOK_TIMEOUT_ENV}`)}`;
 }
 
-function raiseStep(cursorMode: boolean): string {
-  if (cursorMode) {
+function raiseStep(host: StopHookHost): string {
+  if (host === 'cursor') {
     return (
       'To raise the limit, set the usabl stop hook\'s "timeout" in .cursor/hooks.json, then run usabl install --cursor again, ' +
       'so .cursor/hooks/usabl-stop.sh passes the same number to usabl.'
@@ -167,7 +173,7 @@ function raiseStep(cursorMode: boolean): string {
 
 export interface DeadlineMessageInput {
   limit: HostLimit;
-  cursorMode: boolean;
+  host: StopHookHost;
   continuation: boolean;
   // The check the advice names: usabl check, or usabl check --branch-scope.
   checkCommand: string;
@@ -191,7 +197,7 @@ export function deadlineMessage(input: DeadlineMessageInput): string {
   }
   lines.push(
     `Next: narrow the change and stop again, or run ${input.checkCommand} by hand, or raise the limit in the hook settings. ` +
-      raiseStep(input.cursorMode),
+      raiseStep(input.host),
   );
   if (input.limit.source === 'claude-default') {
     // The hook states no limit, so usabl planned to Claude Code's default.
