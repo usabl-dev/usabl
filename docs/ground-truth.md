@@ -1173,7 +1173,8 @@ voicing finding, and no clean pass for that screen.
 #### 7.5.1 Silent change rule (no contract needed)
 
 The silent change rule is an additional check in the voicing lane. It flags an action step that
-changes the page, is not announced, and does not move focus to a named control. Nobody has to
+changes the page while the check sees no live region message and no focus move to a named
+control. Nobody has to
 write down what the step should have said. It lives in `src/voicing/silent-change.ts` and
 `src/voicing/tree-change.ts`, and its rule id is `voicing/silent-change`.
 
@@ -1237,9 +1238,14 @@ focused element's path for an activate. It names no element, because the control
 row that was deleted. Its evidence is the step as its kind and selector, the counts of nodes
 added, removed, and changed by role, and the names of added nodes only, each once, sorted,
 capped at three. It never holds a value or a removed node's name, so a deleted row's data does
-not reach a pull request comment. Every string goes through the scrubber in the provider. The fix
-text reads: announce the outcome in a live region that is shown and inside the open modal, or
-move focus to a control whose name states it.
+not reach a pull request comment. Every string goes through the scrubber in the provider. The
+finding says that the page changed outside the control's own state, that in the time the check
+watched it saw no live region message and no focus move to a named control, and that the check
+does not run a screen reader, so it cannot say what one announced. It also says that a change to
+the control's own state, such as `aria-expanded`, is not counted, and a screen reader may announce
+that change. The fix text asks the tester to check the step with a screen reader and, if it does
+not announce the outcome, to announce it in a live region that is shown and inside the open modal,
+or move focus to a control whose name states it.
 
 The rule stays quiet only where it would repeat the flow requirement's own draft for the same
 step. When the flow fails because its expected announcement was not heard, the rule emits nothing
@@ -1606,10 +1612,11 @@ draft does.
 Outcomes measured in real Chromium (`test/surfaces/playwright-watch.real.integration.test.ts`):
 
 - A menu shown by `:focus-within`, with no DOM change, does not move the counts. The read after the
-  action sees the menu's links, focus stays on the button, nothing is announced, and the action is
-  a finding.
+  action sees the menu's links, focus stays on the button, the check sees no live region message,
+  and the action is a finding.
 - A menu toggle with no `aria-controls` that shows a list of links and keeps focus is a finding:
-  with no relation, the list is a change no one heard.
+  with no relation, the list is a change outside the control's own state, with no live region
+  message and no focus move.
 - A click inside an open shadow root is judged, even with a selector the flow driver's lookup
   cannot resolve, because the watch reads the composed path. A silent one is a finding. Only a
   closed shadow root is an `unreadable control` gap.
