@@ -4835,6 +4835,104 @@ describe('a refresh keeps keyboard focus where the developer left it', { timeout
     await page.context().close();
   });
 
+  it('keeps an open row past the first page open, with its action focused, through a refresh', async () => {
+    const findings = Array.from({ length: 60 }, (_, index) =>
+      finding({ rule: `rule-${index}`, elementPath: `#target-${index}`, whatUserExperiences: `Finding ${index}` }),
+    );
+    const rescan = deferred();
+    const page = await mount(null, {
+      path: '/clusters',
+      hot: true,
+      payloads: [projectOverlay(result({ findings }))],
+      holdResults: [undefined, rescan.promise],
+    });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: 'Show 20 more' }).click();
+    await panel.locator('.finding-button', { hasText: /Finding 44$/ }).click();
+    await panel.getByRole('button', { name: 'Move focus to it' }).focus();
+    // The fixture page has no #target-44, so opening the row reports that.
+    const missing = 'This was flagged here at the last scan; it is not on the page right now. #target-44';
+    expect(await focusedElement(page)).toBe('inspector:Move focus to it');
+    expect(await expandedRowTitles(page)).toEqual(['Finding 44']);
+    expect(await locateStatus(page)).toBe(missing);
+
+    // Both redraws build only the first page. The open row must come back open, with the action
+    // inside it still focused.
+    await pushRefresh(page);
+    await expect.poll(async () => bannerWord(page)).toBe('…Scanning');
+    expect(await focusedElement(page)).toBe('inspector:Move focus to it');
+    expect(await expandedRowTitles(page)).toEqual(['Finding 44']);
+    expect(await locateStatus(page)).toBe(missing);
+
+    rescan.release();
+    await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('✕Regression');
+    expect(await focusedElement(page)).toBe('inspector:Move focus to it');
+    expect(await expandedRowTitles(page)).toEqual(['Finding 44']);
+    expect(await locateStatus(page)).toBe(missing);
+
+    await page.context().close();
+  });
+
+  it('closes an open row past the first page when its finding is gone, and builds only one page', async () => {
+    const findings = Array.from({ length: 60 }, (_, index) =>
+      finding({ rule: `rule-${index}`, elementPath: `#target-${index}`, whatUserExperiences: `Finding ${index}` }),
+    );
+    const page = await mount(null, {
+      path: '/clusters',
+      hot: true,
+      payloads: [
+        projectOverlay(result({ findings })),
+        projectOverlay(result({ findings: findings.filter((_, index) => index !== 44) })),
+      ],
+    });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: 'Show 20 more' }).click();
+    await panel.locator('.finding-button', { hasText: /Finding 44$/ }).click();
+    await panel.getByRole('button', { name: 'Move focus to it' }).focus();
+
+    await pushRefresh(page);
+    await expect
+      .poll(async () => panel.locator('.more-note').textContent(), { timeout: 10_000 })
+      .toBe('Showing 40 of 59 findings on this screen.');
+    await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('✕Regression');
+    expect(await panel.locator('.finding-button').count()).toBe(40);
+    expect(await focusedElement(page)).toBe('inspector:panel');
+    expect(await locateStatus(page)).toBe(FOCUS_LOST_TEXT);
+    expect(await expandedRowTitles(page)).toEqual([]);
+
+    await page.context().close();
+  });
+
+  it('builds only the first page when the focused finding is gone from a long result', async () => {
+    const findings = Array.from({ length: 200 }, (_, index) =>
+      finding({ rule: `rule-${index}`, elementPath: `#target-${index}`, whatUserExperiences: `Finding ${index}` }),
+    );
+    const page = await mount(null, {
+      path: '/clusters',
+      hot: true,
+      payloads: [
+        projectOverlay(result({ findings })),
+        projectOverlay(result({ findings: findings.filter((_, index) => index !== 3) })),
+      ],
+    });
+    const panel = await openPanel(page);
+    await panel.locator('.finding-button', { hasText: /Finding 3$/ }).focus();
+    expect(await focusedElement(page)).toBe('inspector:row:Finding 3');
+    expect(await panel.locator('.more-note').textContent()).toBe('Showing 40 of 200 findings on this screen.');
+
+    await pushRefresh(page);
+    await expect
+      .poll(async () => panel.locator('.finding-button', { hasText: /Finding 3$/ }).count(), { timeout: 10_000 })
+      .toBe(0);
+    await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('✕Regression');
+    expect(await panel.locator('.finding-button').count()).toBe(40);
+    expect(await panel.locator('.more-note').textContent()).toBe('Showing 40 of 199 findings on this screen.');
+    expect(await focusedElement(page)).toBe('inspector:panel');
+    expect(await locateStatus(page)).toBe(FOCUS_LOST_TEXT);
+
+    await page.context().close();
+  });
+
   it('leaves focus in the app when a background refresh redraws the panel', async () => {
     const page = await mount(null, {
       path: '/clusters',

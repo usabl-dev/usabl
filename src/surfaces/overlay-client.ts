@@ -3736,13 +3736,33 @@ export const overlayClientSource = `(() => {
     renderBody(host, payload, split);
 
     // A row that no longer exists cannot stay expanded, and its highlight cannot stay on the page.
-    if (state.expandedKey !== null && rowByKey(state.expandedKey) === null) {
+    // A row whose finding is still listed stays open, even past the first page of rows.
+    if (state.expandedKey !== null && buildRowFor(state.expandedKey) === null) {
       state.expandedKey = null;
       clearHighlight();
       clearLocateStatus();
     }
     applyRowState();
     syncOpen(host, false);
+  }
+
+  // The built row for a finding on this screen, after building pages up to it when the finding is
+  // listed but its row is not built yet. A finding that is not listed builds nothing, so a gone
+  // finding never makes a long list build in full. Null when the finding is not listed here.
+  function buildRowFor(key) {
+    const built = rowByKey(key);
+    if (built) {
+      return built;
+    }
+    const entries = state.screenEntries;
+    if (!entries || !entries.some((entry) => entry.key === key)) {
+      return null;
+    }
+    let row = null;
+    while (!row && state.showMoreRows && state.showMoreRows()) {
+      row = rowByKey(key);
+    }
+    return row;
   }
 
   function errorPayload() {
@@ -3801,11 +3821,8 @@ export const overlayClientSource = `(() => {
     let target = null;
     let gone = false;
     if (before.rowKey !== null) {
-      let row = rowByKey(before.rowKey);
-      // The redraw builds only the first page of rows. Build on until the row is back.
-      while (!row && state.showMoreRows && state.showMoreRows()) {
-        row = rowByKey(before.rowKey);
-      }
+      // The redraw builds only the first page of rows. Build on as far as the row, if it is listed.
+      const row = buildRowFor(before.rowKey);
       if (row) {
         applyRowState();
         target = row.button;
