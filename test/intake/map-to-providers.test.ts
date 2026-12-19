@@ -890,7 +890,7 @@ describe('mapRequirementsToProviders', () => {
     });
   });
 
-  describe('when the drain cannot say what a screen reader heard', () => {
+  describe('when the live region record cannot show whether an open modal dialog hid its messages', () => {
     const bundle = flowBundle({ type: 'flow', steps: [{ do: 'tab' }], expectedAnnouncement: 'Saved' });
 
     it('does not pass on a heard announcement, and names the cause', async () => {

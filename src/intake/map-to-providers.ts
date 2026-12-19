@@ -138,8 +138,8 @@ function flowUnreadableDraft(
   };
 }
 
-// The drain cannot say which announcements a screen reader heard, so the flow is neither a pass
-// nor a fail. It is a gap that names the cause.
+// The live region record could not show whether an open modal dialog hid its messages, so the
+// flow is neither a pass nor a fail. It is a gap that names the cause.
 function flowUndecidableDraft(
   requirement: Requirement,
   node: AxNode | null,

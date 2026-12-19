@@ -91,7 +91,7 @@ function undecidedWindowDraft(
     causes.push('the page was still changing when usabl stopped waiting for it to settle, so focus and announcements were read before the page finished reacting');
   }
   if (stop.drainUndecidable !== undefined) {
-    causes.push(`usabl cannot tell which live-region announcements a screen reader spoke: ${announcementUndecidableCause(stop.drainUndecidable)}`);
+    causes.push(`the live region record could not show whether an open modal dialog hid its messages: ${announcementUndecidableCause(stop.drainUndecidable)}`);
   }
   const fix =
     stop.drainUndecidable !== undefined

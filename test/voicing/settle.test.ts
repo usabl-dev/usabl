@@ -280,6 +280,51 @@ describe('a window that decides nothing', () => {
     });
   });
 
+  it.each([
+    [
+      'closed-shadow-modal' as const,
+      'a modal dialog is open inside a closed shadow root, so usabl cannot tell which live regions it hides from assistive technology',
+    ],
+    [
+      'changed-element-removed' as const,
+      'a modal dialog is open, and a live region that changed was removed before usabl could check whether the modal hid it',
+    ],
+  ])('says only what the live region record could not show in an undecidable window (%s)', (undecidable, cause) => {
+    const drafts = bothTiers(emptyFirst({ drainUndecidable: undecidable }));
+
+    expect(drafts).toHaveLength(2);
+    for (const draft of drafts) {
+      // Only the text is under test: every other field stays as it was.
+      expect(draft).toMatchObject({
+        rule: 'voicing/window-undecided',
+        layer: 'voicing',
+        severity: 'moderate',
+        evidenceClass: 'preview',
+        screenId: SCREEN.id,
+        elementPath: '#undo',
+        confidence: 'unverified',
+        fix: 'Check this announcement by hand. To let usabl check it, keep modal dialogs out of closed shadow roots, and keep the live region in the document until the step ends.',
+      });
+      expect(draft.why).toBe(
+        `In contract "delete-row-announces", after step 0, the live region record could not show whether an open modal dialog hid its messages: ${cause}.`,
+      );
+      expect(draft.why).not.toMatch(/screen reader|spoke|heard/i);
+    }
+    expect(drafts.map((draft) => draft.whatUserExperiences)).toEqual([
+      'Whether users hear what obligation "focus-name" needs after step 0 is unknown.',
+      'Whether users hear what obligation "live-polite" needs after step 0 is unknown.',
+    ]);
+    expect(drafts[1]?.evidence.extra).toEqual({ contractId: 'delete-row-announces', step: 0, obligation: 'live-polite', undecidable });
+  });
+
+  it('names both causes in one window that was unsettled and undecidable', () => {
+    const [draft] = bothTiers(emptyFirst({ unsettled: { waitedMs: 2000 }, drainUndecidable: 'closed-shadow-modal' }));
+
+    expect(draft?.why).toBe(
+      'In contract "delete-row-announces", after step 0, the page was still changing when usabl stopped waiting for it to settle, so focus and announcements were read before the page finished reacting; and the live region record could not show whether an open modal dialog hid its messages: a modal dialog is open inside a closed shadow root, so usabl cannot tell which live regions it hides from assistive technology.',
+    );
+  });
+
   it('stays preview for a class nobody promoted, and gates as a gap for a promoted one', () => {
     const drafts = bothTiers(emptyFirst({ unsettled: { waitedMs: 2000 } }), ['live-polite']);
 

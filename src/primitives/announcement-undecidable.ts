@@ -1,6 +1,7 @@
 /**
- * Plain words for why a drain cannot say which announcements a screen reader heard. The flow
- * requirement and the voicing tiers both explain this case, so the words live in one place.
+ * Plain words for why the live region record could not show whether an open modal dialog hid its
+ * messages. The flow requirement and the voicing tiers both explain this case, so the words live
+ * in one place.
  */
 import type { AnnouncementUndecidable } from '../contracts/index.js';
 
