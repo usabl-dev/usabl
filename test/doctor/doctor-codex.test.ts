@@ -118,7 +118,8 @@ describe('doctor and the Codex Stop hook', () => {
   });
 
   const WIRED_STEP =
-    'usabl cannot see whether Codex trusts this hook. Codex skips a hook it does not trust and shows nothing when it stops. ' +
+    'usabl cannot see whether Codex trusts this hook, or whether a setting outside this folder turns Codex hooks off. ' +
+    'Codex skips a hook it does not trust and shows nothing when it stops. ' +
     'It loads project hooks only in a project you trust. To check, run /hooks in Codex.';
   const HOOKS_OFF_STEP =
     'usabl cannot confirm that Codex runs this hook: .codex/config.toml sets hooks or codex_hooks to false. ' +
@@ -202,17 +203,43 @@ describe('doctor and the Codex Stop hook', () => {
     expect(row).toEqual({ id: 'codex-stop-hook', label: LABEL, state: 'unknown', nextStep: HOOKS_OFF_STEP });
   });
 
-  it('keeps the missing and drifted rows as they are in a linked Git worktree', async () => {
+  // The sentence a missing or drifted row adds in a linked Git worktree, typed out in full.
+  const LINKED_SENTENCE =
+    'This folder is a linked Git worktree. Codex reads the hooks file of the main checkout, so run usabl doctor there to see what Codex runs.';
+
+  it('keeps the state of a missing or drifted row in a linked Git worktree, and names the main checkout', async () => {
     const plain = [
       {},
       { [CODEX_HOOKS_PATH]: '{"hooks": {}}\n' },
+      { [CODEX_HOOKS_PATH]: '{"hooks": {"Stop": [{"matcher": "x"}]}}\n' },
       hooksFile({ type: 'command', command: CODEX_STOP_HOOK_COMMAND }),
       hooksFile({ type: 'command', command: CODEX_STOP_HOOK_COMMAND, timeout: 900 }),
+      hooksFile({ type: 'command', command: CODEX_STOP_HOOK_COMMAND, timeout: 600.5 }),
     ];
     for (const files of plain) {
+      const here = await codexRow(files);
+      const row = await codexRow(files, linked);
+      expect(['missing', 'drifted']).toContain(row.state);
+      expect(row).toEqual({ ...here, nextStep: `${here.nextStep} ${LINKED_SENTENCE}` });
+    }
+  });
+
+  it.each([
+    ['answers false', { linkedWorktree: async (): Promise<boolean | null> => false }],
+    ['answers null', { linkedWorktree: async (): Promise<boolean | null> => null }],
+  ] as const)('adds no worktree sentence to a missing or drifted row when the probe %s', async (_name, extra) => {
+    for (const files of [{}, hooksFile({ type: 'command', command: CODEX_STOP_HOOK_COMMAND, timeout: 900 })]) {
+      const row = await codexRow(files, extra);
+      expect(row).toEqual(await codexRow(files));
+      expect(row.nextStep).not.toContain('linked Git worktree');
+    }
+  });
+
+  it('adds no worktree sentence to an unknown row in a linked Git worktree', async () => {
+    for (const files of [hooksFile({ type: 'command', command: 'echo stop' }), { [CODEX_CONFIG_TOML_PATH]: '[[hooks.Stop]]\n' }]) {
       const row = await codexRow(files, linked);
       expect(row).toEqual(await codexRow(files));
-      expect(['missing', 'drifted']).toContain(row.state);
+      expect(row.state).toBe('unknown');
     }
   });
 

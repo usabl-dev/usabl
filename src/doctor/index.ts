@@ -30,6 +30,7 @@ import {
   CODEX_HOOKS_PATH,
   CODEX_STOP_TIMEOUT_SECONDS,
   planCodex,
+  type CodexPlan,
   type CodexTimeoutProblem,
 } from '../install/codex.js';
 import { legacyDownloadDrift } from '../install/usabl-command.js';
@@ -702,14 +703,30 @@ const CODEX_TIMEOUT_STEPS: Record<CodexTimeoutProblem, string> = {
     `Run "usabl install --codex" to make the command match the timeout. ${CODEX_TRUST_AGAIN}`,
 };
 
+// The sentence a missing or drifted Codex row adds in a linked Git worktree. Codex reads the hooks
+// file of the main checkout there, so the file in this folder is not what Codex runs.
+const CODEX_LINKED_WORKTREE_SENTENCE =
+  'This folder is a linked Git worktree. Codex reads the hooks file of the main checkout, so run usabl doctor there to see what Codex runs.';
+
 async function collectCodexStopHook(deps: DoctorDeps): Promise<SurfaceReport> {
+  const plan = await planCodex(deps.fs, deps.linkedWorktree === undefined ? {} : { linkedWorktree: deps.linkedWorktree });
+  const row = codexStopHookRow(plan);
+  if (row.state !== 'missing' && row.state !== 'drifted') {
+    return row;
+  }
+  // A plan that writes or updates the file already asked the probe. A refusal did not, so ask it
+  // here. Only a plain true counts. The state stays as it is.
+  const linked = plan.action === 'refuse' ? (await deps.linkedWorktree?.()) === true : plan.linkedWorktree;
+  return linked ? { ...row, nextStep: `${row.nextStep} ${CODEX_LINKED_WORKTREE_SENTENCE}` } : row;
+}
+
+function codexStopHookRow(plan: CodexPlan): SurfaceReport {
   // planCodex answers as planClaude does, and doctor maps it the same way: already-wired is wired,
   // a file with no usabl hook or no file is missing, a usabl hook whose limit usabl cannot plan to
   // is drifted, and anything planCodex refuses is unknown, never wired. A right file is unknown
   // too when config.toml turns hooks off or the folder is a linked Git worktree.
   const id = 'codex-stop-hook';
   const label = CODEX_STOP_HOOK_LABEL;
-  const plan = await planCodex(deps.fs, deps.linkedWorktree === undefined ? {} : { linkedWorktree: deps.linkedWorktree });
   if (plan.action === 'already-wired') {
     if (plan.hooksTurnedOff) {
       // The file is right, but a line in config.toml may turn Codex hooks off. A line test cannot
@@ -737,13 +754,15 @@ async function collectCodexStopHook(deps: DoctorDeps): Promise<SurfaceReport> {
       };
     }
     // The file is right, but usabl cannot read Codex's trust state, and Codex skips a hook nobody
-    // trusted and shows nothing. So this one wired row keeps a next step.
+    // trusted and shows nothing. usabl reads no file outside this folder either, so a setting
+    // there that turns hooks off is not seen. So this one wired row keeps a next step.
     return {
       id,
       label,
       state: 'wired',
       nextStep:
-        'usabl cannot see whether Codex trusts this hook. Codex skips a hook it does not trust and shows nothing when it stops. ' +
+        'usabl cannot see whether Codex trusts this hook, or whether a setting outside this folder turns Codex hooks off. ' +
+        'Codex skips a hook it does not trust and shows nothing when it stops. ' +
         'It loads project hooks only in a project you trust. To check, run /hooks in Codex.',
     };
   }
