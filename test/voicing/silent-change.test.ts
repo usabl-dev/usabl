@@ -798,7 +798,7 @@ describe('what the silent change finding says', () => {
         evidenceClass: 'preview',
         confidence: 'unverified',
         elementPath: '#save',
-        whatUserExperiences: 'Whether a screen reader user hears what step 0 (click #save) changed is unknown.',
+        whatUserExperiences: 'Whether a screen reader user hears what step 0 changed is unknown. Step 0 was: click #save.',
         why: 'usabl could not judge the step: the page was still changing at the end of the settle window, so the read after the step may be early.',
         fix: 'Check this step by hand with a screen reader. A page that stops changing soon after the action can be judged.',
         evidence: { extra: { step: { do: 'click', selector: '#save' }, reason: 'not settled' } },
@@ -886,6 +886,35 @@ describe('what the silent change finding says', () => {
     expect(draft?.whatUserExperiences).toBe(`${SILENT_CHANGED} ${SILENT_SAW} ${SILENT_NO_SCREEN_READER} Step 0 was: activate.`);
   });
 
+  it('keeps the fixed sentence of a gap whole in the CLI and the pull request comment when the step path is long', async () => {
+    // The gap text is shorter than the finding's, so it takes a longer path to pass the cap.
+    const path = `${'div:nth-child(2) > '.repeat(20)}button#save-row`;
+    expect(path).toHaveLength(395);
+    const unsettled: Effect = (world) => (expandsAndReveals(world), (world.settled = false));
+    const [draft] = silent(await flowDrafts({ [path]: unsettled }, [{ do: 'click', selector: path }], collapsedSave, { [path]: 3 }));
+    if (draft === undefined) throw new Error('no silent change gap');
+
+    // The gap itself is the same one, on the same control, with the same reason.
+    expect(draft).toMatchObject({
+      rule: 'voicing/silent-change',
+      layer: 'voicing',
+      severity: 'serious',
+      evidenceClass: 'preview',
+      confidence: 'unverified',
+      elementPath: path,
+      evidence: { extra: { step: { do: 'click', selector: path }, reason: 'not settled' } },
+    });
+    expect(draft.whatUserExperiences).toBe(`Whether a screen reader user hears what step 0 changed is unknown. Step 0 was: click ${path}.`);
+    expect(draft.whatUserExperiences.length).toBeGreaterThan(TEXT_CAPS.experience);
+
+    const shown = surfaceText(draft);
+
+    for (const surface of [shown.cli, shown.prComment]) {
+      expect(surface).toContain('[shortened,');
+      expect(surface).toContain('Whether a screen reader user hears what step 0 changed is unknown.');
+    }
+  });
+
   it('says only what the live region record could not show when it cannot decide', async () => {
     const undecided: Effect = (world) => (addSavedText(world), say(world, 'Saved'), (world.undecidable = 'closed-shadow-modal'));
 
@@ -899,7 +928,7 @@ describe('what the silent change finding says', () => {
         elementPath: '#save',
         elementName: null,
         role: 'button',
-        whatUserExperiences: 'Whether a screen reader user hears what step 0 (click #save) changed is unknown.',
+        whatUserExperiences: 'Whether a screen reader user hears what step 0 changed is unknown. Step 0 was: click #save.',
         why: 'usabl could not judge the step: the live region record could not show whether an open modal dialog hid a message, or which live region wrote each message.',
         fix: 'Check this step by hand with a screen reader.',
         evidence: { extra: { step: { do: 'click', selector: '#save' }, reason: 'announcements undecidable' } },

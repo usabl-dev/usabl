@@ -394,7 +394,7 @@ function gapDraft(entry: WatchedAction, reason: WatchGap, detail: string | null,
   const why = reason === 'navigated' && entry.path === null ? UNLOADED_WHY : text.why;
   return {
     ...base(entry, screenId),
-    whatUserExperiences: `Whether a screen reader user hears what the test's ${describeAction(entry)} changed is unknown.`,
+    whatUserExperiences: `Whether a screen reader user hears what an action in the test changed is unknown. The action was the test's ${describeAction(entry)}.`,
     why: `usabl could not judge the action: ${why}${detail === null ? '' : ` (${detail})`}.${entry.controlLeftPage ? LEFT_PAGE : ''}`,
     fix: text.fix,
     evidence: { extra: { action: actionEvidence(entry), reason, ...(entry.controlLeftPage ? { controlLeftPage: true } : {}) } },

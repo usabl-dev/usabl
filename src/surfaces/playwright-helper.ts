@@ -225,8 +225,8 @@ export interface CheckPageOptions {
 
 /**
  * Starts a watch of the actions a Playwright test performs on a page, for the silent change rule:
- * an action that changes the page while the check sees no live region message and no focus move to
- * a named control.
+ * an action that changes the page while the check sees no live region message, no focus move to a
+ * named control, and no new name on the control that kept focus.
  * Start it before page.goto, so the watch sees the page from the start. It observes a trusted click
  * and a trusted Enter or Space on a focused control, as Playwright's click, press, and
  * keyboard.press send them. A click dispatched from page script is not observed, and neither are

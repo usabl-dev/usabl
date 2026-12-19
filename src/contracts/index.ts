@@ -122,8 +122,8 @@ export interface TranscriptStop {
   // finished reacting, so a check must not decide anything from this stop. waitedMs is for people
   // reading a transcript; no draft carries it, because it is wall-clock time.
   unsettled?: { waitedMs: number };
-  // Set only by that runner, when its drain cannot say which announcements a screen reader heard.
-  // See AnnouncementUndecidable.
+  // Set only by that runner, when its drain could not show whether an open modal dialog hid its
+  // messages. See AnnouncementUndecidable.
   drainUndecidable?: AnnouncementUndecidable;
 }
 // ---- applicability (what a rule did on a screen, recorded and never judged) ----
@@ -765,7 +765,7 @@ export interface StopFacts {
   element: StopElementFacts | null;
 }
 
-// Why a drain cannot say which announcements a screen reader heard.
+// Why a drain could not show whether an open modal dialog hid its messages.
 // 'closed-shadow-modal': a modal dialog is open inside a closed shadow root. The capture cannot see
 // it, so it cannot tell which regions it leaves out of the accessibility tree.
 // 'changed-element-removed': a modal dialog is open now, and a change was recorded on an element

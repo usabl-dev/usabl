@@ -427,12 +427,39 @@ describe('the drafts of a watch', () => {
       elementPath: '#save',
       elementName: null,
       role: 'button',
-      whatUserExperiences: "Whether a screen reader user hears what the test's action 1, click on #save changed is unknown.",
+      whatUserExperiences: "Whether a screen reader user hears what an action in the test changed is unknown. The action was the test's action 1, click on #save.",
       why: 'usabl could not judge the action: the live region record could not show whether an open modal dialog hid a message, or which live region wrote each message.',
       fix: 'Check this action by hand with a screen reader.',
       evidence: { extra: { action: { number: 1, input: 'click', control: '#save' }, reason: 'announcements undecidable' } },
       confidence: 'unverified',
     });
+  });
+
+  it('keeps the fixed sentence of a gap whole in the CLI and the pull request comment when the control path is long', () => {
+    const [draft] = watchedActionDrafts(records([action(1, { kind: 'gap', reason: 'not settled', detail: null }, { path: LONG_PATH })]), 'clusters');
+    if (draft === undefined) throw new Error('no silent change gap');
+
+    // The gap itself is the same one, on the same control, with the same reason.
+    expect(draft).toMatchObject({
+      rule: SILENT_CHANGE_RULE,
+      layer: 'voicing',
+      severity: 'serious',
+      evidenceClass: 'preview',
+      confidence: 'unverified',
+      elementPath: LONG_PATH,
+    });
+    expect(draft.evidence.extra).toEqual({ action: { number: 1, input: 'click', control: LONG_PATH }, reason: 'not settled' });
+    expect(draft.whatUserExperiences).toBe(
+      `Whether a screen reader user hears what an action in the test changed is unknown. The action was the test's action 1, click on ${LONG_PATH}.`,
+    );
+    expect(draft.whatUserExperiences.length).toBeGreaterThan(TEXT_CAPS.experience);
+
+    const shown = surfaceText(draft);
+
+    for (const surface of [shown.cli, shown.prComment]) {
+      expect(surface).toContain('[shortened,');
+      expect(surface).toContain('Whether a screen reader user hears what an action in the test changed is unknown.');
+    }
   });
 
   it('gives a gap as an unverified preview draft that names the reason', () => {

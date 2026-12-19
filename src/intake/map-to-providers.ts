@@ -158,7 +158,7 @@ function flowUndecidableDraft(
     elementName: node?.name ?? null,
     role: node?.role ?? null,
     whatUserExperiences: `Whether users hear "${expectedAnnouncement}" is unknown.`,
-    why: `usabl cannot tell which live-region announcements a screen reader spoke: ${announcementUndecidableCause(reason)}.`,
+    why: `The live region record could not show whether an open modal dialog hid its messages: ${announcementUndecidableCause(reason)}.`,
     fix: ANNOUNCEMENT_UNDECIDABLE_FIX,
     evidence: evidenceFromNode(node, { expectedAnnouncement, announcements, undecidable: reason }),
     confidence: 'unverified',

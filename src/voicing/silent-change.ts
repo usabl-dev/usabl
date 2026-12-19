@@ -316,7 +316,7 @@ function gapDraft(place: DraftPlace, reason: SilentChangeGap, detail: string | n
     elementPath: place.elementPath,
     elementName: null,
     role: place.role,
-    whatUserExperiences: `Whether a screen reader user hears what step ${place.index} (${describeStep(place.step)}) changed is unknown.`,
+    whatUserExperiences: `Whether a screen reader user hears what step ${place.index} changed is unknown. Step ${place.index} was: ${describeStep(place.step)}.`,
     why: `usabl could not judge the step: ${text.why}${detail === null ? '' : ` (${detail})`}.`,
     fix: text.fix,
     evidence: { extra: { step: stepEvidence(place.step), reason } },
