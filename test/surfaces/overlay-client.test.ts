@@ -107,6 +107,23 @@ interface MountOptions {
    * nothing was read uses this count as its signal instead of sleeping and looking.
    */
   reads?: { count: number };
+  /**
+   * Gives the client the dev server's hot channel, the way the Vite plugin does. The test pushes a
+   * background refresh with pushRefresh. Only pages that ask for it get the channel.
+   */
+  hot?: boolean;
+}
+
+// A stand in for the Vite hot channel. The client listens for usabl:refresh on import.meta.hot, and
+// this keeps the listener where pushRefresh can call it.
+const HOT_CHANNEL_STUB =
+  "import.meta.hot = { on(event, callback) { if (event === 'usabl:refresh') window.__usablTestRefresh = callback; } };";
+
+/** Pushes a background refresh over the stand in hot channel, as a save would through Vite. */
+async function pushRefresh(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    (window as unknown as { __usablTestRefresh: () => void }).__usablTestRefresh();
+  });
 }
 
 /** A promise and the function that settles it, so a test can hold a response and release it. */
@@ -183,7 +200,7 @@ async function mount(
               <button id="close-dialog" type="button">Close</button>
               <p id="plain-target">Plain paragraph</p>
             </main>
-            <script type="module">${overlayClientSource}</script>
+            <script type="module">${options.hot === true ? HOT_CHANNEL_STUB : ''}${overlayClientSource}</script>
           </body>
         </html>`,
     });
@@ -4506,6 +4523,174 @@ describe('Move focus to it reports only a focus move that happened', { timeout: 
     expect(await focusedElement(page)).toBe('inspector:Move focus to it');
     expect(await locateStatus(page)).toBe(focusRefusedText('Cluster name'));
     expect(await page.locator('#shadow-field').getAttribute('tabindex')).toBeNull();
+
+    await page.context().close();
+  });
+});
+
+const FIRST_TITLE = 'Focus stays behind the dialog when it opens.';
+const SECOND_TITLE = 'Focus does not return to the trigger after the dialog closes.';
+const FOCUS_LOST_TEXT =
+  'The finding you were on is not in the new result. Keyboard focus moved to the usabl panel. '
+  + 'Press Tab to go on from the top of the panel.';
+
+describe('a refresh keeps keyboard focus where the developer left it', { timeout: 60_000 }, () => {
+  it('keeps focus in the panel through a Check again refresh until the result lands', async () => {
+    const rescan = deferred();
+    const page = await mount(null, {
+      path: '/clusters',
+      payloads: [projectOverlay(result())],
+      holdResults: [undefined, rescan.promise],
+    });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: new RegExp(FIRST_TITLE) }).click();
+    await panel.getByRole('button', { name: 'Check again' }).focus();
+    await page.keyboard.press('Enter');
+
+    await expect.poll(async () => bannerWord(page)).toBe('…Scanning');
+    expect(await focusedElement(page)).toBe('inspector:panel');
+
+    rescan.release();
+    await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('✕Regression');
+    expect(await focusedElement(page)).toBe('inspector:panel');
+
+    await page.context().close();
+  });
+
+  it('keeps a focused finding focused through an unchanged background refresh', async () => {
+    const rescan = deferred();
+    const page = await mount(null, {
+      path: '/clusters',
+      hot: true,
+      payloads: [projectOverlay(result())],
+      holdResults: [undefined, rescan.promise],
+    });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: new RegExp(SECOND_TITLE) }).focus();
+    expect(await focusedElement(page)).toBe('inspector:row:' + SECOND_TITLE);
+
+    // A save pushes a refresh. The panel is redrawn twice: once in the scanning state, and once
+    // when the result lands. Focus must survive both.
+    await pushRefresh(page);
+    await expect.poll(async () => bannerWord(page)).toBe('…Scanning');
+    expect(await focusedElement(page)).toBe('inspector:row:' + SECOND_TITLE);
+
+    rescan.release();
+    await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('✕Regression');
+    expect(await focusedElement(page)).toBe('inspector:row:' + SECOND_TITLE);
+
+    await page.context().close();
+  });
+
+  it('keeps a focused action of the open finding focused through a background refresh', async () => {
+    const rescan = deferred();
+    const page = await mount(null, {
+      path: '/clusters',
+      hot: true,
+      payloads: [projectOverlay(result())],
+      holdResults: [undefined, rescan.promise],
+    });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: new RegExp(FIRST_TITLE) }).click();
+    await panel.getByRole('button', { name: 'Move focus to it' }).focus();
+
+    await pushRefresh(page);
+    await expect.poll(async () => bannerWord(page)).toBe('…Scanning');
+    expect(await focusedElement(page)).toBe('inspector:Move focus to it');
+
+    rescan.release();
+    await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('✕Regression');
+    expect(await focusedElement(page)).toBe('inspector:Move focus to it');
+    expect(await expandedRowTitles(page)).toEqual([FIRST_TITLE]);
+
+    await page.context().close();
+  });
+
+  it('keeps focus on a finding past the first page of rows through a background refresh', async () => {
+    const findings = Array.from({ length: 60 }, (_, index) =>
+      finding({ rule: `rule-${index}`, elementPath: `#target-${index}`, whatUserExperiences: `Finding ${index}` }),
+    );
+    const page = await mount(null, {
+      path: '/clusters',
+      hot: true,
+      payloads: [projectOverlay(result({ findings }))],
+    });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: 'Show 20 more' }).click();
+    await panel.locator('.finding-button', { hasText: /Finding 44$/ }).focus();
+    expect(await focusedElement(page)).toBe('inspector:row:Finding 44');
+
+    // The redraw builds only the first page again. The row the developer is on must still be there.
+    await pushRefresh(page);
+    await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('✕Regression');
+    expect(await focusedElement(page)).toBe('inspector:row:Finding 44');
+
+    await page.context().close();
+  });
+
+  it('follows the focused finding to its new place when the order changes', async () => {
+    const before = result();
+    const after = result({ findings: [...before.findings].reverse() });
+    const page = await mount(null, {
+      path: '/clusters',
+      hot: true,
+      payloads: [projectOverlay(before), projectOverlay(after)],
+    });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: new RegExp(FIRST_TITLE) }).focus();
+
+    await pushRefresh(page);
+    await expect
+      .poll(async () => panel.locator('.finding-title').first().textContent(), { timeout: 10_000 })
+      .toBe(SECOND_TITLE);
+    expect(await focusedElement(page)).toBe('inspector:row:' + FIRST_TITLE);
+    const focusedPosition = await page.locator(OVERLAY).evaluate((host) => {
+      const active = (host as HTMLElement).shadowRoot?.activeElement;
+      return active?.closest('.finding-item')?.getAttribute('aria-posinset') ?? '';
+    });
+    expect(focusedPosition).toBe('2');
+
+    await page.context().close();
+  });
+
+  it('moves focus to the panel and says why when the focused finding is gone', async () => {
+    const page = await mount(null, {
+      path: '/clusters',
+      hot: true,
+      payloads: [projectOverlay(result()), projectOverlay(result({ findings: [finding()] }))],
+    });
+    const panel = await openPanel(page);
+    const second = panel.getByRole('button', { name: new RegExp(SECOND_TITLE) });
+    await second.click();
+    await second.focus();
+
+    await pushRefresh(page);
+    await expect.poll(async () => panel.locator('.finding-button').count(), { timeout: 10_000 }).toBe(1);
+    await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('✕Regression');
+    expect(await focusedElement(page)).toBe('inspector:panel');
+    expect(await locateStatus(page)).toBe(FOCUS_LOST_TEXT);
+    expect(await expandedRowTitles(page)).toEqual([]);
+
+    await page.context().close();
+  });
+
+  it('leaves focus in the app when a background refresh redraws the panel', async () => {
+    const page = await mount(null, {
+      path: '/clusters',
+      hot: true,
+      payloads: [projectOverlay(result()), projectOverlay(result({ findings: [finding()] }))],
+    });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: new RegExp(SECOND_TITLE) }).click();
+    // The developer went back to the app with the finding still open.
+    await page.locator('#close-dialog').focus();
+    expect(await focusedElement(page)).toBe('#close-dialog');
+
+    await pushRefresh(page);
+    await expect.poll(async () => panel.locator('.finding-button').count(), { timeout: 10_000 }).toBe(1);
+    await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('✕Regression');
+    expect(await focusedElement(page)).toBe('#close-dialog');
+    expect(await locateStatus(page)).toBe('');
 
     await page.context().close();
   });

@@ -199,6 +199,8 @@ export const overlayClientSource = `(() => {
     borrowedTabindex: null,
     rows: [],
     renderedRowCount: 0,
+    // Builds one more page of rows on the current screen. Null when every row is built.
+    showMoreRows: null,
     liveStatus: null,
     verdictStatus: null,
     lastVerdictAnnouncement: '',
@@ -3172,6 +3174,13 @@ export const overlayClientSource = `(() => {
     });
 
     appendPage();
+    state.showMoreRows = () => {
+      if (moreButton.hidden) {
+        return false;
+      }
+      appendPage();
+      return true;
+    };
     section.appendChild(scroll);
     if (entries.length > ROW_PAGE_SIZE) {
       section.appendChild(remaining);
@@ -3687,6 +3696,7 @@ export const overlayClientSource = `(() => {
       : partitionByScreen(payload, window.location.pathname, liveLocationKey());
     state.split = split;
     state.rows = [];
+    state.showMoreRows = null;
 
     renderBadge(host, payload, split);
     renderHeader(host, payload, split);
@@ -3715,15 +3725,97 @@ export const overlayClientSource = `(() => {
     };
   }
 
+  // The controls a redraw rebuilds, in the order they appear in one part of the panel.
+  function panelControls(container) {
+    return container ? Array.from(container.querySelectorAll('button, a[href]')) : [];
+  }
+
+  // What holds keyboard focus inside the inspector before a refresh redraws the panel: the finding
+  // row, or a control in the open row's detail, or a header control, by its place. Null when focus
+  // is not in the inspector, so a refresh never reaches into the app.
+  function inspectorFocus(host) {
+    const root = host && host.shadowRoot;
+    if (!root || document.activeElement !== host || !root.activeElement) {
+      return null;
+    }
+    const node = root.activeElement;
+    for (const row of state.rows) {
+      if (row.button === node) {
+        return { node, rowKey: row.key, detailIndex: -1, headerIndex: -1 };
+      }
+      if (row.detail.contains(node)) {
+        return { node, rowKey: row.key, detailIndex: panelControls(row.detail).indexOf(node), headerIndex: -1 };
+      }
+    }
+    const header = root.querySelector('.panel-header');
+    const headerIndex = header && header.contains(node) ? panelControls(header).indexOf(node) : -1;
+    return { node, rowKey: null, detailIndex: -1, headerIndex };
+  }
+
+  // A refresh replaces every row and header control, and the browser drops focus from a removed
+  // node to the document body. A keyboard user reading a finding then lost their place on every
+  // save. Put focus on the rebuilt copy of what held it, wherever that row now sits. When that is
+  // gone or cannot take focus, focus goes to the panel itself, the one place that is always there.
+  function restoreInspectorFocus(host, before) {
+    if (!before || before.node.isConnected) {
+      return;
+    }
+    const active = document.activeElement;
+    if (active && active !== document.body) {
+      return;
+    }
+    const root = host.shadowRoot;
+    let target = null;
+    let gone = false;
+    if (before.rowKey !== null) {
+      let row = rowByKey(before.rowKey);
+      // The redraw builds only the first page of rows. Build on until the row is back.
+      while (!row && state.showMoreRows && state.showMoreRows()) {
+        row = rowByKey(before.rowKey);
+      }
+      if (row) {
+        applyRowState();
+        target = row.button;
+        if (before.detailIndex >= 0 && !row.detail.hidden) {
+          target = panelControls(row.detail)[before.detailIndex] || row.button;
+        }
+      } else {
+        gone = true;
+      }
+    } else if (before.headerIndex >= 0) {
+      target = panelControls(root.querySelector('.panel-header'))[before.headerIndex] || null;
+    }
+    if (target && !target.disabled) {
+      target.focus();
+      if (root.activeElement === target) {
+        return;
+      }
+    }
+    const panel = root.querySelector('.panel');
+    if (!panel || panel.hidden) {
+      return;
+    }
+    panel.focus();
+    if (gone) {
+      setLocateStatus(
+        'The finding you were on is not in the new result. Keyboard focus moved to the usabl panel. '
+          + 'Press Tab to go on from the top of the panel.',
+        '',
+      );
+    }
+  }
+
   // A re-scan keeps the last result on screen and marks the panel as scanning. Wiping the panel back
   // to a skeleton on every save would make the fix loop flicker, and there is nothing dishonest
   // about showing the previous result while plainly saying a new scan is running.
   function renderScanning(host) {
     state.error = false;
     state.scanning = true;
+    const focusBefore = inspectorFocus(host);
     clearHighlight();
     if (host) {
       render(host);
+      restoreInspectorFocus(host, focusBefore);
     }
   }
 
@@ -3735,6 +3827,7 @@ export const overlayClientSource = `(() => {
     if (!host) {
       return;
     }
+    const focusBefore = inspectorFocus(host);
     state.payload = Object.assign({ loaded: true }, payload);
     state.error = error === true;
     state.scanning = false;
@@ -3745,6 +3838,7 @@ export const overlayClientSource = `(() => {
         highlightFinding(row.finding, row.key);
       }
     }
+    restoreInspectorFocus(host, focusBefore);
   }
 
   // Re-partition the current-screen and elsewhere split after an in-app route change.
