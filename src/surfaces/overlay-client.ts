@@ -3924,8 +3924,10 @@ export const overlayClientSource = `(() => {
   // Re-partition the current-screen and elsewhere split after an in-app route change.
   //
   // A single-page app changes route without a full reload, so the overlay must re-render or it keeps
-  // showing the previous screen's findings. Any expanded row and any highlight belonged to the
-  // screen we just left, so both are dropped.
+  // showing the previous screen's findings. When the location changed, any expanded row and any
+  // highlight belonged to the screen we just left, so both are dropped. A route change that keeps
+  // the location, such as a pushState of the same path, leaves the screen as it was. The redraw
+  // replaces every row, so keyboard focus in the inspector is put back the way a refresh does it.
   function handleRouteChange() {
     if (state.scanning || state.error || !state.payload) {
       return;
@@ -3934,10 +3936,16 @@ export const overlayClientSource = `(() => {
     if (!host || !host.isConnected || !host.shadowRoot) {
       return;
     }
-    clearHighlight();
-    clearLocateStatus();
-    state.expandedKey = null;
+    const focusBefore = inspectorFocus(host);
+    const sameLocation = state.splitLocation === liveLocationKey();
+    if (!sameLocation) {
+      clearHighlight();
+      clearLocateStatus();
+      state.expandedKey = null;
+    }
     render(host);
+    syncHighlightToggle();
+    restoreInspectorFocus(host, focusBefore);
   }
 
   // Wrap history.pushState and history.replaceState so client-side navigation emits an event we can

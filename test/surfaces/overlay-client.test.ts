@@ -4359,6 +4359,23 @@ async function focusedElement(page: Page): Promise<string> {
   }, OVERLAY);
 }
 
+/**
+ * Whether the inspector covers the element the selector names. A covered element makes the panel
+ * try to move out of its way a few frames after a locate, and the status then gains a sentence, so
+ * a test that reads the status right after a click first shows the panel is clear of the element.
+ */
+async function panelCovers(page: Page, selector: string): Promise<boolean> {
+  return page.evaluate(
+    ({ target, overlay }) => {
+      const element = (document.querySelector(target) as HTMLElement).getBoundingClientRect();
+      const inspector = (document.querySelector(overlay) as HTMLElement).getBoundingClientRect();
+      return element.left < inspector.right && inspector.left < element.right
+        && element.top < inspector.bottom && inspector.top < element.bottom;
+    },
+    { target: selector, overlay: OVERLAY },
+  );
+}
+
 async function locateStatus(page: Page): Promise<string> {
   return (await page.locator(OVERLAY).locator('.locate-status').textContent()) ?? '';
 }
@@ -5052,6 +5069,89 @@ describe('a refresh keeps keyboard focus where the developer left it', { timeout
     await expect.poll(async () => panel.locator('.finding-button').count(), { timeout: 10_000 }).toBe(1);
     await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('✕Regression');
     expect(await focusedElement(page)).toBe('#close-dialog');
+    expect(await locateStatus(page)).toBe('');
+
+    await page.context().close();
+  });
+});
+
+describe('a route change keeps keyboard focus where the developer left it', { timeout: 60_000 }, () => {
+  it('keeps focus on a finding row through a route change that stays on the same screen', async () => {
+    const page = await mount(projectOverlay(result()), { path: '/clusters' });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: new RegExp(SECOND_TITLE) }).focus();
+
+    await page.evaluate(() => history.pushState({}, '', location.pathname));
+    expect(await focusedElement(page)).toBe('inspector:row:' + SECOND_TITLE);
+    expect(await locateStatus(page)).toBe('');
+
+    await page.context().close();
+  });
+
+  it('keeps an open row and its focused action through a route change that stays on the same screen', async () => {
+    const page = await mount(projectOverlay(result()), { path: '/clusters' });
+    const panel = await openPanel(page);
+    expect(await panelCovers(page, '#cluster-details')).toBe(false);
+    await panel.getByRole('button', { name: new RegExp(FIRST_TITLE) }).click();
+    await panel.getByRole('button', { name: 'Move focus to it' }).focus();
+    const highlighted = 'Highlighted View cluster details on the page.';
+    expect(await locateStatus(page)).toBe(highlighted);
+
+    await page.evaluate(() => history.pushState({}, '', location.pathname));
+    expect(await focusedElement(page)).toBe('inspector:Move focus to it');
+    expect(await expandedRowTitles(page)).toEqual([FIRST_TITLE]);
+    expect(await page.locator(HIGHLIGHT).count()).toBe(1);
+    expect(await locateStatus(page)).toBe(highlighted);
+
+    await page.context().close();
+  });
+
+  it('moves focus to the panel and says the page moved when a route change leaves the screen', async () => {
+    const page = await mount(projectOverlay(clustersAndNodes()), { path: '/clusters' });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: new RegExp(SECOND_TITLE) }).focus();
+
+    await page.evaluate(() => history.pushState({}, '', '/nodes'));
+    expect(await rowTitles(page)).toEqual(['Nodes barrier.']);
+    expect(await focusedElement(page)).toBe('inspector:panel');
+    expect(await locateStatus(page)).toBe(FOCUS_LOST_OTHER_SCREEN_TEXT);
+
+    await page.context().close();
+  });
+
+  it('leaves focus in the app when a route change redraws the panel', async () => {
+    const page = await mount(projectOverlay(clustersAndNodes()), { path: '/clusters' });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: new RegExp(SECOND_TITLE) }).focus();
+    await page.locator('#close-dialog').focus();
+
+    await page.evaluate(() => history.pushState({}, '', '/nodes'));
+    expect(await rowTitles(page)).toEqual(['Nodes barrier.']);
+    expect(await focusedElement(page)).toBe('#close-dialog');
+    expect(await locateStatus(page)).toBe('');
+
+    await page.context().close();
+  });
+
+  it('leaves focus on the badge and the panel collapsed through a route change', async () => {
+    const page = await mount(projectOverlay(clustersAndNodes()), { path: '/clusters' });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: new RegExp(SECOND_TITLE) }).focus();
+    await page.keyboard.press('Escape');
+    // The badge text carries the count for the screen, which changes with the route, so the badge
+    // is named by its class here.
+    const focusOnBadge = () =>
+      page.locator(OVERLAY).evaluate(
+        (host) =>
+          document.activeElement === host
+          && Boolean((host as HTMLElement).shadowRoot?.activeElement?.classList.contains('badge')),
+      );
+    expect(await focusOnBadge()).toBe(true);
+    expect(await panel.isHidden()).toBe(true);
+
+    await page.evaluate(() => history.pushState({}, '', '/nodes'));
+    expect(await focusOnBadge()).toBe(true);
+    expect(await panel.isHidden()).toBe(true);
     expect(await locateStatus(page)).toBe('');
 
     await page.context().close();
