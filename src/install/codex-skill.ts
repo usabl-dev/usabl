@@ -19,7 +19,7 @@ const CODEX_SKILL_INSTALL_COMMAND = 'usabl install --codex-skill';
 
 // What a Codex skill tells the assistant about the sandbox. By default Codex runs commands with
 // network access off and asks before a command that needs it. The check starts a browser and
-// loads the app from a local address, so in the sandbox it can fail before it checks anything.
+// loads the app from a local address. When that fails in the sandbox, the run checked nothing.
 // Such a run is no evidence either way, and the assistant must ask the user to approve a run
 // outside the sandbox instead of reporting it. When the user does not approve, the assistant
 // stops and says the check did not run, so it never reports a verdict or findings from a run

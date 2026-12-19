@@ -6576,11 +6576,18 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     developer trusts it again with /hooks in Codex." When a Claude Code hook
     command set no limit, the message ends with "Run usabl install --claude again so the hook
     states its time limit." When a Codex hook command set no limit, it is not the command
-    `usabl install --codex` writes, and that command refuses to change it, so the step for Codex
-    is instead "The hook command in .codex/hooks.json is not the one usabl install --codex writes,
-    so usabl install --codex will not change it. Replace the command with the one
-    usabl install --codex prints, and set the hook's "timeout" to the number of seconds in that
-    command." and the sentence about trust, which each Codex deadline message gives once.
+    `usabl install --codex` writes, and that command does not change it. The hook that ran may
+    come from a file other than the project's `.codex/hooks.json`, so the step names no file for
+    it. The step for Codex is instead "The command that ran this hook does not set
+    USABL_STOP_HOOK_TIMEOUT, so it is not the command usabl install --codex writes, and
+    usabl install --codex will not change it. Replace it with that command, and set the hook's
+    "timeout" to the number of seconds in the command. To get the command, run
+    usabl install --codex. When it refuses, it prints the command, except when the refusal is for
+    a Stop entry with no hooks: remove that entry, then run it again. When it does not refuse, the
+    command is in .codex/hooks.json when it finishes." and the sentence about trust, which each
+    Codex deadline message gives once. When `USABL_STOP_HOOK_TIMEOUT` was set to a value usabl
+    ignored, the first sentence says "does not set USABL_STOP_HOOK_TIMEOUT to a value usabl can
+    use" instead.
     In Codex mode no message names `.claude/settings.json`, `.cursor/`, Claude Code, Cursor,
     `CLAUDE_PROJECT_DIR`, `usabl install --claude`, or `usabl install --cursor`. The check named is `usabl check --branch-scope` once the stop found a starting
     commit. On an active continuation it lets the stop through once with the same notice and
@@ -6651,20 +6658,23 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
   it, and exits 1. Claude Code treats exit 1 from a Stop hook as a hook error that does not
   block: the stop goes on and the user sees the line. Cursor treats it as a failed hook and lets
   the agent finish. The generated Codex command is
-  `USABL_STOP_HOOK_TIMEOUT=600 npm_config_loglevel=silent npm exec --no -- usabl stop-hook --codex || echo '{"systemMessage":"NOT verified - the usabl Stop hook could not run, so nothing was checked on this stop. Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor."}'`, and the hook beside it has
+  `USABL_STOP_HOOK_TIMEOUT=600 npm_config_loglevel=silent npm exec --no -- usabl stop-hook --codex || echo '{"systemMessage":"NOT verified - the usabl Stop hook did not finish, so this stop was not checked. Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor. If doctor finds nothing wrong, run usabl check --self-check in a terminal and read what it prints."}'`, and the hook beside it has
   `"timeout": 600`. In a session with a detected shell, Codex runs it as
   `<that shell> -c <command>` for bash, zsh, and sh, which is not a login shell. Only when the
   session has no detected shell does Codex run `$SHELL -lc <command>`, or `/bin/sh -lc` when
   `SHELL` is unset. So
   the command holds one level of single quotes and no backslash, which bash, zsh, and sh read the
   same way, and it does not depend on a login profile.
-  When usabl cannot run, it prints that notice as one `systemMessage` object and exits 0: Codex
-  shows no stderr of a failed hook, only "hook exited with code N", and it shows a
-  `systemMessage` as a warning. The `||` sends every failure before usabl answers to that one
-  notice, so it names what to check for each cause: npm not found in the hook's shell, usabl not
-  installed in the project, an older usabl that does not know `--codex` (it exits 2), and a usabl
-  that failed before it answered. The stop goes on. None of the three reads as a pass, and none is
-  a block a person must clear.
+  When the command before the `||` exits with a code other than 0, the command prints that notice
+  as one `systemMessage` object and exits 0: Codex shows no stderr of a failed hook, only "hook
+  exited with code N", and it shows a `systemMessage` as a warning. The `||` sends each such
+  failure to that one notice: npm not found in the hook's shell, usabl not installed in the
+  project, an older usabl that does not know `--codex` (it exits 2), and a usabl that started and
+  then failed. So the notice says the hook did not finish, which is true for each cause, names
+  what to check for each, and ends with a step for when doctor finds nothing wrong. Its text holds
+  only letters, spaces, commas, periods, and hyphens, so every shell reads the command the same
+  way and the echoed text is valid JSON. The stop goes on. None of the three reads as a pass, and
+  none is a block a person must clear.
 - Limits of the Codex hook that usabl cannot remove. A shell startup file that runs in the mode
   Codex uses can print before usabl's answer. With `-c`, zsh reads `~/.zshenv`, and bash reads no
   startup file unless `BASH_ENV` is set. A login profile runs only in the `-lc` case. Stdout is
@@ -6710,8 +6720,12 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
   commands the agent runs, so a person runs `usabl install --codex` in their own terminal.
 - Turning Codex hooks off. `[features]` with `hooks = false` in `config.toml` turns Codex hooks
   off; `codex_hooks` is the older name for the same key. The installer does not take that line
-  for a hook declaration. When the project's `.codex/config.toml` sets `hooks` or `codex_hooks`
-  to false, the installer still writes the hook, and its message ends with "Warning:
+  for a hook declaration. TOML reads a quoted key as the same key, so the line test reads each
+  key segment as written: bare, single-quoted, or double-quoted. A line counts when its key is
+  `hooks` or `codex_hooks`, alone or after `features`, and its value is false, or when
+  `features` is given an inline table that holds such a key set to false. A double-quoted
+  segment that holds a backslash counts too, since an escape in it can spell the name. When the
+  project's `.codex/config.toml` sets `hooks` or `codex_hooks` to false, the installer still writes the hook, and its message ends with "Warning:
   .codex/config.toml sets hooks or codex_hooks to false. Under [features], that setting turns
   Codex hooks off, and Codex then does not run the usabl Stop hook. Remove the line, or set it to
   true.". The test reads lines, so it cannot tell which table the line is in. usabl does not read
@@ -6723,13 +6737,16 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
   command, it rewrites so both match, and a timeout it cannot match it refuses. It refuses to add
   the hook to a `Stop` list that has an entry with no hooks: Codex ties trust to a hook's place
   in that list, so a usabl hook added after such an entry would move, and be switched off, once
-  the entry is removed. An empty `Stop` list gets the hook, and a file that already holds the
+  the entry is removed. That refusal says to remove the entry and run the installer again, and
+  it gives no manual step, since a hook added by hand after the entry would recreate the case it
+  refuses. An empty `Stop` list gets the hook, and a file that already holds the
   usabl hook is handled as before, whatever comes before it. Every other key,
   a top-level `description` included, keeps its value, and the file is written back with two-space
   indentation. Only the exact command for a whole number of seconds is usabl's own. When
   `.codex/config.toml` declares hooks inline (a table header or a key at the start of a line that
-  starts with `hooks`, other than the `[hooks.state...]` trust tables and a bare `hooks = true`
-  or `hooks = false` line, which is the switch above and not a declaration; a double-quoted first
+  starts with `hooks`, other than the `[hooks.state...]` trust tables and a line whose whole key
+  is `hooks`, bare or quoted, set to true or false, which is the switch above and not a
+  declaration; a double-quoted first
   key segment that holds a backslash counts, since an escape in it can spell `hooks`, and a
   single-quoted one is a literal string with no escapes, so it counts only when its text is
   exactly `hooks`), it refuses,
@@ -7921,8 +7938,9 @@ reinstall makes the adapter script pass it. A first Cursor install into an exist
 every other event's hooks, and the key order as written.
 The codex stop hook surface reads `.codex/hooks.json` the way `usabl install --codex` does. It is
 wired when the file holds usabl's hook, and it is the one wired surface with a next step: "usabl
-cannot see whether Codex trusts this hook. Codex skips a hook it does not trust and shows nothing
-when it stops. It loads project hooks only in a project you trust. To check, run /hooks in Codex."
+cannot see whether Codex trusts this hook, or whether a setting outside this folder turns Codex
+hooks off. Codex skips a hook it does not trust and shows nothing when it stops. It loads project
+hooks only in a project you trust. To check, run /hooks in Codex."
 When the file is right but `.codex/config.toml` sets `hooks` or `codex_hooks` to false, the row is
 unknown, never wired, with "usabl cannot confirm that Codex runs this hook: .codex/config.toml sets
 hooks or codex_hooks to false. Under [features], that setting turns Codex hooks off. Remove the
@@ -7937,7 +7955,10 @@ Stop list has an entry with no hooks. usabl adds its hook only to an empty Stop 
 entry, then run "usabl install --codex", and trust the hook with /hooks in Codex.",
 drifted for the time limit problems the Claude Code row reports, each step adding that Codex treats
 a changed hook as a new one that each developer trusts again, and unknown for a Stop hook usabl does
-not recognize, for anything else the installer refuses, or when `.codex/config.toml` declares hooks. Doctor never mints a verdict or a receipt.
+not recognize, for anything else the installer refuses, or when `.codex/config.toml` declares hooks.
+In a linked Git worktree, a missing or drifted row keeps its state, and its step ends with "This
+folder is a linked Git worktree. Codex reads the hooks file of the main checkout, so run usabl
+doctor there to see what Codex runs." Doctor never mints a verdict or a receipt.
 The codex usabl-check and usabl-fix skill surfaces read `.agents/skills/usabl-check/SKILL.md` and
 `.agents/skills/usabl-fix/SKILL.md` the way `usabl install --codex-skill` does, one row each, right
 after the codex stop hook. Each is wired with no next step when the file holds the canonical

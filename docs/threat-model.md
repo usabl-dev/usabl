@@ -569,20 +569,27 @@ re-baseline to green.
   silent: Codex shows `Hook failed` in the transcript with "hook exited with code N", "hook timed
   out after Ns", or "hook returned invalid stop hook JSON output". A hook skipped because it is not
   trusted shows nothing. So the generated command prints its notice as one `systemMessage` object
-  and exits 0 when usabl could not run, and the notice names what to check: npm in the hook's
-  shell, usabl installed in the project, and a usabl new enough to run `usabl stop-hook --codex`.
+  and exits 0 when the command before it exits with a code other than 0, whether usabl did not
+  start or started and then failed. The notice says the hook did not finish, and names what to
+  check: npm in the hook's shell, usabl installed in the project, and a usabl new enough to run
+  `usabl stop-hook --codex`, then `usabl doctor`, then `usabl check --self-check` in a terminal.
   Stdout that is not one JSON object marks the hook as
   failed and the stop goes on, so in Codex mode usabl writes at most one object. Codex sets no
   project folder variable, so Codex mode never reads `CLAUDE_PROJECT_DIR`, which another tool
   may have left in the environment. A Stop hook declared in `.codex/config.toml` runs beside the
   one in `.codex/hooks.json`; usabl cannot read TOML, so the installer refuses when that file
-  declares hooks. Its line test does not take a bare `hooks = true` or `hooks = false` line for a
-  declaration, because that is Codex's switch under `[features]`, and it counts a double-quoted
+  declares hooks. Its line test does not take a line whose whole key is `hooks`, bare or quoted,
+  set to true or false, for a declaration, because that is Codex's switch under `[features]`, and
+  it counts a double-quoted
   key that holds a backslash, which an escape could make spell `hooks`. A single-quoted key is a
   literal string with no escapes, so it counts only when its text is exactly `hooks`.
   `[features]` with `hooks = false` turns Codex hooks off (`codex_hooks` is the older name).
-  When the project's `.codex/config.toml` sets either to false, the installer warns and `usabl doctor` reports the hook as unknown, never
-  wired. usabl does not read a person's own `~/.codex/config.toml`. Whether Codex runs hook
+  TOML reads a quoted key as the same key, so the test for that switch reads each key segment as
+  written, bare or quoted, and a double-quoted segment that holds a backslash counts as a match.
+  Missing a switch would leave a wired row for a hook Codex does not run; a false match only
+  prints a warning. When the project's `.codex/config.toml` sets either to false, the installer warns and `usabl doctor` reports the hook as unknown, never
+  wired. usabl does not read a person's own `~/.codex/config.toml`, so the wired row says that
+  usabl cannot see a setting outside this folder that turns Codex hooks off. Whether Codex runs hook
   commands inside its sandbox is not documented. In the default sandbox, `.codex` is read-only
   for commands the agent runs, so a person runs `usabl install --codex` in their own terminal.
 - Codex, how the hook starts, stated plainly. In a session with a detected shell, Codex runs the
@@ -602,7 +609,9 @@ re-baseline to green.
   own `.codex` hook declarations. It reads them from the same folder in the main checkout, and its
   trust key holds that path. So the hook runs in a linked worktree only when the main checkout's
   working tree has `.codex/hooks.json` with the hook. In a linked worktree, `usabl install --codex`
-  prints a note that says so, and `usabl doctor` reports the hook as unknown, never wired. usabl
+  prints a note that says so, and `usabl doctor` reports the hook as unknown, never wired. A
+  missing or drifted row there keeps its state and says to run `usabl doctor` in the main
+  checkout to see what Codex runs. usabl
   learns this from git (`git rev-parse --git-dir --git-common-dir`), reads no file outside the
   project, and puts no path git prints in any output.
 - Limit, stated plainly: the Claude Code command and the Cursor script earlier releases wrote
