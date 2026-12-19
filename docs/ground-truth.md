@@ -518,7 +518,13 @@ also returns a gap for each alert or toast group it could not check:
    page, or when the element its `aria-controls` names is in the accessibility tree,
    because the click would close that menu. With no menu open, the toggle reports a state
    that is not true, so the probe emits one `unverified` draft that says so, and does not
-   click it.
+   click it. When focus does not enter the new menu in the wait, the finding says that the check
+   opened the menu with a mouse click, that the rule expects focus to move into the menu when
+   it opens, and that the check did not test other ways to reach the items. Its why cites the
+   ARIA menu and menubar pattern. It also says where focus was, from reads made after the wait
+   gave up, before the Escape that closes the menu: the toggle is read first, then the menu,
+   so the text says focus was on the toggle, in the menu (focus that arrived late, which does
+   not cancel the finding), or outside the menu, or that the check could not read it.
 5. `pf-icon-button-name`: icon-only buttons, kebab toggles, and pagination arrows have
    an accessible name.
 6. `pf-table-header-assoc`: table header association is present, and empty/loading
@@ -1173,10 +1179,10 @@ voicing finding, and no clean pass for that screen.
 #### 7.5.1 Silent change rule (no contract needed)
 
 The silent change rule is an additional check in the voicing lane. It flags an action step that
-changes the page while the check sees no live region message and no focus move to a named
-control. Nobody has to
-write down what the step should have said. It lives in `src/voicing/silent-change.ts` and
-`src/voicing/tree-change.ts`, and its rule id is `voicing/silent-change`.
+changes the page while the check sees no live region message, no focus move to a named control,
+and no new name on the control that kept focus. Nobody has to write down what the step should
+have said. It lives in `src/voicing/silent-change.ts` and `src/voicing/tree-change.ts`, and its
+rule id is `voicing/silent-change`.
 
 Where it runs. Inside the two loops that already drive steps: the flow provider's own step loop
 and the contract step runner of each voice requirement. It reads around each step those loops
@@ -1231,7 +1237,8 @@ What it reads, per action step:
    control while it keeps focus ("Save" becomes "Saved") counts as the control speaking for
    itself, because readers usually speak a name change on the focused element.
 
-A step that changed the page, was not heard, and moved focus nowhere named is a finding: rule
+A step that changed the page, with no live region message from the step, no focus move to a named
+control, and no new name on the control that kept focus, is a finding: rule
 `voicing/silent-change`, evidence class `preview`, severity `serious`, confidence `fail`. Its
 element path is the control that received the action: the step's selector for a click, the
 focused element's path for an activate. It names no element, because the control may be the
@@ -1239,13 +1246,20 @@ row that was deleted. Its evidence is the step as its kind and selector, the cou
 added, removed, and changed by role, and the names of added nodes only, each once, sorted,
 capped at three. It never holds a value or a removed node's name, so a deleted row's data does
 not reach a pull request comment. Every string goes through the scrubber in the provider. The
-finding says that the page changed outside the control's own state, that in the time the check
-watched it saw no live region message and no focus move to a named control, and that the check
-does not run a screen reader, so it cannot say what one announced. It also says that a change to
-the control's own state, such as `aria-expanded`, is not counted, and a screen reader may announce
-that change. The fix text asks the tester to check the step with a screen reader and, if it does
-not announce the outcome, to announce it in a live region that is shown and inside the open modal,
-or move focus to a control whose name states it.
+finding's experience text reads: "The page changed outside the control's own state after step N.
+In the time the check watched, it saw no live region message, no focus move to a named control,
+and no new name on the control that kept focus. The check does not run a screen reader, so it
+cannot say what one announced. Step N was: click `selector`." The CLI and the pull request comment
+cut this text at 400 characters and keep the start, so the step, whose selector can be long, comes
+last, and a cut never removes the sentences that limit the claim. A finding on an action from a
+team's own test (see "An additional step source" below) has the same sentences, opens with "after
+an action in the test", and ends with "The action was the test's action N, click on `path`." The
+why says that a change to the control's own state, such as `aria-expanded`, is not counted, and a
+screen reader may announce that change. The fix text reads: "Check this step with a screen reader.
+If the screen reader does not announce the outcome, announce the outcome in a live region that is
+shown, or move focus to a control whose name states the outcome. When a modal is open, put the live
+region inside the modal." The last sentence holds because the live region record drops a message
+written outside an open modal dialog (section 11.6).
 
 The rule stays quiet only where it would repeat the flow requirement's own draft for the same
 step. When the flow fails because its expected announcement was not heard, the rule emits nothing
@@ -1275,7 +1289,8 @@ step, with the reason in `evidence.extra.reason`:
   a control inside a same-origin child frame, which the tree read does not cover;
 - `replaced focus`: focus ended on a new node with the same name as the acted control or the
   node that had focus before, so the read cannot tell a re-render from a move;
-- `announcements undecidable`: the drain cannot say which announcements a screen reader spoke;
+- `announcements undecidable`: the live region record could not show whether an open modal dialog
+  hid a message, or which live region wrote each message;
 - `background announcements`: the only speech in the window came from a region that also wrote
   before the first step;
 - `step not run`: the flow driver cannot run the step as written, such as an unknown kind, a
@@ -1562,7 +1577,8 @@ or another key, which have no hover:
   both reads when it closes or hides in the click's window, but only if it opened while the pointer
   was on that control. This includes a CSS hover hint visible on arrival and hidden on departure. When the pointer moves from one control with a hint straight to the
   next, the first hint closes after the snapshot on the second control, so without this rule its
-  closing would be a change no one heard. A node shown all along is no hint the hover opened: when
+  closing would be a change outside the control's own state, with no live region message and no
+  focus move. A node shown all along is no hint the hover opened: when
   the next control hides it, as a Dismiss button hides a message that Details names, that is a
   finding, the same as with the pointer coming from anywhere else. Nothing else about that node is
   exempt: a hint that changes and stays shown counts.
