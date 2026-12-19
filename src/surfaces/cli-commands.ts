@@ -272,8 +272,11 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
   {
     name: 'stop-hook',
     usage: 'usabl stop-hook [options] < hook-input.json',
-    summary: 'The command the Claude Code and Cursor stop hooks run.',
-    flags: [{ name: '--cursor', help: "Answer in Cursor's hook format." }],
+    summary: 'The command the Claude Code, Cursor, and Codex stop hooks run.',
+    flags: [
+      { name: '--cursor', help: "Answer in Cursor's hook format." },
+      { name: '--codex', help: "Answer in Codex's hook format." },
+    ],
   },
   {
     name: 'bypass',

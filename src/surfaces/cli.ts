@@ -75,9 +75,10 @@ export interface CliOptions {
   // run or when zero or several target flags were given (installRefusal handles those).
   installTarget: InstallTarget | null;
   // The host whose protocol `stop-hook` answers in. 'cursor' emits Cursor's followup_message
-  // protocol instead of Claude's decision: block. Set by --cursor on the stop-hook command, and
-  // 'claude' otherwise.
-  stopHookHost: StopHookHost;
+  // protocol instead of Claude's decision: block, and 'codex' speaks Claude's protocol with Codex's
+  // words. Set by --cursor or --codex on the stop-hook command, and 'claude' otherwise. Null when
+  // stop-hook got both, which name two hosts: the command then refuses (STOP_HOOK_HOST_CONFLICT).
+  stopHookHost: StopHookHost | null;
   // check-only: run the judge's browser. Chromium's sandbox required, service workers blocked, and
   // every request outside the trusted origins aborted, so a blocked screen is a coverage gap.
   isolatedBrowser: boolean;
@@ -183,6 +184,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
   let claude = false;
   let claudeSkill = false;
   let cursor = false;
+  let codex = false;
   let docsCi = false;
   let branchRule = false;
   let browser = false;
@@ -335,6 +337,11 @@ export function parseCliArgs(argv: string[]): CliOptions {
       cursor = true;
       continue;
     }
+    if (token === '--codex') {
+      // On stop-hook: answer in Codex's protocol.
+      codex = true;
+      continue;
+    }
     if (token === '--browser') {
       browser = true;
       continue;
@@ -463,9 +470,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
   }
 
   const installTarget = resolveInstallTarget(command, { browser, overlay, claude, claudeSkill, cursor, ci, docsCi, branchRule });
-  // --cursor on stop-hook switches the output protocol. On install, it is consumed as a
-  // target flag and stopHookHost stays 'claude' so the two uses never collide.
-  const stopHookHost: StopHookHost = command === 'stop-hook' && cursor ? 'cursor' : 'claude';
+  // --cursor or --codex on stop-hook switches the output protocol. On install, each is consumed
+  // as a target flag and stopHookHost stays 'claude' so the two uses never collide.
+  const stopHookHost = command === 'stop-hook' ? stopHookHostFrom(cursor, codex) : 'claude';
 
   return {
     command,
@@ -503,6 +510,24 @@ export function parseCliArgs(argv: string[]): CliOptions {
     transcripts,
   };
 }
+
+// The host a stop-hook command answers for. Both flags name two hosts, and no answer can be right
+// for both, so that is null.
+function stopHookHostFrom(cursor: boolean, codex: boolean): StopHookHost | null {
+  if (cursor && codex) {
+    return null;
+  }
+  return cursor ? 'cursor' : codex ? 'codex' : 'claude';
+}
+
+/**
+ * What `usabl stop-hook --cursor --codex` prints, on one line, before it exits 1. Exit 1 is a failed
+ * hook that does not block in Claude Code, in Cursor, or in Codex, and the stop goes on. It must
+ * never exit 2, which blocks in all three and would hold the person in a loop.
+ */
+export const STOP_HOOK_HOST_CONFLICT =
+  'stop-hook got both --cursor and --codex, so it cannot tell which assistant\'s hook format to answer in, ' +
+  'and nothing was checked on this stop. Keep only the flag for the assistant that runs this hook.';
 
 export function installRefusal(opts: CliOptions): { exitCode: 2; message: string } | null {
   // Only the install command has a target to resolve. Everything else passes through.

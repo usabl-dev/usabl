@@ -45,6 +45,7 @@ import {
   parseCliArgs,
   projectCli,
   ROOT_CONFIG,
+  STOP_HOOK_HOST_CONFLICT,
   type CliOptions,
 } from './surfaces/cli.js';
 import { preflightCli } from './surfaces/cli-commands.js';
@@ -699,10 +700,17 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
 
   if (opts.command === 'stop-hook') {
-    // The stable entry point wired into .claude/settings.json and .cursor/hooks.json.
-    // It reads stdin and hands off to the shared runner, which always returns 0 so a
-    // wedged hook can never block continuation through an exit code. --cursor switches
-    // the output protocol from Claude's decision: block to Cursor's followup_message.
+    // The stable entry point wired into .claude/settings.json, .cursor/hooks.json, and
+    // .codex/hooks.json. It reads stdin and hands off to the shared runner, which always returns
+    // 0 so a wedged hook can never block continuation through an exit code. --cursor switches
+    // the output protocol from Claude's decision: block to Cursor's followup_message, and
+    // --codex keeps Claude's protocol with Codex's words.
+    if (opts.stopHookHost === null) {
+      // Both flags name two hosts. Exit 1 is a failed hook that every host lets the stop go on
+      // after; exit 2 would block. stdin is not read, so nothing is checked.
+      process.stderr.write(`usabl: ${STOP_HOOK_HOST_CONFLICT}\n`);
+      return 1;
+    }
     return runStopHookFromStdin(await readStdin(), undefined, { host: opts.stopHookHost });
   }
 

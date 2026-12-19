@@ -70,6 +70,23 @@ describe('parseCliArgs install family', () => {
   });
 });
 
+describe('parseCliArgs stop-hook host', () => {
+  it('answers for Claude Code by default, and for Cursor or Codex with their flag', () => {
+    expect(parseCliArgs(['stop-hook']).stopHookHost).toBe('claude');
+    expect(parseCliArgs(['stop-hook', '--cursor']).stopHookHost).toBe('cursor');
+    expect(parseCliArgs(['stop-hook', '--codex']).stopHookHost).toBe('codex');
+  });
+
+  it('chooses no host when both flags are given, so the command refuses', () => {
+    expect(parseCliArgs(['stop-hook', '--cursor', '--codex']).stopHookHost).toBeNull();
+  });
+
+  it('never reads --codex on another command as a stop-hook host', () => {
+    expect(parseCliArgs(['install', '--codex']).stopHookHost).toBe('claude');
+    expect(parseCliArgs(['check', '--codex']).stopHookHost).toBe('claude');
+  });
+});
+
 describe('installRefusal', () => {
   it('names every target flag when refusing zero or multiple targets', () => {
     const zero = installRefusal(parseCliArgs(['install']));

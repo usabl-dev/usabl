@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Stop-hook runner for Claude Code and Cursor protocol integration.
+ * Stop-hook runner for Claude Code, Cursor, and Codex protocol integration.
  * This unit projects existing trust signals and prints protocol output only.
  * It must never block via exit code or mint a verdict outside the gate.
  *
@@ -10,6 +10,9 @@
  *                          {} to allow it to finish. Cursor's stop event receives
  *                          {"status":"...","loop_count":N} on stdin; loop_count > 0
  *                          maps to stopHookActive to prevent recursive loops.
+ *   Codex (--codex):       Claude Code's protocol, read and written the same way. Codex marks a
+ *                          hook as failed when its stdout is anything but one JSON object, so
+ *                          every answer is empty or one object.
  */
 import { readStdin } from './read-stdin.js';
 import { execFile, execFileSync } from 'node:child_process';
@@ -235,17 +238,26 @@ const SESSION_ID_FIX =
   '(Claude Code sends session_id, Cursor sends conversation_id). Each stop goes without the drift ' +
   'comparison until then.';
 
+// The same fix in Codex mode, which names only Codex's file and command.
+const CODEX_SESSION_ID_FIX =
+  'run the hook from Codex: Codex sends session_id in its Stop hook input. Use the command usabl install --codex ' +
+  'writes in .codex/hooks.json. Each stop goes without the drift comparison until then.';
+
+function sessionIdFix(host: StopHookHost): string {
+  return host === 'codex' ? CODEX_SESSION_ID_FIX : SESSION_ID_FIX;
+}
+
 // A session id usabl can key pins by, or the notice that says why it could not. The id the input
 // carried is a value someone else wrote, so the notice prints it only inside the frame.
-function parseSessionId(raw: string | null): { sessionId: string } | { notice: PinNotice } {
+function parseSessionId(raw: string | null, fix: string = SESSION_ID_FIX): { sessionId: string } | { notice: PinNotice } {
   if (raw === null) {
-    return { notice: pinsNotUsed('the hook input carried no session id', SESSION_ID_FIX) };
+    return { notice: pinsNotUsed('the hook input carried no session id', fix) };
   }
   const candidate = raw.trim();
   const safePattern = /^[A-Za-z0-9._-]{1,128}$/;
   if (!safePattern.test(candidate) || candidate.includes('..')) {
     return {
-      notice: pinsNotUsed('the session id in the hook input is not one usabl can use as a file name', SESSION_ID_FIX, [
+      notice: pinsNotUsed('the session id in the hook input is not one usabl can use as a file name', fix, [
         `session_id: ${JSON.stringify(raw)}`,
       ]),
     };
@@ -1404,7 +1416,7 @@ export interface StopHookRunnerPortOptions {
   env?: Record<string, string | undefined>;
   // The folder the hook starts in. Absent means the process working directory. The hook works in
   // the repository root above it. CLAUDE_PROJECT_DIR, when it names a folder inside a work tree,
-  // comes first. See hookRepository.
+  // comes first, except for Codex. See hookRepository.
   startDir?: string;
   // True for the stop-hook command, which runs in a process of its own. The deadline counts from
   // the start of the process, so ports built inside a long-lived process, such as a test worker,
@@ -1486,14 +1498,13 @@ function endChildProcesses(folders: readonly string[]): void {
   }
 }
 
-function realDeadline(env: Record<string, string | undefined>): StopHookDeadlinePort {
+function realDeadline(env: Record<string, string | undefined>, projectDir: string | null): StopHookDeadlinePort {
   return {
     timeoutSetting: env[STOP_HOOK_TIMEOUT_ENV],
     elapsedMs: () => process.uptime() * 1000,
     startTimer: startRealTimer,
     endProcess: async () => {
       await Promise.all([drained(process.stdout), drained(process.stderr)]);
-      const projectDir = claudeProjectDir(env);
       endChildProcesses(projectDir === null ? [process.cwd()] : [process.cwd(), projectDir]);
       process.exit(0);
     },
@@ -1526,7 +1537,8 @@ function claudeProjectDir(env: Record<string, string | undefined>): string | nul
  * `ownFolderInstead` is true so every decision says which repository it checked: the hook's folder
  * follows the assistant, so that may not be the repository the session changed. When neither is in
  * a work tree, the hook says so, naming CLAUDE_PROJECT_DIR when it was set, as before. The rule is
- * the same for both protocols.
+ * the same for Claude Code and Cursor. Codex mode passes no project folder, so the hook works in the
+ * repository above its own folder (see makeStopHookRunnerPorts).
  */
 function hookRepository(projectDir: string | null, ownDir: string, budget?: GitBudget): HookRepository {
   if (projectDir === null) {
@@ -1544,14 +1556,18 @@ export function makeStopHookRunnerPorts(options: StopHookRunnerPortOptions = {})
   const uid = options.uid === undefined ? currentUid() : options.uid;
   const env = options.env ?? process.env;
   const dir = resolveSessionPinDir({ env, tmpDir: tmpdir(), uid });
-  const deadline = options.deadline === true ? realDeadline(env) : null;
+  // Codex sets no project folder variable, so a CLAUDE_PROJECT_DIR in its environment was left by
+  // another tool and names another project. Reading it would check the wrong repository. Codex runs
+  // the hook in the session's working directory, so the hook works in the repository above it.
+  const projectDir = options.host === 'codex' ? null : claudeProjectDir(env);
+  const deadline = options.deadline === true ? realDeadline(env, projectDir) : null;
   const budget =
     deadline === null
       ? undefined
       : () =>
           runnerDeadlineSeconds(hostLimit(deadline.timeoutSetting, options.host ?? 'claude').seconds) * 1000 -
           deadline.elapsedMs();
-  const repository = options.repository ?? hookRepository(claudeProjectDir(env), options.startDir ?? process.cwd(), budget);
+  const repository = options.repository ?? hookRepository(projectDir, options.startDir ?? process.cwd(), budget);
   const { root, inRepository, ownFolderInstead } = repository;
   // Every path this stop's readers refused because it is not a regular file. See readRefusals.
   const refusals: ReadRefusals = new Set();
@@ -1594,7 +1610,7 @@ export interface StopHookOptions {
 
 const DEFAULT_OPTIONS: StopHookOptions = { host: 'claude' };
 
-// Protocol-aware block emitter. Claude uses decision: block, Cursor uses followup_message.
+// Protocol-aware block emitter. Claude and Codex use decision: block, Cursor uses followup_message.
 async function emitProtocolBlock(ports: StopHookRunnerPorts, reason: string, options: StopHookOptions): Promise<void> {
   // A block says first which paths the stop did not read, so the fix is named with the block.
   const refused = ports.readRefusals?.() ?? [];
@@ -2202,7 +2218,7 @@ async function runStopChecks(
     let judgedPins: SessionPins | null = null;
     // The session's accepted debt pin, when this stop recorded or compared pins. See SessionDebt.
     let debt: SessionDebt | null = null;
-    const parsedSession = parseSessionId(input.sessionId);
+    const parsedSession = parseSessionId(input.sessionId, sessionIdFix(hookOptions.host));
     if ('notice' in parsedSession) {
       // No usable session id means no pins to compare. That is never silent: an allow on this stop
       // says session drift was not checked, and the notice says why.
@@ -2606,6 +2622,14 @@ const INVALID_INPUT_MESSAGE =
   'Next: check the hook command in .claude/settings.json or .cursor/hooks.json, run usabl doctor, ' +
   'and run usabl check before you call this change accessible.';
 
+// The same note in Codex mode. The --codex flag says Codex sent it, so it names Codex's file, and
+// says that a changed hook needs trust again, since Codex skips it without a word until then.
+const CODEX_INVALID_INPUT_MESSAGE =
+  'NOT verified - the stop hook got input it could not read, so the stop went through and nothing was checked on this stop. ' +
+  'Next: check the hook command in .codex/hooks.json, run usabl doctor, ' +
+  'and run usabl check before you call this change accessible. ' +
+  'If you change the hook, Codex skips it until each developer trusts it again with /hooks in Codex.';
+
 export async function runStopHookFromStdin(
   stdinText: string,
   // Absent for the stop-hook command, which builds its own ports with the deadline on and runs the
@@ -2634,7 +2658,7 @@ export async function runStopHookFromStdin(
     // Cursor sends a different stdin shape (status, loop_count) than Claude (stop_hook_active, session_id).
     input = options.host === 'cursor' ? parseCursorStopInput(parsed) : parseStopHookInput(parsed);
   } catch {
-    await emitProtocolAllow(own, { message: INVALID_INPUT_MESSAGE }, options);
+    await emitProtocolAllow(own, { message: options.host === 'codex' ? CODEX_INVALID_INPUT_MESSAGE : INVALID_INPUT_MESSAGE }, options);
     return 0;
   }
   if (searchOutOfTime && own.deadline !== undefined) {

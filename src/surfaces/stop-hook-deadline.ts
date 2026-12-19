@@ -11,10 +11,11 @@
  * claimed it, the deadline waits a short time for them to finish it and writes nothing.
  *
  * The host's limit reaches the runner through the USABL_STOP_HOOK_TIMEOUT environment variable,
- * which the generated Claude Code hook command sets to the same number as the hook's `timeout`.
- * When the variable is unset or unusable, the runner plans to the host's own default: the timeout
- * usabl install --cursor writes for Cursor, and Claude Code's default for a command hook for
- * Claude. This module only computes numbers and fixed text. It decides no verdict.
+ * which the generated Claude Code and Codex hook commands set to the same number as the hook's
+ * `timeout`. When the variable is unset or unusable, the runner plans to the host's own default:
+ * the timeout usabl install --cursor writes for Cursor, Claude Code's default for a command hook
+ * for Claude, and Codex's default hook timeout for Codex. This module only computes numbers and
+ * fixed text. It decides no verdict.
  */
 
 /**
@@ -40,6 +41,14 @@ export const CURSOR_STOP_TIMEOUT_SECONDS = 300;
  * answers, as it could before usabl kept a deadline, until usabl install --claude runs again.
  */
 export const CLAUDE_DEFAULT_HOOK_TIMEOUT_SECONDS = 600;
+
+/**
+ * The limit the runner plans to for a Codex hook command that sets no limit, in seconds. Codex's
+ * hooks documentation gives 600 seconds as the timeout of a hook with no `timeout` field. The
+ * command usabl install --codex writes always sets one, so this applies only to a command a
+ * person changed.
+ */
+export const CODEX_DEFAULT_HOOK_TIMEOUT_SECONDS = 600;
 
 /**
  * The time left between the runner's deadline and the host's limit, in seconds. It covers npm
@@ -68,7 +77,7 @@ export const ANSWER_FINISH_WAIT_MS = 10_000;
 const SECONDS_PATTERN = /^[1-9][0-9]{0,5}$/;
 
 /** Where the host limit came from. Each source has its own words in the message. */
-export type HostLimitSource = 'hook' | 'claude-default' | 'cursor-install';
+export type HostLimitSource = 'hook' | 'claude-default' | 'cursor-install' | 'codex-default';
 
 export interface HostLimit {
   seconds: number;
@@ -93,6 +102,9 @@ export function hostLimit(setting: string | undefined, host: StopHookHost): Host
     return { seconds, source: 'hook', ignored: false };
   }
   const ignored = setting !== undefined;
+  if (host === 'codex') {
+    return { seconds: CODEX_DEFAULT_HOOK_TIMEOUT_SECONDS, source: 'codex-default', ignored };
+  }
   return host === 'cursor'
     ? { seconds: CURSOR_STOP_TIMEOUT_SECONDS, source: 'cursor-install', ignored }
     : { seconds: CLAUDE_DEFAULT_HOOK_TIMEOUT_SECONDS, source: 'claude-default', ignored };
@@ -155,10 +167,25 @@ function limitSource(limit: HostLimit): string {
       unusedSettingReason(limit, `because .cursor/hooks/usabl-stop.sh passes no ${STOP_HOOK_TIMEOUT_ENV}`)
     );
   }
+  if (limit.source === 'codex-default') {
+    return `Codex's default, ${unusedSettingReason(limit, `because the hook command sets no ${STOP_HOOK_TIMEOUT_ENV}`)}`;
+  }
   return `Claude Code's default, ${unusedSettingReason(limit, `because the hook command sets no ${STOP_HOOK_TIMEOUT_ENV}`)}`;
 }
 
+// Codex ties a developer's trust in a hook to its exact command and timeout, and skips a hook
+// nobody trusted without a word. A step that changes either one must say so, or the person would
+// believe the hook still runs.
+const CODEX_TRUST_AGAIN =
+  'Codex treats a changed hook as a new one: it skips the hook until each developer trusts it again with /hooks in Codex.';
+
 function raiseStep(host: StopHookHost): string {
+  if (host === 'codex') {
+    return (
+      'To raise the limit, set the usabl Stop hook\'s "timeout" in .codex/hooks.json, then run usabl install --codex ' +
+      `so ${STOP_HOOK_TIMEOUT_ENV} in its command matches it. ${CODEX_TRUST_AGAIN}`
+    );
+  }
   if (host === 'cursor') {
     return (
       'To raise the limit, set the usabl stop hook\'s "timeout" in .cursor/hooks.json, then run usabl install --cursor again, ' +
@@ -202,6 +229,10 @@ export function deadlineMessage(input: DeadlineMessageInput): string {
   if (input.limit.source === 'claude-default') {
     // The hook states no limit, so usabl planned to Claude Code's default.
     lines.push('Run usabl install --claude again so the hook states its time limit.');
+  }
+  if (input.limit.source === 'codex-default') {
+    // The hook states no limit, so usabl planned to Codex's default.
+    lines.push(`Run usabl install --codex again so the hook states its time limit. ${CODEX_TRUST_AGAIN}`);
   }
   return lines.join('\n');
 }
