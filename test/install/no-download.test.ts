@@ -48,6 +48,7 @@ import {
   writeCursor,
 } from '../../src/install/cursor.js';
 import { CODEX_STOP_HOOK_COMMAND } from '../../src/install/codex.js';
+import { CODEX_CHECK_SKILL_CONTENTS, CODEX_FIX_SKILL_CONTENTS } from '../../src/install/codex-skill.js';
 import { USABL_NOT_INSTALLED_LINE, USABL_RUN } from '../../src/install/usabl-command.js';
 import { matchGlob } from '../../src/primitives/match-glob.js';
 import { collectDoctorReport } from '../../src/doctor/index.js';
@@ -148,6 +149,8 @@ describe('every generated command runs usabl with npm exec --no', () => {
     ['Codex Stop hook command', CODEX_STOP_HOOK_COMMAND],
     ['usabl-check skill', CLAUDE_SKILL_CONTENTS],
     ['usabl-fix skill', CLAUDE_FIX_SKILL_CONTENTS],
+    ['Codex usabl-check skill', CODEX_CHECK_SKILL_CONTENTS],
+    ['Codex usabl-fix skill', CODEX_FIX_SKILL_CONTENTS],
     ['Cursor stop script', CURSOR_STOP_SCRIPT],
     ['Cursor command', CURSOR_COMMAND_CONTENTS],
     ['Cursor rule', buildCursorRuleContents(DEFAULT_CURSOR_UI_FILE_GLOBS)],
@@ -169,7 +172,14 @@ describe('every generated command runs usabl with npm exec --no', () => {
   });
 
   it('the skills and Cursor files say what to do when usabl is not installed, and never to download it', () => {
-    for (const text of [CLAUDE_SKILL_CONTENTS, CLAUDE_FIX_SKILL_CONTENTS, CURSOR_COMMAND_CONTENTS, buildCursorRuleContents(['src/**'])]) {
+    for (const text of [
+      CLAUDE_SKILL_CONTENTS,
+      CLAUDE_FIX_SKILL_CONTENTS,
+      CODEX_CHECK_SKILL_CONTENTS,
+      CODEX_FIX_SKILL_CONTENTS,
+      CURSOR_COMMAND_CONTENTS,
+      buildCursorRuleContents(['src/**']),
+    ]) {
       expect(text).toContain('usabl is not installed in this project');
       expect(text).toContain('Do not install or download a package named usabl');
       // npm prints one of two messages for a missing package, depending on the version on the

@@ -25,6 +25,13 @@ import {
   CLAUDE_SKILL_CONTENTS,
   CLAUDE_SKILL_PATH,
 } from '../../src/install/claude-skill.js';
+import {
+  CODEX_CHECK_SKILL_CONTENTS,
+  CODEX_CHECK_SKILL_PATH,
+  CODEX_FIX_SKILL_CONTENTS,
+  CODEX_FIX_SKILL_PATH,
+} from '../../src/install/codex-skill.js';
+import { CODEX_HOOKS_PATH } from '../../src/install/codex.js';
 import { CURSOR_COMMAND_CONTENTS, CURSOR_COMMAND_PATH, CURSOR_HOOKS_JSON_PATH, CURSOR_RULE_CONTENTS, CURSOR_RULE_PATH, CURSOR_STOP_SCRIPT, CURSOR_STOP_SCRIPT_PATH } from '../../src/install/cursor.js';
 
 describe('usabl install command wiring', () => {
@@ -120,6 +127,32 @@ describe('usabl install command wiring', () => {
     );
     // The other skill stays canonical.
     expect(await readFile(join(workspace, CLAUDE_FIX_SKILL_PATH), 'utf8')).toBe(CLAUDE_FIX_SKILL_CONTENTS);
+  });
+
+  it('routes --codex-skill to the codex-skill generator and writes both Codex skill files', async () => {
+    // The nested .agents/skills folders must be created by the install filesystem before the
+    // write. A mis-route to the Codex Stop hook generator would leave these files missing.
+    const code = await main(['install', '--codex-skill']);
+    expect(code).toBe(0);
+    expect(await readFile(join(workspace, CODEX_CHECK_SKILL_PATH), 'utf8')).toBe(CODEX_CHECK_SKILL_CONTENTS);
+    expect(await readFile(join(workspace, CODEX_FIX_SKILL_PATH), 'utf8')).toBe(CODEX_FIX_SKILL_CONTENTS);
+    // --codex-skill writes the skills only. It must not also write the Codex hook or a Claude skill.
+    await expect(readFile(join(workspace, CODEX_HOOKS_PATH), 'utf8')).rejects.toThrow();
+    await expect(readFile(join(workspace, CLAUDE_SKILL_PATH), 'utf8')).rejects.toThrow();
+  });
+
+  it('--codex-skill is a no-op on a clean second run and refuses (exit 2) when one skill differs', async () => {
+    expect(await main(['install', '--codex-skill'])).toBe(0);
+    expect(await main(['install', '--codex-skill'])).toBe(0);
+    expect(await readFile(join(workspace, CODEX_CHECK_SKILL_PATH), 'utf8')).toBe(CODEX_CHECK_SKILL_CONTENTS);
+    expect(await readFile(join(workspace, CODEX_FIX_SKILL_PATH), 'utf8')).toBe(CODEX_FIX_SKILL_CONTENTS);
+
+    // Make usabl-fix differ. The command refuses that one and leaves usabl-check canonical.
+    const edited = '---\nname: usabl-fix\ndescription: Edited.\n---\n\nEdited.\n';
+    await writeFile(join(workspace, CODEX_FIX_SKILL_PATH), edited, 'utf8');
+    expect(await main(['install', '--codex-skill'])).toBe(2);
+    expect(await readFile(join(workspace, CODEX_FIX_SKILL_PATH), 'utf8')).toBe(edited);
+    expect(await readFile(join(workspace, CODEX_CHECK_SKILL_PATH), 'utf8')).toBe(CODEX_CHECK_SKILL_CONTENTS);
   });
 
   it('routes --ci to the ci generator and writes the gate workflow, not a --trusted-ref refusal', async () => {

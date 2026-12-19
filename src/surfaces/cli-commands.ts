@@ -228,6 +228,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       { name: '--claude-skill', help: 'Target: the /usabl-check and /usabl-fix skills.' },
       { name: '--cursor', help: 'Target: the Cursor stop hook, command, and rule.' },
       { name: '--codex', help: 'Target: the Codex Stop hook in .codex/hooks.json.' },
+      { name: '--codex-skill', help: 'Target: the usabl-check and usabl-fix skills for Codex.' },
       { name: '--ci', help: 'Target: the pull request gate for GitHub Actions.' },
       { name: '--docs-ci', help: 'Target: the docs gate for GitHub Actions.' },
       {
