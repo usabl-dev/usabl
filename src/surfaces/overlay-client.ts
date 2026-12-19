@@ -2638,18 +2638,32 @@ export const overlayClientSource = `(() => {
     return Boolean(root) && root.activeElement === target;
   }
 
+  // The element that holds focus, followed into open shadow roots, so a move between two controls
+  // inside the inspector or inside a page component counts as a move.
+  function deepActiveElement() {
+    let active = document.activeElement;
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+      active = active.shadowRoot.activeElement;
+    }
+    return active;
+  }
+
   // What to say when the flagged element does not hold focus, chosen by where focus is now. The
-  // label is page text, so it only ever reaches the status as a text node.
+  // label is page text, so it only ever reaches the status as a text node. stayed means focus did
+  // not move at all, so it never reached the element.
   function focusNotHeldText(label, stayed) {
     const active = document.activeElement;
-    if (state.host && active === state.host) {
-      return stayed
-        ? 'Keyboard focus is not on ' + label + '. The page did not let it keep focus, so it may be '
-          + 'disabled, hidden, or replaced. Keyboard focus is still in the usabl panel. '
-          + 'Check the element on the page, then try again.'
-        : 'Keyboard focus is not on ' + label + '. The page did not let it keep focus, so it may have been '
-          + 'removed, replaced, or hidden. Keyboard focus moved back to the usabl panel. '
-          + 'Check what the page does when this element gets focus, then try again.';
+    const inInspector = Boolean(state.host) && active === state.host;
+    if (stayed) {
+      return 'Keyboard focus did not move to ' + label + '. The page did not let it take focus, so it may be '
+        + 'disabled, hidden, or replaced. '
+        + (inInspector ? 'Keyboard focus is still in the usabl panel. ' : 'Keyboard focus is where it was. ')
+        + 'Check the element on the page, then try again.';
+    }
+    if (inInspector) {
+      return 'Keyboard focus is not on ' + label + '. The page did not let it keep focus, so it may have been '
+        + 'removed, replaced, or hidden. Keyboard focus moved back to the usabl panel. '
+        + 'Check what the page does when this element gets focus, then try again.';
     }
     if (active && active !== document.body) {
       return 'Keyboard focus did not stay on ' + label + '. The page moved it to another element as soon as '
@@ -2701,6 +2715,7 @@ export const overlayClientSource = `(() => {
         }
       });
     }
+    let focusBefore = null;
     try {
       // An element that is not already in the tab order (tabIndex < 0: a non-focusable node, or one
       // the page parked at -1) gets a temporary tabindex of 0 rather than -1. Both let us focus it by
@@ -2716,6 +2731,7 @@ export const overlayClientSource = `(() => {
         state.borrowedTabindex = { node: target, previous };
         target.setAttribute('tabindex', '0');
       }
+      focusBefore = deepActiveElement();
       target.focus({ preventScroll: true });
     } catch (_error) {
       releaseBorrowedTabindex();
@@ -2729,8 +2745,12 @@ export const overlayClientSource = `(() => {
     if (!holdsFocus(target)) {
       releaseBorrowedTabindex();
       const host = state.host;
-      // Focus never left the inspector when the browser ignored the request outright.
-      const stayed = Boolean(host) && document.activeElement === host;
+      // The browser ignored the request outright, so focus never moved. It stays where it was, in the
+      // panel or, when a browser did not focus the pressed action, in the page.
+      if (deepActiveElement() === focusBefore) {
+        setLocateStatus(focusNotHeldText(elementLabel(finding, found.selector), true), '');
+        return;
+      }
       const onDocument = () => !document.activeElement || document.activeElement === document.body;
       // Focus fell to the document because the node left mid focus or dropped it. Put it back on the
       // action the user pressed. A route change from the page's focus handler can rebuild the panel
@@ -2753,7 +2773,7 @@ export const overlayClientSource = `(() => {
           }
         }
       }
-      setLocateStatus(focusNotHeldText(elementLabel(finding, found.selector), stayed), '');
+      setLocateStatus(focusNotHeldText(elementLabel(finding, found.selector), false), '');
       return;
     }
     // Focus landed, so wire Escape to send it back to the button that moved it. Only after a real

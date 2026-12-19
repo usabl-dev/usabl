@@ -4383,8 +4383,12 @@ async function locateStatus(page: Page): Promise<string> {
 const focusMovedText = (label: string): string =>
   `Keyboard focus moved to ${label}. Press Escape to return to the usabl panel.`;
 const focusRefusedText = (label: string): string =>
-  `Keyboard focus is not on ${label}. The page did not let it keep focus, so it may be `
+  `Keyboard focus did not move to ${label}. The page did not let it take focus, so it may be `
   + 'disabled, hidden, or replaced. Keyboard focus is still in the usabl panel. '
+  + 'Check the element on the page, then try again.';
+const focusUnmovedText = (label: string): string =>
+  `Keyboard focus did not move to ${label}. The page did not let it take focus, so it may be `
+  + 'disabled, hidden, or replaced. Keyboard focus is where it was. '
   + 'Check the element on the page, then try again.';
 const focusReturnedText = (label: string): string =>
   `Keyboard focus is not on ${label}. The page did not let it keep focus, so it may have been `
@@ -4554,6 +4558,34 @@ describe('Move focus to it reports only a focus move that happened', { timeout: 
 
     expect(await focusedElement(page)).toBe('body');
     expect(await locateStatus(page)).toBe(focusNowhereText('View cluster details'));
+
+    await page.context().close();
+  });
+
+  it('leaves focus where it was in the page when the action runs without taking focus', async () => {
+    const page = await mount(projectOverlay(result()), { path: '/clusters' });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
+    // A browser that does not focus a button on a mouse click leaves focus in the page while the
+    // action runs. Page code clicking the action stands in for that here.
+    await page.evaluate(() => {
+      const input = document.createElement('input');
+      input.id = 'page-input';
+      input.setAttribute('aria-label', 'Search');
+      document.querySelector('main')?.appendChild(input);
+      (document.getElementById('cluster-details') as HTMLButtonElement).disabled = true;
+      input.focus();
+    });
+    expect(await focusedElement(page)).toBe('#page-input');
+    await page.locator(OVERLAY).evaluate((host) => {
+      const move = Array.from((host as HTMLElement).shadowRoot?.querySelectorAll('button') ?? []).find(
+        (button) => button.textContent === 'Move focus to it',
+      );
+      (move as HTMLButtonElement).click();
+    });
+
+    expect(await focusedElement(page)).toBe('#page-input');
+    expect(await locateStatus(page)).toBe(focusUnmovedText('View cluster details'));
 
     await page.context().close();
   });
