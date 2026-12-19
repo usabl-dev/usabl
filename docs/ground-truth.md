@@ -6697,9 +6697,17 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
   corresponding directory in the main checkout." Codex does not read a linked worktree's own
   `.codex` hook declarations. It reads them from the same folder in the main checkout, and its
   trust key holds that path. So the hook runs in a linked worktree only when the main checkout's
-  working tree has `.codex/hooks.json` with the hook. In Codex's default sandbox, `.codex` is
-  read-only for commands the agent runs, so a person runs `usabl install --codex` in their own
-  terminal.
+  working tree has `.codex/hooks.json` with the hook. usabl learns whether the folder is in a
+  linked worktree from git: it runs `git rev-parse --git-dir --git-common-dir` and compares the
+  two folders git prints, with links resolved. It reads no file outside the project, and no path
+  git prints reaches any output. In a linked worktree, the message of a write, an update, or an
+  already-wired file adds the line "Note: this folder is a linked Git worktree. Codex does not
+  read a linked worktree's own hooks file. It reads the one in the main checkout. So Codex runs
+  the hook in this worktree only after the main checkout has .codex/hooks.json with the hook.
+  Commit the file and bring it into the main checkout." before any hooks-off warning, and
+  `usabl doctor` reports a right file as unknown (section 11.9). When git cannot tell, as outside
+  a repository, usabl adds no note. In Codex's default sandbox, `.codex` is read-only for
+  commands the agent runs, so a person runs `usabl install --codex` in their own terminal.
 - Turning Codex hooks off. `[features]` with `hooks = false` in `config.toml` turns Codex hooks
   off; `codex_hooks` is the older name for the same key. The installer does not take that line
   for a hook declaration. When the project's `.codex/config.toml` sets `hooks` or `codex_hooks`
@@ -6721,8 +6729,10 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
   indentation. Only the exact command for a whole number of seconds is usabl's own. When
   `.codex/config.toml` declares hooks inline (a table header or a key at the start of a line that
   starts with `hooks`, other than the `[hooks.state...]` trust tables and a bare `hooks = true`
-  or `hooks = false` line, which is the switch above and not a declaration; a quoted first key
-  segment that holds a backslash counts, since an escape in it can spell `hooks`), it refuses,
+  or `hooks = false` line, which is the switch above and not a declaration; a double-quoted first
+  key segment that holds a backslash counts, since an escape in it can spell `hooks`, and a
+  single-quoted one is a literal string with no escapes, so it counts only when its text is
+  exactly `hooks`), it refuses,
   because Codex
   loads hooks from both files and usabl cannot read TOML, and prints the hook as a
   `[[hooks.Stop]]` table with a `[[hooks.Stop.hooks]]` sub-table to add by hand. Each message
@@ -7896,7 +7906,15 @@ when it stops. It loads project hooks only in a project you trust. To check, run
 When the file is right but `.codex/config.toml` sets `hooks` or `codex_hooks` to false, the row is
 unknown, never wired, with "usabl cannot confirm that Codex runs this hook: .codex/config.toml sets
 hooks or codex_hooks to false. Under [features], that setting turns Codex hooks off. Remove the
-line, or set it to true." It is missing with no file or no usabl Stop hook,
+line, or set it to true." When the file is right, hooks are not turned off, and the folder is a
+linked Git worktree, the row is unknown, never wired, with "usabl cannot confirm that Codex runs
+this hook here: this folder is a linked Git worktree. Codex does not read a linked worktree's own
+hooks file. It reads the one in the main checkout. Run usabl doctor in the main checkout, and run
+/hooks in Codex to check that the hook is trusted." When hooks are turned off too, the hooks-off
+step is the one shown. It is missing with no file or no usabl Stop hook, and missing when the
+`Stop` list has an entry with no hooks, with ".codex/hooks.json has no usabl Stop hook, and its
+Stop list has an entry with no hooks. usabl adds its hook only to an empty Stop list. Remove the
+entry, then run "usabl install --codex", and trust the hook with /hooks in Codex.",
 drifted for the time limit problems the Claude Code row reports, each step adding that Codex treats
 a changed hook as a new one that each developer trusts again, and unknown for a Stop hook usabl does
 not recognize, for anything else the installer refuses, or when `.codex/config.toml` declares hooks. Doctor never mints a verdict or a receipt.

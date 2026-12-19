@@ -8,7 +8,9 @@
   repository, and asks again when the hook's command or timeout changes, when its place among the
   Stop hooks changes, or when the repository moves to another folder. `usabl doctor` reports the
   hook, but it cannot see whether Codex trusts it. The installer warns, and doctor reports
-  unknown, when `.codex/config.toml` sets `hooks` or `codex_hooks` to false.
+  unknown, when `.codex/config.toml` sets `hooks` or `codex_hooks` to false. In a linked Git
+  worktree, where Codex reads the hooks file of the main checkout, the installer prints a note
+  that says so and doctor reports the hook as unknown.
 - The [homepage](https://usabl-dev.github.io/usabl/) shows how a button loses
   its accessible name and what changes when the name is restored.
 - We welcome outside pull requests. The [contributor guide](docs/guides/make-a-contribution.md)

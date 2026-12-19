@@ -577,10 +577,11 @@ re-baseline to green.
   may have left in the environment. A Stop hook declared in `.codex/config.toml` runs beside the
   one in `.codex/hooks.json`; usabl cannot read TOML, so the installer refuses when that file
   declares hooks. Its line test does not take a bare `hooks = true` or `hooks = false` line for a
-  declaration, because that is Codex's switch under `[features]`, and it counts a quoted key that
-  holds a backslash, which an escape could make spell `hooks`. `[features]` with `hooks = false`
-  turns Codex hooks off (`codex_hooks` is the older name). When the project's `.codex/config.toml`
-  sets either to false, the installer warns and `usabl doctor` reports the hook as unknown, never
+  declaration, because that is Codex's switch under `[features]`, and it counts a double-quoted
+  key that holds a backslash, which an escape could make spell `hooks`. A single-quoted key is a
+  literal string with no escapes, so it counts only when its text is exactly `hooks`.
+  `[features]` with `hooks = false` turns Codex hooks off (`codex_hooks` is the older name).
+  When the project's `.codex/config.toml` sets either to false, the installer warns and `usabl doctor` reports the hook as unknown, never
   wired. usabl does not read a person's own `~/.codex/config.toml`. Whether Codex runs hook
   commands inside its sandbox is not documented. In the default sandbox, `.codex` is read-only
   for commands the agent runs, so a person runs `usabl install --codex` in their own terminal.
@@ -600,7 +601,10 @@ re-baseline to green.
   from the corresponding directory in the main checkout." Codex does not read a linked worktree's
   own `.codex` hook declarations. It reads them from the same folder in the main checkout, and its
   trust key holds that path. So the hook runs in a linked worktree only when the main checkout's
-  working tree has `.codex/hooks.json` with the hook.
+  working tree has `.codex/hooks.json` with the hook. In a linked worktree, `usabl install --codex`
+  prints a note that says so, and `usabl doctor` reports the hook as unknown, never wired. usabl
+  learns this from git (`git rev-parse --git-dir --git-common-dir`), reads no file outside the
+  project, and puts no path git prints in any output.
 - Limit, stated plainly: the Claude Code command and the Cursor script earlier releases wrote
   set no `USABL_STOP_HOOK_TIMEOUT`, so a value the assistant's process inherits wins, for
   example one a person exported in a shell profile. If it is larger than the host's limit, the
