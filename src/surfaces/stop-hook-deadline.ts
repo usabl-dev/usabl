@@ -179,7 +179,16 @@ function limitSource(limit: HostLimit): string {
 const CODEX_TRUST_AGAIN =
   'Codex treats a changed hook as a new one: it skips the hook until each developer trusts it again with /hooks in Codex.';
 
-function raiseStep(host: StopHookHost): string {
+function raiseStep(limit: HostLimit, host: StopHookHost): string {
+  if (host === 'codex' && limit.source === 'codex-default') {
+    // The command sets no usable limit, so it is not the one usabl install --codex writes, and
+    // that command refuses to change it. Running it again would fix nothing.
+    return (
+      'The hook command in .codex/hooks.json is not the one usabl install --codex writes, so usabl install --codex will not change it. ' +
+      'Replace the command with the one usabl install --codex prints, and set the hook\'s "timeout" to the number of seconds in that command. ' +
+      CODEX_TRUST_AGAIN
+    );
+  }
   if (host === 'codex') {
     return (
       'To raise the limit, set the usabl Stop hook\'s "timeout" in .codex/hooks.json, then run usabl install --codex ' +
@@ -224,15 +233,11 @@ export function deadlineMessage(input: DeadlineMessageInput): string {
   }
   lines.push(
     `Next: narrow the change and stop again, or run ${input.checkCommand} by hand, or raise the limit in the hook settings. ` +
-      raiseStep(input.host),
+      raiseStep(input.limit, input.host),
   );
   if (input.limit.source === 'claude-default') {
     // The hook states no limit, so usabl planned to Claude Code's default.
     lines.push('Run usabl install --claude again so the hook states its time limit.');
-  }
-  if (input.limit.source === 'codex-default') {
-    // The hook states no limit, so usabl planned to Codex's default.
-    lines.push(`Run usabl install --codex again so the hook states its time limit. ${CODEX_TRUST_AGAIN}`);
   }
   return lines.join('\n');
 }

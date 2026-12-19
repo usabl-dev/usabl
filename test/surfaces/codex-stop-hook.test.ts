@@ -23,7 +23,12 @@ import {
   type StopHookOptions,
   type StopHookRunnerPorts,
 } from '../../src/surfaces/stop-hook-runner.js';
-import { CODEX_DEFAULT_HOOK_TIMEOUT_SECONDS, hostLimit, type StopHookDeadlinePort } from '../../src/surfaces/stop-hook-deadline.js';
+import {
+  CODEX_DEFAULT_HOOK_TIMEOUT_SECONDS,
+  deadlineMessage,
+  hostLimit,
+  type StopHookDeadlinePort,
+} from '../../src/surfaces/stop-hook-deadline.js';
 import { committedConfigBytes } from '../support/config-bytes.js';
 import { memoryPinStore } from '../support/memory-pin-store.js';
 
@@ -277,7 +282,97 @@ describe('Codex mode plans to Codex limits', () => {
     expect(deadline.state.requestedMs[0]).toBe((600 - 30) * 1000);
     const reason = String(codexAnswer(h.stdout())?.['reason']);
     expect(reason).toContain("Codex's default");
-    expect(reason).toContain('Run usabl install --codex again so the hook states its time limit.');
+    // The command sets no limit, so it is not the one usabl install --codex writes, and running
+    // that command again would refuse to change it. The step says to replace the command.
+    expect(reason).toContain(REPLACE_STEP);
+    expect(reason).not.toContain('Run usabl install --codex again');
+    expect(reason).toBe(codexDefaultMessage(UNSET_SOURCE, false));
+  });
+});
+
+// The parts of the Codex deadline message, typed out in full.
+const OUT_OF_TIME =
+  "NOT verified - usabl ran out of time: this stop took longer than usabl's own limit of 570 seconds, " +
+  'so usabl stopped the check before it could check the change. Nothing is proven about this change, and no receipt was saved.';
+const NEXT = 'Next: narrow the change and stop again, or run usabl check by hand, or raise the limit in the hook settings. ';
+const TRUST_AGAIN = 'Codex treats a changed hook as a new one: it skips the hook until each developer trusts it again with /hooks in Codex.';
+const REPLACE_STEP =
+  'The hook command in .codex/hooks.json is not the one usabl install --codex writes, so usabl install --codex will not change it. ' +
+  'Replace the command with the one usabl install --codex prints, and set the hook\'s "timeout" to the number of seconds in that command. ' +
+  TRUST_AGAIN;
+const UNSET_SOURCE = "Codex's default, because the hook command sets no USABL_STOP_HOOK_TIMEOUT";
+const IGNORED_SOURCE =
+  "Codex's default, because USABL_STOP_HOOK_TIMEOUT was set to a value that is not a whole number of seconds from 1 to 999999, so usabl ignored it";
+const CONTINUATION = 'usabl let this stop through without blocking again (continuation already active).';
+
+function codexDefaultMessage(source: string, continuation: boolean): string {
+  return [
+    OUT_OF_TIME,
+    `usabl's limit is the hook's limit of 600 seconds (${source}), less 30 seconds to answer before the assistant ends the hook.`,
+    ...(continuation ? [CONTINUATION] : []),
+    NEXT + REPLACE_STEP,
+  ].join('\n');
+}
+
+function occurrences(text: string, part: string): number {
+  return text.split(part).length - 1;
+}
+
+describe('the Codex deadline message', () => {
+  for (const [name, setting, source] of [
+    ['unset', undefined, UNSET_SOURCE],
+    ['set to a value usabl ignores', 'abc', IGNORED_SOURCE],
+  ] as const) {
+    it(`says to replace a command whose limit is ${name}, in full`, () => {
+      for (const continuation of [false, true]) {
+        const text = deadlineMessage({ limit: hostLimit(setting, 'codex'), host: 'codex', continuation, checkCommand: 'usabl check' });
+        expect(text).toBe(codexDefaultMessage(source, continuation));
+      }
+    });
+  }
+
+  it('keeps its step for a command that sets the limit, in full', () => {
+    const text = deadlineMessage({ limit: hostLimit('600', 'codex'), host: 'codex', continuation: false, checkCommand: 'usabl check' });
+    expect(text).toBe(
+      [
+        OUT_OF_TIME,
+        "usabl's limit is the hook's limit of 600 seconds (set by USABL_STOP_HOOK_TIMEOUT), less 30 seconds to answer before the assistant ends the hook.",
+        NEXT +
+          'To raise the limit, set the usabl Stop hook\'s "timeout" in .codex/hooks.json, then run usabl install --codex ' +
+          `so USABL_STOP_HOOK_TIMEOUT in its command matches it. ${TRUST_AGAIN}`,
+      ].join('\n'),
+    );
+  });
+
+  it('says once that a changed hook needs trust again', () => {
+    for (const setting of ['600', undefined, 'abc']) {
+      for (const continuation of [false, true]) {
+        const text = deadlineMessage({ limit: hostLimit(setting, 'codex'), host: 'codex', continuation, checkCommand: 'usabl check' });
+        expect(occurrences(text, TRUST_AGAIN)).toBe(1);
+        expect(occurrences(text, 'trusts it again')).toBe(1);
+      }
+    }
+  });
+
+  it('says once that a changed hook needs trust again in the answer the runner writes', async () => {
+    for (const setting of ['600', undefined, 'abc']) {
+      for (const active of [false, true]) {
+        const deadline = fakeDeadline(setting);
+        const h = harness({
+          deadline: deadline.port,
+          engine: () => {
+            deadline.fire();
+            return result();
+          },
+        });
+        expect(await runStopHookFromStdin(input(active), h.ports, CODEX)).toBe(0);
+        await settle();
+        const answer = codexAnswer(h.stdout());
+        const text = String(answer?.[active ? 'systemMessage' : 'reason']);
+        expect(text).toContain('ran out of time');
+        expect(occurrences(text, TRUST_AGAIN)).toBe(1);
+      }
+    }
   });
 });
 

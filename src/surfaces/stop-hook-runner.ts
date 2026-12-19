@@ -2941,6 +2941,8 @@ export async function runStopHookWorker(
   await close();
 }
 
+// This entry point is older than the Codex hook, and it reads --cursor only. The Codex hook runs
+// usabl stop-hook --codex through the command line, which reads --codex there.
 export async function main(): Promise<number> {
   const host: StopHookHost = process.argv.includes('--cursor') ? 'cursor' : 'claude';
   return runStopHookFromStdin(await readStdin(), undefined, { host });
