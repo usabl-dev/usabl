@@ -4366,9 +4366,16 @@ async function locateStatus(page: Page): Promise<string> {
 const focusMovedText = (label: string): string =>
   `Keyboard focus moved to ${label}. Press Escape to return to the usabl panel.`;
 const focusRefusedText = (label: string): string =>
-  `Keyboard focus did not move to ${label}. The page did not let it take focus, so it may be `
+  `Keyboard focus is not on ${label}. The page did not let it keep focus, so it may be `
   + 'disabled, hidden, or replaced. Keyboard focus is still in the usabl panel. '
   + 'Check the element on the page, then try again.';
+const focusReturnedText = (label: string): string =>
+  `Keyboard focus is not on ${label}. The page did not let it keep focus, so it may have been `
+  + 'removed, replaced, or hidden. Keyboard focus moved back to the usabl panel. '
+  + 'Check what the page does when this element gets focus, then try again.';
+const focusNowhereText = (label: string): string =>
+  `Keyboard focus is not on ${label}, and no element holds it now. The page did not let it keep `
+  + 'focus. Press Tab to move on, then check what the page does when this element gets focus.';
 const focusTakenText = (label: string): string =>
   `Keyboard focus did not stay on ${label}. The page moved it to another element as soon as it `
   + 'arrived. Check what the page does when this element gets focus, then try again.';
@@ -4462,7 +4469,74 @@ describe('Move focus to it reports only a focus move that happened', { timeout: 
     await panel.getByRole('button', { name: 'Move focus to it' }).click();
 
     expect(await focusedElement(page)).toBe('inspector:Move focus to it');
-    expect(await locateStatus(page)).toBe(focusRefusedText('View cluster details'));
+    expect(await locateStatus(page)).toBe(focusReturnedText('View cluster details'));
+
+    await page.context().close();
+  });
+
+  it('puts focus back on the action and says so when the page blurs the element as it takes focus', async () => {
+    const page = await mount(projectOverlay(result()), { path: '/clusters' });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
+    // The element takes focus and drops it at once, so focus falls to the document.
+    await page.evaluate(() => {
+      const target = document.getElementById('cluster-details') as HTMLElement;
+      target.addEventListener('focus', () => target.blur(), { once: true });
+    });
+    await panel.getByRole('button', { name: 'Move focus to it' }).click();
+
+    expect(await focusedElement(page)).toBe('inspector:Move focus to it');
+    expect(await locateStatus(page)).toBe(focusReturnedText('View cluster details'));
+
+    await page.context().close();
+  });
+
+  it('moves focus to the panel when the page removes the element and rebuilds the panel on a route change', async () => {
+    const page = await mount(projectOverlay(result()), { path: '/clusters' });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
+    // The focus handler removes the element and pushes a route. The route change rebuilds the
+    // panel, so the action that was pressed is gone too, and focus falls to the document.
+    await page.evaluate(() => {
+      const target = document.getElementById('cluster-details') as HTMLElement;
+      target.addEventListener(
+        'focus',
+        () => {
+          target.remove();
+          history.pushState({}, '', location.pathname);
+        },
+        { once: true },
+      );
+    });
+    await panel.getByRole('button', { name: 'Move focus to it' }).click();
+
+    expect(await focusedElement(page)).toBe('inspector:panel');
+    expect(await locateStatus(page)).toBe(focusReturnedText('View cluster details'));
+
+    await page.context().close();
+  });
+
+  it('says no element holds focus when the page removes the element and makes the panel inert', async () => {
+    const page = await mount(projectOverlay(result()), { path: '/clusters' });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
+    // A page that opens its own modal on focus can mark everything outside it inert. Then neither
+    // the action nor the panel can take focus back, and focus stays on the document.
+    await page.evaluate((selector) => {
+      const target = document.getElementById('cluster-details') as HTMLElement;
+      target.addEventListener(
+        'focus',
+        () => {
+          target.remove();
+          (document.querySelector(selector) as HTMLElement).inert = true;
+        },
+        { once: true },
+      );
+    }, OVERLAY);
+    await panel.getByRole('button', { name: 'Move focus to it' }).click();
+
+    expect(await focusedElement(page)).toBe('body');
+    expect(await locateStatus(page)).toBe(focusNowhereText('View cluster details'));
 
     await page.context().close();
   });

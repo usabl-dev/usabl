@@ -2636,6 +2636,27 @@ export const overlayClientSource = `(() => {
     return Boolean(root) && root.activeElement === target;
   }
 
+  // What to say when the flagged element does not hold focus, chosen by where focus is now. The
+  // label is page text, so it only ever reaches the status as a text node.
+  function focusNotHeldText(label, stayed) {
+    const active = document.activeElement;
+    if (state.host && active === state.host) {
+      return stayed
+        ? 'Keyboard focus is not on ' + label + '. The page did not let it keep focus, so it may be '
+          + 'disabled, hidden, or replaced. Keyboard focus is still in the usabl panel. '
+          + 'Check the element on the page, then try again.'
+        : 'Keyboard focus is not on ' + label + '. The page did not let it keep focus, so it may have been '
+          + 'removed, replaced, or hidden. Keyboard focus moved back to the usabl panel. '
+          + 'Check what the page does when this element gets focus, then try again.';
+    }
+    if (active && active !== document.body) {
+      return 'Keyboard focus did not stay on ' + label + '. The page moved it to another element as soon as '
+        + 'it arrived. Check what the page does when this element gets focus, then try again.';
+    }
+    return 'Keyboard focus is not on ' + label + ', and no element holds it now. The page did not let it '
+      + 'keep focus. Press Tab to move on, then check what the page does when this element gets focus.';
+  }
+
   // The explicit opt in. This moves real keyboard and assistive-technology focus onto the flagged
   // element so a screen reader user hears what the finding is about.
   function focusFinding(finding, returnTo) {
@@ -2705,26 +2726,32 @@ export const overlayClientSource = `(() => {
     // went before saying it moved or arming Escape.
     if (!holdsFocus(target)) {
       releaseBorrowedTabindex();
-      const active = document.activeElement;
-      // Focus fell to the document because the node left mid focus. Put it back on the action the
-      // user pressed. Focus the page moved to an element of its own stays where the page put it.
-      if ((!active || active === document.body) && returnTo && returnTo.isConnected) {
+      const host = state.host;
+      // Focus never left the inspector when the browser ignored the request outright.
+      const stayed = Boolean(host) && document.activeElement === host;
+      const onDocument = () => !document.activeElement || document.activeElement === document.body;
+      // Focus fell to the document because the node left mid focus or dropped it. Put it back on the
+      // action the user pressed. A route change from the page's focus handler can rebuild the panel
+      // and take that action away too, so the panel itself comes next, while it is shown. Focus the
+      // page moved to an element of its own stays where the page put it.
+      if (onDocument() && returnTo && returnTo.isConnected) {
         try {
           returnTo.focus();
         } catch (_error) {
-          // Nothing more to do. The status below still says what happened.
+          // The panel is tried next, and the status below says where focus is.
         }
       }
-      const label = elementLabel(finding, found.selector);
-      setLocateStatus(
-        state.host && document.activeElement === state.host
-          ? 'Keyboard focus did not move to ' + label + '. The page did not let it take focus, so it may be '
-            + 'disabled, hidden, or replaced. Keyboard focus is still in the usabl panel. '
-            + 'Check the element on the page, then try again.'
-          : 'Keyboard focus did not stay on ' + label + '. The page moved it to another element as soon as '
-            + 'it arrived. Check what the page does when this element gets focus, then try again.',
-        '',
-      );
+      if (onDocument() && host && host.isConnected && state.open && host.shadowRoot) {
+        const panel = host.shadowRoot.querySelector('.panel');
+        if (panel && !panel.hidden) {
+          try {
+            panel.focus();
+          } catch (_error) {
+            // The status below says where focus is.
+          }
+        }
+      }
+      setLocateStatus(focusNotHeldText(elementLabel(finding, found.selector), stayed), '');
       return;
     }
     // Focus landed, so wire Escape to send it back to the button that moved it. Only after a real
