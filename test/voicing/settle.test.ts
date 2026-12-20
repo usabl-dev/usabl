@@ -306,7 +306,7 @@ describe('a window that decides nothing', () => {
         fix: 'Check this announcement by hand. To let usabl check it, keep modal dialogs out of closed shadow roots, and keep the live region in the document until the step ends.',
       });
       expect(draft.why).toBe(
-        `In contract "delete-row-announces", after step 0, the live region record could not show whether an open modal dialog hid its messages: ${cause}.`,
+        `In contract "delete-row-announces", after step 0, the live region record could not show whether an open modal dialog hid a live region message: ${cause}.`,
       );
       expect(draft.why).not.toMatch(/screen reader|spoke|heard/i);
     }
@@ -321,7 +321,7 @@ describe('a window that decides nothing', () => {
     const [draft] = bothTiers(emptyFirst({ unsettled: { waitedMs: 2000 }, drainUndecidable: 'closed-shadow-modal' }));
 
     expect(draft?.why).toBe(
-      'In contract "delete-row-announces", after step 0, the page was still changing when usabl stopped waiting for it to settle, so focus and announcements were read before the page finished reacting; and the live region record could not show whether an open modal dialog hid its messages: a modal dialog is open inside a closed shadow root, so usabl cannot tell which live regions it hides from assistive technology.',
+      'In contract "delete-row-announces", after step 0, the page was still changing when usabl stopped waiting for it to settle, so focus and announcements were read before the page finished reacting; and the live region record could not show whether an open modal dialog hid a live region message: a modal dialog is open inside a closed shadow root, so usabl cannot tell which live regions it hides from assistive technology.',
     );
   });
 

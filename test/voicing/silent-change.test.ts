@@ -315,6 +315,12 @@ describe('the silent change rule in a flow requirement', () => {
 
     it('background announcements: the only speech came from a region that also wrote before the first step', async () => {
       const ticker = { live: [{ text: 'Updated 3 s ago', source: { region: 9, removalOnly: false } }] };
+      // A fresh ticker: the drain empties the list it is given.
+      const freshTicker = { live: [{ text: 'Updated 3 s ago', source: { region: 9, removalOnly: false } }] };
+      const [gap] = silent(await flowDrafts({ '#save': (world) => (addSavedText(world), say(world, 'Updated 4 s ago', 9)) }, undefined, freshTicker));
+      expect(gap?.why).toBe(
+        'usabl could not judge the step: the only live region messages in the window came from a live region that also wrote outside any step, so they may not come from this step.',
+      );
       expect(reasons(await flowDrafts({ '#save': (world) => (addSavedText(world), say(world, 'Updated 4 s ago', 9)) }, undefined, ticker))).toEqual([
         'background announcements',
       ]);
@@ -726,7 +732,8 @@ describe('judgeActionStep', () => {
 // Every fixed sentence comes before the step, whose selector can be long, so a surface that cuts
 // the text at its cap cuts the step and keeps the sentences that limit the claim.
 const SILENT_CHANGED = "The page changed outside the control's own state after step 0.";
-const SILENT_SAW = 'In the time the check watched, it saw no live region message, no focus move to a named control, and no new name on the control that kept focus.';
+const SILENT_SAW =
+  'In the time the check watched, it saw no live region message, no focus move to an element that has a name and a role other than generic or none, and no new name on the control that received the action while that control has focus.';
 const SILENT_NO_SCREEN_READER = 'The check does not run a screen reader, so it cannot say what one announced.';
 // A selector of 300 characters, as a path read from a deep page can be.
 const LONG_PATH = `${'div:nth-child(2) > '.repeat(15)}button#save-row`;

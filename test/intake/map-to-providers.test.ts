@@ -890,7 +890,7 @@ describe('mapRequirementsToProviders', () => {
     });
   });
 
-  describe('when the live region record cannot show whether an open modal dialog hid its messages', () => {
+  describe('when the live region record cannot show whether an open modal dialog hid a live region message', () => {
     const bundle = flowBundle({ type: 'flow', steps: [{ do: 'tab' }], expectedAnnouncement: 'Saved' });
 
     it('does not pass on a heard announcement, and names the cause', async () => {
@@ -912,11 +912,11 @@ describe('mapRequirementsToProviders', () => {
     it.each([
       [
         'closed-shadow-modal' as const,
-        'The live region record could not show whether an open modal dialog hid its messages: a modal dialog is open inside a closed shadow root, so usabl cannot tell which live regions it hides from assistive technology.',
+        'The live region record could not show whether an open modal dialog hid a live region message: a modal dialog is open inside a closed shadow root, so usabl cannot tell which live regions it hides from assistive technology.',
       ],
       [
         'changed-element-removed' as const,
-        'The live region record could not show whether an open modal dialog hid its messages: a modal dialog is open, and a live region that changed was removed before usabl could check whether the modal hid it.',
+        'The live region record could not show whether an open modal dialog hid a live region message: a modal dialog is open, and a live region that changed was removed before usabl could check whether the modal hid it.',
       ],
     ])('says only what the live region record could not show (%s)', async (undecidable, why) => {
       const provider = mapRequirementsToProviders(bundle)[0];

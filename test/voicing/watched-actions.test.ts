@@ -305,9 +305,10 @@ const change = { added: { StaticText: 1, status: 1 }, removed: {}, changed: {}, 
 // Every fixed sentence comes before the action, whose path can be long, so a surface that cuts the
 // text at its cap cuts the path and keeps the sentences that limit the claim.
 const WATCHED_CHANGED = "The page changed outside the control's own state after an action in the test.";
-const WATCHED_SAW = 'In the time the check watched, it saw no live region message, no focus move to a named control, and no new name on the control that kept focus.';
+const WATCHED_SAW =
+  'In the time the check watched, it saw no live region message, no focus move to an element that has a name and a role other than generic or none, and no new name on the control that received the action while that control has focus.';
 const WATCHED_NO_SCREEN_READER = 'The check does not run a screen reader, so it cannot say what one announced.';
-const WATCHED_EXPERIENCE = `${WATCHED_CHANGED} ${WATCHED_SAW} ${WATCHED_NO_SCREEN_READER} The action was the test's action 1, click on #save.`;
+const WATCHED_EXPERIENCE = `${WATCHED_CHANGED} ${WATCHED_SAW} ${WATCHED_NO_SCREEN_READER} The test's action 1 was: click on #save.`;
 const WATCHED_FIX =
   'Check this action with a screen reader. If the screen reader does not announce the outcome, announce the outcome in a live region that is shown, or move focus to a control whose name states the outcome. When a modal is open, put the live region inside the modal.';
 // A control path of 300 characters, as a path read from a deep page can be.
@@ -353,7 +354,7 @@ describe('the drafts of a watch', () => {
     expect(drafts[0]?.why).toContain('left the page');
     expect(drafts[0]?.why).toBe(`${watchedWhy('2 added, 0 removed, 0 changed')} The control left the page during the action.`);
     expect(drafts[0]?.whatUserExperiences).toBe(
-      `${WATCHED_CHANGED} ${WATCHED_SAW} ${WATCHED_NO_SCREEN_READER} The action was the test's action 2, Enter key on #save.`,
+      `${WATCHED_CHANGED} ${WATCHED_SAW} ${WATCHED_NO_SCREEN_READER} The test's action 2 was: Enter key on #save.`,
     );
   });
 
@@ -362,7 +363,7 @@ describe('the drafts of a watch', () => {
 
     expect(draft).toMatchObject({ rule: SILENT_CHANGE_RULE, confidence: 'fail', elementPath: 'action-3', evidence: { extra: { action: { number: 3, input: null, control: null } } } });
     expect(draft?.whatUserExperiences).toBe(
-      `${WATCHED_CHANGED} ${WATCHED_SAW} ${WATCHED_NO_SCREEN_READER} The action was the test's action 3, input on a control usabl could not read.`,
+      `${WATCHED_CHANGED} ${WATCHED_SAW} ${WATCHED_NO_SCREEN_READER} The test's action 3 was: input on a control usabl could not read.`,
     );
   });
 
@@ -387,7 +388,7 @@ describe('the drafts of a watch', () => {
       changed: {},
       controlLeftPage: true,
     });
-    expect(draft.whatUserExperiences).toBe(`${WATCHED_CHANGED} ${WATCHED_SAW} ${WATCHED_NO_SCREEN_READER} The action was the test's action 1, click on ${LONG_PATH}.`);
+    expect(draft.whatUserExperiences).toBe(`${WATCHED_CHANGED} ${WATCHED_SAW} ${WATCHED_NO_SCREEN_READER} The test's action 1 was: click on ${LONG_PATH}.`);
     // The text is longer than the cap, so both surfaces cut it.
     expect(draft.whatUserExperiences.length).toBeGreaterThan(TEXT_CAPS.experience);
 
@@ -427,7 +428,7 @@ describe('the drafts of a watch', () => {
       elementPath: '#save',
       elementName: null,
       role: 'button',
-      whatUserExperiences: "Whether a screen reader user hears what an action in the test changed is unknown. The action was the test's action 1, click on #save.",
+      whatUserExperiences: "Whether a screen reader user hears what an action in the test changed is unknown. The test's action 1 was: click on #save.",
       why: 'usabl could not judge the action: the live region record could not show whether an open modal dialog hid a message, or which live region wrote each message.',
       fix: 'Check this action by hand with a screen reader.',
       evidence: { extra: { action: { number: 1, input: 'click', control: '#save' }, reason: 'announcements undecidable' } },
@@ -450,7 +451,7 @@ describe('the drafts of a watch', () => {
     });
     expect(draft.evidence.extra).toEqual({ action: { number: 1, input: 'click', control: LONG_PATH }, reason: 'not settled' });
     expect(draft.whatUserExperiences).toBe(
-      `Whether a screen reader user hears what an action in the test changed is unknown. The action was the test's action 1, click on ${LONG_PATH}.`,
+      `Whether a screen reader user hears what an action in the test changed is unknown. The test's action 1 was: click on ${LONG_PATH}.`,
     );
     expect(draft.whatUserExperiences.length).toBeGreaterThan(TEXT_CAPS.experience);
 
@@ -460,6 +461,32 @@ describe('the drafts of a watch', () => {
       expect(surface).toContain('[shortened,');
       expect(surface).toContain('Whether a screen reader user hears what an action in the test changed is unknown.');
     }
+  });
+
+  it('calls the entries of the record live region messages in the background announcements gap', () => {
+    const [draft] = watchedActionDrafts(records([action(1, { kind: 'gap', reason: 'background announcements', detail: null })]), 'page');
+
+    expect(draft?.why).toBe(
+      'usabl could not judge the action: the only live region messages in the window came from a live region that also wrote outside any action, so they may not come from this action.',
+    );
+  });
+
+  it('keeps the sentence that the control left the page whole when a long read error is cut', () => {
+    const detail = 'the browser closed the page while the check read it '.repeat(10).trim();
+    expect(detail.length).toBeGreaterThanOrEqual(500);
+    const [draft] = watchedActionDrafts(records([action(1, { kind: 'gap', reason: 'read failed', detail }, { controlLeftPage: true })]), 'clusters');
+    if (draft === undefined) throw new Error('no silent change gap');
+
+    // The gap itself is the same one, on the same control, with the same reason.
+    expect(draft).toMatchObject({ rule: SILENT_CHANGE_RULE, layer: 'voicing', severity: 'serious', evidenceClass: 'preview', confidence: 'unverified', elementPath: '#save' });
+    expect(draft.evidence.extra).toEqual({ action: { number: 1, input: 'click', control: '#save' }, reason: 'read failed', controlLeftPage: true });
+    expect(draft.why).toBe(`usabl could not judge the action: a read the check needs failed. The control left the page during the action. The error was: ${detail}.`);
+    expect(draft.why.length).toBeGreaterThan(TEXT_CAPS.why);
+
+    const shown = surfaceText(draft);
+
+    expect(shown.prComment).toContain('[shortened,');
+    expect(shown.prComment).toContain('usabl could not judge the action: a read the check needs failed. The control left the page during the action.');
   });
 
   it('gives a gap as an unverified preview draft that names the reason', () => {
@@ -515,6 +542,7 @@ describe('the drafts of a watch', () => {
   it('reports a change no input explained once per page, with the count', () => {
     const drafts = watchedActionDrafts(records([], { unobservedChanges: 3 }), 'page');
     expect(drafts).toHaveLength(1);
+    expect(drafts[0]?.whatUserExperiences).toBe('The page changed with no action from the test. usabl did not judge that change.');
     expect(drafts[0]?.evidence.extra).toEqual({ reason: 'unobserved change', count: 3 });
     expect(drafts[0]?.confidence).toBe('unverified');
   });

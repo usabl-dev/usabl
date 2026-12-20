@@ -107,7 +107,7 @@ export const PROVIDER_PROVES: Readonly<Record<string, string>> = {
 // The silent change rule runs inside the step loops of flow and voice requirements, so the brief
 // names it with both.
 const SILENT_CHANGE_PROVES =
-  'It also runs the silent change rule on each click and activate step: a step that changes the page while the check sees no live region message, no focus move to a named control, and no new name on the control that kept focus is a preview finding.';
+  'It also runs the silent change rule on each click and activate step: a step that changes the page while the check sees no live region message, no focus move to an element that has a name and a role other than generic or none, and no new name on the control that received the action while that control has focus is a preview finding.';
 
 // Intake providers are one per design requirement, so their ids are the requirement ids. Their
 // sentence comes from the kind of requirement, which is the provider layer.

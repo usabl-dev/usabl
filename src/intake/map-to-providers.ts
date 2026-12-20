@@ -138,8 +138,8 @@ function flowUnreadableDraft(
   };
 }
 
-// The live region record could not show whether an open modal dialog hid its messages, so the
-// flow is neither a pass nor a fail. It is a gap that names the cause.
+// The live region record could not show whether an open modal dialog hid a live region message,
+// so the flow is neither a pass nor a fail. It is a gap that names the cause.
 function flowUndecidableDraft(
   requirement: Requirement,
   node: AxNode | null,
@@ -158,7 +158,7 @@ function flowUndecidableDraft(
     elementName: node?.name ?? null,
     role: node?.role ?? null,
     whatUserExperiences: `Whether users hear "${expectedAnnouncement}" is unknown.`,
-    why: `The live region record could not show whether an open modal dialog hid its messages: ${announcementUndecidableCause(reason)}.`,
+    why: `The live region record could not show whether an open modal dialog hid a live region message: ${announcementUndecidableCause(reason)}.`,
     fix: ANNOUNCEMENT_UNDECIDABLE_FIX,
     evidence: evidenceFromNode(node, { expectedAnnouncement, announcements, undecidable: reason }),
     confidence: 'unverified',
