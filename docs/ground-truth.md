@@ -1182,10 +1182,11 @@ voicing finding, and no clean pass for that screen.
 #### 7.5.1 Silent change rule (no contract needed)
 
 The silent change rule is an additional check in the voicing lane. It flags an action step that
-changes the page while the check sees no live region message, no focus move to an element that
-has a name and a role other than generic or none, and no new name on the control that received
-the action while that control has focus. Nobody has to write down what the step should have said. It lives in `src/voicing/silent-change.ts` and `src/voicing/tree-change.ts`, and its
-rule id is `voicing/silent-change`.
+changes the page while the check sees no live region message, no focus move to a named element
+with a role other than generic or none, and no new name on the control that received the action
+while that control has focus. Nobody has to write down what the step should have said. It lives
+in `src/voicing/silent-change.ts` and `src/voicing/tree-change.ts`, and its rule id is
+`voicing/silent-change`.
 
 Where it runs. Inside the two loops that already drive steps: the flow provider's own step loop
 and the contract step runner of each voice requirement. It reads around each step those loops
@@ -1240,9 +1241,9 @@ What it reads, per action step:
    control while it keeps focus ("Save" becomes "Saved") counts as the control speaking for
    itself, because readers usually speak a name change on the focused element.
 
-A step that changed the page, with no live region message from the step, no focus move to an
-element that has a name and a role other than generic or none, and no new name on the control that
-received the action while that control has focus, is a finding: rule
+A step that changed the page, with no live region message from the step, no focus move to a named
+element with a role other than generic or none, and no new name on the control that received the
+action while that control has focus, is a finding: rule
 `voicing/silent-change`, evidence class `preview`, severity `serious`, confidence `fail`. Its
 element path is the control that received the action: the step's selector for a click, the
 focused element's path for an activate. It names no element, because the control may be the
@@ -1251,11 +1252,11 @@ added, removed, and changed by role, and the names of added nodes only, each onc
 capped at three. It never holds a value or a removed node's name, so a deleted row's data does
 not reach a pull request comment. Every string goes through the scrubber in the provider. The
 finding's experience text reads: "The page changed outside the control's own state after step N.
-In the time the check watched, it saw no live region message, no focus move to an element that has
-a name and a role other than generic or none, and no new name on the control that received the
-action while that control has focus. The check does not run a screen reader, so it cannot say what
-one announced. Step N was: click `selector`." The CLI and the pull request comment
-cut this text at 400 characters and keep the start, so the step, whose selector can be long, comes
+In the time the check watched, it saw no live region message, no focus move to a named element with
+a role other than generic or none, and no new name on the control while that control had focus. The
+check does not run a screen reader, so it cannot say what one announced. Step N was: click
+`selector`." The text says "the control" because the finding is attached to the control that
+received the action. The CLI and the pull request comment cut this text at 400 characters and keep the start, so the step, whose selector can be long, comes
 last, and a cut never removes the sentences that limit the claim. A finding on an action from a
 team's own test (see "An additional step source" below) has the same sentences, opens with "after
 an action in the test", and ends with "The test's action N was: click on `path`." A gap the rule
