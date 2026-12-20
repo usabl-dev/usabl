@@ -521,10 +521,12 @@ also returns a gap for each alert or toast group it could not check:
    click it. When focus does not enter the new menu in the wait, the finding says that the check
    opened the menu with a mouse click, that the rule expects focus to move into the menu when
    it opens, and that the check did not test other ways to reach the items. Its why cites the
-   ARIA menu and menubar pattern. It also says where focus was, from reads made after the wait
-   gave up, before the Escape that closes the menu: the toggle is read first, then the menu,
-   so the text says focus was on the toggle, in the menu (focus that arrived late, which does
-   not cancel the finding), or outside the menu, or that the check could not read it.
+   ARIA menu and menubar pattern in its own words: when a menu opens, focus should move to an
+   item inside the menu. It also says where focus was, from reads made after the wait gave up,
+   before the Escape that closes the menu: the toggle is read first, then the menu, so the text
+   says focus was on the toggle, in the menu, or outside the menu, or that the check could not
+   read it. Focus found in the menu arrived later than the check waits, so the text says the
+   rule still reports it, and the finding stands.
 5. `pf-icon-button-name`: icon-only buttons, kebab toggles, and pagination arrows have
    an accessible name.
 6. `pf-table-header-assoc`: table header association is present, and empty/loading
@@ -1165,7 +1167,8 @@ The wait has its own cap of 6 seconds, far below the page-load budget; a page th
 returns as soon as it does, so only a page that never settles pays the whole cap. Before the
 first step the runner drops what earlier checks left in the record. A window where the page
 was still changing at the cap, or whose live region record could not show whether an open
-modal dialog hid its messages (section 11.6), decides nothing: each obligation in it becomes one `window-undecided` draft,
+modal dialog hid a live region message (section 11.6), decides nothing: each obligation in it
+becomes one `window-undecided` draft,
 `unverified`, that names the contract, the step, and the cause, never a miss and never a pass.
 It is preview unless the obligation class is promoted; promoted, it is a deterministic
 `unverified` draft, so the run reads `not_covered`. The draft carries no wait time, so the
@@ -1179,9 +1182,9 @@ voicing finding, and no clean pass for that screen.
 #### 7.5.1 Silent change rule (no contract needed)
 
 The silent change rule is an additional check in the voicing lane. It flags an action step that
-changes the page while the check sees no live region message, no focus move to a named control,
-and no new name on the control that kept focus. Nobody has to write down what the step should
-have said. It lives in `src/voicing/silent-change.ts` and `src/voicing/tree-change.ts`, and its
+changes the page while the check sees no live region message, no focus move to an element that
+has a name and a role other than generic or none, and no new name on the control that received
+the action while that control has focus. Nobody has to write down what the step should have said. It lives in `src/voicing/silent-change.ts` and `src/voicing/tree-change.ts`, and its
 rule id is `voicing/silent-change`.
 
 Where it runs. Inside the two loops that already drive steps: the flow provider's own step loop
@@ -1237,8 +1240,9 @@ What it reads, per action step:
    control while it keeps focus ("Save" becomes "Saved") counts as the control speaking for
    itself, because readers usually speak a name change on the focused element.
 
-A step that changed the page, with no live region message from the step, no focus move to a named
-control, and no new name on the control that kept focus, is a finding: rule
+A step that changed the page, with no live region message from the step, no focus move to an
+element that has a name and a role other than generic or none, and no new name on the control that
+received the action while that control has focus, is a finding: rule
 `voicing/silent-change`, evidence class `preview`, severity `serious`, confidence `fail`. Its
 element path is the control that received the action: the step's selector for a click, the
 focused element's path for an activate. It names no element, because the control may be the
@@ -1247,13 +1251,17 @@ added, removed, and changed by role, and the names of added nodes only, each onc
 capped at three. It never holds a value or a removed node's name, so a deleted row's data does
 not reach a pull request comment. Every string goes through the scrubber in the provider. The
 finding's experience text reads: "The page changed outside the control's own state after step N.
-In the time the check watched, it saw no live region message, no focus move to a named control,
-and no new name on the control that kept focus. The check does not run a screen reader, so it
-cannot say what one announced. Step N was: click `selector`." The CLI and the pull request comment
+In the time the check watched, it saw no live region message, no focus move to an element that has
+a name and a role other than generic or none, and no new name on the control that received the
+action while that control has focus. The check does not run a screen reader, so it cannot say what
+one announced. Step N was: click `selector`." The CLI and the pull request comment
 cut this text at 400 characters and keep the start, so the step, whose selector can be long, comes
 last, and a cut never removes the sentences that limit the claim. A finding on an action from a
 team's own test (see "An additional step source" below) has the same sentences, opens with "after
-an action in the test", and ends with "The action was the test's action N, click on `path`." The
+an action in the test", and ends with "The test's action N was: click on `path`." A gap the rule
+cannot judge also puts its fixed sentence first: "Whether a screen reader user hears what step N
+changed is unknown. Step N was: click `selector`.", or "what an action in the test changed" and
+"The test's action N was: click on `path`." for a watched action. The
 why says that a change to the control's own state, such as `aria-expanded`, is not counted, and a
 screen reader may announce that change. The fix text reads: "Check this step with a screen reader.
 If the screen reader does not announce the outcome, announce the outcome in a live region that is
@@ -1291,8 +1299,8 @@ step, with the reason in `evidence.extra.reason`:
   node that had focus before, so the read cannot tell a re-render from a move;
 - `announcements undecidable`: the live region record could not show whether an open modal dialog
   hid a message, or which live region wrote each message;
-- `background announcements`: the only speech in the window came from a region that also wrote
-  before the first step;
+- `background announcements`: the only live region messages in the window came from a region that
+  also wrote before the first step;
 - `step not run`: the flow driver cannot run the step as written, such as an unknown kind, a
   click with no selector, a press with no key, or a step with a field its kind does not use. The
   flow then runs none of its steps and is a `not-covered` gap (see "Flow steps the driver cannot
@@ -1304,7 +1312,9 @@ step, with the reason in `evidence.extra.reason`:
   error, through the scrubber, because the browser's call log can quote the element's markup;
 - `read failed`: a read the rule needs failed. The draft keeps only the first line of the error,
   through the same helper as `step threw` and then the scrubber, because a browser error's later
-  lines can quote the element's markup.
+  lines can quote the element's markup. On a watched action, the error comes after the fixed
+  sentences, including the one that says the control left the page, so a cut at the 600
+  character cap keeps them.
 
 Only a step that was read in full, settled, and not busy is dropped when it changed nothing. A
 step that changed nothing but met `read failed`, `navigated`, `not settled`, `tree over budget`,
@@ -1369,8 +1379,9 @@ focus could not be read before the flow, whether it moved is unknown, and the sa
 that says so. A control drawn again with the same name is a new node, so it still counts as a
 change. A flow whose steps leave focus where it started, such as one that opens a dialog and
 closes it with Escape, is now a gap in this case where it passed, because an earlier check may
-have put focus there. A drain that cannot say what was heard makes the flow a gap on that reason
-unless the steps moved focus to a control with the expected name.
+have put focus there. A live region record that could not show whether an open modal dialog hid a
+live region message makes the flow a gap on that reason unless the steps moved focus to a control
+with the expected name.
 
 Flow steps the driver cannot run. Before it runs any step, the flow driver checks every step. A
 `click` with no selector, a `press` with no key (a missing, empty, or blank value counts as no
