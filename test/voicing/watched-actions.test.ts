@@ -306,7 +306,7 @@ const change = { added: { StaticText: 1, status: 1 }, removed: {}, changed: {}, 
 // text at its cap cuts the path and keeps the sentences that limit the claim.
 const WATCHED_CHANGED = "The page changed outside the control's own state after an action in the test.";
 const WATCHED_SAW =
-  'In the time the check watched, it saw no live region message, no focus move to an element that has a name and a role other than generic or none, and no new name on the control that received the action while that control has focus.';
+  'In the time the check watched, it saw no live region message, no focus move to a named element with a role other than generic or none, and no new name on the control while that control had focus.';
 const WATCHED_NO_SCREEN_READER = 'The check does not run a screen reader, so it cannot say what one announced.';
 const WATCHED_EXPERIENCE = `${WATCHED_CHANGED} ${WATCHED_SAW} ${WATCHED_NO_SCREEN_READER} The test's action 1 was: click on #save.`;
 const WATCHED_FIX =
@@ -399,6 +399,22 @@ describe('the drafts of a watch', () => {
       for (const sentence of [WATCHED_CHANGED, WATCHED_SAW, WATCHED_NO_SCREEN_READER]) {
         expect(surface).toContain(sentence);
       }
+    }
+  });
+
+  it('keeps the whole fixed part and the lead of the action sentence before the cut', () => {
+    const [draft] = watchedActionDrafts(records([action(1, { kind: 'finding', change }, { path: LONG_PATH })]), 'clusters');
+    if (draft === undefined) throw new Error('no silent change draft');
+    // Everything before the path: the fixed sentences and the lead of the action sentence.
+    const kept = draft.whatUserExperiences.slice(0, draft.whatUserExperiences.indexOf(LONG_PATH));
+    expect(kept.startsWith(`${WATCHED_CHANGED} `)).toBe(true);
+    expect(kept.endsWith(`${WATCHED_NO_SCREEN_READER} The test's action 1 was: click on `)).toBe(true);
+
+    const shown = surfaceText(draft);
+
+    for (const surface of [shown.cli, shown.prComment]) {
+      expect(surface).toContain('[shortened,');
+      expect(surface).toContain(kept);
     }
   });
 

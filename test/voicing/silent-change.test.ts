@@ -733,7 +733,7 @@ describe('judgeActionStep', () => {
 // the text at its cap cuts the step and keeps the sentences that limit the claim.
 const SILENT_CHANGED = "The page changed outside the control's own state after step 0.";
 const SILENT_SAW =
-  'In the time the check watched, it saw no live region message, no focus move to an element that has a name and a role other than generic or none, and no new name on the control that received the action while that control has focus.';
+  'In the time the check watched, it saw no live region message, no focus move to a named element with a role other than generic or none, and no new name on the control while that control had focus.';
 const SILENT_NO_SCREEN_READER = 'The check does not run a screen reader, so it cannot say what one announced.';
 // A selector of 300 characters, as a path read from a deep page can be.
 const LONG_PATH = `${'div:nth-child(2) > '.repeat(15)}button#save-row`;
@@ -867,6 +867,23 @@ describe('what the silent change finding says', () => {
       for (const sentence of [SILENT_CHANGED, SILENT_SAW, SILENT_NO_SCREEN_READER]) {
         expect(surface).toContain(sentence);
       }
+    }
+  });
+
+  it('keeps the whole fixed part and the lead of the step sentence before the cut', async () => {
+    const path = LONG_PATH;
+    const [draft] = silent(await flowDrafts({ [path]: expandsAndReveals }, [{ do: 'click', selector: path }], collapsedSave, { [path]: 3 }));
+    if (draft === undefined) throw new Error('no silent change draft');
+    // Everything before the path: the fixed sentences and the lead of the step sentence.
+    const kept = draft.whatUserExperiences.slice(0, draft.whatUserExperiences.indexOf(path));
+    expect(kept.startsWith(`${SILENT_CHANGED} `)).toBe(true);
+    expect(kept.endsWith(`${SILENT_NO_SCREEN_READER} Step 0 was: click `)).toBe(true);
+
+    const shown = surfaceText(draft);
+
+    for (const surface of [shown.cli, shown.prComment]) {
+      expect(surface).toContain('[shortened,');
+      expect(surface).toContain(kept);
     }
   });
 

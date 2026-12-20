@@ -1,7 +1,7 @@
 /**
  * The silent change rule: an action step that changes the page while the check sees no live region
- * message, no focus move to an element that has a name and a role other than generic or none, and
- * no new name on the control that received the action while that control has focus. It needs no
+ * message, no focus move to a named element with a role other than generic or none, and no new
+ * name on the control that received the action while that control has focus. It needs no
  * contract. It runs no screen reader, so its finding says what the browser showed and
  * asks for a check with one. It runs inside the loops that already drive steps, the flow
  * provider's loop and the contract step runner, and only reads around each step those loops
@@ -207,12 +207,14 @@ const MANUAL_CHECK = 'Check this step by hand with a screen reader.';
 // these fixed sentences first and the step or the control path, which can be long, last.
 //
 // The three signals named are the three that make judgeActionStep quiet, in its own terms: a live
-// region message from this step (heard), focus moved to a node with a name and a role other
-// than generic or none (moved), and a new name on the acted control while it has focus (renamed).
+// region message from this step (heard), focus moved to a named element with a role other than
+// generic or none (moved), and a new name on the control that received the action while that
+// control has focus (renamed). The text calls that control "the control", as its first sentence
+// does, because the finding is attached to it.
 // A live region message from a region that also wrote before the first step is a gap, never a
 // finding, so at a finding the record holds no message the rule counts.
 export const SILENT_CHANGE_SEEN =
-  'In the time the check watched, it saw no live region message, no focus move to an element that has a name and a role other than generic or none, and no new name on the control that received the action while that control has focus. The check does not run a screen reader, so it cannot say what one announced.';
+  'In the time the check watched, it saw no live region message, no focus move to a named element with a role other than generic or none, and no new name on the control while that control had focus. The check does not run a screen reader, so it cannot say what one announced.';
 export const OWN_STATE_NOT_COUNTED =
   "The check does not count a change to the control's own state, such as aria-expanded, and a screen reader may announce that change.";
 // The live region record drops a message written outside an open modal dialog, because the
