@@ -34,6 +34,9 @@ export const CODEX_STOP_HOOK_DISPLAY = 'npm exec --no -- usabl stop-hook --codex
  */
 export const CODEX_STOP_HOOK_NAME = 'usabl accessibility check';
 
+// The first usabl version that knows usabl stop-hook --codex. An older usabl exits 2 for it.
+export const CODEX_STOP_MIN_USABL_VERSION = '0.3.1';
+
 /**
  * The notice the hook command prints when usabl did not do its check. Codex shows a
  * systemMessage as a warning, and it would not show a line on stderr, so the command prints this
@@ -42,11 +45,14 @@ export const CODEX_STOP_HOOK_NAME = 'usabl accessibility check';
  * The fallback runs whenever the command before it exits with a code other than 0: npm not found in
  * the shell Codex runs the hook in, usabl not installed in the project, an older usabl that does not
  * know --codex and exits 2, and a usabl that started and then failed. In each cause usabl did not
- * do its check, so the text says usabl failed. It then says to run npm install, which fixes a usabl
- * that is missing or too old when the project lists usabl, and then usabl doctor. Doctor's row for
- * a wired Codex hook covers the other causes: npm not found in the hook's shell, and a usabl that
- * starts and fails. One case stays open: in a project that does not list usabl at all, npx usabl
- * doctor downloads usabl and reports the hook as wired.
+ * do its check, so the text says usabl failed. When npm is not found, usabl never started. The
+ * text then says to run npm install, which fixes a usabl that is missing or too old when the
+ * project lists a usabl that knows usabl stop-hook --codex (CODEX_STOP_MIN_USABL_VERSION or
+ * later), and then usabl doctor. Doctor's row for a wired Codex hook covers the other causes: a
+ * project that does not list usabl, where npx usabl doctor downloads usabl and reports the hook as
+ * wired, npm not found in the hook's shell, and a usabl that starts and fails. One case stays
+ * open: a project that pins an older usabl. npm install keeps that usabl, its doctor has no row
+ * for the Codex hook, and the person has to raise the pin.
  *
  * The text is short so the whole command fits the screen where Codex shows a hook for review. That
  * screen shows at most three lines of the command and cuts the rest, and a person should be able

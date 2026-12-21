@@ -28,6 +28,7 @@ import { CURSOR_HOOKS_JSON_PATH, CURSOR_STOP_SCRIPT_PATH, planCursor, readCursor
 import {
   CODEX_CONFIG_TOML_PATH,
   CODEX_HOOKS_PATH,
+  CODEX_STOP_MIN_USABL_VERSION,
   CODEX_STOP_TIMEOUT_SECONDS,
   planCodex,
   type CodexPlan,
@@ -758,7 +759,8 @@ function codexStopHookRow(plan: CodexPlan): SurfaceReport {
     // there that turns hooks off is not seen. So this one wired row keeps a next step. When usabl
     // fails, the hook's notice says to run npm install, then usabl doctor, so the step also says
     // what to check when the notice comes back after npm install. Doctor may be a usabl that npx
-    // downloaded, not the one the hook runs, so the step asks whether this project has usabl.
+    // downloaded, not the one the hook runs, so the step asks whether this project lists a usabl
+    // new enough to know stop-hook --codex.
     // The name is not checked: install leaves a right hook as it is, named or not.
     return {
       id,
@@ -768,8 +770,8 @@ function codexStopHookRow(plan: CodexPlan): SurfaceReport {
         'usabl cannot see whether Codex trusts this hook, or whether a setting outside this folder turns Codex hooks off. ' +
         'Codex skips a hook it does not trust and shows nothing when it stops. ' +
         'It loads project hooks only in a project you trust. To check, run /hooks in Codex. ' +
-        'If Codex still shows "usabl failed" after npm install, check that this project lists usabl and that npm ls usabl ' +
-        'shows it installed, since the hook runs the usabl installed in this project and never downloads one. ' +
+        `If Codex still shows "usabl failed" after npm install, check that this project lists usabl ${CODEX_STOP_MIN_USABL_VERSION} or later ` +
+        'and that npm ls usabl shows it installed. The hook runs a usabl that is already installed and never downloads one. ' +
         'Check that npm is found in the shell Codex runs hooks in. ' +
         'Then run usabl check --self-check in a terminal and read what it prints.',
     };

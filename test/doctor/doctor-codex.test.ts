@@ -13,6 +13,7 @@ import {
   CODEX_HOOKS_PATH,
   CODEX_STOP_HOOK_COMMAND,
   CODEX_STOP_HOOK_NAME,
+  CODEX_STOP_MIN_USABL_VERSION,
   codexStopHookCommand,
 } from '../../src/install/codex.js';
 import { collectDoctorReport, formatDoctorReport, type DoctorDeps, type SurfaceReport } from '../../src/doctor/index.js';
@@ -128,8 +129,8 @@ describe('doctor and the Codex Stop hook', () => {
     'usabl cannot see whether Codex trusts this hook, or whether a setting outside this folder turns Codex hooks off. ' +
     'Codex skips a hook it does not trust and shows nothing when it stops. ' +
     'It loads project hooks only in a project you trust. To check, run /hooks in Codex. ' +
-    'If Codex still shows "usabl failed" after npm install, check that this project lists usabl and that npm ls usabl ' +
-    'shows it installed, since the hook runs the usabl installed in this project and never downloads one. ' +
+    'If Codex still shows "usabl failed" after npm install, check that this project lists usabl 0.3.1 or later ' +
+    'and that npm ls usabl shows it installed. The hook runs a usabl that is already installed and never downloads one. ' +
     'Check that npm is found in the shell Codex runs hooks in. ' +
     'Then run usabl check --self-check in a terminal and read what it prints.';
   const HOOKS_OFF_STEP =
@@ -146,11 +147,13 @@ describe('doctor and the Codex Stop hook', () => {
     const row = await codexRow(WIRED_FILE);
     // npx usabl doctor can run a downloaded usabl, so the step asks whether this project has one.
     expect(row.nextStep.endsWith(
-      ' If Codex still shows "usabl failed" after npm install, check that this project lists usabl and that npm ls usabl ' +
-        'shows it installed, since the hook runs the usabl installed in this project and never downloads one. ' +
+      ' If Codex still shows "usabl failed" after npm install, check that this project lists usabl 0.3.1 or later ' +
+        'and that npm ls usabl shows it installed. The hook runs a usabl that is already installed and never downloads one. ' +
         'Check that npm is found in the shell Codex runs hooks in. ' +
         'Then run usabl check --self-check in a terminal and read what it prints.',
     )).toBe(true);
+    // The version is the first usabl that knows stop-hook --codex. An older pin stays after npm install.
+    expect(CODEX_STOP_MIN_USABL_VERSION).toBe('0.3.1');
     // The words the step quotes are the words the notice holds, so a person can match the two.
     expect(CODEX_HOOK_NOT_RUN_TEXT).toContain('usabl failed');
     expect(CODEX_HOOK_NOT_RUN_TEXT).toContain('npm install');
