@@ -572,11 +572,14 @@ re-baseline to green.
   trusted shows nothing. So the generated command prints its notice as one `systemMessage` object
   and exits 0 when the command before it exits with a code other than 0, whether usabl did not
   start or started and then failed. The notice says usabl failed and to run `npm install`, then
-  `usabl doctor`. npm install fixes a usabl that is missing or too old when the project lists
-  usabl. Doctor's row for a wired Codex hook names what to check next: that the project lists
-  usabl and `npm ls usabl` shows it installed, npm in the hook's shell, then
-  `usabl check --self-check` in a terminal. One case stays open: in a project that does not list
-  usabl at all, `npx usabl doctor` downloads usabl and reports the hook as wired. The notice is
+  `usabl doctor`. When npm is not found, usabl never started. npm install fixes a usabl that is
+  missing or too old when the project lists a usabl that knows `usabl stop-hook --codex`, which is
+  0.3.1 or later. Doctor's row for a wired Codex hook names what to check next: that the project
+  lists usabl 0.3.1 or later and `npm ls usabl` shows it installed, npm in the hook's shell, then
+  `usabl check --self-check` in a terminal. That step also covers a project that does not list
+  usabl at all, where `npx usabl doctor` downloads usabl and reports the hook as wired. One case
+  stays open: a project that pins an older usabl. npm install keeps it, `usabl doctor` from it has
+  no row for the Codex hook, and the person has to raise the pin to 0.3.1 or later. The notice is
   short, so the review screen in Codex shows the whole command at 80 columns, and a developer can
   read all of what they trust.
   Stdout that is not one JSON object marks the hook as
