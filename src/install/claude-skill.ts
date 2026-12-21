@@ -5,27 +5,19 @@
  *   - /usabl-check: the on-demand advisory self-check.
  *   - /usabl-fix: the assistant-driven fix affordance that runs usabl, fixes each finding from
  *     source, and re-checks, treating page-derived finding text as untrusted data.
- * Each skill is a whole-file draft, like the overlay generator: absent path, write the complete
- * file; identical file, no-op; a file that differs, refuse. The paths are usabl-owned, but a
- * differing file may be an operator edit or an older engine version, and proving a lossless
- * merge of an arbitrary skill file from text alone is not something this generator claims.
- * A refusal that names the file and the manual step is safer than clobbering operator work.
- * It mirrors the install family contract: it writes a draft a human reviews, mints no verdict,
- * never calls the gate, and never reads a verdict.
+ * This file holds the Claude paths and bytes. The plan and write contract lives in skill-file.ts,
+ * so every host's skills are written, kept, and refused by the same rules.
  */
 import type { InstallFs, InstallResult } from './index.js';
-import { LEGACY_USABL_RUN, USABL_MISSING_GUIDANCE, USABL_RUN } from './usabl-command.js';
+import { USABL_MISSING_GUIDANCE, USABL_RUN } from './usabl-command.js';
+import { installSkills, planSkill, writeSkill, type SkillDescriptor, type SkillPlan } from './skill-file.js';
 
-// A skill descriptor names one whole-file skill: where it lives, its canonical bytes, and a
-// short human name used in report and refusal messages. The plan and write functions are
-// parameterized by a descriptor so both skills share one code path and one contract.
-export interface ClaudeSkillDescriptor {
-  path: string;
-  contents: string;
-  humanName: string;
-  // Bytes an earlier release wrote that ran the old npx form. Such a file is rewritten.
-  legacyContents: readonly string[];
-}
+// A Claude skill is a host-neutral skill descriptor. The name stays so doctor and the tests
+// keep importing it from here.
+export type ClaudeSkillDescriptor = SkillDescriptor;
+
+// The step a refusal names for a Claude skill.
+const CLAUDE_SKILL_INSTALL_COMMAND = 'usabl install --claude-skill';
 
 // The skill file the /usabl-check command lives in. The nested folders are created by the
 // install filesystem before the write, the same way the .claude and .github/workflows
@@ -157,6 +149,7 @@ export const CLAUDE_CHECK_SKILL: ClaudeSkillDescriptor = {
   contents: CLAUDE_SKILL_CONTENTS,
   humanName: 'usabl-check',
   legacyContents: [LEGACY_CLAUDE_SKILL_CONTENTS],
+  installCommand: CLAUDE_SKILL_INSTALL_COMMAND,
 };
 
 export const CLAUDE_FIX_SKILL: ClaudeSkillDescriptor = {
@@ -164,16 +157,13 @@ export const CLAUDE_FIX_SKILL: ClaudeSkillDescriptor = {
   contents: CLAUDE_FIX_SKILL_CONTENTS,
   humanName: 'usabl-fix',
   legacyContents: [LEGACY_CLAUDE_FIX_SKILL_CONTENTS],
+  installCommand: CLAUDE_SKILL_INSTALL_COMMAND,
 };
 
 // One install writes both skills, in this order.
 export const CLAUDE_SKILLS: readonly ClaudeSkillDescriptor[] = [CLAUDE_CHECK_SKILL, CLAUDE_FIX_SKILL];
 
-export type ClaudeSkillPlan =
-  | { action: 'write'; path: string; draft: string; humanName: string }
-  | { action: 'rewrite'; path: string; draft: string; humanName: string }
-  | { action: 'already-wired'; path: string; humanName: string }
-  | { action: 'refuse'; path: string; humanName: string };
+export type ClaudeSkillPlan = SkillPlan;
 
 // The descriptor defaults to usabl-check so existing callers (doctor, older tests) keep the
 // same single-skill behavior without passing an argument.
@@ -181,110 +171,15 @@ export async function planClaudeSkill(
   fs: InstallFs,
   skill: ClaudeSkillDescriptor = CLAUDE_CHECK_SKILL,
 ): Promise<ClaudeSkillPlan> {
-  const existing = await fs.readFile(skill.path);
-  if (existing === null) {
-    // No skill file, so a full draft is safe to write.
-    return { action: 'write', path: skill.path, draft: skill.contents, humanName: skill.humanName };
-  }
-  if (existing === skill.contents) {
-    // Byte-identical to the canonical skill: nothing to do.
-    return { action: 'already-wired', path: skill.path, humanName: skill.humanName };
-  }
-  if (skill.legacyContents.includes(existing)) {
-    // The skill the previous release wrote, which ran the old npx form. It is usabl's own.
-    return { action: 'rewrite', path: skill.path, draft: skill.contents, humanName: skill.humanName };
-  }
-  // Present but different. It could be an operator edit or an older engine version; either
-  // way, overwriting it would be lossy, so refuse and hand over the manual step instead.
-  return { action: 'refuse', path: skill.path, humanName: skill.humanName };
-}
-
-function claudeSkillRefusalMessage(path: string, humanName: string): string {
-  return [
-    `Refusing to overwrite ${path}: it exists but is not the canonical ${humanName} skill.`,
-    `If it is an older ${humanName} skill, delete it and re-run "usabl install --claude-skill".`,
-    'If you edited it on purpose, keep your version; usabl will not clobber it.',
-  ].join('\n');
+  return planSkill(fs, skill);
 }
 
 export async function writeClaudeSkill(fs: InstallFs, plan: ClaudeSkillPlan): Promise<InstallResult> {
-  if (plan.action === 'write') {
-    await fs.writeFile(plan.path, plan.draft);
-    return {
-      exitCode: 0,
-      action: 'written',
-      path: plan.path,
-      message: `Wrote ${plan.path} with the ${plan.humanName} skill. Review this draft before you merge it.`,
-    };
-  }
-  if (plan.action === 'rewrite') {
-    await fs.writeFile(plan.path, plan.draft);
-    return {
-      exitCode: 0,
-      action: 'written',
-      path: plan.path,
-      message:
-        `Rewrote ${plan.path}: the old ${plan.humanName} skill ran "${LEGACY_USABL_RUN}", which downloads a package when usabl is not installed. ` +
-        `It now runs "${USABL_RUN}", which never downloads. Review the diff before you merge it.`,
-    };
-  }
-  if (plan.action === 'already-wired') {
-    return {
-      exitCode: 0,
-      action: 'already-wired',
-      path: plan.path,
-      message: `${plan.path} already holds the canonical ${plan.humanName} skill. No change.`,
-    };
-  }
-  return {
-    exitCode: 2,
-    action: 'refused',
-    path: plan.path,
-    message: claudeSkillRefusalMessage(plan.path, plan.humanName),
-  };
+  return writeSkill(fs, plan, CLAUDE_SKILL_INSTALL_COMMAND);
 }
 
-// Install both skills in one pass and aggregate the per-skill results into one InstallResult.
-// Each skill is planned and written on its own, so a refusal on one still lets the other be
-// written or reported already-wired. The overall exit code is 2 if any skill refused, else 0.
-// The message names which skills were written, which were already wired, and which were refused,
-// so an operator sees the whole outcome, not just the first skill.
+// Install both Claude skills in one pass. CLAUDE_SKILLS starts with usabl-check, so the result's
+// path is CLAUDE_SKILL_PATH, as it was before the shared code moved out of this file.
 export async function installClaudeSkills(fs: InstallFs): Promise<InstallResult> {
-  const results: InstallResult[] = [];
-  const rewritten: InstallResult[] = [];
-  for (const skill of CLAUDE_SKILLS) {
-    const plan = await planClaudeSkill(fs, skill);
-    const result = await writeClaudeSkill(fs, plan);
-    results.push(result);
-    if (plan.action === 'rewrite') {
-      rewritten.push(result);
-    }
-  }
-
-  const written = results.filter((r) => r.action === 'written' && !rewritten.includes(r)).map((r) => r.path);
-  const alreadyWired = results.filter((r) => r.action === 'already-wired').map((r) => r.path);
-  const refused = results.filter((r) => r.action === 'refused');
-
-  const lines: string[] = [];
-  if (written.length > 0) {
-    lines.push(`Wrote ${written.join(', ')}. Review these drafts before you merge them.`);
-  }
-  for (const r of rewritten) {
-    lines.push(r.message);
-  }
-  if (alreadyWired.length > 0) {
-    lines.push(`Already wired: ${alreadyWired.join(', ')}. No change.`);
-  }
-  for (const r of refused) {
-    lines.push(r.message);
-  }
-
-  const anyRefused = refused.length > 0;
-  return {
-    exitCode: anyRefused ? 2 : 0,
-    action: anyRefused ? 'refused' : written.length + rewritten.length > 0 ? 'written' : 'already-wired',
-    // First skill path anchors the structured result, matching the family's single-path field.
-    path: results[0]?.path ?? CLAUDE_SKILL_PATH,
-    message: lines.join('\n'),
-  };
+  return installSkills(fs, CLAUDE_SKILLS);
 }

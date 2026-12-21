@@ -56,7 +56,7 @@ Section 9 describes the decision order and section 11 covers each command.
 | Entry point | What it does |
 |---|---|
 | Command line | `usabl check` evaluates a change. `usabl check --self-check` gives an assistant a result during a task. |
-| Stop hook | Claude Code and Cursor can run usabl when an assistant tries to finish. Section 11.2 explains when the hook blocks, allows a continuation or honors a one-use bypass. |
+| Stop hook | Claude Code, Cursor and Codex can run usabl when an assistant tries to finish. Section 11.2 explains when the hook blocks, allows a continuation or honors a one-use bypass. |
 | Browser overlay | The app shows results during development. The overlay is advisory. |
 | Pull request | A separate job checks the proposed build with a pinned engine and trusted policy. The comment explains the result. Requiring `usabl-required` in the repository rules makes it a merge check. |
 | Playwright | `checkPage` checks a page in an existing browser test. Section 11.6 explains how its inputs and providers differ from the command line. |
@@ -5977,7 +5977,7 @@ lines.
   wrote, and it refuses to overwrite existing files unless `--force` is given (`--force`
   is init-only draft overwrite, not a gate bypass).
 - Integration wiring: `usabl install <target>` wires exactly one integration surface per
-  run. The targets are `--overlay`, `--claude`, `--claude-skill`, `--cursor`, `--ci`,
+  run. The targets are `--overlay`, `--claude`, `--claude-skill`, `--cursor`, `--codex`, `--codex-skill`, `--ci`,
   `--docs-ci`, and `--branch-rule`; zero or more
   than one refuses with exit 2. `init` scaffolds policy; `install` wires integrations; they
   are different commands (see section 12).
@@ -6139,7 +6139,11 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
   there.", with the top-level folder name of that repository under "repository checked" inside
   the untrusted frame. After a block that note is on stderr, as the other notes are.
   When neither is in a work tree, the hook gives the outside-work-tree note below, naming
-  `CLAUDE_PROJECT_DIR`. The rule is the same in Cursor mode. The
+  `CLAUDE_PROJECT_DIR`. The rule is the same in Cursor mode. In Codex mode the hook never reads
+  `CLAUDE_PROJECT_DIR`: Codex sets no project folder variable, so a value in its environment was
+  left by another tool and names another project. Codex runs the hook in the session's working
+  directory, and the hook works in the repository root above it, so a Codex stop never gives the
+  `CLAUDE_PROJECT_DIR` note. The
   config, the receipt, the bypass file, the scan, and the session pin key all use the root. The
   hook then compares the raw bytes of
   `usabl.config.json` in the working tree with HEAD:
@@ -6196,7 +6200,7 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     tree or the last commit, and none at the starting commit or on the trusted branch, or no
     starting commit to ask (then the note says so).
   Each of these blocks lets one continuation through while `stop_hook_active` is set (Cursor:
-  `loop_count` above 0), marked NOT verified, as every other block does. A continuation that
+  `loop_count` above 0; Codex sends `stop_hook_active` as Claude Code does), marked NOT verified, as every other block does. A continuation that
   goes through tells the model not to edit the file to make a later stop pass; only a block
   speaks of clearing it.
 - What a stop checks: what CI will check. CI checks every file changed since the pull request
@@ -6450,7 +6454,11 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     that sets no variable, such as the one earlier releases wrote, makes the runner plan to 600
     seconds, the default Claude Code's hooks documentation gives for a command hook with no
     `timeout` (the Stop event keeps it), so its deadline is 570 seconds. An adapter script that
-    sets none, such as the one earlier releases wrote, makes the runner plan to 300 seconds. A
+    sets none, such as the one earlier releases wrote, makes the runner plan to 300 seconds. The
+    Codex hook `usabl install --codex` writes has `"timeout": 600` in `.codex/hooks.json`, and its
+    command sets `USABL_STOP_HOOK_TIMEOUT=600` the same way. A Codex hook command that sets no
+    variable, which only a person's edit makes, makes the runner plan to 600 seconds, the timeout
+    Codex's hooks documentation gives a hook with no `timeout`. A
     variable that is set always wins. A value that is not whole seconds from 1 to 999999 with no
     leading zero is ignored, and the out-of-time message then says it was set to a value that is
     not a whole number of seconds and was ignored. The message never prints the value.
@@ -6578,7 +6586,7 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     can be excluded. That run's verdict is `approval_required`, never a pass. Node's own walk can
     also hold the worker's thread for seconds in one deep folder with many files; on a stop the
     deadline still fires (threat model, Threat 8).
-  - The deadline is the host's limit less 30 seconds (570 seconds for Claude Code, 270 for
+  - The deadline is the host's limit less 30 seconds (570 seconds for Claude Code and Codex, 270 for
     Cursor). The 30 seconds cover npm starting the hook before the runner's clock starts, up to
     10 seconds to finish or write the answer, up to 10 seconds to close the browser, and the
     exit. Below a host limit of 60 seconds the runner keeps half the limit instead. Each wait
@@ -6597,9 +6605,26 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     and stop again, or run usabl check by hand, or raise the limit in the hook settings." and
     how to raise it for that assistant: for Claude Code, set the hook's `timeout` and the number
     in its command; for Cursor, set the stop entry's `timeout`, then run
-    `usabl install --cursor` again so the adapter script passes it. When a Claude Code hook
+    `usabl install --cursor` again so the adapter script passes it; for Codex, set the hook's
+    `timeout` in `.codex/hooks.json`, then run `usabl install --codex` so the command matches it,
+    and the message adds "Codex treats a changed hook as a new one: it skips the hook until each
+    developer trusts it again with /hooks in Codex." When a Claude Code hook
     command set no limit, the message ends with "Run usabl install --claude again so the hook
-    states its time limit." The check named is `usabl check --branch-scope` once the stop found a starting
+    states its time limit." When a Codex hook command set no limit, it is not the command
+    `usabl install --codex` writes, and that command does not change it. The hook that ran may
+    come from a file other than the project's `.codex/hooks.json`, so the step names no file for
+    it. The step for Codex is instead "The command that ran this hook does not set
+    USABL_STOP_HOOK_TIMEOUT, so it is not the command usabl install --codex writes, and
+    usabl install --codex will not change it. Replace it with that command, and set the hook's
+    "timeout" to the number of seconds in the command. To get the command, run
+    usabl install --codex. When it refuses, it prints the command, except when the refusal is for
+    a Stop entry with no hooks: remove that entry, then run it again. When it does not refuse, the
+    command is in .codex/hooks.json when it finishes." and the sentence about trust, which each
+    Codex deadline message gives once. When `USABL_STOP_HOOK_TIMEOUT` was set to a value usabl
+    ignored, the first sentence says "does not set USABL_STOP_HOOK_TIMEOUT to a value usabl can
+    use" instead.
+    In Codex mode no message names `.claude/settings.json`, `.cursor/`, Claude Code, Cursor,
+    `CLAUDE_PROJECT_DIR`, `usabl install --claude`, or `usabl install --cursor`. The check named is `usabl check --branch-scope` once the stop found a starting
     commit. On an active continuation it lets the stop through once with the same notice and
     "usabl let this stop through without blocking again (continuation already active).", as the
     drift and older-pins blocks do, so a slow app cannot loop the agent. Pins the check would
@@ -6625,7 +6650,7 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     is not part of `npm run check`. A signal while its fixture server is still starting stops
     that server once the start ends, and a signal while a stop runs stops the stop's whole
     process group.
-- Input that is not JSON: allow with "NOT verified - the stop hook got input it could not read, so the stop went through and nothing was checked on this stop.", then the step to check the hook command in `.claude/settings.json` or `.cursor/hooks.json`, run `usabl doctor`, and run `usabl check` before calling the change accessible.
+- Input that is not JSON: allow with "NOT verified - the stop hook got input it could not read, so the stop went through and nothing was checked on this stop.", then the step to check the hook command in `.claude/settings.json` or `.cursor/hooks.json`, run `usabl doctor`, and run `usabl check` before calling the change accessible. In Codex mode the step names only `.codex/hooks.json` and adds "If you change the hook, Codex skips it until each developer trusts it again with /hooks in Codex." The notice about a session id usabl cannot use names Codex's `session_id` and `usabl install --codex` in Codex mode.
 - An internal error: fail open with disclosure. The runner prints "NOT verified - stop hook error: ..." and allows, never a silent allow. Git failing to read the config at HEAD is such an error. A run that started and failed with no verdict, and with no diverged guarded file, prints "NO VERDICT: RUN FAILED (exit 4): usabl is not blocking this stop, but the run did not finish, so it proved nothing about this change." followed by "Next: run usabl check again, or check the change by hand, before you call this change accessible." and allows.
 - Where a person sees an allow's notice. Every allow writes its lines to stderr. Claude Code
   does not show the stderr of a Stop hook that exits 0, and sends its plain stdout to the debug
@@ -6641,7 +6666,14 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
   as before, as one decision object, and its notices follow on stderr. Cursor's stop hook
   answer has no field for the person: usabl answers `{}` and writes the notice to stderr, which
   Cursor does not show in the chat. It is in Cursor's hook output log (the Hooks output
-  channel), which a person has to open.
+  channel), which a person has to open. Codex speaks Claude Code's protocol: an allow writes the
+  same `systemMessage`, which Codex shows as a warning, and a block is the same decision object,
+  whose reason Codex turns into a new prompt that continues the turn as if the user sent it.
+  Codex marks a hook as failed when its stdout is anything but one JSON object, and a block with
+  no reason as failed too, so in Codex mode stdout is always empty or exactly one object whose
+  keys are among `decision`, `reason`, and `systemMessage`, and a block always carries a reason.
+  Codex has no limit of its own on how often a Stop hook continues a turn, so the one
+  continuation usabl lets through rests on `stop_hook_active` alone.
 - Diverged guarded policy on a run with no verdict: block, whatever the exit code. `run()`
   ends a run where every screen was unseen with no verdict and exit 4, and the guard still
   reported the diverged files on it. The hook counts those and the ones its own guard found
@@ -6660,7 +6692,105 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
   usabl Stop hook did not run, so nothing was checked on this stop. ...", with how to install
   it, and exits 1. Claude Code treats exit 1 from a Stop hook as a hook error that does not
   block: the stop goes on and the user sees the line. Cursor treats it as a failed hook and lets
-  the agent finish. Neither reads it as a pass, and neither is a block a person must clear.
+  the agent finish. The generated Codex command is
+  `USABL_STOP_HOOK_TIMEOUT=600 npm_config_loglevel=silent npm exec --no -- usabl stop-hook --codex || echo '{"systemMessage":"NOT verified - the usabl Stop hook did not finish, so this stop was not checked. Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor. If doctor finds nothing wrong, run usabl check --self-check in a terminal and read what it prints."}'`, and the hook beside it has
+  `"timeout": 600`. In a session with a detected shell, Codex runs it as
+  `<that shell> -c <command>` for bash, zsh, and sh, which is not a login shell. Only when the
+  session has no detected shell does Codex run `$SHELL -lc <command>`, or `/bin/sh -lc` when
+  `SHELL` is unset. So
+  the command holds one level of single quotes and no backslash, which bash, zsh, and sh read the
+  same way, and it does not depend on a login profile.
+  When the command before the `||` exits with a code other than 0, the command prints that notice
+  as one `systemMessage` object and exits 0: Codex shows no stderr of a failed hook, only "hook
+  exited with code N", and it shows a `systemMessage` as a warning. The `||` sends each such
+  failure to that one notice: npm not found in the hook's shell, usabl not installed in the
+  project, an older usabl that does not know `--codex` (it exits 2), and a usabl that started and
+  then failed. So the notice says the hook did not finish, which is true for each cause, names
+  what to check for each, and ends with a step for when doctor finds nothing wrong. Its text holds
+  only letters, spaces, commas, periods, and hyphens, so every shell reads the command the same
+  way and the echoed text is valid JSON. The stop goes on. None of the three reads as a pass, and
+  none is a block a person must clear.
+- Limits of the Codex hook that usabl cannot remove. A shell startup file that runs in the mode
+  Codex uses can print before usabl's answer. With `-c`, zsh reads `~/.zshenv`, and bash reads no
+  startup file unless `BASH_ENV` is set. A login profile runs only in the `-lc` case. Stdout is
+  then not one JSON object, Codex shows `Hook failed` with "hook returned invalid stop hook JSON
+  output", and the stop goes on with nothing checked. The shell must also find npm. With `-c` it
+  has the PATH Codex was started with. When it does not find npm, the command prints its notice.
+  A failed hook is not silent: Codex shows `Hook failed` in the transcript with "hook exited with
+  code N", "hook timed out after Ns", or "hook returned invalid stop hook JSON output". A hook
+  that Codex skips because it is not trusted shows nothing.
+- `usabl stop-hook --cursor --codex`: the hook cannot tell which protocol to answer in. It writes
+  one line on stderr that says so and that nothing was checked, reads no input, and exits 1, which
+  is a failed hook that does not block in Claude Code, Cursor, or Codex. It never exits 2.
+- Codex trust. Codex runs a project hook only after each developer reviews it and trusts it with
+  `/hooks` in Codex, once for each clone of the repository. Until then it skips the hook, shows
+  nothing when the stop fires, and nothing is checked. Codex prints a warning when it starts if a
+  hook needs review. In `/hooks` a person can also switch one hook off. Codex loads a project's
+  hooks only in a project the person trusts. Codex ties that trust to the hook's place among the
+  Stop hooks in `.codex/hooks.json`, its command, and its timeout, not to the rest of the file or
+  to what the command runs. The stored trust is keyed by the file's path, so a clone in another
+  folder, or the same repository moved to another folder, needs trust again. So the command
+  `usabl install --codex` writes is fixed: a new usabl release does not change it, and trust lasts
+  across upgrades. Trust is asked again when the command or the timeout changes, when the hook's
+  place among the Stop hooks in the file changes, or when the repository moves to another folder.
+  usabl never writes Codex's trust state, which is the person's own review of a command a
+  repository brings, and it cannot read it, so `usabl doctor` cannot say whether the hook runs.
+- Where Codex reads the hook. Codex reads `.codex` folders from the project root to the working
+  directory. So a person runs `usabl install --codex` in the folder they start Codex in, usually
+  the repository root; a hooks file in a subfolder is not read when Codex starts above it. The
+  hooks page says: "In a linked Git worktree, a project layer can read hooks from the
+  corresponding directory in the main checkout." Codex does not read a linked worktree's own
+  `.codex` hook declarations. It reads them from the same folder in the main checkout, and its
+  trust key holds that path. So the hook runs in a linked worktree only when the main checkout's
+  working tree has `.codex/hooks.json` with the hook. usabl learns whether the folder is in a
+  linked worktree from git: it runs `git rev-parse --git-dir --git-common-dir` and compares the
+  two folders git prints, with links resolved. It reads no file outside the project, and no path
+  git prints reaches any output. In a linked worktree, the message of a write, an update, or an
+  already-wired file adds the line "Note: this folder is a linked Git worktree. Codex does not
+  read a linked worktree's own hooks file. It reads the one in the main checkout. So Codex runs
+  the hook in this worktree only after the main checkout has .codex/hooks.json with the hook.
+  Commit the file and bring it into the main checkout." before any hooks-off warning, and
+  `usabl doctor` reports a right file as unknown (section 11.9). When git cannot tell, as outside
+  a repository, usabl adds no note. In Codex's default sandbox, `.codex` is read-only for
+  commands the agent runs, so a person runs `usabl install --codex` in their own terminal.
+- Turning Codex hooks off. `[features]` with `hooks = false` in `config.toml` turns Codex hooks
+  off; `codex_hooks` is the older name for the same key. The installer does not take that line
+  for a hook declaration. TOML reads a quoted key as the same key, so the line test reads each
+  key segment as written: bare, single-quoted, or double-quoted. A line counts when its key is
+  `hooks` or `codex_hooks`, alone or after `features`, and its value is false, or when
+  `features` is given an inline table that holds such a key set to false. A double-quoted
+  segment that holds a backslash counts too, since an escape in it can spell the name. When the
+  project's `.codex/config.toml` sets `hooks` or `codex_hooks` to false, the installer still writes the hook, and its message ends with "Warning:
+  .codex/config.toml sets hooks or codex_hooks to false. Under [features], that setting turns
+  Codex hooks off, and Codex then does not run the usabl Stop hook. Remove the line, or set it to
+  true.". The test reads lines, so it cannot tell which table the line is in. usabl does not read
+  a person's own `~/.codex/config.toml`.
+- The Codex installer. `usabl install --codex` follows the rules of `usabl install --claude`: no file, it writes one; a
+  file that does not parse, or whose top level, `hooks`, or `hooks.Stop` has the wrong shape, a Stop
+  hook it does not recognize, or more than one usabl Stop hook, it refuses with the manual step; a
+  usabl hook whose timeout is missing, below 60 seconds, or different from the limit in its
+  command, it rewrites so both match, and a timeout it cannot match it refuses. It refuses to add
+  the hook to a `Stop` list that has an entry with no hooks: Codex ties trust to a hook's place
+  in that list, so a usabl hook added after such an entry would move, and be switched off, once
+  the entry is removed. That refusal says to remove the entry and run the installer again, and
+  it gives no manual step, since a hook added by hand after the entry would recreate the case it
+  refuses. An empty `Stop` list gets the hook, and a file that already holds the
+  usabl hook is handled as before, whatever comes before it. Every other key,
+  a top-level `description` included, keeps its value, and the file is written back with two-space
+  indentation. Only the exact command for a whole number of seconds is usabl's own. When
+  `.codex/config.toml` declares hooks inline (a table header or a key at the start of a line that
+  starts with `hooks`, other than the `[hooks.state...]` trust tables and a line whose whole key
+  is `hooks`, bare or quoted, set to true or false, which is the switch above and not a
+  declaration; a double-quoted first
+  key segment that holds a backslash counts, since an escape in it can spell `hooks`, and a
+  single-quoted one is a literal string with no escapes, so it counts only when its text is
+  exactly `hooks`), it refuses,
+  because Codex
+  loads hooks from both files and usabl cannot read TOML, and prints the hook as a
+  `[[hooks.Stop]]` table with a `[[hooks.Stop.hooks]]` sub-table to add by hand. Each message
+  after a write or an update says how to trust the hook, that Codex loads project hooks only in a
+  trusted project, that each developer does it once for each clone, and when Codex asks again; an
+  update says it switched the hook off until each developer approves it again.
 - Nothing to check (no UI files among the changes the stop checks, see What a stop checks):
   allow with explicit "nothing to check" message. Not `not_covered`.
 - Valid receipt on an unchanged tree with the same starting commit: fast allow with no browser
@@ -7396,7 +7526,8 @@ The gate stays at Stop. Neither path lets the agent grade its own work.
 `npm exec --no -- usabl brief --json --files <paths>` with the files the task will edit. At that point the
 tree is usually clean, so a brief of the changed files would have nothing to check. The
 installed `/usabl-check` skill and the Cursor rule open with that step, and the skill's
-`allowed-tools` lists `Bash(npm exec --no -- usabl brief --json --files:*)`. The brief
+`allowed-tools` lists `Bash(npm exec --no -- usabl brief --json --files:*)`. The Codex
+usabl-check skill opens with the same step and has no `allowed-tools` line. The brief
 names the screens the task's files reach and how each is reached, one entry per check the scan
 would run on each screen, and what counts as done. A check entry says whether it applies and,
 when that is not plain, why: an intake requirement (any kind but doc) applies only to
@@ -7721,6 +7852,7 @@ can integrate the same gate:
 | Assistant | Integration shape | What we ship |
 |---|---|---|
 | **Claude Code** | Stop hook → `usabl check`; mid-task via Bash (built) or MCP wrapper (optional) | Shipped |
+| **Codex** | `usabl install --codex` writes a Stop hook in `.codex/hooks.json` that runs `usabl stop-hook --codex`, which answers in Claude Code's protocol. Codex runs it only after each developer trusts it with `/hooks`. `usabl install --codex-skill` writes the advisory `usabl-check` and `usabl-fix` skills to `.agents/skills` | Shipped |
 | **Cursor** | `usabl install --cursor` writes the stop hook (`hooks.json` plus an adapter script) that loops the agent through Cursor's `followup_message` protocol, the `/usabl-check` command for advisory mid-task scans, and a UI-scoped rule | Shipped |
 | **GitHub Copilot** | Extension calls CLI on save or on "agent done" if/when that event exists | Seam documented |
 | **Any MCP host** | Optional on-demand tool; gate stays at task-complete lifecycle event | Not built; MCP wrapper is optional |
@@ -7729,6 +7861,25 @@ Implementation is always the same three pieces: (1) detect UI-touching diff or
 surface list, (2) invoke `run()` → `Result`, (3) enforce or display per that host's
 rules. No second gate, no forked rulepack. A new assistant is a new **surface
 adapter**, not a new product.
+
+**Codex skills (`usabl install --codex-skill`).** The command writes
+`.agents/skills/usabl-check/SKILL.md` and `.agents/skills/usabl-fix/SKILL.md`, where Codex reads a
+repository's skills. A person runs one by typing `$usabl-check` or `$usabl-fix` in Codex, or with
+`/skills`. The skills hold the same steps as the Claude Code skills, with these differences.
+They have no `allowed-tools` line, because Codex documents only `name` and `description`. Each
+skill says what to do when the check ran in the Codex sandbox and could not start a browser or
+reach the app: such a run proves nothing about the change, and the assistant asks the user to
+approve a run outside the sandbox or with network access, then runs it again. When the user does
+not approve, the assistant stops, tells the user that the check did not run, and reports no
+verdict or findings from that run. In usabl-check, the closing paragraph names Codex and says
+that Codex runs the Stop hook only after the user has trusted it. By default Codex
+runs commands with network access off, and the check starts a browser and loads the app from its
+local address. The skills are advisory: the usabl Stop hook decides whether Codex can finish. In
+Codex's default sandbox, `.agents` is read-only for commands the agent runs, so a person runs
+`usabl install --codex-skill` in their own terminal. The installer follows the rules of
+`usabl install --claude-skill`: it writes a file that is absent, changes nothing when the file
+matches, and refuses a file that differs, with the manual step. No earlier release wrote Codex
+skills, so no other file is taken as usabl's own.
 
 ### 11.8 Later surfaces (documented, not built)
 
@@ -7746,7 +7897,7 @@ integration surface. It always exits 0, because a missing surface is information
 failure; its filesystem port throws on any write so an accidental write fails loudly. It
 reports these surfaces: config, authenticated session, playwright chromium, chromium sandbox, git,
 route manifest, evidence floor, readiness signals, waivers, overlay, stop-hook, the usabl-check
-and usabl-fix skills, cursor, ci, branch-rule, workflow owners, and policy scope, each with a state such as wired,
+and usabl-fix skills, cursor, the codex stop hook, the codex usabl-check and usabl-fix skills, ci, branch-rule, workflow owners, and policy scope, each with a state such as wired,
 missing, drifted, or unknown. With the overdue debt policy on, it also reports that policy: wired
 when it sets a deadline, missing when it sets none, with the sentence that says nothing is overdue
 and how to set one. With the policy off the report is the one it was before. When more than one
@@ -7819,7 +7970,36 @@ A Cursor reinstall that fixes a missing or low timeout changes only that key in 
 and keeps every other key, `loop_limit` included. A higher Cursor timeout is kept, and the
 reinstall makes the adapter script pass it. A first Cursor install into an existing
 `.cursor/hooks.json` with no usabl stop entry adds that entry and keeps every other top-level key,
-every other event's hooks, and the key order as written. Doctor never mints a verdict or a receipt.
+every other event's hooks, and the key order as written.
+The codex stop hook surface reads `.codex/hooks.json` the way `usabl install --codex` does. It is
+wired when the file holds usabl's hook, and it is the one wired surface with a next step: "usabl
+cannot see whether Codex trusts this hook, or whether a setting outside this folder turns Codex
+hooks off. Codex skips a hook it does not trust and shows nothing when it stops. It loads project
+hooks only in a project you trust. To check, run /hooks in Codex."
+When the file is right but `.codex/config.toml` sets `hooks` or `codex_hooks` to false, the row is
+unknown, never wired, with "usabl cannot confirm that Codex runs this hook: .codex/config.toml sets
+hooks or codex_hooks to false. Under [features], that setting turns Codex hooks off. Remove the
+line, or set it to true." When the file is right, hooks are not turned off, and the folder is a
+linked Git worktree, the row is unknown, never wired, with "usabl cannot confirm that Codex runs
+this hook here: this folder is a linked Git worktree. Codex does not read a linked worktree's own
+hooks file. It reads the one in the main checkout. Run usabl doctor in the main checkout, and run
+/hooks in Codex to check that the hook is trusted." When hooks are turned off too, the hooks-off
+step is the one shown. It is missing with no file or no usabl Stop hook, and missing when the
+`Stop` list has an entry with no hooks, with ".codex/hooks.json has no usabl Stop hook, and its
+Stop list has an entry with no hooks. usabl adds its hook only to an empty Stop list. Remove the
+entry, then run "usabl install --codex", and trust the hook with /hooks in Codex.",
+drifted for the time limit problems the Claude Code row reports, each step adding that Codex treats
+a changed hook as a new one that each developer trusts again, and unknown for a Stop hook usabl does
+not recognize, for anything else the installer refuses, or when `.codex/config.toml` declares hooks.
+In a linked Git worktree, a missing or drifted row keeps its state, and its step ends with "This
+folder is a linked Git worktree. Codex reads the hooks file of the main checkout, so run usabl
+doctor there to see what Codex runs." Doctor never mints a verdict or a receipt.
+The codex usabl-check and usabl-fix skill surfaces read `.agents/skills/usabl-check/SKILL.md` and
+`.agents/skills/usabl-fix/SKILL.md` the way `usabl install --codex-skill` does, one row each, right
+after the codex stop hook. Each is wired with no next step when the file holds the canonical
+skill, missing with no file, and drifted when the file differs, and each next step names
+`usabl install --codex-skill`. The Claude Code skill rows are read the same way and name
+`usabl install --claude-skill`.
 
 After the surfaces, doctor prints an `optional engines` section (section 7.7). It opens with the line
 "Tested against the vendor's documented result format. Not yet run on a licensed SDK. Engine findings
@@ -7863,6 +8043,8 @@ They use the same decision rules.
 | `--claude` | Adds the Claude Code Stop hook. |
 | `--claude-skill` | Adds the `/usabl-check` and `/usabl-fix` skills. |
 | `--cursor` | Adds the Cursor stop hook, command and rule. |
+| `--codex` | Adds the Codex Stop hook. |
+| `--codex-skill` | Adds the `$usabl-check` and `$usabl-fix` skills for Codex. |
 | `--ci` | Writes the GitHub Actions gate and debt history workflows. |
 | `--docs-ci` | Writes the documentation gate workflow. |
 | `--branch-rule` | Checks the repository's branch rules without changing them. |
@@ -8799,7 +8981,7 @@ existed.
   the allow that follows the verdict, and the continuation let through after accepted debt
   drift. The line reads "Advisory (non-gating): usabl also reported N findings from checks that
   are not approved to block a run. usabl does not block on these. Run usabl check to see them."
-  (with the check the stop names). In Claude Code it reaches the person through
+  (with the check the stop names). In Claude Code and Codex it reaches the person through
   `systemMessage`; the agent does not see it. In Cursor it goes to the hook output log only, as
   every allow notice does, because Cursor's stop answer has no field for the person and a
   `followup_message` would make the agent keep working. Other allows carry no such line, even
@@ -9781,7 +9963,7 @@ Credibility checks before publishing a recording:
 | Stack | TypeScript, Vitest, Playwright, Chromium and axe-core. |
 | Design systems | Eight PatternFly rules and seven RHDS rules. Sections 7.2 and 7.2.1 describe when they run. |
 | Enforcement | Section 1 lists the verdicts. An incomplete scan cannot verify a change. Advisory findings do not decide a verdict. |
-| Integrations | Teams choose the command line, Playwright, browser overlay, pull request checks and assistant integrations they need. Claude Code and Cursor have stop hooks. |
+| Integrations | Teams choose the command line, Playwright, browser overlay, pull request checks and assistant integrations they need. Claude Code, Cursor and Codex have stop hooks. |
 | Mid-task check | The command line supports `usabl check --self-check`. An MCP server, editor extension and Storybook add-on remain outside the release. |
 | Design input | YAML requirements and a Figma importer that produces drafts for review. |
 | Documentation | A manifest adds rendered pages to a scan. `usabl docs` generates reports with evidence references when available. |

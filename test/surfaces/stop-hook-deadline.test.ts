@@ -309,7 +309,7 @@ describe('the Stop hook deadline', () => {
       return verifiedResult(null);
     };
 
-    expect(await runStopHookFromStdin(JSON.stringify({ loop_count: 0 }), h.ports, { cursorMode: true })).toBe(0);
+    expect(await runStopHookFromStdin(JSON.stringify({ loop_count: 0 }), h.ports, { host: 'cursor' })).toBe(0);
     await settle();
 
     expect(deadline.state.requestedMs[0]).toBe((300 - 30) * 1000);
@@ -344,9 +344,9 @@ describe('the Stop hook deadline', () => {
   });
 
   it('does not name the reinstall step when the hook command sets a limit, or in Cursor mode', async () => {
-    for (const [setting, cursorMode] of [
-      ['600', false],
-      [undefined, true],
+    for (const [setting, host] of [
+      ['600', 'claude'],
+      [undefined, 'cursor'],
     ] as const) {
       const deadline = fakeDeadline(setting);
       const h = harness(deadline);
@@ -354,7 +354,7 @@ describe('the Stop hook deadline', () => {
         deadline.fire();
         return verifiedResult(null);
       };
-      expect(await runStopHookFromStdin('{}', h.ports, { cursorMode })).toBe(0);
+      expect(await runStopHookFromStdin('{}', h.ports, { host })).toBe(0);
       await settle();
       const answer = stdoutObjects(h.stdout)[0] ?? {};
       const text = String(answer['reason'] ?? answer['followup_message']);
@@ -595,13 +595,13 @@ describe('the host limit and the runner deadline', () => {
   });
 
   it('takes the limit the hook sets, or the host default when it sets none or an unusable value', () => {
-    expect(hostLimit('600', false)).toEqual({ seconds: 600, source: 'hook', ignored: false });
-    expect(hostLimit(' 1200 ', true)).toEqual({ seconds: 1200, source: 'hook', ignored: false });
-    expect(hostLimit(undefined, false)).toEqual({ seconds: 600, source: 'claude-default', ignored: false });
-    expect(hostLimit(undefined, true)).toEqual({ seconds: 300, source: 'cursor-install', ignored: false });
+    expect(hostLimit('600', 'claude')).toEqual({ seconds: 600, source: 'hook', ignored: false });
+    expect(hostLimit(' 1200 ', 'cursor')).toEqual({ seconds: 1200, source: 'hook', ignored: false });
+    expect(hostLimit(undefined, 'claude')).toEqual({ seconds: 600, source: 'claude-default', ignored: false });
+    expect(hostLimit(undefined, 'cursor')).toEqual({ seconds: 300, source: 'cursor-install', ignored: false });
     for (const bad of ['', 'abc', '0', '-5', '1.5', '1e3', '9999999', '0600']) {
-      expect(hostLimit(bad, false)).toEqual({ seconds: 600, source: 'claude-default', ignored: true });
-      expect(hostLimit(bad, true)).toEqual({ seconds: 300, source: 'cursor-install', ignored: true });
+      expect(hostLimit(bad, 'claude')).toEqual({ seconds: 600, source: 'claude-default', ignored: true });
+      expect(hostLimit(bad, 'cursor')).toEqual({ seconds: 300, source: 'cursor-install', ignored: true });
     }
   });
 

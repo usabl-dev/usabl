@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- `usabl install --codex` writes a Stop hook for the Codex CLI to `.codex/hooks.json`. The hook
+  runs `usabl stop-hook --codex`, which answers in the format Codex reads. Codex runs the hook
+  only after each developer trusts it with `/hooks` in Codex, once for each clone of the
+  repository, and asks again when the hook's command or timeout changes, when its place among the
+  Stop hooks changes, or when the repository moves to another folder. `usabl doctor` reports the
+  hook, but it cannot see whether Codex trusts it, or whether a setting outside the project turns
+  Codex hooks off. The installer warns, and doctor reports unknown, when `.codex/config.toml` sets
+  `hooks` or `codex_hooks` to false, with the key bare or quoted. In a linked Git worktree, where
+  Codex reads the hooks file of the main checkout, the installer prints a note that says so,
+  doctor reports a right hook as unknown, and a missing or drifted row says to run doctor in the
+  main checkout. When the hook does not finish, because usabl did not start or started and then
+  failed, it prints a warning in Codex that says this stop was not checked and what to check.
+- `usabl install --codex-skill` writes the usabl-check and usabl-fix skills for Codex to
+  `.agents/skills/usabl-check/SKILL.md` and `.agents/skills/usabl-fix/SKILL.md`, where Codex reads
+  a repository's skills. A person runs one by typing `$usabl-check` or `$usabl-fix` in Codex, or
+  with `/skills`. The skills hold the same steps as the Claude Code skills, with no `allowed-tools`
+  line, because Codex documents only `name` and `description`. Each skill says that a check that
+  ran in the Codex sandbox and could not start a browser or reach the app proves nothing, and that
+  the assistant then asks the user to approve a run outside the sandbox or with network access.
+  The skills are advisory; the Stop hook decides whether Codex can finish. In Codex's default
+  sandbox, `.agents` is read-only for commands the agent runs, so run `usabl install --codex-skill`
+  in your own terminal. The installer writes a file that is absent, changes nothing when the file
+  matches, and refuses a file that differs. `usabl doctor` reports each skill on its own row.
 - The [homepage](https://usabl-dev.github.io/usabl/) shows how a button loses
   its accessible name and what changes when the name is restored.
 - We welcome outside pull requests. The [contributor guide](docs/guides/make-a-contribution.md)

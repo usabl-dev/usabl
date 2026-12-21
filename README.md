@@ -70,9 +70,15 @@ npx usabl install --overlay       # browser overlay in Vite
 npx usabl install --claude        # Claude Code Stop hook
 npx usabl install --claude-skill  # /usabl-check and /usabl-fix skills
 npx usabl install --cursor        # Cursor stop hook, command and rule
+npx usabl install --codex         # Codex Stop hook
+npx usabl install --codex-skill   # $usabl-check and $usabl-fix skills for Codex
 npx usabl install --ci            # pull request checks in GitHub Actions
 npx usabl doctor
 ```
+
+Codex runs the Stop hook only after each developer trusts it. Start Codex in the
+repository, run `/hooks`, review the usabl Stop hook, and trust it. Until then Codex
+skips the hook and shows nothing.
 
 Try the [sample app](docs/guides/proof-loop.md) to see a regression and a repair.
 

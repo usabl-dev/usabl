@@ -344,19 +344,19 @@ describe('Stop hook compares usabl.config.json with the last commit before it pa
 
   it('answers Cursor with {} when the repository has no usabl config', async () => {
     const h = harness({ working: missing, head: missing });
-    await runStopHookFromStdin('{}', h.ports, { cursorMode: true });
+    await runStopHookFromStdin('{}', h.ports, { host: 'cursor' });
     expect(h.stdout().trim()).toBe('{}');
     expect(h.stderr()).toContain('usabl is not configured here');
   });
 
   it('loops Cursor once with a followup message on a diverged config', async () => {
     const h = harness({ working: found(EDITED), head: found(COMMITTED) });
-    await runStopHookFromStdin(JSON.stringify({ loop_count: 0 }), h.ports, { cursorMode: true });
+    await runStopHookFromStdin(JSON.stringify({ loop_count: 0 }), h.ports, { host: 'cursor' });
     const payload = JSON.parse(h.stdout().trim()) as { followup_message?: string };
     expect(payload.followup_message).toContain('approval required');
 
     const again = harness({ working: found(EDITED), head: found(COMMITTED) });
-    await runStopHookFromStdin(JSON.stringify({ loop_count: 1 }), again.ports, { cursorMode: true });
+    await runStopHookFromStdin(JSON.stringify({ loop_count: 1 }), again.ports, { host: 'cursor' });
     expect(again.stdout().trim()).toBe('{}');
     expect(again.stderr()).toContain('continuation already active');
   });
@@ -534,8 +534,8 @@ describe('Stop hook reads the config at the repository root, through the real po
 
   // A session started in a parent folder that is not a repository sets CLAUDE_PROJECT_DIR there.
   // The hook then uses the work tree it runs in, in both protocols, so the stop still checks.
-  for (const cursorMode of [false, true]) {
-    const protocol = cursorMode ? 'Cursor' : 'Claude Code';
+  for (const host of ['claude', 'cursor'] as const) {
+    const protocol = host === 'cursor' ? 'Cursor' : 'Claude Code';
     it(`uses the work tree the hook runs in when CLAUDE_PROJECT_DIR is in no work tree (${protocol})`, async () => {
       await writeFile(join(repo, 'usabl.config.json'), CORRUPT);
       git('add', '-A');
@@ -544,9 +544,9 @@ describe('Stop hook reads the config at the repository root, through the real po
       try {
         const h = realPorts(join(repo, 'packages', 'web'), { CLAUDE_PROJECT_DIR: outside });
         expect(h.base.cwd()).toBe(repo);
-        await runStopHookFromStdin(stopInput(false), h.ports, { cursorMode });
+        await runStopHookFromStdin(stopInput(false), h.ports, { host });
         const payload = JSON.parse(h.stdout().trim()) as { decision?: string; reason?: string; followup_message?: string };
-        const reason = cursorMode ? payload.followup_message : payload.reason;
+        const reason = host === 'cursor' ? payload.followup_message : payload.reason;
         expect(reason).toContain('approval required');
         expect(reason).toContain('does not parse');
         expect(h.stderr()).not.toContain('outside any git work tree');

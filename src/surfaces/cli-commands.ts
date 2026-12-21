@@ -227,6 +227,8 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       { name: '--claude', help: 'Target: the Claude Code Stop hook.' },
       { name: '--claude-skill', help: 'Target: the /usabl-check and /usabl-fix skills.' },
       { name: '--cursor', help: 'Target: the Cursor stop hook, command, and rule.' },
+      { name: '--codex', help: 'Target: the Codex Stop hook in .codex/hooks.json.' },
+      { name: '--codex-skill', help: 'Target: the usabl-check and usabl-fix skills for Codex.' },
       { name: '--ci', help: 'Target: the pull request gate for GitHub Actions.' },
       { name: '--docs-ci', help: 'Target: the docs gate for GitHub Actions.' },
       {
@@ -272,8 +274,11 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
   {
     name: 'stop-hook',
     usage: 'usabl stop-hook [options] < hook-input.json',
-    summary: 'The command the Claude Code and Cursor stop hooks run.',
-    flags: [{ name: '--cursor', help: "Answer in Cursor's hook format." }],
+    summary: 'The command the Claude Code, Cursor, and Codex stop hooks run.',
+    flags: [
+      { name: '--cursor', help: "Answer in Cursor's hook format." },
+      { name: '--codex', help: "Answer in Codex's hook format." },
+    ],
   },
   {
     name: 'bypass',

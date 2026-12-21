@@ -22,6 +22,7 @@ import { buildDeps, readCoreVersions, readPackageVersion } from './deps/build.js
 import { makeFsGlob, makeWorkflowReader } from './deps/fs.js';
 import { gitProcess, trustedProcess } from './deps/git-environment.js';
 import { gitIgnoreState, readStorageStateEnv } from './deps/session.js';
+import { isLinkedGitWorktree } from './deps/linked-git-worktree.js';
 import { openSessionBrowser, runSession, waitForPerson } from './session/index.js';
 import { formatInitReport, inferInit, writeInitDrafts, type InitFs } from './init/index.js';
 import { shownError } from './init/shown-text.js';
@@ -45,6 +46,7 @@ import {
   parseCliArgs,
   projectCli,
   ROOT_CONFIG,
+  STOP_HOOK_HOST_CONFLICT,
   type CliOptions,
 } from './surfaces/cli.js';
 import { preflightCli } from './surfaces/cli-commands.js';
@@ -74,6 +76,8 @@ import { planOverlay, writeOverlay } from './install/overlay.js';
 import { planClaude, writeClaude } from './install/claude.js';
 import { installClaudeSkills } from './install/claude-skill.js';
 import { planCursor, readCursorUiFileGlobs, writeCursor } from './install/cursor.js';
+import { planCodex, writeCodex } from './install/codex.js';
+import { installCodexSkills } from './install/codex-skill.js';
 import { installCi } from './install/history-ci.js';
 import { installDocsCi } from './install/docs-ci.js';
 import { readEnginePin } from './install/build-info.js';
@@ -483,7 +487,7 @@ async function runInstall(opts: CliOptions): Promise<number> {
     readFile: globber.readFile,
     glob: globber.glob,
     writeFile: async (path, contents) => {
-      // Create the parent folder (.claude, .github/workflows) before writing the draft.
+      // Create the parent folder (.claude, .codex, .agents/skills, .github/workflows) before writing the draft.
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, contents, 'utf8');
     },
@@ -501,6 +505,11 @@ async function runInstall(opts: CliOptions): Promise<number> {
   } else if (opts.installTarget === 'cursor') {
     const uiFileGlobs = await readCursorUiFileGlobs(installFs, opts.configPath);
     result = await writeCursor(installFs, await planCursor(installFs, uiFileGlobs));
+  } else if (opts.installTarget === 'codex') {
+    // Read-only: git rev-parse, so the message can say when Codex reads another checkout's hooks.
+    result = await writeCodex(installFs, await planCodex(installFs, { linkedWorktree: () => isLinkedGitWorktree(process.cwd()) }));
+  } else if (opts.installTarget === 'codex-skill') {
+    result = await installCodexSkills(installFs);
   } else if (opts.installTarget === 'docs-ci') {
     // The engine pin comes from this usabl's build record, or stays the placeholder without one. git
     // reads the default branch the docs gate runs on, only locally.
@@ -699,11 +708,18 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
 
   if (opts.command === 'stop-hook') {
-    // The stable entry point wired into .claude/settings.json and .cursor/hooks.json.
-    // It reads stdin and hands off to the shared runner, which always returns 0 so a
-    // wedged hook can never block continuation through an exit code. --cursor switches
-    // the output protocol from Claude's decision: block to Cursor's followup_message.
-    return runStopHookFromStdin(await readStdin(), undefined, { cursorMode: opts.cursorStopHook });
+    // The stable entry point wired into .claude/settings.json, .cursor/hooks.json, and
+    // .codex/hooks.json. It reads stdin and hands off to the shared runner, which always returns
+    // 0 so a wedged hook can never block continuation through an exit code. --cursor switches
+    // the output protocol from Claude's decision: block to Cursor's followup_message, and
+    // --codex keeps Claude's protocol with Codex's words.
+    if (opts.stopHookHost === null) {
+      // Both flags name two hosts. Exit 1 is a failed hook that every host lets the stop go on
+      // after; exit 2 would block. stdin is not read, so nothing is checked.
+      process.stderr.write(`usabl: ${STOP_HOOK_HOST_CONFLICT}\n`);
+      return 1;
+    }
+    return runStopHookFromStdin(await readStdin(), undefined, { host: opts.stopHookHost });
   }
 
   if (opts.command === 'install') {
@@ -1061,6 +1077,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       probeChromiumSandbox: () => probeChromiumSandbox(),
       // Read-only: git --version, so doctor can say when git is older than usabl needs.
       probeGitVersion,
+      // Read-only: git rev-parse, so the Codex row can say when Codex reads another checkout's hooks.
+      linkedWorktree: () => isLinkedGitWorktree(process.cwd()),
       // Read-only: a git listing of the last commit, so doctor can say a guarded entry names nothing.
       headFiles: (prefix) => makeGitReader().lsFilesUnder('HEAD', [prefix]),
       // Read-only: git ls-files and check-ignore, and a stat for the permission bits.

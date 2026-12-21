@@ -67,4 +67,47 @@ describe('usabl stop-hook command', () => {
       restore();
     }
   });
+
+  it('forwards --codex, so the answer names Codex and is one JSON object', async () => {
+    const restore = withStdin('{invalid-json}');
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const code = await main(['stop-hook', '--codex']);
+      expect(code).toBe(0);
+      const stdoutText = stdout.mock.calls.map((call) => String(call[0])).join('');
+      const lines = stdoutText.split('\n').filter((line) => line.length > 0);
+      expect(lines).toHaveLength(1);
+      const payload = JSON.parse(lines[0] ?? '') as Record<string, unknown>;
+      expect(Object.keys(payload)).toEqual(['systemMessage']);
+      expect(String(payload['systemMessage'])).toContain('check the hook command in .codex/hooks.json');
+      expect(String(payload['systemMessage'])).not.toContain('.claude');
+      const stderrText = stderr.mock.calls.map((call) => String(call[0])).join('');
+      expect(`${String(payload['systemMessage'])}\n`).toBe(stderrText);
+    } finally {
+      restore();
+    }
+  });
+
+  it('refuses --cursor with --codex with one line on stderr and exit 1, never 2', async () => {
+    // Exit 1 is a failed hook that every host lets the stop go on after. Exit 2 would block.
+    for (const argv of [['stop-hook', '--cursor', '--codex'], ['stop-hook', '--codex', '--cursor']]) {
+      const restore = withStdin('{"stop_hook_active":false}');
+      const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      try {
+        const code = await main(argv);
+        expect(code).toBe(1);
+        expect(stdout.mock.calls.map((call) => String(call[0])).join('')).toBe('');
+        const stderrText = stderr.mock.calls.map((call) => String(call[0])).join('');
+        expect(stderrText.endsWith('\n')).toBe(true);
+        expect(stderrText.slice(0, -1)).not.toContain('\n');
+        expect(stderrText).toContain('both --cursor and --codex');
+        expect(stderrText).toContain('nothing was checked on this stop');
+      } finally {
+        vi.restoreAllMocks();
+        restore();
+      }
+    }
+  });
 });

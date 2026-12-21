@@ -26,6 +26,8 @@ describe('parseCliArgs install family', () => {
     expect(parseCliArgs(['install', '--claude']).installTarget).toBe('claude');
     expect(parseCliArgs(['install', '--claude-skill']).installTarget).toBe('claude-skill');
     expect(parseCliArgs(['install', '--cursor']).installTarget).toBe('cursor');
+    expect(parseCliArgs(['install', '--codex']).installTarget).toBe('codex');
+    expect(parseCliArgs(['install', '--codex-skill']).installTarget).toBe('codex-skill');
     expect(parseCliArgs(['install', '--ci']).installTarget).toBe('ci');
     expect(parseCliArgs(['install', '--docs-ci']).installTarget).toBe('docs-ci');
     expect(parseCliArgs(['install', '--branch-rule']).installTarget).toBe('branch-rule');
@@ -36,6 +38,21 @@ describe('parseCliArgs install family', () => {
     // The Stop hook (--claude) and the on-demand /usabl-check skill (--claude-skill) are two
     // separate Claude surfaces. Requesting both in one run is ambiguous, not a combined install.
     expect(parseCliArgs(['install', '--claude', '--claude-skill']).installTarget).toBeNull();
+  });
+
+  it('treats --codex-skill as a distinct target, so naming it with another target is ambiguous', () => {
+    // The Codex Stop hook (--codex) and the Codex skills (--codex-skill) are two separate Codex
+    // surfaces, like the Claude pair. Naming both, or either skill target with another, refuses.
+    expect(parseCliArgs(['install', '--codex', '--codex-skill']).installTarget).toBeNull();
+    expect(parseCliArgs(['install', '--claude-skill', '--codex-skill']).installTarget).toBeNull();
+    expect(installRefusal(parseCliArgs(['install', '--codex', '--codex-skill']))?.exitCode).toBe(2);
+    expect(installRefusal(parseCliArgs(['install', '--codex-skill', '--ci']))?.exitCode).toBe(2);
+  });
+
+  it('lists --codex-skill right after --codex among the target flags', () => {
+    const flags: readonly string[] = INSTALL_TARGET_FLAGS;
+    expect(flags.indexOf('--codex')).toBeGreaterThanOrEqual(0);
+    expect(flags.indexOf('--codex-skill')).toBe(flags.indexOf('--codex') + 1);
   });
 
   it('leaves installTarget null when zero target flags are given', () => {
@@ -67,6 +84,23 @@ describe('parseCliArgs install family', () => {
     expect(parseCliArgs(['install', '--docs-ci']).docs).toBe(false);
     // And --docs defaults off elsewhere.
     expect(parseCliArgs(['init']).docs).toBe(false);
+  });
+});
+
+describe('parseCliArgs stop-hook host', () => {
+  it('answers for Claude Code by default, and for Cursor or Codex with their flag', () => {
+    expect(parseCliArgs(['stop-hook']).stopHookHost).toBe('claude');
+    expect(parseCliArgs(['stop-hook', '--cursor']).stopHookHost).toBe('cursor');
+    expect(parseCliArgs(['stop-hook', '--codex']).stopHookHost).toBe('codex');
+  });
+
+  it('chooses no host when both flags are given, so the command refuses', () => {
+    expect(parseCliArgs(['stop-hook', '--cursor', '--codex']).stopHookHost).toBeNull();
+  });
+
+  it('never reads --codex on another command as a stop-hook host', () => {
+    expect(parseCliArgs(['install', '--codex']).stopHookHost).toBe('claude');
+    expect(parseCliArgs(['check', '--codex']).stopHookHost).toBe('claude');
   });
 });
 

@@ -21,8 +21,18 @@ import {
   MIN_HOST_TIMEOUT_SECONDS,
   STOP_HOOK_TIMEOUT_ENV,
 } from '../surfaces/stop-hook-deadline.js';
-import { planClaudeSkill, CLAUDE_SKILLS, type ClaudeSkillDescriptor } from '../install/claude-skill.js';
+import { CLAUDE_SKILLS } from '../install/claude-skill.js';
+import { CODEX_SKILLS } from '../install/codex-skill.js';
+import { planSkill, type SkillDescriptor } from '../install/skill-file.js';
 import { CURSOR_HOOKS_JSON_PATH, CURSOR_STOP_SCRIPT_PATH, planCursor, readCursorUiFileGlobs, type CursorTimeoutProblem } from '../install/cursor.js';
+import {
+  CODEX_CONFIG_TOML_PATH,
+  CODEX_HOOKS_PATH,
+  CODEX_STOP_TIMEOUT_SECONDS,
+  planCodex,
+  type CodexPlan,
+  type CodexTimeoutProblem,
+} from '../install/codex.js';
 import { legacyDownloadDrift } from '../install/usabl-command.js';
 import {
   classifyGateWorkflow,
@@ -97,15 +107,18 @@ const DEBT_POLICY_LABEL = 'overdue debt policy (debtPolicy in usabl.config.json)
 const OVERLAY_LABEL = 'dev overlay plugin (Vite or webpack)';
 const STOP_HOOK_LABEL = 'claude stop hook (.claude/settings.json)';
 // One report per installed skill, so a missing or drifted usabl-fix skill is not hidden behind
-// the usabl-check skill's state. The id and label are derived from the descriptor so a new skill
-// added to CLAUDE_SKILLS is reported without a further doctor edit.
-function claudeSkillId(skill: ClaudeSkillDescriptor): string {
-  return `claude-skill:${skill.humanName}`;
+// the usabl-check skill's state. The id and label are derived from the host and the descriptor
+// so a new skill added to CLAUDE_SKILLS or CODEX_SKILLS is reported without a further doctor edit.
+// Both hosts write skills named usabl-check and usabl-fix, so the host keeps their ids apart.
+type SkillHost = 'claude' | 'codex';
+function skillId(host: SkillHost, skill: SkillDescriptor): string {
+  return `${host}-skill:${skill.humanName}`;
 }
-function claudeSkillLabel(skill: ClaudeSkillDescriptor): string {
-  return `claude ${skill.humanName} skill (${skill.path})`;
+function skillLabel(host: SkillHost, skill: SkillDescriptor): string {
+  return `${host} ${skill.humanName} skill (${skill.path})`;
 }
 const CURSOR_LABEL = 'cursor stop hook + assistant (.cursor/hooks + commands + rules)';
+const CODEX_STOP_HOOK_LABEL = `codex stop hook (${CODEX_HOOKS_PATH})`;
 const CI_LABEL = 'ci gate workflow (.github/workflows/usabl-gate.yml)';
 const HISTORY_CI_LABEL = `ci history workflow (${USABL_HISTORY_WORKFLOW_PATH})`;
 const DOCS_CI_LABEL = `ci docs gate workflow (${USABL_DOCS_GATE_WORKFLOW_PATH})`;
@@ -141,9 +154,9 @@ export interface SurfaceReport {
   id: string;
   label: string;
   state: SurfaceState;
-  // The one honest next step for this surface. Empty when wired (no action). May embed a
-  // file-derived value such as the operator-supplied config path, so formatDoctorReport
-  // neutralizes it at print time.
+  // The one honest next step for this surface. Empty when wired (no action), except the Codex
+  // Stop hook row, whose wired step says what usabl cannot see. May embed a file-derived value
+  // such as the operator-supplied config path, so formatDoctorReport neutralizes it at print time.
   nextStep: string;
 }
 
@@ -185,6 +198,10 @@ export interface DoctorDeps {
   headFiles?: (prefix: string) => Promise<string[]>;
   // Runs `git --version`. The CLI always passes it. A caller that leaves it out gets no git report.
   probeGitVersion?: () => Promise<GitVersionProbe>;
+  // Runs `git rev-parse --git-dir --git-common-dir` to learn whether the folder is inside a linked
+  // Git worktree, or null when git cannot tell. The CLI always passes it. A caller that leaves it
+  // out gets no worktree check in the Codex Stop hook row.
+  linkedWorktree?: () => Promise<boolean | null>;
   // Reads a gate workflow for the branch rule check, the way "usabl install --branch-rule" reads
   // it: null only when nothing is at the path, and a throw for a folder or a file usabl cannot
   // read. fs.readFile reads a folder as no file, which would turn a gate usabl cannot read into a
@@ -660,6 +677,150 @@ const CURSOR_TIMEOUT_STEPS: Record<CursorTimeoutProblem, string> = {
     `Run "usabl install --cursor" to make the script match the timeout.`,
 };
 
+// Codex ties a developer's trust in a hook to its exact command and timeout, so every fix below
+// switches the hook off for each developer until they trust it again. A step that left this out
+// would end with a hook the person believes runs and Codex skips without a word.
+const CODEX_TRUST_AGAIN = 'Codex treats a changed hook as a new one, so after the fix each developer trusts it again with /hooks in Codex.';
+
+const CODEX_TIMEOUT_STEPS: Record<CodexTimeoutProblem, string> = {
+  missing:
+    `The usabl Stop hook in ${CODEX_HOOKS_PATH} sets no timeout, so Codex ends it at its own default, which may not match ` +
+    `${STOP_HOOK_TIMEOUT_ENV} in its command. ${ENDED_STOP_GOES_ON} Run "usabl install --codex" to set a timeout that ` +
+    `matches the command. ${CODEX_TRUST_AGAIN}`,
+  'below-minimum':
+    `The usabl Stop hook in ${CODEX_HOOKS_PATH} has a time limit below ${MIN_HOST_TIMEOUT_SECONDS} seconds, which leaves ` +
+    'usabl too little time to check a change and answer before Codex ends the hook. ' +
+    `Run "usabl install --codex" to set it to ${CODEX_STOP_TIMEOUT_SECONDS} seconds. ${CODEX_TRUST_AGAIN}`,
+  unmatchable:
+    `The usabl Stop hook in ${CODEX_HOOKS_PATH} has a timeout usabl cannot match: it is not a whole number of seconds ` +
+    `from ${MIN_HOST_TIMEOUT_SECONDS} to 999999, the limits ${STOP_HOOK_TIMEOUT_ENV} can carry, so usabl plans its own deadline ` +
+    'to a different limit than the one Codex uses. usabl install --codex leaves such a timeout as it is. ' +
+    `Set "timeout" to whole seconds, then run "usabl install --codex" to make the command match it. ${CODEX_TRUST_AGAIN}`,
+  mismatch:
+    `The timeout of the usabl Stop hook in ${CODEX_HOOKS_PATH} does not match ${STOP_HOOK_TIMEOUT_ENV} in its command, ` +
+    'so usabl plans its own deadline to a different limit than the one Codex uses. ' +
+    'A larger number than the timeout lets Codex end the hook first, and then the stop goes on with nothing checked. ' +
+    `Run "usabl install --codex" to make the command match the timeout. ${CODEX_TRUST_AGAIN}`,
+};
+
+// The sentence a missing or drifted Codex row adds in a linked Git worktree. Codex reads the hooks
+// file of the main checkout there, so the file in this folder is not what Codex runs.
+const CODEX_LINKED_WORKTREE_SENTENCE =
+  'This folder is a linked Git worktree. Codex reads the hooks file of the main checkout, so run usabl doctor there to see what Codex runs.';
+
+async function collectCodexStopHook(deps: DoctorDeps): Promise<SurfaceReport> {
+  const plan = await planCodex(deps.fs, deps.linkedWorktree === undefined ? {} : { linkedWorktree: deps.linkedWorktree });
+  const row = codexStopHookRow(plan);
+  if (row.state !== 'missing' && row.state !== 'drifted') {
+    return row;
+  }
+  // A plan that writes or updates the file already asked the probe. A refusal did not, so ask it
+  // here. Only a plain true counts. The state stays as it is.
+  const linked = plan.action === 'refuse' ? (await deps.linkedWorktree?.()) === true : plan.linkedWorktree;
+  return linked ? { ...row, nextStep: `${row.nextStep} ${CODEX_LINKED_WORKTREE_SENTENCE}` } : row;
+}
+
+function codexStopHookRow(plan: CodexPlan): SurfaceReport {
+  // planCodex answers as planClaude does, and doctor maps it the same way: already-wired is wired,
+  // a file with no usabl hook or no file is missing, a usabl hook whose limit usabl cannot plan to
+  // is drifted, and anything planCodex refuses is unknown, never wired. A right file is unknown
+  // too when config.toml turns hooks off or the folder is a linked Git worktree.
+  const id = 'codex-stop-hook';
+  const label = CODEX_STOP_HOOK_LABEL;
+  if (plan.action === 'already-wired') {
+    if (plan.hooksTurnedOff) {
+      // The file is right, but a line in config.toml may turn Codex hooks off. A line test cannot
+      // tell which table holds it, so the row is unknown, never wired.
+      return {
+        id,
+        label,
+        state: 'unknown',
+        nextStep:
+          `usabl cannot confirm that Codex runs this hook: ${CODEX_CONFIG_TOML_PATH} sets hooks or codex_hooks to false. ` +
+          'Under [features], that setting turns Codex hooks off. Remove the line, or set it to true.',
+      };
+    }
+    if (plan.linkedWorktree) {
+      // In a linked Git worktree Codex reads the hooks file of the main checkout. The file here
+      // may not be what Codex runs, so the row is unknown, never wired.
+      return {
+        id,
+        label,
+        state: 'unknown',
+        nextStep:
+          'usabl cannot confirm that Codex runs this hook here: this folder is a linked Git worktree. ' +
+          "Codex does not read a linked worktree's own hooks file. It reads the one in the main checkout. " +
+          'Run usabl doctor in the main checkout, and run /hooks in Codex to check that the hook is trusted.',
+      };
+    }
+    // The file is right, but usabl cannot read Codex's trust state, and Codex skips a hook nobody
+    // trusted and shows nothing. usabl reads no file outside this folder either, so a setting
+    // there that turns hooks off is not seen. So this one wired row keeps a next step.
+    return {
+      id,
+      label,
+      state: 'wired',
+      nextStep:
+        'usabl cannot see whether Codex trusts this hook, or whether a setting outside this folder turns Codex hooks off. ' +
+        'Codex skips a hook it does not trust and shows nothing when it stops. ' +
+        'It loads project hooks only in a project you trust. To check, run /hooks in Codex.',
+    };
+  }
+  if (plan.action === 'update') {
+    if (plan.reason === 'add-missing') {
+      return {
+        id,
+        label,
+        state: 'missing',
+        nextStep: `${CODEX_HOOKS_PATH} exists but has no usabl Stop hook. Run "usabl install --codex" to add it, then trust it with /hooks in Codex.`,
+      };
+    }
+    return { id, label, state: 'drifted', nextStep: CODEX_TIMEOUT_STEPS[plan.timeoutProblem ?? 'missing'] };
+  }
+  if (plan.action === 'write') {
+    return {
+      id,
+      label,
+      state: 'missing',
+      nextStep: `No ${CODEX_HOOKS_PATH}. Run "usabl install --codex" to wire the usabl Stop hook, then trust it with /hooks in Codex.`,
+    };
+  }
+  if (plan.cause === 'unmatchable') {
+    return { id, label, state: 'drifted', nextStep: CODEX_TIMEOUT_STEPS.unmatchable };
+  }
+  if (plan.cause === 'empty-stop-entry') {
+    // The file has no usabl hook, so the row is missing. The step names the entry that stops the
+    // install, since the generic step below would speak of a Stop hook that is not there.
+    return {
+      id,
+      label,
+      state: 'missing',
+      nextStep:
+        `${CODEX_HOOKS_PATH} has no usabl Stop hook, and its Stop list has an entry with no hooks. ` +
+        'usabl adds its hook only to an empty Stop list. Remove the entry, then run "usabl install --codex", ' +
+        'and trust the hook with /hooks in Codex.',
+    };
+  }
+  if (plan.cause === 'inline-hooks') {
+    return {
+      id,
+      label,
+      state: 'unknown',
+      nextStep:
+        `usabl cannot confirm the Codex Stop hook: ${CODEX_CONFIG_TOML_PATH} declares hooks, and usabl does not read TOML. ` +
+        'Check its Stop hooks by hand. "usabl install --codex" prints the usabl Stop hook as TOML to add there.',
+    };
+  }
+  return {
+    id,
+    label,
+    state: 'unknown',
+    nextStep:
+      `usabl cannot confirm the Codex Stop hook: ${CODEX_HOOKS_PATH} has a Stop hook usabl does not recognize or cannot parse. ` +
+      'Reconcile it by hand; see "usabl install --codex".',
+  };
+}
+
 async function collectStopHook(deps: DoctorDeps): Promise<SurfaceReport> {
   // planClaude answers "write, update, no-op, or refuse?"; doctor needs the finer question of
   // WHY an update is needed, which the plan's reason discriminator now carries.
@@ -730,19 +891,22 @@ async function collectStopHook(deps: DoctorDeps): Promise<SurfaceReport> {
   };
 }
 
-async function collectClaudeSkill(
+async function collectSkill(
   deps: DoctorDeps,
-  skill: ClaudeSkillDescriptor,
+  host: SkillHost,
+  skill: SkillDescriptor,
 ): Promise<SurfaceReport> {
-  // Each skill is a whole-file surface, so it drives off planClaudeSkill's plan the way overlay
+  // Each skill is a whole-file surface, so it drives off the shared skill plan the way overlay
   // does, not planClaude's finer discriminator. already-wired is the only wired mapping. write
   // means the file is absent, a confident absence. refuse means a file is present but differs
   // from the canonical skill (an operator edit or an older engine version), which is drift,
-  // never a false wired. install --claude-skill writes every skill, so it is the step in each
+  // never a false wired. rewrite means a file an earlier release wrote; only a Claude skill has
+  // one. The host's install command writes every one of its skills, so it is the step in each
   // message even for a single missing or drifted skill.
-  const id = claudeSkillId(skill);
-  const label = claudeSkillLabel(skill);
-  const plan = await planClaudeSkill(deps.fs, skill);
+  const id = skillId(host, skill);
+  const label = skillLabel(host, skill);
+  const install = skill.installCommand;
+  const plan = await planSkill(deps.fs, skill);
   if (plan.action === 'already-wired') {
     return { id, label, state: 'wired', nextStep: '' };
   }
@@ -751,7 +915,7 @@ async function collectClaudeSkill(
       id,
       label,
       state: 'drifted',
-      nextStep: legacyDownloadDrift(`the ${skill.humanName} skill in ${plan.path}`, 'usabl install --claude-skill'),
+      nextStep: legacyDownloadDrift(`the ${skill.humanName} skill in ${plan.path}`, install),
     };
   }
   if (plan.action === 'refuse') {
@@ -759,14 +923,14 @@ async function collectClaudeSkill(
       id,
       label,
       state: 'drifted',
-      nextStep: `${plan.path} is present but is not the canonical ${skill.humanName} skill. Reconcile it by hand, or delete it and run "usabl install --claude-skill".`,
+      nextStep: `${plan.path} is present but is not the canonical ${skill.humanName} skill. Reconcile it by hand, or delete it and run "${install}".`,
     };
   }
   return {
     id,
     label,
     state: 'missing',
-    nextStep: `No ${skill.humanName} skill. Run "usabl install --claude-skill" to write it.`,
+    nextStep: `No ${skill.humanName} skill. Run "${install}" to write it.`,
   };
 }
 
@@ -1611,7 +1775,8 @@ async function collectPolicyScope(deps: DoctorDeps): Promise<SurfaceReport> {
 
 export async function collectDoctorReport(deps: DoctorDeps): Promise<SurfaceReport[]> {
   // Order mirrors the slice: config, authenticated session, playwright chromium, its sandbox, routes,
-  // evidence floor, readiness signals for the screens it holds debt on, waivers, overlay, stop hook, usabl-check skill, cursor assistant, ci
+  // evidence floor, readiness signals for the screens it holds debt on, waivers, overlay, stop hook, usabl-check skill, cursor assistant,
+  // codex stop hook, codex skills, ci
   // workflow, branch rule. The session sits second because it decides what every later scan
   // actually measures. Each
   // collector is self-contained health logic with no printing,
@@ -1623,7 +1788,13 @@ export async function collectDoctorReport(deps: DoctorDeps): Promise<SurfaceRepo
   // list; the group sits where the single claude-skill report used to, after the stop hook.
   const skillReports = await Promise.all(
     CLAUDE_SKILLS.map((skill) =>
-      guardRead(claudeSkillId(skill), claudeSkillLabel(skill), () => collectClaudeSkill(deps, skill)),
+      guardRead(skillId('claude', skill), skillLabel('claude', skill), () => collectSkill(deps, 'claude', skill)),
+    ),
+  );
+  // The Codex skills, one report each, sit right after the Codex Stop hook.
+  const codexSkillReports = await Promise.all(
+    CODEX_SKILLS.map((skill) =>
+      guardRead(skillId('codex', skill), skillLabel('codex', skill), () => collectSkill(deps, 'codex', skill)),
     ),
   );
   const labels = await readBranchLabels(deps);
@@ -1649,6 +1820,8 @@ export async function collectDoctorReport(deps: DoctorDeps): Promise<SurfaceRepo
     await guardRead('stop-hook', STOP_HOOK_LABEL, () => collectStopHook(deps)),
     ...skillReports,
     await guardRead('cursor', CURSOR_LABEL, () => collectCursor(deps)),
+    await guardRead('codex-stop-hook', CODEX_STOP_HOOK_LABEL, () => collectCodexStopHook(deps)),
+    ...codexSkillReports,
     await guardRead('ci', labels.ci, () => collectCi(deps, labels.ci)),
     await guardRead('docs-ci', labels.docsCi, () => collectDocsCi(deps, labels.docsCi)),
     await guardRead('history-ci', labels.historyCi, () => collectHistoryCi(deps, labels.historyCi)),

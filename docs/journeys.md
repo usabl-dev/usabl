@@ -18,7 +18,8 @@ projections of that verdict and never mint their own.
 **Persona:** Priya (UI engineer with an AI assistant).
 **usabl installed:** Yes. `usabl init` for policy, then `usabl install --claude` (Stop
 hook), `usabl install --claude-skill` (the on-demand `/usabl-check` skill), `usabl install
---ci` (PR gate), and `usabl install --overlay` (dev-server badge).
+--ci` (PR gate), and `usabl install --overlay` (dev-server badge). On Codex,
+`usabl install --codex` and `usabl install --codex-skill` wire the same two assistant surfaces.
 
 | Stage | What happens | Emotion | Friction risk |
 |---|---|---|---|
@@ -102,7 +103,7 @@ check.
 
 | Stage | What happens | Emotion | Friction risk |
 |---|---|---|---|
-| 1. Install | `usabl init` scaffolds policy, then `--overlay`, `--claude`, `--claude-skill`, `--cursor`, `--ci`, `--docs-ci`, and `--branch-rule` wire one surface each. `usabl doctor` confirms what is wired. | Curious | "Another bot" |
+| 1. Install | `usabl init` scaffolds policy, then `--overlay`, `--claude`, `--claude-skill`, `--cursor`, `--codex`, `--codex-skill`, `--ci`, `--docs-ci`, and `--branch-rule` wire one surface each. `usabl doctor` confirms what is wired. | Curious | "Another bot" |
 | 2. First run | `usabl check` reveals existing barriers; `usabl baseline` drafts the evidence floor to accept known debt as a reviewable diff | Cautious | The legacy debt pile is visible for the first time |
 | 3. Waivers | Known issues get entries in `.usabl-waivers.json`, each with an `expires` date; new, unwaived violations above the floor gate | Cautious optimism | Waiver ceremony feels heavy |
 | 4. Steady state | `usabl floor prune` lowers the floor to what a clean scan observed; waivers expire on their dates and become inert; `usabl drift routes` catches route drift | Trust | Suspicion that policy was tampered with |
