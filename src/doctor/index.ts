@@ -755,10 +755,11 @@ function codexStopHookRow(plan: CodexPlan): SurfaceReport {
     }
     // The file is right, but usabl cannot read Codex's trust state, and Codex skips a hook nobody
     // trusted and shows nothing. usabl reads no file outside this folder either, so a setting
-    // there that turns hooks off is not seen. So this one wired row keeps a next step. The hook's
-    // notice, when it did not finish, says to run usabl doctor, so the step also says what to check
-    // then. Doctor is the installed usabl, so usabl is installed. The name is not checked: install
-    // leaves a right hook as it is, named or not.
+    // there that turns hooks off is not seen. So this one wired row keeps a next step. When usabl
+    // fails, the hook's notice says to run npm install, then usabl doctor, so the step also says
+    // what to check when the notice comes back after npm install. Doctor may be a usabl that npx
+    // downloaded, not the one the hook runs, so the step asks whether this project has usabl.
+    // The name is not checked: install leaves a right hook as it is, named or not.
     return {
       id,
       label,
@@ -767,7 +768,9 @@ function codexStopHookRow(plan: CodexPlan): SurfaceReport {
         'usabl cannot see whether Codex trusts this hook, or whether a setting outside this folder turns Codex hooks off. ' +
         'Codex skips a hook it does not trust and shows nothing when it stops. ' +
         'It loads project hooks only in a project you trust. To check, run /hooks in Codex. ' +
-        'When Codex shows "the usabl hook did not finish", check that npm is found in the shell Codex runs hooks in. ' +
+        'If Codex still shows "usabl failed" after npm install, check that this project lists usabl and that npm ls usabl ' +
+        'shows it installed, since the hook runs the usabl installed in this project and never downloads one. ' +
+        'Check that npm is found in the shell Codex runs hooks in. ' +
         'Then run usabl check --self-check in a terminal and read what it prints.',
     };
   }

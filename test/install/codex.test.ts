@@ -24,20 +24,20 @@ import {
 import { STOP_HOOK_TIMEOUT_ENV } from '../../src/surfaces/stop-hook-deadline.js';
 import { quotedOffInputs, TOML_BACKSLASH } from './codex-hooks-off-inputs.js';
 
-// The notice the command prints when the usabl hook did not finish, typed out in full.
-const NOTICE = 'NOT verified - the usabl hook did not finish. Run usabl doctor.';
+// The notice the command prints when usabl did not do its check, typed out in full.
+const NOTICE = 'NOT verified - usabl failed. Run npm install, then usabl doctor.';
 
 // The command for a limit of 600 seconds, typed out in full. It is not built from the source's
 // constants, so a change to any of them shows here. Codex asks every developer to trust a changed
 // command again, so this string must not change without a release note that says so.
 const PINNED_600 =
   'USABL_STOP_HOOK_TIMEOUT=600 npm_config_loglevel=silent npm exec --no -- usabl stop-hook --codex || echo ' +
-  `'{"systemMessage":"NOT verified - the usabl hook did not finish. Run usabl doctor."}'`;
+  `'{"systemMessage":"NOT verified - usabl failed. Run npm install, then usabl doctor."}'`;
 
 // The same command for a limit of 900 seconds, typed out in full.
 const PINNED_900 =
   'USABL_STOP_HOOK_TIMEOUT=900 npm_config_loglevel=silent npm exec --no -- usabl stop-hook --codex || echo ' +
-  `'{"systemMessage":"NOT verified - the usabl hook did not finish. Run usabl doctor."}'`;
+  `'{"systemMessage":"NOT verified - usabl failed. Run npm install, then usabl doctor."}'`;
 
 // The name Codex lists the hook by in /hooks. Codex reads it from the hook's statusMessage.
 const NAME = 'usabl accessibility check';
@@ -89,8 +89,10 @@ function stopHooks(raw: string): Array<Record<string, unknown>> {
 // Codex 0.179.0 shows at most three lines of a hook's command on the screen where a developer
 // reviews the hook before trusting it (MAX_COMMAND_DETAIL_LINES in
 // codex-rs/tui/src/bottom_pane/hooks_browser_view.rs), and cuts the rest. It wraps the command at
-// word boundaries, first fit. In an 80 column terminal each line holds 66 characters, as seen in a
-// live run. A command longer than that cannot be read in full before a developer trusts it.
+// word boundaries, first fit. In an 80 column terminal each line holds 66 characters: 80 less an
+// inset of 4 and a label column of 10, as read in the Codex source. A live run at 80 columns with
+// the limit 999999 showed a first line of exactly 66 characters, whole. A command longer than
+// three lines cannot be read in full before a developer trusts it.
 const REVIEW_LINE_WIDTH = 66;
 const REVIEW_MAX_LINES = 3;
 
@@ -165,7 +167,7 @@ describe('the Codex Stop hook command', () => {
     expect(CODEX_STOP_HOOK_COMMAND).not.toMatch(/[`$!]/);
   });
 
-  it('prints a notice that says the hook did not finish and points to usabl doctor, and needs no escape in JSON or in a single-quoted shell word', () => {
+  it('prints a notice that says usabl failed and names npm install and usabl doctor, and needs no escape in JSON or in a single-quoted shell word', () => {
     expect(CODEX_HOOK_NOT_RUN_TEXT).toBe(NOTICE);
     // Only letters, spaces, commas, periods, and hyphens, so every shell reads the command the same
     // way and the echoed text is valid JSON.
@@ -185,7 +187,12 @@ describe('the Codex Stop hook command', () => {
     expect(wrapFirstFit(PINNED_600, REVIEW_LINE_WIDTH)).toEqual([
       'USABL_STOP_HOOK_TIMEOUT=600 npm_config_loglevel=silent npm exec',
       `--no -- usabl stop-hook --codex || echo '{"systemMessage":"NOT`,
-      `verified - the usabl hook did not finish. Run usabl doctor."}'`,
+      `verified - usabl failed. Run npm install, then usabl doctor."}'`,
+    ]);
+    expect(wrapFirstFit(codexStopHookCommand(999999), REVIEW_LINE_WIDTH)).toEqual([
+      'USABL_STOP_HOOK_TIMEOUT=999999 npm_config_loglevel=silent npm exec',
+      `--no -- usabl stop-hook --codex || echo '{"systemMessage":"NOT`,
+      `verified - usabl failed. Run npm install, then usabl doctor."}'`,
     ]);
   });
 

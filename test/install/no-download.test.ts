@@ -380,7 +380,7 @@ describe('the Codex Stop hook command in each shell form Codex uses, with usabl 
       const payload = JSON.parse(lines[0] ?? '') as Record<string, unknown>;
       expect(Object.keys(payload)).toEqual(['systemMessage']);
       // Typed out in full, so the real shell run proves the exact words a person sees.
-      expect(payload['systemMessage']).toBe('NOT verified - the usabl hook did not finish. Run usabl doctor.');
+      expect(payload['systemMessage']).toBe('NOT verified - usabl failed. Run npm install, then usabl doctor.');
     });
   }
 

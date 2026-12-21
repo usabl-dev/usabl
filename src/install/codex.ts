@@ -35,16 +35,18 @@ export const CODEX_STOP_HOOK_DISPLAY = 'npm exec --no -- usabl stop-hook --codex
 export const CODEX_STOP_HOOK_NAME = 'usabl accessibility check';
 
 /**
- * The notice the hook command prints when the usabl hook did not finish. Codex shows a
+ * The notice the hook command prints when usabl did not do its check. Codex shows a
  * systemMessage as a warning, and it would not show a line on stderr, so the command prints this
  * inside one JSON object and exits 0. The stop goes on, and the person sees that nothing was checked.
  *
  * The fallback runs whenever the command before it exits with a code other than 0: npm not found in
  * the shell Codex runs the hook in, usabl not installed in the project, an older usabl that does not
- * know --codex and exits 2, and a usabl that started and then failed. So the text says the hook did
- * not finish, which is true for each cause, and sends the person to usabl doctor. Doctor's row for
- * a wired Codex hook says what to check next. Doctor is the installed usabl, so that row does not
- * ask whether usabl is installed.
+ * know --codex and exits 2, and a usabl that started and then failed. In each cause usabl did not
+ * do its check, so the text says usabl failed. It then says to run npm install, which fixes a usabl
+ * that is missing or too old when the project lists usabl, and then usabl doctor. Doctor's row for
+ * a wired Codex hook covers the other causes: npm not found in the hook's shell, and a usabl that
+ * starts and fails. One case stays open: in a project that does not list usabl at all, npx usabl
+ * doctor downloads usabl and reports the hook as wired.
  *
  * The text is short so the whole command fits the screen where Codex shows a hook for review. That
  * screen shows at most three lines of the command and cuts the rest, and a person should be able
@@ -60,7 +62,7 @@ export const CODEX_STOP_HOOK_NAME = 'usabl accessibility check';
  * same way, it needs no escape in JSON or inside a single-quoted shell word, and a person can read
  * the command as Codex shows it.
  */
-export const CODEX_HOOK_NOT_RUN_TEXT = 'NOT verified - the usabl hook did not finish. Run usabl doctor.';
+export const CODEX_HOOK_NOT_RUN_TEXT = 'NOT verified - usabl failed. Run npm install, then usabl doctor.';
 
 // Everything in the command after the time limit. Codex runs it with the session's shell and -c
 // (bash, zsh, or sh), or with $SHELL -lc (or /bin/sh -lc) when the session has no detected shell,

@@ -128,7 +128,9 @@ describe('doctor and the Codex Stop hook', () => {
     'usabl cannot see whether Codex trusts this hook, or whether a setting outside this folder turns Codex hooks off. ' +
     'Codex skips a hook it does not trust and shows nothing when it stops. ' +
     'It loads project hooks only in a project you trust. To check, run /hooks in Codex. ' +
-    'When Codex shows "the usabl hook did not finish", check that npm is found in the shell Codex runs hooks in. ' +
+    'If Codex still shows "usabl failed" after npm install, check that this project lists usabl and that npm ls usabl ' +
+    'shows it installed, since the hook runs the usabl installed in this project and never downloads one. ' +
+    'Check that npm is found in the shell Codex runs hooks in. ' +
     'Then run usabl check --self-check in a terminal and read what it prints.';
   const HOOKS_OFF_STEP =
     'usabl cannot confirm that Codex runs this hook: .codex/config.toml sets hooks or codex_hooks to false. ' +
@@ -140,14 +142,18 @@ describe('doctor and the Codex Stop hook', () => {
     expect(row).toEqual({ id: 'codex-stop-hook', label: LABEL, state: 'wired', nextStep: WIRED_STEP });
   });
 
-  it('says what to do when Codex showed the notice the hook command prints', async () => {
+  it('says what to do when Codex still shows the notice after npm install', async () => {
     const row = await codexRow(WIRED_FILE);
+    // npx usabl doctor can run a downloaded usabl, so the step asks whether this project has one.
+    expect(row.nextStep.endsWith(
+      ' If Codex still shows "usabl failed" after npm install, check that this project lists usabl and that npm ls usabl ' +
+        'shows it installed, since the hook runs the usabl installed in this project and never downloads one. ' +
+        'Check that npm is found in the shell Codex runs hooks in. ' +
+        'Then run usabl check --self-check in a terminal and read what it prints.',
+    )).toBe(true);
     // The words the step quotes are the words the notice holds, so a person can match the two.
-    expect(row.nextStep).toContain('"the usabl hook did not finish"');
-    expect(CODEX_HOOK_NOT_RUN_TEXT).toContain('the usabl hook did not finish');
-    expect(row.nextStep).toContain('usabl check --self-check');
-    // Doctor is the installed usabl, so it does not ask whether usabl is installed.
-    expect(row.nextStep).not.toContain('is installed');
+    expect(CODEX_HOOK_NOT_RUN_TEXT).toContain('usabl failed');
+    expect(CODEX_HOOK_NOT_RUN_TEXT).toContain('npm install');
   });
 
   // Doctor does not report on the name. The installer leaves a right hook as it is, named or not.
