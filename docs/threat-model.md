@@ -556,14 +556,12 @@ re-baseline to green.
   is the person's review of a command the repository brings, and a tool that records it for them
   defeats the review. The trust covers the hook's command, its name, its timeout, and its place
   among the Stop hooks in the file, and Codex keys it by the file's path, so each developer trusts
-  the hook once for each clone. The command and name usabl writes are fixed across releases, and a
+  the hook once for each clone. The command and name usabl write are fixed across releases, and a
   change to the command, the name, the timeout, or the hook's place among the Stop hooks, or a
   move of the repository to another folder, makes every developer trust the hook again. So the
-  installer never rewrites a hook only to add the name. The notice is short, so the review screen
-  in Codex shows the whole command at 80 columns, and a developer can read all of what they
-  trust. So the installer refuses to add the hook
-  after a Stop entry with no hooks: removing that entry later would move the hook and switch it
-  off. Codex prints a warning when it starts if a hook needs review, and in `/hooks` a person can
+  installer never rewrites a hook only to add the name, and it refuses to add the hook after a
+  Stop entry with no hooks: removing that entry later would move the hook and switch it off. Codex
+  prints a warning when it starts if a hook needs review, and in `/hooks` a person can
   also switch one hook off. Codex loads a project's hooks only in a trusted project. A block's
   reason becomes a new prompt that continues the turn as if the user sent it, so the same framing
   applies as in Claude Code: page-derived values stay inside the untrusted frame (Threat 2).
@@ -573,9 +571,14 @@ re-baseline to green.
   out after Ns", or "hook returned invalid stop hook JSON output". A hook skipped because it is not
   trusted shows nothing. So the generated command prints its notice as one `systemMessage` object
   and exits 0 when the command before it exits with a code other than 0, whether usabl did not
-  start or started and then failed. The notice says the hook did not finish and to run
-  `usabl doctor`. Doctor's row for a wired Codex hook names what to check next: npm in the hook's
-  shell, then `usabl check --self-check` in a terminal.
+  start or started and then failed. The notice says usabl failed and to run `npm install`, then
+  `usabl doctor`. npm install fixes a usabl that is missing or too old when the project lists
+  usabl. Doctor's row for a wired Codex hook names what to check next: that the project lists
+  usabl and `npm ls usabl` shows it installed, npm in the hook's shell, then
+  `usabl check --self-check` in a terminal. One case stays open: in a project that does not list
+  usabl at all, `npx usabl doctor` downloads usabl and reports the hook as wired. The notice is
+  short, so the review screen in Codex shows the whole command at 80 columns, and a developer can
+  read all of what they trust.
   Stdout that is not one JSON object marks the hook as
   failed and the stop goes on, so in Codex mode usabl writes at most one object. Codex sets no
   project folder variable, so Codex mode never reads `CLAUDE_PROJECT_DIR`, which another tool

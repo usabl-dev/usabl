@@ -8,13 +8,13 @@
   repository, and asks again when the hook's command, name, or timeout changes, when its place
   among the Stop hooks changes, or when the repository moves to another folder. `usabl doctor`
   reports the hook, but it cannot see whether Codex trusts it, or whether a setting outside the
-  project turns Codex hooks off. The installer warns, and doctor reports unknown, when `.codex/config.toml` sets
-  `hooks` or `codex_hooks` to false, with the key bare or quoted. In a linked Git worktree, where
-  Codex reads the hooks file of the main checkout, the installer prints a note that says so,
-  doctor reports a right hook as unknown, and a missing or drifted row says to run doctor in the
-  main checkout. When the hook does not finish, because usabl did not start or started and then
-  failed, it prints a warning in Codex that says so and to run `usabl doctor`, which says what to
-  check next.
+  project turns Codex hooks off. The installer warns, and doctor reports unknown, when
+  `.codex/config.toml` sets `hooks` or `codex_hooks` to false, with the key bare or quoted. In a
+  linked Git worktree, where Codex reads the hooks file of the main checkout, the installer prints
+  a note that says so, doctor reports a right hook as unknown, and a missing or drifted row says
+  to run doctor in the main checkout. When usabl did not start, or started and then failed, the
+  hook prints a warning in Codex that says usabl failed and to run `npm install`, then
+  `usabl doctor`.
 - `usabl install --codex-skill` writes the usabl-check and usabl-fix skills for Codex to
   `.agents/skills/usabl-check/SKILL.md` and `.agents/skills/usabl-fix/SKILL.md`, where Codex reads
   a repository's skills. A person runs one by typing `$usabl-check` or `$usabl-fix` in Codex, or
