@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { AxNode, ElementRef, Page, ProviderContext } from '../../src/contracts/index.js';
+import type { AxNode, Draft, ElementRef, Page, ProviderContext } from '../../src/contracts/index.js';
 import { makeFakeDeps } from '../../src/deps/fakes.js';
+import { TEXT_CAPS } from '../../src/output/bounded-text.js';
 import { makeRulepackProvider } from '../../src/providers/rulepack/index.js';
 import { SEL } from '../../src/providers/rulepack/selectors.js';
 import { draftsOf, gapsOf, testConfig } from '../helpers.js';
+import { surfaceText } from '../support/surface-text.js';
 import { REAL_TIMER_WAIT_LIMIT_MS } from '../support/timing.js';
 
 const SCREEN = { id: 'clusters', url: 'http://127.0.0.1:5173/clusters' };
@@ -105,6 +107,18 @@ async function makeMenuContext(options: {
   // The toggle's aria-controls value, and whether the element it names is exposed.
   controls?: string;
   controlsExposed?: boolean;
+  // Where focus sits after the click when it does not enter the menu: on the toggle, as a mouse
+  // click leaves it, or on some other element. Unset, the focus read finds it on no element the
+  // probe asks about.
+  focusOutsideMenuOn?: 'toggle' | 'elsewhere';
+  // What one Tab from the toggle would do: move focus to the first menu item, or move it on to a
+  // control outside the menu, so the items cannot be reached that way.
+  tabFromToggle?: 'reaches-items' | 'leaves-menu';
+  // Every key the probe presses and every Tab it sends, in order.
+  keys?: string[];
+  // What happens at the probe's first focus read after its wait gave up, the read of the toggle:
+  // focus reaches the menu just then, late, or every later read of the menu fails.
+  afterWait?: 'focus-arrives' | 'menu-read-fails';
 }): Promise<ProviderContext> {
   const deps = makeFakeDeps();
   const page = await deps.browser.open(SCREEN.url);
@@ -113,6 +127,11 @@ async function makeMenuContext(options: {
   const menu = element('#menu');
   let isOpen = options.menuOpenBefore ?? false;
   let readsAfterClick = 0;
+  // Set only when a Tab moves focus: into the menu, or away from the toggle.
+  let tabbedIntoMenu = false;
+  let tabbedAway = false;
+  // Set when the probe first reads whether focus is on the toggle.
+  let lookedAtToggle = false;
 
   const scriptedPage: Page = Object.assign(page, {
     // A PatternFly page, so the pack runs.
@@ -159,8 +178,17 @@ async function makeMenuContext(options: {
       }
     },
     press: async (key: string) => {
+      options.keys?.push(key);
       if (key === 'Escape') {
         isOpen = false;
+      }
+    },
+    tab: async () => {
+      options.keys?.push('Tab');
+      if (isOpen && options.focusOutsideMenuOn === 'toggle' && options.tabFromToggle === 'reaches-items') {
+        tabbedIntoMenu = true;
+      } else {
+        tabbedAway = true;
       }
     },
     getAttribute: async (selector: string, name: string) => {
@@ -175,9 +203,22 @@ async function makeMenuContext(options: {
       }
       return name === 'aria-expanded' ? (options.expanded ?? null) : null;
     },
-    activeElementWithin: async (selector: string) =>
-      (selector === menu.selector && isOpen && (options.focusMovesIntoMenu ?? false)) ||
-      (selector === staleMenu.selector && (options.focusInStaleMenu ?? false)),
+    activeElementWithin: async (selector: string) => {
+      if (lookedAtToggle && options.afterWait === 'menu-read-fails') {
+        throw new Error('read focus failed');
+      }
+      const arrived = lookedAtToggle && options.afterWait === 'focus-arrives';
+      return (
+        (selector === menu.selector && isOpen && ((options.focusMovesIntoMenu ?? false) || tabbedIntoMenu || arrived)) ||
+        (selector === staleMenu.selector && (options.focusInStaleMenu ?? false))
+      );
+    },
+    activeElementIs: async (selector: string) => {
+      if (selector === toggle.selector) {
+        lookedAtToggle = true;
+      }
+      return selector === toggle.selector && options.focusOutsideMenuOn === 'toggle' && !tabbedIntoMenu && !tabbedAway;
+    },
   });
 
   return {
@@ -481,5 +522,182 @@ describe('rulepack interaction probes', { timeout: REAL_TIMER_WAIT_LIMIT_MS }, (
     const drafts = draftsOf(await provider.run(ctx));
 
     expect(drafts.some((draft) => draft.rule === 'pf-focus-into-dialog')).toBe(true);
+  });
+});
+
+// The menu focus finding says what the probe did, what the rule expects, and what it saw. The probe
+// opens the menu with a mouse click and reads focus. It presses no key before it looks, so the text
+// names the click and where focus was, and makes no claim about Tab or any other way to reach the
+// items. Where focus was rests on one read at one moment after the wait gave up.
+const MENU_FOCUS_ON_TOGGLE =
+  'The check opened this menu with a mouse click on the toggle. This rule expects focus to move into the menu when the menu opens. Focus did not move into the menu in the time the check waited. When the check looked after the wait, focus was on the toggle. The check did not test other ways to reach the menu items.';
+// Focus that arrives after the wait still fails the rule, so this text says so and cannot read as a
+// pass.
+const MENU_FOCUS_IN_MENU =
+  'The check opened this menu with a mouse click on the toggle. This rule expects focus to move into the menu when the menu opens. Focus did not move into the menu in the time the check waited. When the check looked again after the wait, focus was in the menu. Focus arrived later than the check waits, so the rule still reports it. The check did not test other ways to reach the menu items.';
+const MENU_FOCUS_OUTSIDE =
+  'The check opened this menu with a mouse click on the toggle. This rule expects focus to move into the menu when the menu opens. Focus did not move into the menu in the time the check waited. When the check looked after the wait, focus was outside the menu. The check did not test other ways to reach the menu items.';
+const MENU_FOCUS_UNREAD =
+  'The check opened this menu with a mouse click on the toggle. This rule expects focus to move into the menu when the menu opens. Focus did not move into the menu in the time the check waited. The check could not read where focus was after the wait. The check did not test other ways to reach the menu items.';
+const MENU_FOCUS_WHY = 'The ARIA menu and menubar pattern says that when a menu opens, focus should move to an item inside the menu.';
+const MENU_FOCUS_FIX = 'Focus the first menu item when the PatternFly menu opens.';
+// The evidence the finding carries: the toggle's name and role from the accessibility tree, and
+// the row read before the click. The text read after the wait adds nothing to it.
+const MENU_FOCUS_EVIDENCE: Draft['evidence'] = {
+  name: { value: 'Row actions', source: 'ax-tree', fromTree: true },
+  role: { value: 'button', source: 'ax-tree', fromTree: true },
+  extra: { rowRead: { kind: 'none' } },
+};
+
+function menuFocusFinding(whatUserExperiences: string): Draft {
+  return {
+    rule: 'pf-kebab-expanded-state',
+    layer: 'pf',
+    severity: 'serious',
+    evidenceClass: 'deterministic',
+    screenId: SCREEN.id,
+    elementPath: '#menu-toggle',
+    elementName: 'Row actions',
+    role: 'button',
+    whatUserExperiences,
+    why: MENU_FOCUS_WHY,
+    fix: MENU_FOCUS_FIX,
+    evidence: MENU_FOCUS_EVIDENCE,
+    confidence: 'fail',
+  };
+}
+
+async function menuDrafts(options: Parameters<typeof makeMenuContext>[0]): Promise<Draft[]> {
+  const ctx = await makeMenuContext(options);
+  return draftsOf(await makeRulepackProvider().run(ctx)).filter((draft) => draft.rule === 'pf-kebab-expanded-state');
+}
+
+describe('what the menu focus finding says', { timeout: REAL_TIMER_WAIT_LIMIT_MS }, () => {
+  it('reports nothing when focus enters the menu the click opened', async () => {
+    const keys: string[] = [];
+
+    expect(await menuDrafts({ menuAppearsOnClick: true, focusMovesIntoMenu: true, haspopup: 'menu', keys })).toEqual([]);
+    expect(keys).toEqual(['Escape']);
+  });
+
+  it('names the click and focus on the toggle when one Tab would have reached the first item', async () => {
+    const keys: string[] = [];
+
+    const drafts = await menuDrafts({
+      menuAppearsOnClick: true,
+      focusMovesIntoMenu: false,
+      haspopup: 'menu',
+      focusOutsideMenuOn: 'toggle',
+      tabFromToggle: 'reaches-items',
+      keys,
+    });
+
+    expect(drafts).toEqual([menuFocusFinding(MENU_FOCUS_ON_TOGGLE)]);
+    // The probe sends no Tab. Its only key is the Escape that closes the menu after it looked.
+    expect(keys).toEqual(['Escape']);
+  });
+
+  it('keeps the finding, with the same words, when no Tab reaches the items', async () => {
+    const keys: string[] = [];
+
+    const drafts = await menuDrafts({
+      menuAppearsOnClick: true,
+      focusMovesIntoMenu: false,
+      haspopup: 'menu',
+      focusOutsideMenuOn: 'toggle',
+      tabFromToggle: 'leaves-menu',
+      keys,
+    });
+
+    expect(drafts).toEqual([menuFocusFinding(MENU_FOCUS_ON_TOGGLE)]);
+    expect(keys).toEqual(['Escape']);
+  });
+
+  it('says focus was outside the menu when it is not on the toggle either', async () => {
+    const keys: string[] = [];
+
+    const drafts = await menuDrafts({
+      menuAppearsOnClick: true,
+      focusMovesIntoMenu: false,
+      haspopup: 'menu',
+      focusOutsideMenuOn: 'elsewhere',
+      tabFromToggle: 'leaves-menu',
+      keys,
+    });
+
+    expect(drafts).toEqual([menuFocusFinding(MENU_FOCUS_OUTSIDE)]);
+    expect(keys).toEqual(['Escape']);
+  });
+
+  it('keeps the finding and says it could not read focus when the read of the toggle fails', async () => {
+    const keys: string[] = [];
+    const ctx = await makeMenuContext({ menuAppearsOnClick: true, focusMovesIntoMenu: false, haspopup: 'menu', focusOutsideMenuOn: 'toggle', keys });
+    ctx.page.activeElementIs = async () => {
+      throw new Error('read focus failed');
+    };
+
+    const drafts = draftsOf(await makeRulepackProvider().run(ctx)).filter((draft) => draft.rule === 'pf-kebab-expanded-state');
+
+    expect(drafts).toEqual([menuFocusFinding(MENU_FOCUS_UNREAD)]);
+    expect(keys).toEqual(['Escape']);
+  });
+
+  it('keeps the finding and says focus was in the menu when focus arrives after the wait gave up', async () => {
+    const keys: string[] = [];
+
+    const drafts = await menuDrafts({ menuAppearsOnClick: true, focusMovesIntoMenu: false, haspopup: 'menu', afterWait: 'focus-arrives', keys });
+
+    expect(drafts).toEqual([menuFocusFinding(MENU_FOCUS_IN_MENU)]);
+    expect(keys).toEqual(['Escape']);
+  });
+
+  it('keeps the finding and says it could not read focus when the read of the menu after the wait fails', async () => {
+    const keys: string[] = [];
+
+    const drafts = await menuDrafts({ menuAppearsOnClick: true, focusMovesIntoMenu: false, haspopup: 'menu', afterWait: 'menu-read-fails', keys });
+
+    expect(drafts).toEqual([menuFocusFinding(MENU_FOCUS_UNREAD)]);
+    expect(keys).toEqual(['Escape']);
+  });
+
+  it('reads the toggle first, so focus on the toggle is named even when the menu read would also succeed', async () => {
+    const drafts = await menuDrafts({ menuAppearsOnClick: true, focusMovesIntoMenu: false, haspopup: 'menu', focusOutsideMenuOn: 'toggle', afterWait: 'focus-arrives' });
+
+    expect(drafts).toEqual([menuFocusFinding(MENU_FOCUS_ON_TOGGLE)]);
+  });
+
+  it('keeps every text under the experience cap', () => {
+    for (const text of [MENU_FOCUS_ON_TOGGLE, MENU_FOCUS_IN_MENU, MENU_FOCUS_OUTSIDE, MENU_FOCUS_UNREAD]) {
+      expect(text.length).toBeLessThanOrEqual(TEXT_CAPS.experience);
+    }
+    expect(MENU_FOCUS_WHY.length).toBeLessThanOrEqual(TEXT_CAPS.why);
+    expect(MENU_FOCUS_FIX.length).toBeLessThanOrEqual(TEXT_CAPS.fix);
+  });
+
+  it('makes no claim about keys or about whether the items can be reached', () => {
+    for (const text of [MENU_FOCUS_ON_TOGGLE, MENU_FOCUS_IN_MENU, MENU_FOCUS_OUTSIDE, MENU_FOCUS_UNREAD]) {
+      expect(text).not.toMatch(/cannot reach|can't reach|unreachable|users|\bTab\b|Escape|Enter|keyboard/i);
+    }
+  });
+
+  it('shows the same words in the CLI, the inspector, and the pull request comment', async () => {
+    const [draft] = await menuDrafts({ menuAppearsOnClick: true, focusMovesIntoMenu: false, haspopup: 'menu', focusOutsideMenuOn: 'toggle' });
+    if (draft === undefined) throw new Error('no menu focus draft');
+
+    const shown = surfaceText(draft);
+
+    expect(shown.cli).toContain(MENU_FOCUS_ON_TOGGLE);
+    // The CLI prints no why, so the experience text itself says what the rule expects.
+    expect(shown.cli).toContain('This rule expects focus to move into the menu when the menu opens.');
+    expect(shown.cli).toContain(MENU_FOCUS_FIX);
+    expect(shown.prComment).toContain(MENU_FOCUS_ON_TOGGLE);
+    expect(shown.prComment).toContain(MENU_FOCUS_WHY);
+    expect(shown.prComment).toContain(MENU_FOCUS_FIX);
+    expect(shown.inspector.whatUserExperiences).toContain(MENU_FOCUS_ON_TOGGLE);
+    expect(shown.inspector.why).toContain(MENU_FOCUS_WHY);
+    expect(shown.inspector.fix).toContain(MENU_FOCUS_FIX);
+    for (const text of [shown.cli, shown.prComment, JSON.stringify(shown.inspector)]) {
+      expect(text).not.toContain('cannot reach the menu items');
+    }
   });
 });

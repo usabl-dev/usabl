@@ -21,11 +21,13 @@ import type {
 import { makeFakePage } from '../../src/deps/fakes.js';
 import { gate } from '../../src/gate/index.js';
 import { mapRequirementsToProviders } from '../../src/intake/map-to-providers.js';
+import { TEXT_CAPS } from '../../src/output/bounded-text.js';
 import { makeScanProviders } from '../../src/providers/core-stack.js';
 import { runProviders } from '../../src/providers/index.js';
 import { summarizePageCheck } from '../../src/surfaces/playwright-helper.js';
 import { judgeActionStep, SILENT_CHANGE_RULE, type ActionStepObservation } from '../../src/voicing/silent-change.js';
 import { draftsOf, testConfig } from '../helpers.js';
+import { surfaceText } from '../support/surface-text.js';
 
 const SCREEN = { id: 'clusters', url: 'http://127.0.0.1:5173/clusters' };
 
@@ -199,7 +201,7 @@ describe('the silent change rule in a flow requirement', () => {
         elementPath: '#save',
         elementName: null,
         role: 'button',
-        fix: 'Announce the outcome in a live region that is shown and inside the open modal, or move focus to a control whose name states it.',
+        fix: SILENT_FIX,
         evidence: {
           extra: {
             step: { do: 'click', selector: '#save' },
@@ -313,6 +315,12 @@ describe('the silent change rule in a flow requirement', () => {
 
     it('background announcements: the only speech came from a region that also wrote before the first step', async () => {
       const ticker = { live: [{ text: 'Updated 3 s ago', source: { region: 9, removalOnly: false } }] };
+      // A fresh ticker: the drain empties the list it is given.
+      const freshTicker = { live: [{ text: 'Updated 3 s ago', source: { region: 9, removalOnly: false } }] };
+      const [gap] = silent(await flowDrafts({ '#save': (world) => (addSavedText(world), say(world, 'Updated 4 s ago', 9)) }, undefined, freshTicker));
+      expect(gap?.why).toBe(
+        'usabl could not judge the step: the only live region messages in the window came from a live region that also wrote outside any step, so they may not come from this step.',
+      );
       expect(reasons(await flowDrafts({ '#save': (world) => (addSavedText(world), say(world, 'Updated 4 s ago', 9)) }, undefined, ticker))).toEqual([
         'background announcements',
       ]);
@@ -715,5 +723,241 @@ describe('judgeActionStep', () => {
   it('reads speech when the drain before the first step held text of unknown source as background', () => {
     const drain = { texts: ['Saved'], undecidable: null, sources: [{ region: 1, removalOnly: false }] };
     expect(judgeActionStep(observation({ drain }), { regions: new Set(), unknown: true })).toEqual({ kind: 'gap', reason: 'background announcements' });
+  });
+});
+
+// The finding says what the browser showed in the time the check watched. The check reads the
+// accessibility tree, a live region record, and focus. It runs no screen reader, so the text never
+// says what one announced, and the fix depends on what the tester hears.
+// Every fixed sentence comes before the step, whose selector can be long, so a surface that cuts
+// the text at its cap cuts the step and keeps the sentences that limit the claim.
+const SILENT_CHANGED = "The page changed outside the control's own state after step 0.";
+const SILENT_SAW =
+  'In the time the check watched, it saw no live region message, no focus move to a named element with a role other than generic or none, and no new name on the control while that control had focus.';
+const SILENT_NO_SCREEN_READER = 'The check does not run a screen reader, so it cannot say what one announced.';
+// A selector of 300 characters, as a path read from a deep page can be.
+const LONG_PATH = `${'div:nth-child(2) > '.repeat(15)}button#save-row`;
+const SILENT_EXPERIENCE = `${SILENT_CHANGED} ${SILENT_SAW} ${SILENT_NO_SCREEN_READER} Step 0 was: click #save.`;
+const SILENT_FIX =
+  'Check this step with a screen reader. If the screen reader does not announce the outcome, announce the outcome in a live region that is shown, or move focus to a control whose name states the outcome. When a modal is open, put the live region inside the modal.';
+
+function silentWhy(counts: string): string {
+  return `The step changed the accessibility tree outside the control's own state (nodes: ${counts}). The check does not count a change to the control's own state, such as aria-expanded, and a screen reader may announce that change.`;
+}
+
+// A disclosure button: Save (3) becomes expanded and shows a details text with no aria-controls
+// relation, so the text is a change outside the control's own state.
+const expandsAndReveals: Effect = (world) => {
+  world.tree = [...world.tree.map((entry) => (entry.nodeId === 3 ? { ...entry, states: { expanded: 'true' } } : entry)), node(7, 6, 'StaticText', 'Pet details')];
+};
+const collapsedSave = { tree: savePage().map((entry) => (entry.nodeId === 3 ? { ...entry, states: { expanded: 'false' } } : entry)) };
+
+describe('what the silent change finding says', () => {
+  it('reports an expanded control that reveals content, and says only what the browser showed', async () => {
+    const drafts = await flowDrafts({ '#save': expandsAndReveals }, undefined, collapsedSave);
+
+    expect(drafts).toEqual([
+      {
+        rule: 'voicing/silent-change',
+        layer: 'voicing',
+        severity: 'serious',
+        evidenceClass: 'preview',
+        screenId: SCREEN.id,
+        elementPath: '#save',
+        elementName: null,
+        role: 'button',
+        whatUserExperiences: SILENT_EXPERIENCE,
+        why: silentWhy('1 added, 0 removed, 0 changed'),
+        fix: SILENT_FIX,
+        evidence: {
+          extra: {
+            step: { do: 'click', selector: '#save' },
+            added: { StaticText: 1 },
+            removed: {},
+            changed: {},
+            addedNames: ['Pet details'],
+          },
+        },
+        confidence: 'fail',
+      },
+    ]);
+  });
+
+  it('reports nothing when a status region announces the update', async () => {
+    const statusUpdate: Effect = (world) => {
+      world.tree = [...world.tree, node(8, 2, 'status', ''), node(9, 8, 'StaticText', 'Saved')];
+      say(world, 'Saved');
+    };
+
+    expect(await flowDrafts({ '#save': statusUpdate })).toEqual([]);
+  });
+
+  it('reports nothing when focus moves to a named control', async () => {
+    expect(await flowDrafts({ '#save': (world) => (expandsAndReveals(world), (world.focus = 5)) }, undefined, collapsedSave)).toEqual([]);
+  });
+
+  it('gives a gap, never the finding, for a step it cannot judge, and its words do not change', async () => {
+    const drafts = await flowDrafts({ '#save': (world) => (expandsAndReveals(world), (world.settled = false)) }, undefined, collapsedSave);
+
+    expect(drafts).toEqual([
+      expect.objectContaining({
+        rule: 'voicing/silent-change',
+        evidenceClass: 'preview',
+        confidence: 'unverified',
+        elementPath: '#save',
+        whatUserExperiences: 'Whether a screen reader user hears what step 0 changed is unknown. Step 0 was: click #save.',
+        why: 'usabl could not judge the step: the page was still changing at the end of the settle window, so the read after the step may be early.',
+        fix: 'Check this step by hand with a screen reader. A page that stops changing soon after the action can be judged.',
+        evidence: { extra: { step: { do: 'click', selector: '#save' }, reason: 'not settled' } },
+      }),
+    ]);
+  });
+
+  it('makes no claim about what a screen reader said', () => {
+    for (const text of [SILENT_EXPERIENCE, silentWhy('1 added, 0 removed, 0 changed'), SILENT_FIX]) {
+      expect(text).not.toMatch(/hears nothing|hears|heard|nothing told|told assistive technology/i);
+    }
+  });
+
+  it('shows the same words in the CLI, the inspector, and the pull request comment', async () => {
+    const [draft] = await flowDrafts({ '#save': expandsAndReveals }, undefined, collapsedSave);
+    if (draft === undefined) throw new Error('no silent change draft');
+    const why = silentWhy('1 added, 0 removed, 0 changed');
+
+    const shown = surfaceText(draft);
+
+    expect(shown.cli).toContain(SILENT_EXPERIENCE);
+    expect(shown.cli).toContain(SILENT_FIX);
+    expect(shown.prComment).toContain(SILENT_EXPERIENCE);
+    expect(shown.prComment).toContain(why);
+    expect(shown.prComment).toContain(SILENT_FIX);
+    expect(shown.inspector.whatUserExperiences).toContain(SILENT_EXPERIENCE);
+    expect(shown.inspector.why).toContain(why);
+    expect(shown.inspector.fix).toContain(SILENT_FIX);
+    for (const text of [shown.cli, shown.prComment, JSON.stringify(shown.inspector)]) {
+      expect(text).not.toContain('hears nothing');
+    }
+  });
+
+  it('keeps every fixed sentence whole in the CLI and the pull request comment when the step path is long', async () => {
+    const path = LONG_PATH;
+    expect(path).toHaveLength(300);
+    const drafts = await flowDrafts({ [path]: expandsAndReveals }, [{ do: 'click', selector: path }], collapsedSave, { [path]: 3 });
+    const [draft] = silent(drafts);
+    if (draft === undefined) throw new Error('no silent change draft');
+
+    // The finding itself is the same one, on the same control, with the same evidence.
+    expect(draft).toMatchObject({
+      rule: 'voicing/silent-change',
+      layer: 'voicing',
+      severity: 'serious',
+      evidenceClass: 'preview',
+      confidence: 'fail',
+      elementPath: path,
+      evidence: { extra: { step: { do: 'click', selector: path }, added: { StaticText: 1 }, removed: {}, changed: {}, addedNames: ['Pet details'] } },
+    });
+    expect(draft.whatUserExperiences).toBe(`${SILENT_CHANGED} ${SILENT_SAW} ${SILENT_NO_SCREEN_READER} Step 0 was: click ${path}.`);
+    // The text is longer than the cap, so both surfaces cut it.
+    expect(draft.whatUserExperiences.length).toBeGreaterThan(TEXT_CAPS.experience);
+
+    const shown = surfaceText(draft);
+
+    for (const surface of [shown.cli, shown.prComment]) {
+      expect(surface).toContain('[shortened,');
+      for (const sentence of [SILENT_CHANGED, SILENT_SAW, SILENT_NO_SCREEN_READER]) {
+        expect(surface).toContain(sentence);
+      }
+    }
+  });
+
+  it('keeps the whole fixed part and the lead of the step sentence before the cut', async () => {
+    const path = LONG_PATH;
+    const [draft] = silent(await flowDrafts({ [path]: expandsAndReveals }, [{ do: 'click', selector: path }], collapsedSave, { [path]: 3 }));
+    if (draft === undefined) throw new Error('no silent change draft');
+    // Everything before the path: the fixed sentences and the lead of the step sentence.
+    const kept = draft.whatUserExperiences.slice(0, draft.whatUserExperiences.indexOf(path));
+    expect(kept.startsWith(`${SILENT_CHANGED} `)).toBe(true);
+    expect(kept.endsWith(`${SILENT_NO_SCREEN_READER} Step 0 was: click `)).toBe(true);
+
+    const shown = surfaceText(draft);
+
+    for (const surface of [shown.cli, shown.prComment]) {
+      expect(surface).toContain('[shortened,');
+      expect(surface).toContain(kept);
+    }
+  });
+
+  it('keeps the why and the fix under their caps, so no surface cuts them', async () => {
+    const path = LONG_PATH;
+    const drafts = await flowDrafts({ [path]: expandsAndReveals }, [{ do: 'click', selector: path }], collapsedSave, { [path]: 3 });
+    const [draft] = silent(drafts);
+    if (draft === undefined) throw new Error('no silent change draft');
+
+    expect(draft.why.length).toBeLessThanOrEqual(TEXT_CAPS.why);
+    expect(draft.fix.length).toBeLessThanOrEqual(TEXT_CAPS.fix);
+    const shown = surfaceText(draft);
+    // The CLI prints the fix and never the why. The pull request comment prints both.
+    expect(shown.cli).toContain(SILENT_FIX);
+    expect(shown.prComment).toContain(draft.why);
+    expect(shown.prComment).toContain(SILENT_FIX);
+  });
+
+  it('names an activate step in the last sentence', async () => {
+    const drafts = await flowDrafts({ Enter: expandsAndReveals }, [{ do: 'activate' }], { ...collapsedSave, focus: 3 });
+    const [draft] = silent(drafts);
+
+    expect(draft).toMatchObject({ rule: 'voicing/silent-change', confidence: 'fail', evidence: { extra: { step: { do: 'activate' } } } });
+    expect(draft?.whatUserExperiences).toBe(`${SILENT_CHANGED} ${SILENT_SAW} ${SILENT_NO_SCREEN_READER} Step 0 was: activate.`);
+  });
+
+  it('keeps the fixed sentence of a gap whole in the CLI and the pull request comment when the step path is long', async () => {
+    // The gap text is shorter than the finding's, so it takes a longer path to pass the cap.
+    const path = `${'div:nth-child(2) > '.repeat(20)}button#save-row`;
+    expect(path).toHaveLength(395);
+    const unsettled: Effect = (world) => (expandsAndReveals(world), (world.settled = false));
+    const [draft] = silent(await flowDrafts({ [path]: unsettled }, [{ do: 'click', selector: path }], collapsedSave, { [path]: 3 }));
+    if (draft === undefined) throw new Error('no silent change gap');
+
+    // The gap itself is the same one, on the same control, with the same reason.
+    expect(draft).toMatchObject({
+      rule: 'voicing/silent-change',
+      layer: 'voicing',
+      severity: 'serious',
+      evidenceClass: 'preview',
+      confidence: 'unverified',
+      elementPath: path,
+      evidence: { extra: { step: { do: 'click', selector: path }, reason: 'not settled' } },
+    });
+    expect(draft.whatUserExperiences).toBe(`Whether a screen reader user hears what step 0 changed is unknown. Step 0 was: click ${path}.`);
+    expect(draft.whatUserExperiences.length).toBeGreaterThan(TEXT_CAPS.experience);
+
+    const shown = surfaceText(draft);
+
+    for (const surface of [shown.cli, shown.prComment]) {
+      expect(surface).toContain('[shortened,');
+      expect(surface).toContain('Whether a screen reader user hears what step 0 changed is unknown.');
+    }
+  });
+
+  it('says only what the live region record could not show when it cannot decide', async () => {
+    const undecided: Effect = (world) => (addSavedText(world), say(world, 'Saved'), (world.undecidable = 'closed-shadow-modal'));
+
+    expect(silent(await flowDrafts({ '#save': undecided }))).toEqual([
+      {
+        rule: 'voicing/silent-change',
+        layer: 'voicing',
+        severity: 'serious',
+        evidenceClass: 'preview',
+        screenId: SCREEN.id,
+        elementPath: '#save',
+        elementName: null,
+        role: 'button',
+        whatUserExperiences: 'Whether a screen reader user hears what step 0 changed is unknown. Step 0 was: click #save.',
+        why: 'usabl could not judge the step: the live region record could not show whether an open modal dialog hid a message, or which live region wrote each message.',
+        fix: 'Check this step by hand with a screen reader.',
+        evidence: { extra: { step: { do: 'click', selector: '#save' }, reason: 'announcements undecidable' } },
+        confidence: 'unverified',
+      },
+    ]);
   });
 });

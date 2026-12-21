@@ -1,8 +1,11 @@
 /**
- * The silent change rule: an action step that changes the page, is not announced, and does not
- * move focus to a named control. It needs no contract. It runs inside the loops that already drive
- * steps, the flow provider's loop and the contract step runner, and only reads around each step
- * those loops drive: it never drives a step itself, adds none, and makes no network call.
+ * The silent change rule: an action step that changes the page while the check sees no live region
+ * message, no focus move to a named element with a role other than generic or none, and no new
+ * name on the control that received the action while that control has focus. It needs no
+ * contract. It runs no screen reader, so its finding says what the browser showed and
+ * asks for a check with one. It runs inside the loops that already drive steps, the flow
+ * provider's loop and the contract step runner, and only reads around each step those loops
+ * drive: it never drives a step itself, adds none, and makes no network call.
  *
  * Its findings are preview, so they never decide a verdict. A step it cannot judge is an
  * unverified gap that names the reason, never a finding and never a pass. Every string it shows
@@ -195,6 +198,31 @@ function total(counts: Record<string, number>): number {
 
 const MANUAL_CHECK = 'Check this step by hand with a screen reader.';
 
+// What a finding says the check saw, what it does not count, and what to do. The check reads the
+// browser's accessibility tree, a live region record, and focus. It runs no screen reader, so the
+// text never says what one announced, and the fix depends on what the tester hears. The watch of a
+// test's own actions reuses these.
+//
+// A surface cuts a long experience text at its cap and keeps the start. So the experience text puts
+// these fixed sentences first and the step or the control path, which can be long, last.
+//
+// The three signals named are the three that make judgeActionStep quiet, in its own terms: a live
+// region message from this step (heard), focus moved to a named element with a role other than
+// generic or none (moved), and a new name on the control that received the action while that
+// control has focus (renamed). The text calls that control "the control", as its first sentence
+// does, because the finding is attached to it.
+// A live region message from a region that also wrote before the first step is a gap, never a
+// finding, so at a finding the record holds no message the rule counts.
+export const SILENT_CHANGE_SEEN =
+  'In the time the check watched, it saw no live region message, no focus move to a named element with a role other than generic or none, and no new name on the control while that control had focus. The check does not run a screen reader, so it cannot say what one announced.';
+export const OWN_STATE_NOT_COUNTED =
+  "The check does not count a change to the control's own state, such as aria-expanded, and a screen reader may announce that change.";
+// The live region record drops a message written outside an open modal dialog, because the
+// browser leaves that content out of the accessibility tree. So the fix says where to put the
+// region when a modal is open.
+export const SILENT_CHANGE_FIX =
+  'If the screen reader does not announce the outcome, announce the outcome in a live region that is shown, or move focus to a control whose name states the outcome. When a modal is open, put the live region inside the modal.';
+
 /** Why each gap was not judged, and what to do. The watch of a test's own actions reuses it. */
 export const GAP_TEXT: Record<SilentChangeGap, { why: string; fix: string }> = {
   navigated: {
@@ -226,11 +254,11 @@ export const GAP_TEXT: Record<SilentChangeGap, { why: string; fix: string }> = {
     fix: MANUAL_CHECK,
   },
   'announcements undecidable': {
-    why: 'the live-region record cannot say which announcements a screen reader spoke',
+    why: 'the live region record could not show whether an open modal dialog hid a message, or which live region wrote each message',
     fix: MANUAL_CHECK,
   },
   'background announcements': {
-    why: 'the only announcements in the window came from a live region that also wrote outside any step, so they may not come from this step',
+    why: 'the only live region messages in the window came from a live region that also wrote outside any step, so they may not come from this step',
     fix: MANUAL_CHECK,
   },
   'step not run': {
@@ -266,9 +294,9 @@ function findingDraft(place: DraftPlace, change: TreeChange): Draft {
     elementPath: place.elementPath,
     elementName: null,
     role: place.role,
-    whatUserExperiences: `After step ${place.index} (${describeStep(place.step)}), the page changed, but a screen reader user hears nothing: no live region announced it, and focus did not move to a named control.`,
-    why: `The step changed the accessibility tree outside the control's own state (nodes: ${counts}), and nothing in the step's window told assistive technology about it.`,
-    fix: 'Announce the outcome in a live region that is shown and inside the open modal, or move focus to a control whose name states it.',
+    whatUserExperiences: `The page changed outside the control's own state after step ${place.index}. ${SILENT_CHANGE_SEEN} Step ${place.index} was: ${describeStep(place.step)}.`,
+    why: `The step changed the accessibility tree outside the control's own state (nodes: ${counts}). ${OWN_STATE_NOT_COUNTED}`,
+    fix: `Check this step with a screen reader. ${SILENT_CHANGE_FIX}`,
     evidence: {
       extra: {
         step: stepEvidence(place.step),
@@ -293,7 +321,7 @@ function gapDraft(place: DraftPlace, reason: SilentChangeGap, detail: string | n
     elementPath: place.elementPath,
     elementName: null,
     role: place.role,
-    whatUserExperiences: `Whether a screen reader user hears what step ${place.index} (${describeStep(place.step)}) changed is unknown.`,
+    whatUserExperiences: `Whether a screen reader user hears what step ${place.index} changed is unknown. Step ${place.index} was: ${describeStep(place.step)}.`,
     why: `usabl could not judge the step: ${text.why}${detail === null ? '' : ` (${detail})`}.`,
     fix: text.fix,
     evidence: { extra: { step: stepEvidence(place.step), reason } },

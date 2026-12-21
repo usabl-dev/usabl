@@ -17,7 +17,10 @@ import { scrubOutboundData } from '../surfaces/scrub.js';
 import {
   GAP_TEXT,
   judgeActionStep,
+  OWN_STATE_NOT_COUNTED,
+  SILENT_CHANGE_FIX,
   SILENT_CHANGE_RULE,
+  SILENT_CHANGE_SEEN,
   type ActionStepObservation,
   type BackgroundRegions,
   type SilentChangeGap,
@@ -293,7 +296,7 @@ const WATCH_GAP_TEXT: Record<WatchGap, { why: string; fix: string }> = {
   'replaced focus': { why: GAP_TEXT['replaced focus'].why, fix: MANUAL_CHECK },
   'announcements undecidable': { why: GAP_TEXT['announcements undecidable'].why, fix: MANUAL_CHECK },
   'background announcements': {
-    why: 'the only announcements in the window came from a live region that also wrote outside any action, so they may not come from this action',
+    why: 'the only live region messages in the window came from a live region that also wrote outside any action, so they may not come from this action',
     fix: MANUAL_CHECK,
   },
   navigated: {
@@ -338,9 +341,11 @@ function describeInput(input: WatchedInput | null): string {
   return input === 'click' ? 'click' : `${input} key`;
 }
 
-function describeAction(entry: WatchedAction): string {
+// The last sentence of a finding and of a gap, after the fixed sentences, because the path can be
+// long and a surface cuts the end of a long text.
+function actionSentence(entry: WatchedAction): string {
   const on = entry.path === null ? 'a control usabl could not read' : entry.path;
-  return `action ${entry.number}, ${describeInput(entry.input)} on ${on}`;
+  return `The test's action ${entry.number} was: ${describeInput(entry.input)} on ${on}.`;
 }
 
 function actionEvidence(entry: WatchedAction): { number: number; input: WatchedInput | null; control: string | null } {
@@ -370,9 +375,9 @@ function findingDraft(entry: WatchedAction, change: TreeChange, screenId: string
   const counts = `${total(change.added)} added, ${total(change.removed)} removed, ${total(change.changed)} changed`;
   return {
     ...base(entry, screenId),
-    whatUserExperiences: `After the test's ${describeAction(entry)}, the page changed, but a screen reader user hears nothing: no live region announced it, and focus did not move to a named control.`,
-    why: `The action changed the accessibility tree outside the control's own state (nodes: ${counts}), and nothing in the window after it told assistive technology about it.${entry.controlLeftPage ? LEFT_PAGE : ''}`,
-    fix: 'Announce the outcome in a live region that is shown and inside the open modal, or move focus to a control whose name states it.',
+    whatUserExperiences: `The page changed outside the control's own state after an action in the test. ${SILENT_CHANGE_SEEN} ${actionSentence(entry)}`,
+    why: `The action changed the accessibility tree outside the control's own state (nodes: ${counts}). ${OWN_STATE_NOT_COUNTED}${entry.controlLeftPage ? LEFT_PAGE : ''}`,
+    fix: `Check this action with a screen reader. ${SILENT_CHANGE_FIX}`,
     evidence: {
       extra: {
         action: actionEvidence(entry),
@@ -391,8 +396,9 @@ function gapDraft(entry: WatchedAction, reason: WatchGap, detail: string | null,
   const why = reason === 'navigated' && entry.path === null ? UNLOADED_WHY : text.why;
   return {
     ...base(entry, screenId),
-    whatUserExperiences: `Whether a screen reader user hears what the test's ${describeAction(entry)} changed is unknown.`,
-    why: `usabl could not judge the action: ${why}${detail === null ? '' : ` (${detail})`}.${entry.controlLeftPage ? LEFT_PAGE : ''}`,
+    whatUserExperiences: `Whether a screen reader user hears what an action in the test changed is unknown. ${actionSentence(entry)}`,
+    // The fixed sentences come before the error detail, which can be long, so a cut keeps them.
+    why: `usabl could not judge the action: ${why}.${entry.controlLeftPage ? LEFT_PAGE : ''}${detail === null ? '' : ` The error was: ${detail}.`}`,
     fix: text.fix,
     evidence: { extra: { action: actionEvidence(entry), reason, ...(entry.controlLeftPage ? { controlLeftPage: true } : {}) } },
     confidence: 'unverified',
@@ -444,7 +450,7 @@ export function watchedActionDrafts(records: WatchRecords, screenId: string): Dr
     drafts.push(
       pageGapDraft(
         screenId,
-        'The page changed with no action from the test, so a screen reader user may have missed a change usabl did not judge.',
+        'The page changed with no action from the test. usabl did not judge that change.',
         `usabl read the page at rest and found it changed ${records.unobservedChanges} time(s) with no trusted input from the test in between. A timer, a poll, or a change that came late after an action does this. So does a page script that stops an event before the watch sees it. usabl cannot tell which action, if any, caused the change.`,
         'If the page changes on a timer, check that change by hand with a screen reader. If it came from an action, wait for the page to finish changing before the next action.',
         { reason: 'unobserved change', count: records.unobservedChanges },

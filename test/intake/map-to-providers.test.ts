@@ -890,7 +890,7 @@ describe('mapRequirementsToProviders', () => {
     });
   });
 
-  describe('when the drain cannot say what a screen reader heard', () => {
+  describe('when the live region record cannot show whether an open modal dialog hid a live region message', () => {
     const bundle = flowBundle({ type: 'flow', steps: [{ do: 'tab' }], expectedAnnouncement: 'Saved' });
 
     it('does not pass on a heard announcement, and names the cause', async () => {
@@ -907,6 +907,46 @@ describe('mapRequirementsToProviders', () => {
       expect(drafts).toHaveLength(1);
       expect(drafts[0]).toMatchObject({ rule: 'intake:flow-save', layer: 'intake-flow', confidence: 'unverified', elementPath: '#save' });
       expect(drafts[0]?.why).toContain('closed shadow root');
+    });
+
+    it.each([
+      [
+        'closed-shadow-modal' as const,
+        'The live region record could not show whether an open modal dialog hid a live region message: a modal dialog is open inside a closed shadow root, so usabl cannot tell which live regions it hides from assistive technology.',
+      ],
+      [
+        'changed-element-removed' as const,
+        'The live region record could not show whether an open modal dialog hid a live region message: a modal dialog is open, and a live region that changed was removed before usabl could check whether the modal hid it.',
+      ],
+    ])('says only what the live region record could not show (%s)', async (undecidable, why) => {
+      const provider = mapRequirementsToProviders(bundle)[0];
+      const context = await makeContext({
+        page: makeFakePage({
+          activePath: vi.fn(async () => '#save'),
+          drainAnnouncementRecord: vi.fn(async () => ({ texts: ['Saved'], undecidable })),
+        }),
+      });
+
+      const drafts = draftsOf(await provider!.run(context));
+
+      expect(drafts).toEqual([
+        {
+          rule: 'intake:flow-save',
+          layer: 'intake-flow',
+          severity: 'moderate',
+          evidenceClass: 'deterministic',
+          screenId: SCREEN.id,
+          elementPath: '#save',
+          elementName: null,
+          role: null,
+          whatUserExperiences: 'Whether users hear "Saved" is unknown.',
+          why,
+          fix: 'Check this announcement by hand. To let usabl check it, keep modal dialogs out of closed shadow roots, and keep the live region in the document until the step ends.',
+          evidence: { extra: { expectedAnnouncement: 'Saved', announcements: ['Saved'], undecidable } },
+          confidence: 'unverified',
+        },
+      ]);
+      expect(why).not.toMatch(/screen reader|spoke|heard|hear/i);
     });
 
     it('does not fail on a missing announcement either', async () => {
