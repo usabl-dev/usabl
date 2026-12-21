@@ -2,9 +2,9 @@
  * The Codex hooks generator writes .codex/hooks.json and merges into it the way the Claude
  * generator merges .claude/settings.json: it adds the usabl Stop hook, keeps everything else, and
  * refuses when the file does not parse or holds a Stop hook it does not recognize. Codex runs a
- * project hook only after each developer trusts it, and ties that trust to the exact command and
- * timeout, so the command is pinned here byte for byte, and every message that writes the file
- * says how to trust the hook.
+ * project hook only after each developer trusts it, and ties that trust to the exact command, name,
+ * and timeout, so the command and the name are pinned here byte for byte, and every message that
+ * writes the file says how to trust the hook.
  */
 import { describe, expect, it } from 'vitest';
 import { matchGlob } from '../../src/primitives/match-glob.js';
@@ -24,24 +24,23 @@ import {
 import { STOP_HOOK_TIMEOUT_ENV } from '../../src/surfaces/stop-hook-deadline.js';
 import { quotedOffInputs, TOML_BACKSLASH } from './codex-hooks-off-inputs.js';
 
-// The notice the command prints when the usabl Stop hook did not finish, typed out in full.
-const NOTICE =
-  'NOT verified - the usabl Stop hook did not finish, so this stop was not checked. ' +
-  'Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, ' +
-  'and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor. ' +
-  'If doctor finds nothing wrong, run usabl check --self-check in a terminal and read what it prints.';
+// The notice the command prints when the usabl hook did not finish, typed out in full.
+const NOTICE = 'NOT verified - the usabl hook did not finish. Run usabl doctor.';
 
 // The command for a limit of 600 seconds, typed out in full. It is not built from the source's
 // constants, so a change to any of them shows here. Codex asks every developer to trust a changed
 // command again, so this string must not change without a release note that says so.
 const PINNED_600 =
   'USABL_STOP_HOOK_TIMEOUT=600 npm_config_loglevel=silent npm exec --no -- usabl stop-hook --codex || echo ' +
-  `'{"systemMessage":"NOT verified - the usabl Stop hook did not finish, so this stop was not checked. Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor. If doctor finds nothing wrong, run usabl check --self-check in a terminal and read what it prints."}'`;
+  `'{"systemMessage":"NOT verified - the usabl hook did not finish. Run usabl doctor."}'`;
 
 // The same command for a limit of 900 seconds, typed out in full.
 const PINNED_900 =
   'USABL_STOP_HOOK_TIMEOUT=900 npm_config_loglevel=silent npm exec --no -- usabl stop-hook --codex || echo ' +
-  `'{"systemMessage":"NOT verified - the usabl Stop hook did not finish, so this stop was not checked. Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor. If doctor finds nothing wrong, run usabl check --self-check in a terminal and read what it prints."}'`;
+  `'{"systemMessage":"NOT verified - the usabl hook did not finish. Run usabl doctor."}'`;
+
+// The name Codex lists the hook by in /hooks. Codex reads it from the hook's statusMessage.
+const NAME = 'usabl accessibility check';
 
 // The file usabl writes to a project with none, typed out in full.
 const CANONICAL_FILE = `{
@@ -52,7 +51,8 @@ const CANONICAL_FILE = `{
           {
             "type": "command",
             "command": ${JSON.stringify(PINNED_600)},
-            "timeout": 600
+            "timeout": 600,
+            "statusMessage": "usabl accessibility check"
           }
         ]
       }
@@ -86,6 +86,36 @@ function stopHooks(raw: string): Array<Record<string, unknown>> {
   return (parsed.hooks?.Stop ?? []).flatMap((entry) => entry.hooks ?? []);
 }
 
+// Codex 0.179.0 shows at most three lines of a hook's command on the screen where a developer
+// reviews the hook before trusting it (MAX_COMMAND_DETAIL_LINES in
+// codex-rs/tui/src/bottom_pane/hooks_browser_view.rs), and cuts the rest. It wraps the command at
+// word boundaries, first fit. In an 80 column terminal each line holds 66 characters, as seen in a
+// live run. A command longer than that cannot be read in full before a developer trusts it.
+const REVIEW_LINE_WIDTH = 66;
+const REVIEW_MAX_LINES = 3;
+
+// Wrap text at spaces, first fit: each word goes on the current line if it fits, else it starts a
+// new one. It throws on a word longer than the width, which this wrap could not place.
+function wrapFirstFit(text: string, width: number): string[] {
+  const lines: string[] = [];
+  let line = '';
+  for (const word of text.split(' ')) {
+    if (word.length > width) {
+      throw new Error(`a word is longer than ${width} characters: ${word}`);
+    }
+    if (line.length === 0) {
+      line = word;
+    } else if (line.length + 1 + word.length <= width) {
+      line = `${line} ${word}`;
+    } else {
+      lines.push(line);
+      line = word;
+    }
+  }
+  lines.push(line);
+  return lines;
+}
+
 // The trust steps every write and update message gives, typed out in full.
 const TRUST_STEPS =
   'Codex runs the hook only after you approve it. Start Codex in this repository. ' +
@@ -93,7 +123,7 @@ const TRUST_STEPS =
   'Each developer does this once for each clone of the repository. ' +
   'Until then Codex skips the hook, shows nothing when it stops, and nothing is checked. ' +
   'Codex prints a warning when it starts if a hook needs review. The approval lasts across usabl upgrades. ' +
-  "Codex asks again when the hook's command or timeout changes, when its place among the Stop hooks in this file changes, " +
+  "Codex asks again when the hook's command, name, or timeout changes, when its place among the Stop hooks in this file changes, " +
   'or when the repository moves to another folder.';
 
 function expectTrustSteps(message: string): void {
@@ -135,7 +165,7 @@ describe('the Codex Stop hook command', () => {
     expect(CODEX_STOP_HOOK_COMMAND).not.toMatch(/[`$!]/);
   });
 
-  it('prints a notice that names what to check, and needs no escape in JSON or in a single-quoted shell word', () => {
+  it('prints a notice that says the hook did not finish and points to usabl doctor, and needs no escape in JSON or in a single-quoted shell word', () => {
     expect(CODEX_HOOK_NOT_RUN_TEXT).toBe(NOTICE);
     // Only letters, spaces, commas, periods, and hyphens, so every shell reads the command the same
     // way and the echoed text is valid JSON.
@@ -144,6 +174,19 @@ describe('the Codex Stop hook command', () => {
     expect(CODEX_HOOK_NOT_RUN_TEXT.startsWith('NOT verified - ')).toBe(true);
     const echoed = CODEX_STOP_HOOK_COMMAND.slice(CODEX_STOP_HOOK_COMMAND.indexOf("'") + 1, CODEX_STOP_HOOK_COMMAND.lastIndexOf("'"));
     expect(JSON.parse(echoed)).toEqual({ systemMessage: CODEX_HOOK_NOT_RUN_TEXT });
+  });
+
+  it('fits the Codex review screen in three lines, for the default limit and the largest one usabl accepts', () => {
+    for (const seconds of [600, 999999]) {
+      const lines = wrapFirstFit(codexStopHookCommand(seconds), REVIEW_LINE_WIDTH);
+      expect(lines.length).toBeLessThanOrEqual(REVIEW_MAX_LINES);
+      expect(lines.join(' ')).toBe(codexStopHookCommand(seconds));
+    }
+    expect(wrapFirstFit(PINNED_600, REVIEW_LINE_WIDTH)).toEqual([
+      'USABL_STOP_HOOK_TIMEOUT=600 npm_config_loglevel=silent npm exec',
+      `--no -- usabl stop-hook --codex || echo '{"systemMessage":"NOT`,
+      `verified - the usabl hook did not finish. Run usabl doctor."}'`,
+    ]);
   });
 
   it('is recognized only in its exact form', () => {
@@ -206,13 +249,13 @@ describe('planCodex and writeCodex', () => {
     const merged = JSON.parse(fs.store[CODEX_HOOKS_PATH] ?? '') as Record<string, unknown> & { hooks: Record<string, unknown> };
     expect(merged['description']).toBe('Team hooks');
     expect(merged.hooks['PreToolUse']).toEqual([{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo pre', timeout: 5 }] }]);
-    expect(merged.hooks['Stop']).toEqual([{ hooks: [{ type: 'command', command: PINNED_600, timeout: 600 }] }]);
+    expect(merged.hooks['Stop']).toEqual([{ hooks: [{ type: 'command', command: PINNED_600, timeout: 600, statusMessage: NAME }] }]);
     // Every value and the key order survive. The input is already two-space JSON, so it also keeps
     // every byte: the file is the old one with the Stop hook added.
     const expected = fileWith(
       {
         PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo pre', timeout: 5 }] }],
-        Stop: [{ hooks: [{ type: 'command', command: PINNED_600, timeout: 600 }] }],
+        Stop: [{ hooks: [{ type: 'command', command: PINNED_600, timeout: 600, statusMessage: NAME }] }],
       },
       { description: 'Team hooks' },
     );
@@ -229,14 +272,17 @@ describe('planCodex and writeCodex', () => {
     expect(fs.store[CODEX_HOOKS_PATH]).toBe(CANONICAL_FILE);
   });
 
-  it('rewrites a usabl hook with no timeout so the timeout and the command match, and says trust is needed again', async () => {
+  it('rewrites a usabl hook with no timeout so the timeout and the command match, names it, and says trust is needed again', async () => {
     const fs = memoryFs({ [CODEX_HOOKS_PATH]: stopWith({ type: 'command', command: PINNED_600 }) });
     const plan = await planCodex(fs);
-    expect(plan).toMatchObject({ action: 'update', reason: 'timeout', timeoutProblem: 'missing' });
+    expect(plan).toMatchObject({ action: 'update', reason: 'timeout', timeoutProblem: 'missing', addsName: true });
     const result = await writeCodex(fs, plan);
-    expect(stopHooks(fs.store[CODEX_HOOKS_PATH] ?? '')).toEqual([{ type: 'command', command: PINNED_600, timeout: 600 }]);
+    expect(stopHooks(fs.store[CODEX_HOOKS_PATH] ?? '')).toEqual([{ type: 'command', command: PINNED_600, timeout: 600, statusMessage: NAME }]);
     expectTrustSteps(result.message);
-    expect(result.message).toContain('so Codex treats it as a new hook: it is off until each developer approves it again.');
+    expect(result.message).toContain(
+      ' This change sets the usabl hook\'s command and timeout to match, and names the hook "usabl accessibility check", ' +
+        'so Codex treats it as a new hook: it is off until each developer approves it again.',
+    );
   });
 
   it('keeps a timeout a person raised and makes the command match it', async () => {
@@ -244,7 +290,7 @@ describe('planCodex and writeCodex', () => {
     const plan = await planCodex(fs);
     expect(plan).toMatchObject({ action: 'update', reason: 'timeout', timeoutProblem: 'mismatch' });
     await writeCodex(fs, plan);
-    expect(stopHooks(fs.store[CODEX_HOOKS_PATH] ?? '')).toEqual([{ type: 'command', command: PINNED_900, timeout: 900 }]);
+    expect(stopHooks(fs.store[CODEX_HOOKS_PATH] ?? '')).toEqual([{ type: 'command', command: PINNED_900, timeout: 900, statusMessage: NAME }]);
   });
 
   it('raises a limit below the minimum in both places to the default', async () => {
@@ -252,18 +298,64 @@ describe('planCodex and writeCodex', () => {
     const plan = await planCodex(fs);
     expect(plan).toMatchObject({ action: 'update', reason: 'timeout', timeoutProblem: 'below-minimum' });
     await writeCodex(fs, plan);
-    expect(stopHooks(fs.store[CODEX_HOOKS_PATH] ?? '')).toEqual([{ type: 'command', command: PINNED_600, timeout: 600 }]);
+    expect(stopHooks(fs.store[CODEX_HOOKS_PATH] ?? '')).toEqual([{ type: 'command', command: PINNED_600, timeout: 600, statusMessage: NAME }]);
   });
 
-  it('keeps every other field of the usabl hook and its entry when it rewrites the timeout', async () => {
+  it('keeps every other field of the usabl hook and its entry, its own name included, when it rewrites the timeout', async () => {
     const fs = memoryFs({
       [CODEX_HOOKS_PATH]: fileWith({ Stop: [{ matcher: 'ignored', hooks: [{ type: 'command', command: PINNED_600, statusMessage: 'Checking' }] }] }),
     });
-    await writeCodex(fs, await planCodex(fs));
+    const plan = await planCodex(fs);
+    expect(plan).toMatchObject({ action: 'update', reason: 'timeout', timeoutProblem: 'missing', addsName: false });
+    const result = await writeCodex(fs, plan);
     const parsed = JSON.parse(fs.store[CODEX_HOOKS_PATH] ?? '') as { hooks: { Stop: unknown[] } };
     expect(parsed.hooks.Stop).toEqual([
       { matcher: 'ignored', hooks: [{ type: 'command', command: PINNED_600, statusMessage: 'Checking', timeout: 600 }] },
     ]);
+    expect(result.message).toContain(
+      ' This change sets the usabl hook\'s command and timeout to match, so Codex treats it as a new hook: it is off until each developer approves it again.',
+    );
+    expect(result.message).not.toContain('names the hook');
+  });
+
+  it('keeps an empty name a person set when it rewrites the timeout', async () => {
+    const fs = memoryFs({ [CODEX_HOOKS_PATH]: stopWith({ type: 'command', command: PINNED_600, statusMessage: '' }) });
+    const plan = await planCodex(fs);
+    expect(plan).toMatchObject({ action: 'update', reason: 'timeout', addsName: false });
+    await writeCodex(fs, plan);
+    expect(stopHooks(fs.store[CODEX_HOOKS_PATH] ?? '')).toEqual([{ type: 'command', command: PINNED_600, statusMessage: '', timeout: 600 }]);
+  });
+
+  // Codex ties trust to the whole hook entry, the name included, so adding a name to a hook that
+  // is otherwise right would switch it off for every developer until they trust it again.
+  it.each([
+    ['no name', { type: 'command', command: PINNED_600, timeout: 600 }],
+    ['the name usabl writes', { type: 'command', command: PINNED_600, timeout: 600, statusMessage: NAME }],
+    ['a name a person chose', { type: 'command', command: PINNED_600, timeout: 600, statusMessage: 'Accessibility gate' }],
+    ['the name before the command', { statusMessage: NAME, type: 'command', command: PINNED_600, timeout: 600 }],
+  ])('is already wired for a right usabl hook with %s, and never rewrites it only for the name', async (_name, hook) => {
+    const contents = stopWith(hook);
+    const fs = memoryFs({ [CODEX_HOOKS_PATH]: contents });
+    const plan = await planCodex(fs);
+    expect(plan.action).toBe('already-wired');
+    const result = await writeCodex(fs, plan);
+    expect(result).toMatchObject({ exitCode: 0, action: 'already-wired' });
+    expect(fs.store[CODEX_HOOKS_PATH]).toBe(contents);
+  });
+
+  it.each([
+    ['a project with no file', {}],
+    ['a file with another event\'s hooks', { [CODEX_HOOKS_PATH]: fileWith({ PreToolUse: [{ hooks: [{ type: 'command', command: 'echo pre' }] }] }) }],
+    ['a usabl hook with no timeout and no name', { [CODEX_HOOKS_PATH]: stopWith({ type: 'command', command: PINNED_600 }) }],
+    ['a usabl hook with no timeout and its own name', { [CODEX_HOOKS_PATH]: stopWith({ type: 'command', command: PINNED_600, statusMessage: 'Checking' }) }],
+  ])('changes nothing on a second run after it wrote %s', async (_name, files: Record<string, string>) => {
+    const fs = memoryFs(files);
+    expect((await writeCodex(fs, await planCodex(fs))).action).toBe('written');
+    const after = fs.store[CODEX_HOOKS_PATH];
+    const again = await planCodex(fs);
+    expect(again.action).toBe('already-wired');
+    expect((await writeCodex(fs, again)).action).toBe('already-wired');
+    expect(fs.store[CODEX_HOOKS_PATH]).toBe(after);
   });
 
   const refusals: Array<[string, string, string]> = [
@@ -289,7 +381,9 @@ describe('planCodex and writeCodex', () => {
     expect(result).toMatchObject({ exitCode: 2, action: 'refused' });
     expect(result.message).toContain(reason);
     expect(result.message).toContain(`Add this Stop hook to ${CODEX_HOOKS_PATH} by hand:`);
-    expect(result.message).toContain(JSON.stringify(PINNED_600));
+    expect(result.message).toContain(
+      `  "hooks": { "Stop": [ { "hooks": [ { "type": "command", "command": ${JSON.stringify(PINNED_600)}, "timeout": 600, "statusMessage": "usabl accessibility check" } ] } ] }`,
+    );
     expect(result.message).toContain('run /hooks, and trust the usabl Stop hook');
     expect(fs.store[CODEX_HOOKS_PATH]).toBe(contents);
   });
@@ -431,6 +525,7 @@ describe('hooks declared inline in .codex/config.toml', () => {
       'type = "command"',
       `command = ${JSON.stringify(PINNED_600)}`,
       'timeout = 600',
+      'statusMessage = "usabl accessibility check"',
       '',
       'Then start Codex in this repository, run /hooks, and trust the usabl Stop hook. Codex skips it until you do.',
     ].join('\n');
@@ -459,7 +554,15 @@ describe('hooks declared inline in .codex/config.toml', () => {
     expect(fs.store[CODEX_HOOKS_PATH]).toBeUndefined();
     expect(fs.store[CODEX_CONFIG_TOML_PATH]).toBe(toml);
     expect(result.message).toContain(`${CODEX_CONFIG_TOML_PATH} declares hooks, and usabl cannot read TOML`);
-    const table = ['[[hooks.Stop]]', '', '[[hooks.Stop.hooks]]', 'type = "command"', `command = ${JSON.stringify(PINNED_600)}`, 'timeout = 600'].join('\n');
+    const table = [
+      '[[hooks.Stop]]',
+      '',
+      '[[hooks.Stop.hooks]]',
+      'type = "command"',
+      `command = ${JSON.stringify(PINNED_600)}`,
+      'timeout = 600',
+      'statusMessage = "usabl accessibility check"',
+    ].join('\n');
     expect(result.message).toContain(table);
     expect(result.message).toContain('run /hooks, and trust the usabl Stop hook');
   });

@@ -8,8 +8,9 @@
  * clobbering an operator's own hook.
  *
  * Codex runs a project hook only after each developer trusts it, and it ties that trust to the
- * exact command text and timeout. So the command is fixed, and the installer never changes it
- * unless the timeout needs to change. usabl never writes Codex's trust state.
+ * whole hook entry: its command, its name, and its timeout. So the entry is fixed, and the
+ * installer never changes it unless the timeout needs to change. usabl never writes Codex's trust
+ * state.
  */
 import { MIN_HOST_TIMEOUT_SECONDS, parseTimeoutSeconds, STOP_HOOK_TIMEOUT_ENV } from '../surfaces/stop-hook-deadline.js';
 import type { InstallFs, InstallResult } from './index.js';
@@ -26,14 +27,28 @@ export const CODEX_STOP_TIMEOUT_SECONDS = 600;
 export const CODEX_STOP_HOOK_DISPLAY = 'npm exec --no -- usabl stop-hook --codex';
 
 /**
- * The notice the hook command prints when the usabl Stop hook did not finish. Codex shows a
+ * The name Codex lists the hook by in /hooks, where a developer reviews it before trusting it.
+ * Codex reads it from the hook's optional statusMessage, and lists a hook without one as
+ * "Unnamed hook". Codex's trust covers the name as well as the command, so a change to this text
+ * makes every developer trust the hook again.
+ */
+export const CODEX_STOP_HOOK_NAME = 'usabl accessibility check';
+
+/**
+ * The notice the hook command prints when the usabl hook did not finish. Codex shows a
  * systemMessage as a warning, and it would not show a line on stderr, so the command prints this
  * inside one JSON object and exits 0. The stop goes on, and the person sees that nothing was checked.
  *
  * The fallback runs whenever the command before it exits with a code other than 0: npm not found in
  * the shell Codex runs the hook in, usabl not installed in the project, an older usabl that does not
  * know --codex and exits 2, and a usabl that started and then failed. So the text says the hook did
- * not finish, which is true for each cause, and names what to check for each.
+ * not finish, which is true for each cause, and sends the person to usabl doctor. Doctor's row for
+ * a wired Codex hook says what to check next. Doctor is the installed usabl, so that row does not
+ * ask whether usabl is installed.
+ *
+ * The text is short so the whole command fits the screen where Codex shows a hook for review. That
+ * screen shows at most three lines of the command and cuts the rest, and a person should be able
+ * to read the whole command they are asked to trust.
  *
  * This text is part of the hook command, and so is every other part of codexStopHookCommand.
  * Codex ties a developer's trust to the exact command text. A change to any of it makes every
@@ -45,11 +60,7 @@ export const CODEX_STOP_HOOK_DISPLAY = 'npm exec --no -- usabl stop-hook --codex
  * same way, it needs no escape in JSON or inside a single-quoted shell word, and a person can read
  * the command as Codex shows it.
  */
-export const CODEX_HOOK_NOT_RUN_TEXT =
-  'NOT verified - the usabl Stop hook did not finish, so this stop was not checked. ' +
-  'Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, ' +
-  'and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor. ' +
-  'If doctor finds nothing wrong, run usabl check --self-check in a terminal and read what it prints.';
+export const CODEX_HOOK_NOT_RUN_TEXT = 'NOT verified - the usabl hook did not finish. Run usabl doctor.';
 
 // Everything in the command after the time limit. Codex runs it with the session's shell and -c
 // (bash, zsh, or sh), or with $SHELL -lc (or /bin/sh -lc) when the session has no detected shell,
@@ -76,7 +87,8 @@ export const CODEX_STOP_HOOK_COMMAND = codexStopHookCommand(CODEX_STOP_TIMEOUT_S
 
 // Why an update is needed, for read-only callers (doctor). add-missing: the file has no usabl Stop
 // hook. timeout: the usabl hook's time limit is one usabl cannot plan to; timeoutProblem says why.
-// There is no older command form to migrate: this is the first Codex hook usabl writes.
+// There is no older command form to migrate: this is the first Codex hook usabl writes. A missing
+// name is never a reason on its own.
 export type CodexUpdateReason = 'add-missing' | 'timeout';
 
 /**
@@ -97,6 +109,8 @@ export type CodexRefusalCause = 'inline-hooks' | 'unmatchable' | 'empty-stop-ent
 // The installer still writes the hook, and its message warns that Codex may not run it.
 // linkedWorktree: the folder is inside a linked Git worktree, where Codex reads the hooks file of
 // the main checkout instead of this one. It is true only when the probe said so.
+// addsName: an update that rewrites an existing usabl hook also gives it the name, since it had no
+// statusMessage. It is false for a new hook, which has the name already.
 export type CodexPlan =
   | { action: 'write'; path: string; contents: string; hooksTurnedOff: boolean; linkedWorktree: boolean }
   | {
@@ -105,6 +119,7 @@ export type CodexPlan =
       contents: string;
       reason: CodexUpdateReason;
       timeoutProblem?: CodexTimeoutProblem;
+      addsName: boolean;
       hooksTurnedOff: boolean;
       linkedWorktree: boolean;
     }
@@ -197,8 +212,10 @@ function rewriteLimit(hook: Record<string, unknown>): number {
   return usableLimit(commandLimit) ? commandLimit : CODEX_STOP_TIMEOUT_SECONDS;
 }
 
-function canonicalStopEntry(): { hooks: Array<{ type: string; command: string; timeout: number }> } {
-  return { hooks: [{ type: 'command', command: CODEX_STOP_HOOK_COMMAND, timeout: CODEX_STOP_TIMEOUT_SECONDS }] };
+function canonicalStopEntry(): { hooks: Array<{ type: string; command: string; timeout: number; statusMessage: string }> } {
+  return {
+    hooks: [{ type: 'command', command: CODEX_STOP_HOOK_COMMAND, timeout: CODEX_STOP_TIMEOUT_SECONDS, statusMessage: CODEX_STOP_HOOK_NAME }],
+  };
 }
 
 function draftContents(): string {
@@ -214,7 +231,7 @@ const TRUST_STEPS =
   'Each developer does this once for each clone of the repository. ' +
   'Until then Codex skips the hook, shows nothing when it stops, and nothing is checked. ' +
   'Codex prints a warning when it starts if a hook needs review. The approval lasts across usabl upgrades. ' +
-  "Codex asks again when the hook's command or timeout changes, when its place among the Stop hooks in this file changes, " +
+  "Codex asks again when the hook's command, name, or timeout changes, when its place among the Stop hooks in this file changes, " +
   'or when the repository moves to another folder.';
 
 // The line a write, update, or already-wired message gives in a linked Git worktree, before any
@@ -234,14 +251,14 @@ const HOOKS_TURNED_OFF_WARNING =
 function manualStep(): string {
   return [
     `Add this Stop hook to ${CODEX_HOOKS_PATH} by hand:`,
-    `  "hooks": { "Stop": [ { "hooks": [ { "type": "command", "command": ${JSON.stringify(CODEX_STOP_HOOK_COMMAND)}, "timeout": ${CODEX_STOP_TIMEOUT_SECONDS} } ] } ] }`,
+    `  "hooks": { "Stop": [ { "hooks": [ { "type": "command", "command": ${JSON.stringify(CODEX_STOP_HOOK_COMMAND)}, "timeout": ${CODEX_STOP_TIMEOUT_SECONDS}, "statusMessage": ${JSON.stringify(CODEX_STOP_HOOK_NAME)} } ] } ] }`,
     'Then start Codex in this repository, run /hooks, and trust the usabl Stop hook. Codex skips it until you do.',
   ].join('\n');
 }
 
 // The same hook as a TOML table for .codex/config.toml. The command holds no backslash and no
 // control character, and its only double quotes become \" in JSON, so JSON.stringify gives a valid
-// TOML basic string for it.
+// TOML basic string for it. The name holds only letters and spaces.
 function tomlManualStep(): string {
   return [
     `Add this Stop hook to ${CODEX_CONFIG_TOML_PATH} by hand:`,
@@ -252,6 +269,7 @@ function tomlManualStep(): string {
     'type = "command"',
     `command = ${JSON.stringify(CODEX_STOP_HOOK_COMMAND)}`,
     `timeout = ${CODEX_STOP_TIMEOUT_SECONDS}`,
+    `statusMessage = ${JSON.stringify(CODEX_STOP_HOOK_NAME)}`,
     '',
     'Then start Codex in this repository, run /hooks, and trust the usabl Stop hook. Codex skips it until you do.',
   ].join('\n');
@@ -593,7 +611,8 @@ export async function planCodex(fs: InstallFs, probes: CodexProbes = {}): Promis
   }
 
   // Build the merged object without touching the original, so a refusal never leaves a half
-  // written file. Only the usabl hook's command and timeout, or a new Stop entry, change.
+  // written file. Only the usabl hook's command, timeout, and missing name, or a new Stop entry,
+  // change.
   const updated = structuredClone(parsed) as Record<string, unknown>;
   const updatedHooks = isRecord(updated['hooks']) ? (updated['hooks'] as Record<string, unknown>) : {};
   updated['hooks'] = updatedHooks;
@@ -610,8 +629,16 @@ export async function planCodex(fs: InstallFs, probes: CodexProbes = {}): Promis
     owned['timeout'] = seconds;
   }
 
+  // The name is added only after this comparison. Codex ties trust to the name too, so adding one
+  // to a hook that is otherwise right would switch it off for every developer, and that hook is
+  // left as it is. A hook rewritten for its timeout needs trust again anyway, so it gets the name
+  // then, unless it has a statusMessage of its own, which is kept.
   if (JSON.stringify(updated) === JSON.stringify(parsed)) {
     return { action: 'already-wired', path: CODEX_HOOKS_PATH, hooksTurnedOff, linkedWorktree: await inLinkedWorktree() };
+  }
+  const addsName = owned !== undefined && !Object.hasOwn(owned, 'statusMessage');
+  if (addsName) {
+    owned['statusMessage'] = CODEX_STOP_HOOK_NAME;
   }
   const problem = original === undefined ? null : codexStopHookTimeoutProblem(original);
   return {
@@ -620,6 +647,7 @@ export async function planCodex(fs: InstallFs, probes: CodexProbes = {}): Promis
     contents: `${JSON.stringify(updated, null, 2)}\n`,
     reason: owned === undefined ? 'add-missing' : 'timeout',
     ...(problem === null ? {} : { timeoutProblem: problem }),
+    addsName,
     hooksTurnedOff,
     linkedWorktree: await inLinkedWorktree(),
   };
@@ -668,11 +696,12 @@ export async function writeCodex(fs: InstallFs, plan: CodexPlan): Promise<Instal
     };
   }
   if (plan.action === 'update') {
-    // A changed command or timeout is a new hook to Codex, so the message says the hook is off
-    // until each developer trusts it again. Without that line a person would believe it still runs.
+    // A changed command, name, or timeout is a new hook to Codex, so the message says the hook is
+    // off until each developer trusts it again. Without that line a person would believe it still runs.
+    const named = plan.addsName ? `, and names the hook "${CODEX_STOP_HOOK_NAME}"` : '';
     const change =
       plan.reason === 'timeout'
-        ? ' This change sets the usabl hook\'s command and timeout to match, so Codex treats it as a new hook: it is off until each developer approves it again.'
+        ? ` This change sets the usabl hook's command and timeout to match${named}, so Codex treats it as a new hook: it is off until each developer approves it again.`
         : ' This change adds the usabl hook, so it is off until each developer approves it.';
     await fs.writeFile(plan.path, plan.contents);
     return {
