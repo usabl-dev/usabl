@@ -199,6 +199,14 @@ export const overlayClientSource = `(() => {
     borrowedTabindex: null,
     rows: [],
     renderedRowCount: 0,
+    // Builds one more page of rows on the current screen. Null when every row is built.
+    showMoreRows: null,
+    // Every keyed finding the panel lists for the current screen, built or not. An empty list when
+    // the screen was checked and has no findings. Null when the panel has no list for this screen:
+    // no result, a coverage gap, an unmatched or ambiguous screen, or no verdict.
+    screenEntries: null,
+    // The live location the last render split the findings by.
+    splitLocation: null,
     liveStatus: null,
     verdictStatus: null,
     lastVerdictAnnouncement: '',
@@ -2619,6 +2627,52 @@ export const overlayClientSource = `(() => {
     return true;
   }
 
+  // Whether the element holds keyboard focus now. Its own root reports the focused element, which
+  // is the element itself when focus went into a shadow root it hosts. A node that left the page
+  // holds nothing.
+  function holdsFocus(target) {
+    if (!target.isConnected) {
+      return false;
+    }
+    const root = target.getRootNode();
+    return Boolean(root) && root.activeElement === target;
+  }
+
+  // The element that holds focus, followed into open shadow roots, so a move between two controls
+  // inside the inspector or inside a page component counts as a move.
+  function deepActiveElement() {
+    let active = document.activeElement;
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+      active = active.shadowRoot.activeElement;
+    }
+    return active;
+  }
+
+  // What to say when the flagged element does not hold focus, chosen by where focus is now. The
+  // label is page text, so it only ever reaches the status as a text node. stayed means focus did
+  // not move at all, so it never reached the element.
+  function focusNotHeldText(label, stayed) {
+    const active = document.activeElement;
+    const inInspector = Boolean(state.host) && active === state.host;
+    if (stayed) {
+      return 'Keyboard focus did not move to ' + label + '. The page did not let it take focus, so it may be '
+        + 'disabled, hidden, or replaced. '
+        + (inInspector ? 'Keyboard focus is still in the usabl panel. ' : 'Keyboard focus is where it was. ')
+        + 'Check the element on the page, then try again.';
+    }
+    if (inInspector) {
+      return 'Keyboard focus is not on ' + label + '. The page did not let it keep focus, so it may have been '
+        + 'removed, replaced, or hidden. Keyboard focus moved back to the usabl panel. '
+        + 'Check what the page does when this element gets focus, then try again.';
+    }
+    if (active && active !== document.body) {
+      return 'Keyboard focus did not stay on ' + label + '. The page moved it to another element as soon as '
+        + 'it arrived. Check what the page does when this element gets focus, then try again.';
+    }
+    return 'Keyboard focus is not on ' + label + ', and no element holds it now. The page did not let it '
+      + 'keep focus. Press Tab to move on, then check what the page does when this element gets focus.';
+  }
+
   // The explicit opt in. This moves real keyboard and assistive-technology focus onto the flagged
   // element so a screen reader user hears what the finding is about.
   function focusFinding(finding, returnTo) {
@@ -2661,6 +2715,7 @@ export const overlayClientSource = `(() => {
         }
       });
     }
+    let focusBefore = null;
     try {
       // An element that is not already in the tab order (tabIndex < 0: a non-focusable node, or one
       // the page parked at -1) gets a temporary tabindex of 0 rather than -1. Both let us focus it by
@@ -2676,13 +2731,53 @@ export const overlayClientSource = `(() => {
         state.borrowedTabindex = { node: target, previous };
         target.setAttribute('tabindex', '0');
       }
+      focusBefore = deepActiveElement();
       target.focus({ preventScroll: true });
     } catch (_error) {
+      releaseBorrowedTabindex();
       setLocateStatus('Could not move focus to this element.', found.selector);
       return;
     }
+    // A browser ignores a focus request it will not honor and throws no error. A disabled control,
+    // a hidden element, and a shadow host with nothing inside that can take focus all do this, and
+    // a page can also swap the node out or move focus on from a focus handler. So check where focus
+    // went before saying it moved or arming Escape.
+    if (!holdsFocus(target)) {
+      releaseBorrowedTabindex();
+      const host = state.host;
+      // The browser ignored the request outright, so focus never moved. It stays where it was, in the
+      // panel or, when a browser did not focus the pressed action, in the page.
+      if (deepActiveElement() === focusBefore) {
+        setLocateStatus(focusNotHeldText(elementLabel(finding, found.selector), true), '');
+        return;
+      }
+      const onDocument = () => !document.activeElement || document.activeElement === document.body;
+      // Focus fell to the document because the node left mid focus or dropped it. Put it back on the
+      // action the user pressed. A route change from the page's focus handler can rebuild the panel
+      // and take that action away too, so the panel itself comes next, while it is shown. Focus the
+      // page moved to an element of its own stays where the page put it.
+      if (onDocument() && returnTo && returnTo.isConnected) {
+        try {
+          returnTo.focus();
+        } catch (_error) {
+          // The panel is tried next, and the status below says where focus is.
+        }
+      }
+      if (onDocument() && host && host.isConnected && state.open && host.shadowRoot) {
+        const panel = host.shadowRoot.querySelector('.panel');
+        if (panel && !panel.hidden) {
+          try {
+            panel.focus();
+          } catch (_error) {
+            // The status below says where focus is.
+          }
+        }
+      }
+      setLocateStatus(focusNotHeldText(elementLabel(finding, found.selector), false), '');
+      return;
+    }
     // Focus landed, so wire Escape to send it back to the button that moved it. Only after a real
-    // focus, never on the failure path above.
+    // focus, never on the failure paths above.
     armFocusReturn(target, returnTo);
     setLocateStatus(dodgeOutcome === 'blocked' ? movedText + ' ' + DODGE_BLOCKED_TEXT : movedText, '');
   }
@@ -3023,6 +3118,8 @@ export const overlayClientSource = `(() => {
 
     heading.appendChild(make('span', 'section-count', countLabel(split.here.length, 'finding') + ' total'));
     section.appendChild(heading);
+    const entries = keyedFindings(split.hereBlocking, split.hereRecorded, split.hereAdvisory);
+    state.screenEntries = entries;
 
     // The floor notice is about the floor file, not about this screen, so it is rendered before the
     // early return below. Without that, the same Result showed the notice while a developer stood
@@ -3042,7 +3139,6 @@ export const overlayClientSource = `(() => {
     }
 
     const scroll = make('div', 'finding-scroll');
-    const entries = keyedFindings(split.hereBlocking, split.hereRecorded, split.hereAdvisory);
     // Each group is built whenever it has findings, and its heading always carries the true count
     // for that group, whether or not the paging below has built its rows yet.
     let blockingList = null;
@@ -3132,6 +3228,13 @@ export const overlayClientSource = `(() => {
     });
 
     appendPage();
+    state.showMoreRows = () => {
+      if (moreButton.hidden) {
+        return false;
+      }
+      appendPage();
+      return true;
+    };
     section.appendChild(scroll);
     if (entries.length > ROW_PAGE_SIZE) {
       section.appendChild(remaining);
@@ -3646,20 +3749,43 @@ export const overlayClientSource = `(() => {
       ? emptySplit(window.location.pathname)
       : partitionByScreen(payload, window.location.pathname, liveLocationKey());
     state.split = split;
+    state.splitLocation = liveLocationKey();
     state.rows = [];
+    state.showMoreRows = null;
+    state.screenEntries = null;
 
     renderBadge(host, payload, split);
     renderHeader(host, payload, split);
     renderBody(host, payload, split);
 
     // A row that no longer exists cannot stay expanded, and its highlight cannot stay on the page.
-    if (state.expandedKey !== null && rowByKey(state.expandedKey) === null) {
+    // A row whose finding is still listed stays open, even past the first page of rows.
+    if (state.expandedKey !== null && buildRowFor(state.expandedKey) === null) {
       state.expandedKey = null;
       clearHighlight();
       clearLocateStatus();
     }
     applyRowState();
     syncOpen(host, false);
+  }
+
+  // The built row for a finding on this screen, after building pages up to it when the finding is
+  // listed but its row is not built yet. A finding that is not listed builds nothing, so a gone
+  // finding never makes a long list build in full. Null when the finding is not listed here.
+  function buildRowFor(key) {
+    const built = rowByKey(key);
+    if (built) {
+      return built;
+    }
+    const entries = state.screenEntries;
+    if (!entries || !entries.some((entry) => entry.key === key)) {
+      return null;
+    }
+    let row = null;
+    while (!row && state.showMoreRows && state.showMoreRows()) {
+      row = rowByKey(key);
+    }
+    return row;
   }
 
   function errorPayload() {
@@ -3675,15 +3801,121 @@ export const overlayClientSource = `(() => {
     };
   }
 
+  // The controls a redraw rebuilds, in the order they appear in one part of the panel.
+  function panelControls(container) {
+    return container ? Array.from(container.querySelectorAll('button, a[href]')) : [];
+  }
+
+  // What holds keyboard focus inside the inspector before a redraw: the finding row, or a control
+  // in the open row's detail, or a header control, by its place. It also keeps the screen the panel
+  // was showing, as the split chose it, so a redraw can tell when the page has moved on. Null when
+  // focus is not in the inspector, so a redraw never reaches into the app.
+  function inspectorFocus(host) {
+    const root = host && host.shadowRoot;
+    if (!root || document.activeElement !== host || !root.activeElement) {
+      return null;
+    }
+    const node = root.activeElement;
+    const screen = {
+      screenId: state.split ? state.split.currentScreenId : null,
+      location: state.splitLocation,
+    };
+    for (const row of state.rows) {
+      if (row.button === node) {
+        return { node, screen, rowKey: row.key, detailIndex: -1, headerIndex: -1 };
+      }
+      if (row.detail.contains(node)) {
+        return {
+          node,
+          screen,
+          rowKey: row.key,
+          detailIndex: panelControls(row.detail).indexOf(node),
+          headerIndex: -1,
+        };
+      }
+    }
+    const header = root.querySelector('.panel-header');
+    const headerIndex = header && header.contains(node) ? panelControls(header).indexOf(node) : -1;
+    return { node, screen, rowKey: null, detailIndex: -1, headerIndex };
+  }
+
+  // A refresh replaces every row and header control, and the browser drops focus from a removed
+  // node to the document body. A keyboard user reading a finding then lost their place on every
+  // save. Put focus on the rebuilt copy of what held it, wherever that row now sits. When that is
+  // gone or cannot take focus, focus goes to the panel itself, the one place that is always there.
+  function restoreInspectorFocus(host, before) {
+    if (!before || before.node.isConnected) {
+      return;
+    }
+    const active = document.activeElement;
+    if (active && active !== document.body) {
+      return;
+    }
+    const root = host.shadowRoot;
+    let target = null;
+    let gone = false;
+    if (before.rowKey !== null) {
+      // The redraw builds only the first page of rows. Build on as far as the row, if it is listed.
+      const row = buildRowFor(before.rowKey);
+      if (row) {
+        applyRowState();
+        target = row.button;
+        if (before.detailIndex >= 0 && !row.detail.hidden) {
+          target = panelControls(row.detail)[before.detailIndex] || row.button;
+        }
+      } else {
+        gone = true;
+      }
+    } else if (before.headerIndex >= 0) {
+      target = panelControls(root.querySelector('.panel-header'))[before.headerIndex] || null;
+    }
+    if (target && !target.disabled) {
+      target.focus();
+      if (root.activeElement === target) {
+        return;
+      }
+    }
+    const panel = root.querySelector('.panel');
+    if (!panel || panel.hidden) {
+      return;
+    }
+    panel.focus();
+    if (gone) {
+      setLocateStatus(goneFindingText(before.screen), '');
+    }
+  }
+
+  // Why the row that had focus was not rebuilt. The page may have moved to another screen, and a
+  // redraw during a scan, or on a route change, is no new result at all. Only a result that lists
+  // findings for this screen can be said to lack the finding. A failed read has no result, and a
+  // gap, an unmatched or ambiguous screen, or a run with no verdict lists nothing here.
+  function goneFindingText(before) {
+    const after = ' Keyboard focus moved to the usabl panel. Press Tab to go on from the top of the panel.';
+    const screenId = state.split ? state.split.currentScreenId : null;
+    if (before && before.location !== state.splitLocation && before.screenId !== screenId) {
+      return 'The page moved to another screen, so the finding you were on is not listed here.' + after;
+    }
+    if (state.error) {
+      return 'The new check did not return a result, so the finding you were on is not listed.' + after;
+    }
+    if (state.screenEntries === null) {
+      return 'The new result does not list findings for this screen, so the finding you were on is not shown.'
+        + after;
+    }
+    return 'The finding you were on is not in the new result.' + after;
+  }
+
   // A re-scan keeps the last result on screen and marks the panel as scanning. Wiping the panel back
   // to a skeleton on every save would make the fix loop flicker, and there is nothing dishonest
   // about showing the previous result while plainly saying a new scan is running.
   function renderScanning(host) {
     state.error = false;
     state.scanning = true;
+    const focusBefore = inspectorFocus(host);
     clearHighlight();
     if (host) {
       render(host);
+      restoreInspectorFocus(host, focusBefore);
     }
   }
 
@@ -3695,6 +3927,7 @@ export const overlayClientSource = `(() => {
     if (!host) {
       return;
     }
+    const focusBefore = inspectorFocus(host);
     state.payload = Object.assign({ loaded: true }, payload);
     state.error = error === true;
     state.scanning = false;
@@ -3705,6 +3938,7 @@ export const overlayClientSource = `(() => {
         highlightFinding(row.finding, row.key);
       }
     }
+    restoreInspectorFocus(host, focusBefore);
   }
 
   // Re-partition the current-screen and elsewhere split after an in-app route change.
