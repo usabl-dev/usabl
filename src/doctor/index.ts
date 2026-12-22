@@ -28,6 +28,7 @@ import { CURSOR_HOOKS_JSON_PATH, CURSOR_STOP_SCRIPT_PATH, planCursor, readCursor
 import {
   CODEX_CONFIG_TOML_PATH,
   CODEX_HOOKS_PATH,
+  CODEX_STOP_MIN_USABL_VERSION,
   CODEX_STOP_TIMEOUT_SECONDS,
   planCodex,
   type CodexPlan,
@@ -677,7 +678,7 @@ const CURSOR_TIMEOUT_STEPS: Record<CursorTimeoutProblem, string> = {
     `Run "usabl install --cursor" to make the script match the timeout.`,
 };
 
-// Codex ties a developer's trust in a hook to its exact command and timeout, so every fix below
+// Codex ties a developer's trust in a hook to its exact command, name, and timeout, so every fix below
 // switches the hook off for each developer until they trust it again. A step that left this out
 // would end with a hook the person believes runs and Codex skips without a word.
 const CODEX_TRUST_AGAIN = 'Codex treats a changed hook as a new one, so after the fix each developer trusts it again with /hooks in Codex.';
@@ -755,7 +756,12 @@ function codexStopHookRow(plan: CodexPlan): SurfaceReport {
     }
     // The file is right, but usabl cannot read Codex's trust state, and Codex skips a hook nobody
     // trusted and shows nothing. usabl reads no file outside this folder either, so a setting
-    // there that turns hooks off is not seen. So this one wired row keeps a next step.
+    // there that turns hooks off is not seen. So this one wired row keeps a next step. When usabl
+    // fails, the hook's notice says to run npm install, then usabl doctor, so the step also says
+    // what to check when the notice comes back after npm install. Doctor may be a usabl that npx
+    // downloaded, not the one the hook runs, so the step asks whether this project lists a usabl
+    // new enough to know stop-hook --codex.
+    // The name is not checked: install leaves a right hook as it is, named or not.
     return {
       id,
       label,
@@ -763,7 +769,11 @@ function codexStopHookRow(plan: CodexPlan): SurfaceReport {
       nextStep:
         'usabl cannot see whether Codex trusts this hook, or whether a setting outside this folder turns Codex hooks off. ' +
         'Codex skips a hook it does not trust and shows nothing when it stops. ' +
-        'It loads project hooks only in a project you trust. To check, run /hooks in Codex.',
+        'It loads project hooks only in a project you trust. To check, run /hooks in Codex. ' +
+        `If Codex still shows "usabl failed" after npm install, check that this project lists usabl ${CODEX_STOP_MIN_USABL_VERSION} or later ` +
+        'and that npm ls usabl shows it installed. The hook runs a usabl that is already installed and never downloads one. ' +
+        'Check that npm is found in the shell Codex runs hooks in. ' +
+        'Then run usabl check --self-check in a terminal and read what it prints.',
     };
   }
   if (plan.action === 'update') {

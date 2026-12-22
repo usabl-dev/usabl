@@ -380,12 +380,7 @@ describe('the Codex Stop hook command in each shell form Codex uses, with usabl 
       const payload = JSON.parse(lines[0] ?? '') as Record<string, unknown>;
       expect(Object.keys(payload)).toEqual(['systemMessage']);
       // Typed out in full, so the real shell run proves the exact words a person sees.
-      expect(payload['systemMessage']).toBe(
-        'NOT verified - the usabl Stop hook did not finish, so this stop was not checked. ' +
-          'Check that npm is found in the shell Codex runs hooks in, that usabl is installed in this project, ' +
-          'and that the installed usabl is new enough to run usabl stop-hook --codex. Then run usabl doctor. ' +
-          'If doctor finds nothing wrong, run usabl check --self-check in a terminal and read what it prints.',
-      );
+      expect(payload['systemMessage']).toBe('NOT verified - usabl failed. Run npm install, then usabl doctor.');
     });
   }
 

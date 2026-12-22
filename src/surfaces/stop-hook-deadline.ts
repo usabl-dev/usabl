@@ -173,9 +173,9 @@ function limitSource(limit: HostLimit): string {
   return `Claude Code's default, ${unusedSettingReason(limit, `because the hook command sets no ${STOP_HOOK_TIMEOUT_ENV}`)}`;
 }
 
-// Codex ties a developer's trust in a hook to its exact command and timeout, and skips a hook
-// nobody trusted without a word. A step that changes either one must say so, or the person would
-// believe the hook still runs.
+// Codex ties a developer's trust in a hook to its exact command, name, and timeout, and skips a
+// hook nobody trusted without a word. A step that changes any of them must say so, or the person
+// would believe the hook still runs.
 const CODEX_TRUST_AGAIN =
   'Codex treats a changed hook as a new one: it skips the hook until each developer trusts it again with /hooks in Codex.';
 
