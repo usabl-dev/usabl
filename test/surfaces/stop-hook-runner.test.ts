@@ -15,13 +15,13 @@ import { SESSION_PIN_FORMAT } from '../../src/trust/guard.js';
 // A stored pin in the current format that matches nothing, so the stop reads it as a real change.
 const stalePin = (label: string): string => `${SESSION_PIN_FORMAT}:${label}`;
 
-// usabl check saves a receipt with the accepted debt its run judged with. These fixtures judge with
-// an empty floor.
+// usabl check saves a receipt with the accepted debt its run judged with and the session it used.
+// These fixtures judge with an empty floor and have no session.
 const EMPTY_FLOOR: EvidenceFloor = { version: 3, entries: [] };
 const CHECK_DEBT = acceptedDebtPin(EMPTY_FLOOR, EMPTY_FLOOR);
 
-function asCheckSaves<T extends object>(receipt: T): T & { acceptedDebt: string } {
-  return { ...receipt, acceptedDebt: CHECK_DEBT };
+function asCheckSaves<T extends object>(receipt: T): T & { acceptedDebt: string; sessionHash: string } {
+  return { ...receipt, acceptedDebt: CHECK_DEBT, sessionHash: 'none' };
 }
 
 class MemoryRunnerFs {

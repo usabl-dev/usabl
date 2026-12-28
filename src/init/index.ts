@@ -21,7 +21,8 @@ import { DRAFT_SURFACE_URL_STEP } from '../output/draft-origin.js';
 import { trimTrailingSlashes } from '../primitives/trailing-text.js';
 
 // Init writes only these two drafts. Waivers stay human-authored judgment.
-const POLICY_FILES = ['usabl.config.json', 'usabl.routes.json'] as const;
+// The files usabl init writes, in the order it writes them.
+export const POLICY_FILES = ['usabl.config.json', 'usabl.routes.json'] as const;
 // Include the .cts and .cjs forms Vite also resolves, so init inspects the operator's real
 // config instead of missing it and defaulting the origin.
 const VITE_CONFIG_CANDIDATES = [

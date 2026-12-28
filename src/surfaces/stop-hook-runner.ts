@@ -19,7 +19,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { realpathSync, statSync } from 'node:fs';
 import { unlink } from 'node:fs/promises';
-import { basename, isAbsolute, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import type { MessagePort } from 'node:worker_threads';
@@ -27,9 +27,13 @@ import type { Deps, HistoryReader, Result, UsablConfig } from '../contracts/inde
 import { buildDeps } from '../deps/build.js';
 import { makeGitReader, NO_HEAD_MESSAGE } from '../deps/git.js';
 import { gitProcess, trustedProcess } from '../deps/git-environment.js';
-import { isNotRegularFile, readRegularFile, type ReadRefusals } from '../deps/regular-file.js';
+import { isNotRegularFile, readRegularFile, readRegularText, type ReadRefusals } from '../deps/regular-file.js';
+import { SavedSessionRefused, SESSION_STATE_PATH } from '../deps/session.js';
+import { entryAt, realFolderOrNothingAt, symbolicLinkAt } from '../deps/symbolic-link.js';
+import { trackedFile, type TrackedFile } from '../deps/tracked-file.js';
 import { EMPTY_SUBMODULES_NAME, MissingObjectError, ObjectMismatchError, SPARSE_STATE_NAME } from '../deps/worktree.js';
 import { receiptFailureReasons, verifyReceipt } from '../evidence/receipt.js';
+import { receiptSessionProblem } from '../evidence/session-binding.js';
 import { run, type RunOptions } from '../run.js';
 import {
   checkGuard,
@@ -102,6 +106,7 @@ import {
   BYPASS_ONCE_PATH,
   loadReceipt,
   makeReceiptFs,
+  RECEIPT_PATH,
   ReceiptWriteRefused,
   receiptToSave,
   saveReceipt,
@@ -116,6 +121,7 @@ import {
   type PinWriteResult,
   type SessionPinStore,
 } from './session-pin-store.js';
+import { isOutsideProject, resolveFolderInsideProject, resolveInsideProject } from '../install/project-files.js';
 import { takeStopHookWorker, type StartedWorker } from './stop-hook-worker-start.js';
 
 export interface StopHookInput {
@@ -188,6 +194,18 @@ export interface StopHookRunnerPorts {
   // keeps the process from exiting. While the list holds a path, every allow becomes a block that
   // names it (see emitProtocolAllow). Absent in ports a test builds by hand.
   readRefusals?: () => string[];
+  // The part of the bypass file's path that is a symbolic link, when something is at the path, or null.
+  // The stop takes no bypass through a link and says so. The real ports always set it. Absent in ports
+  // a test builds by hand, which hold no links.
+  linkedBypass?: () => Promise<string | null>;
+  // Whether usabl bypass can write its file: the folder it is in is a real folder, or nothing is there
+  // yet. The answer about a refused saved session offers the command only then. The real ports always
+  // set it.
+  canBypass?: () => Promise<boolean>;
+  // Whether git tracks the file at a path in the repository. The stop takes a bypass only from a file
+  // git does not track. The real ports always set it. Absent only in ports a test builds by hand: a
+  // bypass file is then taken without asking.
+  trackedFile?: (path: string) => Promise<TrackedFile>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -319,21 +337,69 @@ async function emitCursorAllow(ports: StopHookRunnerPorts): Promise<void> {
   await ports.stdoutWrite('{}\n');
 }
 
-async function consumeBypassOnce(fs: StopHookRunnerFs): Promise<boolean> {
-  let bypass: string | null;
+// What a stop did with the bypass file, and what it tells the person about a file it did not take.
+interface BypassOutcome {
+  taken: boolean;
+  note: string | null;
+}
+
+/**
+ * Takes the one-use bypass when there is one. usabl bypass is how a person sets it, and it writes a real
+ * file git does not track, in a real folder. A bypass behind a link, or one git tracks, may not be one
+ * usabl bypass wrote, so it is not taken and not removed, and the stop runs its checks. Nor is one git
+ * cannot answer about, or one usabl cannot read: a failure here must never let a stop go on unchecked.
+ */
+async function consumeBypassOnce(ports: StopHookRunnerPorts): Promise<BypassOutcome> {
+  let found: 'nothing' | 'file' | 'unreadable' = 'unreadable';
   try {
-    bypass = await fs.readFile(BYPASS_ONCE_PATH);
+    const link = (await ports.linkedBypass?.()) ?? null;
+    if (link !== null) return { taken: false, note: linkedBypassNote(link) };
+    found = (await ports.fs.readFile(BYPASS_ONCE_PATH)) === null ? 'nothing' : 'file';
   } catch (err) {
     // A pipe or a device at the path is no bypass. The reader recorded it, so the stop runs its
     // checks and then blocks on that path (see emitProtocolAllow).
-    if (isNotRegularFile(err)) return false;
-    throw err;
+    if (isNotRegularFile(err)) return { taken: false, note: null };
   }
-  if (bypass === null) {
-    return false;
-  }
-  return fs.unlink(BYPASS_ONCE_PATH);
+  if (found === 'nothing') return { taken: false, note: null };
+  const tracked = await ports.trackedFile?.(BYPASS_ONCE_PATH);
+  if (tracked === 'tracked') return { taken: false, note: TRACKED_BYPASS_NOTE };
+  if (found === 'unreadable') return { taken: false, note: UNREADABLE_BYPASS_NOTE };
+  if (tracked === 'unknown') return { taken: false, note: UNJUDGED_BYPASS_NOTE };
+  return { taken: await ports.fs.unlink(BYPASS_ONCE_PATH), note: null };
 }
+
+// The rule each note about a bypass file gives as its reason.
+const BYPASS_RULE =
+  'usabl takes a bypass only from a file git does not track, which is what usabl bypass writes, because a bypass is ' +
+  "a person's own choice. This stop went on as if the file were not there.";
+
+const TRACKED_BYPASS_NOTE =
+  `Note: usabl ignored ${BYPASS_ONCE_PATH} on this stop, because git tracks it. ${BYPASS_RULE}\n` +
+  'Next: remove it from git with git rm, and commit the removal. usabl says this on every stop until then.';
+
+/** The note for a bypass behind a link. The link is a part of the fixed path, so its name is usabl's. */
+function linkedBypassNote(link: string): string {
+  const atFile = link === BYPASS_ONCE_PATH;
+  return (
+    `Note: usabl ignored ${BYPASS_ONCE_PATH} on this stop, because ${atFile ? 'it' : link} is a symbolic link. usabl takes a ` +
+    'bypass only from a real file in a real folder, which is what usabl bypass writes, because a bypass is a ' +
+    `person's own choice. This stop went on as if the file were not there.\nNext: ${linkStep(link, atFile)} If one stop should go ` +
+    'through, a person can then run usabl bypass.'
+  );
+}
+
+// What to do about a link at a file usabl keeps in .usabl, or at a folder above it.
+function linkStep(link: string, atFile: boolean): string {
+  return atFile ? `remove the link at ${link}.` : `replace ${link} with a real folder.`;
+}
+
+const UNJUDGED_BYPASS_NOTE =
+  `Note: usabl ignored ${BYPASS_ONCE_PATH} on this stop, because git did not answer whether it tracks the file. ` +
+  `${BYPASS_RULE}\nNext: run git status in this repository to see why git does not answer, then stop again. The file is still there.`;
+
+const UNREADABLE_BYPASS_NOTE =
+  `Note: usabl could not read ${BYPASS_ONCE_PATH}, so it took no bypass on this stop.\n` +
+  `Next: remove ${BYPASS_ONCE_PATH}. If one stop should go through, a person can then run usabl bypass.`;
 
 function parseSessionPins(raw: string): SessionPins | null {
   try {
@@ -892,6 +958,51 @@ function guardFailureMessage(error: string, continuation: boolean): string {
   return framedMessage(lines, [`error: ${firstLine(error)}`]);
 }
 
+/**
+ * The message for a stop where something is at the saved session's path, or in its folder's place, and
+ * usabl will not use it. A check without the session proves nothing about a screen that needs a sign-in.
+ * So the stop checks nothing and blocks once, as it does for a path that is not a regular file. The
+ * refusal's message is usabl's own fixed text.
+ */
+function refusedSessionMessage(refused: SavedSessionRefused, continuation: boolean, canBypass: boolean): string {
+  const noFolder = refused.refusal === 'not-a-folder';
+  const remove = noFolder || refused.refusal === 'dead-link';
+  const lines = [
+    `NOT verified - ${
+      noFolder
+        ? 'something other than a real folder is where usabl keeps the saved session, so usabl'
+        : `usabl did not use the saved session at ${SESSION_STATE_PATH}, so it`
+    } loaded no page, checked nothing on this stop, and saved no receipt. Signed out, a screen behind a sign-in shows ` +
+      'another page, which proves nothing about this change.',
+    `Why: ${refused.message}`,
+  ];
+  if (refused.refusal === 'unknown') {
+    lines.push(
+      'git also gives no answer about a file in a submodule. If .usabl or .usabl/session is one, replace it with a real folder.',
+    );
+  }
+  if (continuation) {
+    lines.push('usabl let this stop through without blocking again (continuation already active).');
+  }
+  if (remove) {
+    lines.push(
+      'Next: tell the user what needs to be removed, and that a saved session may be gone. Until someone runs usabl session ' +
+        'after that, usabl checks only what a signed-out visitor sees.',
+      `This clears when nothing is there, or ${noFolder ? 'a real folder' : 'a session file usabl can use'}.`,
+    );
+  } else {
+    lines.push(
+      'Next: tell the user that the saved session needs this fix. Do not delete the file to ' +
+        `${continuation ? 'make a later stop pass' : 'clear this block'}: with no session, usabl checks only what a signed-out visitor sees.`,
+      'This clears when usabl can use the saved session, or when the user removes it because no screen here needs a sign-in.',
+    );
+  }
+  if (canBypass) {
+    lines.push(APPROVAL_REQUIRED_HUMAN_LEVER);
+  }
+  return lines.join('\n');
+}
+
 /** Thrown inside the hook when the guard or the pins failed. */
 class GuardFailure extends Error {}
 
@@ -1221,12 +1332,17 @@ async function verifyStoredReceipt(
   const verification = await verifyReceipt(deps, config, receipt, currentSourceTree, baseRevision);
   const acceptedDebt = receipt.acceptedDebt ?? null;
   if (verification.valid) {
-    const problem = debt === null ? null : receiptDebtProblem(receipt.acceptedDebt, debt);
-    if (problem !== null) {
+    const problems = [
+      // Another session can see other pages in the same tree.
+      { field: 'sessionHash', reason: receiptSessionProblem(receipt.sessionHash, deps.sessionHash) },
+      { field: 'acceptedDebt', reason: debt === null ? null : receiptDebtProblem(receipt.acceptedDebt, debt) },
+    ].flatMap(({ field, reason }) => (reason === null ? [] : [{ field, reason }]));
+    if (problems.length > 0) {
+      const fields = problems.map((problem) => problem.field);
       return {
         verified: false,
-        details: 'receipt mismatch in acceptedDebt',
-        notice: receiptNotUsedNotice([problem], ['acceptedDebt']),
+        details: `receipt mismatch in ${fields.join(', ')}`,
+        notice: receiptNotUsedNotice(problems.map((problem) => problem.reason), fields),
         acceptedDebt,
       };
     }
@@ -1391,13 +1507,45 @@ async function readHeadConfig(root: string, inRepository: boolean): Promise<Head
   }
 }
 
+// What a boundary resolver returns, or null when it refuses the path: a link that leads out of the
+// repository, that dangles, or that leads into a Git folder.
+async function insideRepository(resolved: Promise<string>): Promise<string | null> {
+  try {
+    return await resolved;
+  } catch (err) {
+    if (isOutsideProject(err)) return null;
+    throw err;
+  }
+}
+
 function defaultFs(root: string, refusals: ReadRefusals): StopHookRunnerFs {
-  // Receipt writes never follow a symbolic link. See makeReceiptFs.
+  // The receipt is never written or read through a symbolic link. See makeReceiptFs.
+  const receipts = makeReceiptFs(root, refusals);
   return {
-    ...makeReceiptFs(root, refusals),
-    unlink: async (path: string) => {
+    ...receipts,
+    readFile: async (path: string) => {
+      // The receipt store holds the rule for the files usabl keeps in .usabl: behind any link there is
+      // no receipt and no bypass, so the stop runs its checks.
+      if (path === RECEIPT_PATH || path === BYPASS_ONCE_PATH) return receipts.readFile(path);
+      // For any other file the whole path is resolved, the file itself included. When the file, or a
+      // folder above it, is a link that leads out of the repository, that dangles, or that leads into
+      // a Git folder, it reads as no file. A link that stays inside the repository is followed.
+      const real = await insideRepository(resolveInsideProject(root, path));
+      if (real === null) return null;
       try {
-        await unlink(resolve(root, path));
+        return await readRegularText(real, { name: path, refusals });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw err;
+      }
+    },
+    unlink: async (path: string) => {
+      // Only the folder is resolved, so a link at the file is removed and never what it points to.
+      // Nothing is removed below a folder that is a link out of the repository.
+      const inside = await insideRepository(resolveFolderInsideProject(root, path));
+      if (inside === null) return false;
+      try {
+        await unlink(inside);
         return true;
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
@@ -1575,6 +1723,19 @@ export function makeStopHookRunnerPorts(options: StopHookRunnerPortOptions = {})
     repository,
     ...(ownFolderInstead ? { repositoryFromOwnFolder: true } : {}),
     readRefusals: () => [...refusals].sort(),
+    trackedFile: async (path) => {
+      const found = await trackedFile(root, path);
+      if (found === 'tracked' || found === 'untracked') return found;
+      // With no answer, what the hook found when it looked for the repository decides. Inside one,
+      // no answer is unknown, and no bypass is taken. Outside one, git tracks nothing, and the hook
+      // checks nothing either way.
+      return inRepository ? 'unknown' : 'outside';
+    },
+    linkedBypass: async () => {
+      const link = await symbolicLinkAt(root, BYPASS_ONCE_PATH);
+      return link !== null && (await entryAt(root, BYPASS_ONCE_PATH)) ? link : null;
+    },
+    canBypass: () => realFolderOrNothingAt(root, dirname(BYPASS_ONCE_PATH)),
     fs: defaultFs(root, refusals),
     pins: makeFsSessionPinStore({ dir, uid }),
     cwd: () => root,
@@ -1589,7 +1750,10 @@ export function makeStopHookRunnerPorts(options: StopHookRunnerPortOptions = {})
       return { working, head };
     },
     loadConfig: async (text: string) => parseConfigText(text),
-    buildDeps: async (config: UsablConfig) => buildDeps(config, { cwd: root, refusals }),
+    // A check with no session proves nothing about a screen that needs a sign-in. So a saved session
+    // usabl does not use is refused with an error of its own, and the stop blocks on it. See
+    // refusedSessionMessage.
+    buildDeps: async (config: UsablConfig) => buildDeps(config, { cwd: root, refusals, strictSavedSession: true }),
     runEngine: async (deps: Deps, config: UsablConfig, opts?: RunOptions) => run(deps, config, opts ?? {}),
     // Outside a work tree the hook stops before it looks (see configStep), and there is no branch
     // and no committed work to compare. Inside one, git answers.
@@ -1606,6 +1770,9 @@ export interface StopHookOptions {
   // The input's stop_hook_active, set by runStopChecks for the emitters. A refused read then lets
   // the continuation through, as every other block does.
   continuation?: boolean;
+  // Notes about files in .usabl this stop did not use, set by runStopChecks for the emitters. They
+  // follow every answer, and never change it.
+  notes?: readonly string[];
 }
 
 const DEFAULT_OPTIONS: StopHookOptions = { host: 'claude' };
@@ -1624,10 +1791,15 @@ async function emitBlockAnswer(ports: StopHookRunnerPorts, reason: string, optio
     await emitBlock(ports, reason);
   }
   // Which repository was checked follows a block the way every other note does.
-  const note = ownRepositoryNote(ports);
-  if (note !== null) {
+  for (const note of standingNotes(ports, options)) {
     await writeStderr(ports, note);
   }
+}
+
+// The notes that follow every answer of a stop, a block and an allow alike.
+function standingNotes(ports: StopHookRunnerPorts, options: StopHookOptions): string[] {
+  const note = ownRepositoryNote(ports);
+  return [...(note === null ? [] : [note]), ...(options.notes ?? [])];
 }
 
 /**
@@ -1715,8 +1887,7 @@ async function emitProtocolAllow(ports: StopHookRunnerPorts, given: AllowText, o
     return;
   }
   const text: AllowText = refused.length > 0 ? { message: notRegularMessage(refused, true) } : given;
-  const note = ownRepositoryNote(ports);
-  const lines = [text.message, ...(note === null ? [] : [note]), ...(text.notices ?? [])];
+  const lines = [text.message, ...standingNotes(ports, options), ...(text.notices ?? [])];
   for (const line of lines) {
     await writeStderr(ports, line);
   }
@@ -2118,10 +2289,17 @@ async function runStopChecks(
   hookOptions: StopHookOptions,
   state: StopRunState,
 ): Promise<number> {
-  const options: StopHookOptions = { ...hookOptions, continuation: input.stopHookActive };
+  let options: StopHookOptions = { ...hookOptions, continuation: input.stopHookActive };
+  const addNote = (note: string): void => {
+    options = { ...options, notes: [...(options.notes ?? []), note] };
+  };
   let pinNotice: PinNotice | null = null;
   try {
-    if (await consumeBypassOnce(ports.fs)) {
+    const bypass = await consumeBypassOnce(ports);
+    if (bypass.note !== null) {
+      addNote(bypass.note);
+    }
+    if (bypass.taken) {
       // One-shot bypass is loud so temporary overrides cannot become sticky silent greens.
       await emitProtocolAllow(ports, { message: 'NOT verified - BYPASS consumed for this stop only.' }, options);
       return 0;
@@ -2507,7 +2685,7 @@ async function runStopChecks(
     const receipt =
       (ports.readRefusals?.() ?? []).length > 0 || tipNotJudged !== null
         ? null
-        : receiptToSave(result, { ci: false, acceptedDebt, mainTip: scope.mainTip });
+        : receiptToSave(result, { ci: false, acceptedDebt, mainTip: scope.mainTip, sessionHash: guardDeps.sessionHash ?? null });
     // The run binds the root config's bytes when it starts, after this stop read them to plan. The
     // file is read once more here, and the receipt is saved only while it holds the planned bytes
     // and the receipt binds those bytes. See planned-config.ts.
@@ -2586,6 +2764,15 @@ async function runStopChecks(
         await emitProtocolAllow(ports, { message: guardFailureMessage(message, true), notices: pinNotices(pinNotice) }, options);
       } else {
         await emitProtocolBlock(ports, guardFailureMessage(message, false), options);
+      }
+      return 0;
+    }
+    if (err instanceof SavedSessionRefused) {
+      const canBypass = (await ports.canBypass?.()) ?? true;
+      if (input.stopHookActive) {
+        await emitProtocolAllow(ports, { message: refusedSessionMessage(err, true, canBypass), notices: pinNotices(pinNotice) }, options);
+      } else {
+        await emitProtocolBlock(ports, refusedSessionMessage(err, false, canBypass), options);
       }
       return 0;
     }

@@ -17,6 +17,7 @@
  */
 import type { InstallFs, InstallResult } from './index.js';
 import { NO_BUILD_RECORD, type EnginePin } from './build-info.js';
+import { isOutsideProject } from './project-files.js';
 import { appOriginReport, CONFIG_PATH, readAppOrigin, type AppOrigin } from './app-origin.js';
 import {
   ARTIFACT_MAX_BYTES,
@@ -555,7 +556,9 @@ export const GITMODULES_PATH = '.gitmodules';
 export async function hasSubmodules(fs: InstallFs): Promise<boolean> {
   try {
     return (await fs.readFile(GITMODULES_PATH)) !== null;
-  } catch {
+  } catch (error) {
+    // A link that leads out of the project stops install and marks the doctor row, as for any file.
+    if (isOutsideProject(error)) throw error;
     return true;
   }
 }

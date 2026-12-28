@@ -11,6 +11,9 @@
  *    signs in for nothing, and again right before the write, in case .gitignore changed meanwhile.
  *  - The folder is 0700 and the file 0600. The file is written beside its final name and renamed,
  *    so a reader never sees half a session, and a looser mode left by an earlier file is replaced.
+ *  - It is written only inside the folder the command runs in. When .usabl or .usabl/session is a
+ *    symbolic link that leads out, nothing is saved, and that is checked before the browser opens
+ *    too. A link at the file itself is replaced by the rename, never followed.
  *  - Nothing in it is printed: not a cookie, a value, a token, or a browser error that might quote
  *    one. Output says only where the file is and how many cookies and sites it holds.
  *  - A session usabl could not read in full is not saved. If the browser quits before usabl reads
@@ -20,15 +23,20 @@
  */
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { UsablConfig } from '../contracts/index.js';
 import {
-  SESSION_STATE_DIR,
   SESSION_STATE_PATH,
   sessionIgnoreProblem,
   type GitIgnoreState,
 } from '../deps/session.js';
+import {
+  boundedCommand,
+  isOutsideProject,
+  outsideProjectRefusal,
+  resolveFolderInsideProject,
+} from '../install/project-files.js';
 
 // How the browser ended up, from usabl's side. last-page-closed means the person closed the tab:
 // the browser process is still there, so the session can still be read. disconnected means the
@@ -83,13 +91,17 @@ function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-/** Writes the session at 0600 inside a 0700 folder, through a temporary file and a rename. */
+/**
+ * Writes the session at 0600 inside a 0700 folder, through a temporary file and a rename. The
+ * folder is the real folder inside the project: a link at .usabl or .usabl/session that leads out
+ * throws OutsideProjectError and nothing is written.
+ */
 export async function writeSessionFile(cwd: string, contents: string): Promise<string> {
-  const folder = join(cwd, SESSION_STATE_DIR);
+  const target = await resolveFolderInsideProject(cwd, SESSION_STATE_PATH);
+  const folder = dirname(target);
   await mkdir(folder, { recursive: true, mode: 0o700 });
   // mkdir leaves an existing folder as it was, and its mode is also cut by the umask, so set it.
   await chmod(folder, 0o700);
-  const target = join(cwd, SESSION_STATE_PATH);
   const temporary = join(folder, `.storage-state-${randomUUID()}.tmp`);
   try {
     await writeFile(temporary, contents, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
@@ -102,8 +114,25 @@ export async function writeSessionFile(cwd: string, contents: string): Promise<s
   return target;
 }
 
+// The refusal for a session path that leads out of the folder, or null when it stays inside.
+async function outsideProblem(cwd: string): Promise<string | null> {
+  try {
+    await resolveFolderInsideProject(cwd, SESSION_STATE_PATH);
+    return null;
+  } catch (error) {
+    if (!isOutsideProject(error)) throw error;
+    return outsideProjectRefusal(error, [], boundedCommand('usabl session'));
+  }
+}
+
 export async function runSession(deps: SessionDeps): Promise<number> {
   const config = await deps.loadConfig(deps.configPath);
+  // Checked before the browser opens, so nobody signs in for a session that cannot be saved here.
+  const outside = await outsideProblem(deps.cwd);
+  if (outside !== null) {
+    deps.err(`usabl: no browser was opened, because a session cannot be saved here. ${outside}`);
+    return 2;
+  }
   const before = sessionIgnoreProblem(await deps.gitIgnoreState(deps.cwd, SESSION_STATE_PATH), SESSION_STATE_PATH);
   if (before !== null) {
     deps.err(`usabl: no browser was opened, because a session cannot be saved here. ${before}`);
@@ -148,7 +177,14 @@ export async function runSession(deps: SessionDeps): Promise<number> {
     deps.err(`usabl: nothing was saved. ${after}`);
     return 2;
   }
-  await writeSessionFile(deps.cwd, `${JSON.stringify(state, null, 2)}\n`);
+  try {
+    await writeSessionFile(deps.cwd, `${JSON.stringify(state, null, 2)}\n`);
+  } catch (error) {
+    // A link that leads out was put in place while the person signed in.
+    if (!isOutsideProject(error)) throw error;
+    deps.err(`usabl: nothing was saved. ${outsideProjectRefusal(error, [], boundedCommand('usabl session'))}`);
+    return 2;
+  }
 
   deps.out(
     `Saved the session to ${SESSION_STATE_PATH}. Only your user can read it. It holds ${plural(cookies, 'cookie', 'cookies')} and storage for ${plural(sites, 'site', 'sites')}.`,

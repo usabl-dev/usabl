@@ -10,23 +10,26 @@
  * Vite origin, not a hardcoded engine target. The engine always reads operator config.
  */
 import { readStdin } from './surfaces/read-stdin.js';
-import { mkdir, realpath, stat, writeFile } from 'node:fs/promises';
+import { realpath, stat, writeFile } from 'node:fs/promises';
 import { readFileSync, realpathSync } from 'node:fs';
 import { readRegularFile, readRegularText } from './deps/regular-file.js';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { parseWaiverLedger, run } from './run.js';
 import type { GitReader, Result, UsablConfig } from './contracts/index.js';
 import { buildDeps, readCoreVersions, readPackageVersion } from './deps/build.js';
-import { makeFsGlob, makeWorkflowReader } from './deps/fs.js';
+import { makeFsGlob } from './deps/fs.js';
 import { gitProcess, trustedProcess } from './deps/git-environment.js';
-import { gitIgnoreState, readStorageStateEnv } from './deps/session.js';
+import { gitIgnoreState, readStorageStateEnv, savedSessionPlaceProblem } from './deps/session.js';
 import { isLinkedGitWorktree } from './deps/linked-git-worktree.js';
+import { symbolicLinkAt } from './deps/symbolic-link.js';
+import { trackedFile } from './deps/tracked-file.js';
 import { openSessionBrowser, runSession, waitForPerson } from './session/index.js';
-import { formatInitReport, inferInit, writeInitDrafts, type InitFs } from './init/index.js';
+import { formatInitReport, inferInit, POLICY_FILES, writeInitDrafts, type InitFs } from './init/index.js';
 import { shownError } from './init/shown-text.js';
 import {
+  DOCS_MANIFEST_PATH,
   formatDocsInitReport,
   inferDocsInit,
   writeDocsInitDraft,
@@ -72,6 +75,17 @@ import { frameUntrustedBlock, scrubString } from './surfaces/scrub.js';
 import { boundField } from './output/bounded-text.js';
 import { checkGuard } from './trust/guard.js';
 import { formatInstallReport, type InstallFs, type InstallResult } from './install/index.js';
+import {
+  boundedCommand,
+  isOutsideProject,
+  makeProjectFiles,
+  makeProjectWorkflowReader,
+  outsideProjectRefusal,
+  outsideProjectResult,
+  resolveInsideProject,
+  resolveRealFileInsideProject,
+  type ProjectFiles,
+} from './install/project-files.js';
 import { planOverlay, writeOverlay } from './install/overlay.js';
 import { planClaude, writeClaude } from './install/claude.js';
 import { installClaudeSkills } from './install/claude-skill.js';
@@ -98,7 +112,7 @@ import {
   type PolicyReview,
 } from './surfaces/policy-enforce.js';
 import { projectSelfCheck } from './surfaces/self-check.js';
-import { BYPASS_ONCE_PATH, makeReceiptFs, RECEIPT_DIR, receiptToSave, saveReceipt } from './surfaces/receipt-store.js';
+import { BYPASS_ONCE_PATH, makeReceiptFs, receiptToSave, saveReceipt } from './surfaces/receipt-store.js';
 import { acceptedDebtPin } from './trust/debt-pin.js';
 import { withoutLocalFileBinding } from './evidence/local-files.js';
 import { noReceiptMessage, receiptConfigCheck } from './evidence/planned-config.js';
@@ -114,7 +128,7 @@ import { serializeRecord } from './history/record.js';
 import { recordMainScan } from './history/record-run.js';
 import { runDebt, runOverdue, type DebtPolicyInputs } from './history/report.js';
 import { dueDateFrom, pastDueRefusal, policySentence, setDebtPolicy } from './history/policy.js';
-import { parseEvidenceFloor } from './evidence/floor.js';
+import { EVIDENCE_FLOOR_PATH, parseEvidenceFloor } from './evidence/floor.js';
 import { runServeBuild } from './judge/serve-build.js';
 import { runExtractBuild } from './judge/extract-build.js';
 import { prepareJudge, withoutRuntimeSettings } from './judge/prepare.js';
@@ -139,13 +153,101 @@ function isErrnoException(error: unknown): error is NodeJS.ErrnoException {
 }
 
 // A working-tree file as text, or null when it does not exist.
-async function readTextOrNull(path: string): Promise<string | null> {
+async function readTextOrNull(path: string, name: string = path): Promise<string | null> {
   try {
-    return await readRegularText(path);
+    return await readRegularText(path, { name });
   } catch (error) {
     if (isErrnoException(error) && error.code === 'ENOENT') return null;
     throw error;
   }
+}
+
+// The config path a command uses when --config is not given.
+const DEFAULT_CONFIG_PATH = 'usabl.config.json';
+
+/**
+ * Writes a fixed path inside the folder the command runs in, never through a link that leads out.
+ * Returns false, after it prints the refusal, when the path leads out, such as when a link was put
+ * there after the command checked it.
+ */
+async function writeInsideProject(command: string, path: string, contents: string): Promise<boolean> {
+  try {
+    await makeProjectFiles(process.cwd()).writeFile(path, contents);
+    return true;
+  } catch (error) {
+    if (!isOutsideProject(error)) throw error;
+    process.stderr.write(`usabl: ${scrubString(outsideProjectRefusal(error, [], boundedCommand(command)))}\n`);
+    return false;
+  }
+}
+
+/**
+ * Writes a measurement file, such as the sensitivity attestation, only as a real file inside the folder
+ * the command runs in. A path that is a link, or sits below one, throws an error whose message is the
+ * full refusal, so the command's own catch prints it and exits as for any write that failed.
+ */
+async function writeMeasurement(command: string, path: string, contents: string): Promise<void> {
+  try {
+    await makeProjectFiles(process.cwd(), { realFiles: true }).writeFile(path, contents);
+  } catch (error) {
+    if (!isOutsideProject(error)) throw error;
+    throw new Error(outsideProjectRefusal(error, [], boundedCommand(command)));
+  }
+}
+
+/**
+ * Checks that each fixed path a command is about to write is inside the folder it runs in, before
+ * the command reads, scans, or writes anything. Returns null when they all are. For a path that is
+ * a link, or sits below one, that leads out, it prints the refusal on stderr and returns it, so the
+ * caller exits with its own code for a refusal. With realFiles, a link that stays inside is refused
+ * too: usabl init and usabl verify replace the whole file and do not read it as its own format first.
+ */
+async function refuseOutsideProject(
+  command: string,
+  paths: readonly string[],
+  { prefix = 'usabl: ', realFiles = false }: { prefix?: string; realFiles?: boolean } = {},
+): Promise<string | null> {
+  const resolvePath = realFiles ? resolveRealFileInsideProject : resolveInsideProject;
+  for (const path of paths) {
+    try {
+      await resolvePath(process.cwd(), path);
+    } catch (error) {
+      if (!isOutsideProject(error)) throw error;
+      const message = outsideProjectRefusal(error, [], boundedCommand(command));
+      process.stderr.write(`${prefix}${scrubString(message)}\n`);
+      return message;
+    }
+  }
+  return null;
+}
+
+/** What the evidence floor's path holds when it is a link, read inside the project (floor/linked.ts). */
+function floorThroughLink(files: ProjectFiles): (path: string) => Promise<{ text: string | null } | null> {
+  return async (path) => ((await symbolicLinkAt(process.cwd(), path)) === null ? null : { text: await files.readFile(path) });
+}
+
+/**
+ * Why usabl bypass does not write its file, or null when it does. The Stop hook takes a bypass only
+ * from a real file in a real folder that git does not track, so behind a link, or for a file git tracks
+ * or does not answer about, a file here would set no bypass.
+ */
+async function bypassRefusal(folder: string): Promise<string | null> {
+  const nothing = 'usabl bypass set no bypass and wrote nothing, because';
+  const purpose = "because a bypass is a person's own choice.";
+  const link = await symbolicLinkAt(folder, BYPASS_ONCE_PATH);
+  if (link !== null) {
+    const step = link === BYPASS_ONCE_PATH ? `Remove the link at ${link}` : `Replace ${link} with a real folder`;
+    return `${nothing} ${link} is a symbolic link. The Stop hook takes a bypass only from a real file in a real folder, ${purpose} ${step}, then run the command again.`;
+  }
+  const rule = `The Stop hook takes a bypass only from a file git does not track, ${purpose}`;
+  const tracked = await trackedFile(folder, BYPASS_ONCE_PATH);
+  if (tracked === 'tracked') {
+    return `${nothing} git tracks ${BYPASS_ONCE_PATH}. ${rule} Remove the file from git with git rm, commit the removal, then run the command again.`;
+  }
+  if (tracked === 'unknown') {
+    return `${nothing} git did not answer whether it tracks ${BYPASS_ONCE_PATH}. ${rule} Run git status here to see why git does not answer, then run the command again.`;
+  }
+  return null;
 }
 
 // How many entries of the working-tree floor carry a due date. Zero when there is no floor or it
@@ -177,9 +279,14 @@ async function debtPolicyInputs(read: (path: string) => Promise<string | null>, 
  * It scans nothing.
  */
 async function runDebtPolicyCommand(configPath: string, action: 'on' | 'off' | undefined): Promise<number> {
+  // The default config is a fixed path in the project, so on and off read and write it only inside
+  // this folder: a link that leads out is refused, never read as the config or written through. A
+  // file the person names with --config is their choice and is used as named.
+  const bounded = action !== undefined && configPath === DEFAULT_CONFIG_PATH;
+  if (bounded && (await refuseOutsideProject('usabl debt policy', [configPath])) !== null) return 2;
   let raw: string | null;
   try {
-    raw = await readTextOrNull(configPath);
+    raw = await readTextOrNull(bounded ? await resolveInsideProject(process.cwd(), configPath) : configPath, configPath);
   } catch (error) {
     process.stderr.write(`usabl: ${scrubString(configPath)} could not be read: ${scrubString(error instanceof Error ? error.message : String(error))}\n`);
     return 4;
@@ -205,7 +312,13 @@ async function runDebtPolicyCommand(configPath: string, action: 'on' | 'off' | u
     process.stderr.write(`usabl: ${scrubString(edit.message)}\n`);
     return 2;
   }
-  if (edit.kind === 'changed') await writeFile(configPath, edit.text, 'utf8');
+  if (edit.kind === 'changed') {
+    if (!bounded) {
+      await writeFile(configPath, edit.text, 'utf8');
+    } else if (!(await writeInsideProject('usabl debt policy', configPath, edit.text))) {
+      return 2;
+    }
+  }
   process.stdout.write(`${edit.message}\n`);
   return 0;
 }
@@ -476,47 +589,48 @@ async function runInstall(opts: CliOptions): Promise<number> {
   if (opts.installTarget === 'branch-rule') {
     // The branch to check is the one the gate workflow on disk runs on, read without writing. The
     // reader tells a folder or an unreadable file apart from no file, so neither reads as missing.
-    const outcome = await verifyBranchRule(makeGhReader(), await gateBranchTarget(makeWorkflowReader()));
+    // It reads the gate only inside this folder, so GitHub is never asked about a name from outside.
+    const outcome = await verifyBranchRule(makeGhReader(), await gateBranchTarget(makeProjectWorkflowReader(process.cwd())));
     const stream = outcome.exitCode === 0 ? process.stdout : process.stderr;
     stream.write(formatInstallReport(outcome));
     return outcome.exitCode;
   }
 
-  const globber = makeFsGlob();
-  const installFs: InstallFs = {
-    readFile: globber.readFile,
-    glob: globber.glob,
-    writeFile: async (path, contents) => {
-      // Create the parent folder (.claude, .codex, .agents/skills, .github/workflows) before writing the draft.
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, contents, 'utf8');
-    },
-  };
+  // Every file install reads or writes stays inside the folder it runs in. A path that is a link,
+  // or sits below one, that leads out of it stops the install with exit 2 and writes nothing there.
+  const installFs = makeProjectFiles(process.cwd());
 
   // Each generator splits into a pure plan step and a write step, mirroring init. Nothing
   // here reads a verdict, calls the gate, or consumes a file it just wrote.
   let result: InstallResult;
-  if (opts.installTarget === 'overlay') {
-    result = await writeOverlay(installFs, await planOverlay(installFs));
-  } else if (opts.installTarget === 'claude') {
-    result = await writeClaude(installFs, await planClaude(installFs));
-  } else if (opts.installTarget === 'claude-skill') {
-    result = await installClaudeSkills(installFs);
-  } else if (opts.installTarget === 'cursor') {
-    const uiFileGlobs = await readCursorUiFileGlobs(installFs, opts.configPath);
-    result = await writeCursor(installFs, await planCursor(installFs, uiFileGlobs));
-  } else if (opts.installTarget === 'codex') {
-    // Read-only: git rev-parse, so the message can say when Codex reads another checkout's hooks.
-    result = await writeCodex(installFs, await planCodex(installFs, { linkedWorktree: () => isLinkedGitWorktree(process.cwd()) }));
-  } else if (opts.installTarget === 'codex-skill') {
-    result = await installCodexSkills(installFs);
-  } else if (opts.installTarget === 'docs-ci') {
-    // The engine pin comes from this usabl's build record, or stays the placeholder without one. git
-    // reads the default branch the docs gate runs on, only locally.
-    result = await installDocsCi(installFs, await readEnginePin(), gitRunner(process.cwd()));
-  } else {
-    // The pull request gate and the default-branch history workflow that turns on debt tracking.
-    result = await installCi(installFs, await readEnginePin(), gitRunner(process.cwd()));
+  try {
+    if (opts.installTarget === 'overlay') {
+      result = await writeOverlay(installFs, await planOverlay(installFs));
+    } else if (opts.installTarget === 'claude') {
+      result = await writeClaude(installFs, await planClaude(installFs));
+    } else if (opts.installTarget === 'claude-skill') {
+      result = await installClaudeSkills(installFs);
+    } else if (opts.installTarget === 'cursor') {
+      // The config is read the way every command reads it, so --config may name a file elsewhere.
+      const uiFileGlobs = await readCursorUiFileGlobs(makeFsGlob(), opts.configPath);
+      result = await writeCursor(installFs, await planCursor(installFs, uiFileGlobs));
+    } else if (opts.installTarget === 'codex') {
+      // Read-only: git rev-parse, so the message can say when Codex reads another checkout's hooks.
+      result = await writeCodex(installFs, await planCodex(installFs, { linkedWorktree: () => isLinkedGitWorktree(process.cwd()) }));
+    } else if (opts.installTarget === 'codex-skill') {
+      result = await installCodexSkills(installFs);
+    } else if (opts.installTarget === 'docs-ci') {
+      // The engine pin comes from this usabl's build record, or stays the placeholder without one. git
+      // reads the default branch the docs gate runs on, only locally.
+      result = await installDocsCi(installFs, await readEnginePin(), gitRunner(process.cwd()));
+    } else {
+      // The pull request gate and the default-branch history workflow that turns on debt tracking.
+      result = await installCi(installFs, await readEnginePin(), gitRunner(process.cwd()));
+    }
+  } catch (error) {
+    if (!isOutsideProject(error)) throw error;
+    // The refusal lists any file a target that writes several had written before it stopped.
+    result = outsideProjectResult(error, installFs.written);
   }
 
   // Exit 0 (written or already wired) goes to stdout; a refusal (exit 2) goes to stderr,
@@ -594,6 +708,14 @@ async function runVerify(opts: CliOptions): Promise<number> {
       import('./measure/calibration/usabl-source.js'),
       import('./measure/calibration/source.js'),
     ]);
+    // The report is written only as a real file inside this folder. Its path is checked before the
+    // captures run, so a link is refused before any of that work.
+    const { CALIBRATION_REPORT_PATH } = await import('./measure/calibration/report.js');
+    const refused = await refuseOutsideProject('usabl verify calibration', [CALIBRATION_REPORT_PATH], {
+      prefix: 'usabl: verify calibration could not run, so no report was written: ',
+      realFiles: true,
+    });
+    if (refused !== null) return 4;
     return runVerifyCalibration(
       { transcripts: opts.transcripts, json: opts.json },
       {
@@ -612,10 +734,9 @@ async function runVerify(opts: CliOptions): Promise<number> {
             },
           };
         },
-        writeReport: async (path, text) => {
-          await mkdir(dirname(path), { recursive: true });
-          await writeFile(path, text, 'utf8');
-        },
+        // The write keeps the same rule, for a link put there during the run. It fails the write, so
+        // the command says no report was written and exits 4.
+        writeReport: (path, text) => writeMeasurement('usabl verify calibration', path, text),
         stdout: (text) => process.stdout.write(text),
         stderr: (text) => process.stderr.write(text),
       },
@@ -631,6 +752,14 @@ async function runVerify(opts: CliOptions): Promise<number> {
     import('./measure/sensitivity/level2.js'),
   ]);
   const cwd = process.cwd();
+  // The attestation is written only as a real file inside this folder. Its path is checked before the
+  // run, which loads many pages, so a link is refused before any of that work.
+  const { SENSITIVITY_ATTESTATION_PATH } = await import('./measure/sensitivity/attestation.js');
+  const refused = await refuseOutsideProject('usabl verify sensitivity', [SENSITIVITY_ATTESTATION_PATH], {
+    prefix: 'usabl: verify sensitivity could not run, so no attestation was written: ',
+    realFiles: true,
+  });
+  if (refused !== null) return 4;
   return runVerifySensitivity(
     { app: opts.verifyApp, screens: opts.screens, json: opts.json },
     {
@@ -640,10 +769,7 @@ async function runVerify(opts: CliOptions): Promise<number> {
       loadConfig: () => loadConfig(opts.configPath),
       loadRequirements: (config) => loadLevel2Requirements(config, cwd),
       level2: (config, screens, now) => runLevel2({ config, cwd, screens, now }),
-      writeAttestation: async (path, text) => {
-        await mkdir(dirname(path), { recursive: true });
-        await writeFile(path, text, 'utf8');
-      },
+      writeAttestation: (path, text) => writeMeasurement('usabl verify sensitivity', path, text),
       stdout: (text) => process.stdout.write(text),
       stderr: (text) => process.stderr.write(text),
     },
@@ -797,17 +923,25 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     // Init is a generator, not a check. Returning here keeps draft writes off
     // the verdict path and prevents a same-run consume of the new sidecar.
     const globber = makeFsGlob();
+    // The files init writes are read, to see whether one is already there, and written only as real
+    // files inside this folder. Any link at one stops init with exit 2 before it writes anything.
+    const projectFiles = makeProjectFiles(process.cwd(), { realFiles: true });
+    const ownFiles = (own: readonly string[]): Pick<InitFs, 'readFile' | 'writeFile'> => ({
+      readFile: (path) => (own.includes(path) ? projectFiles.readFile(path) : globber.readFile(path)),
+      writeFile: (path, contents) => projectFiles.writeFile(path, contents),
+    });
+    // The refusal for a link that appeared after the check, with the files already written.
+    const initRefusal = (error: unknown): number => {
+      if (!isOutsideProject(error)) throw error;
+      const message = outsideProjectRefusal(error, projectFiles.written, boundedCommand('usabl init'));
+      process.stderr.write(`usabl: ${scrubString(message)}\n`);
+      return 2;
+    };
 
     if (opts.docs) {
       // --docs drafts the usabl.docs.json sidecar for the detected docs format. It is a
       // separate onboarding from app-config init: a docs repo has no usabl.config.json to draft.
-      const docsInitFs: DocsInitFs = {
-        readFile: globber.readFile,
-        glob: globber.glob,
-        writeFile: async (path, contents) => {
-          await writeFile(path, contents, 'utf8');
-        },
-      };
+      const docsInitFs: DocsInitFs = { glob: globber.glob, ...ownFiles([DOCS_MANIFEST_PATH]) };
       let draft;
       try {
         // The adapter throws when it detects a format but cannot map a single page. A wrong
@@ -826,19 +960,18 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         );
         return 0;
       }
-      const result = await writeDocsInitDraft(docsInitFs, draft, { force: opts.force });
+      if ((await refuseOutsideProject('usabl init', [DOCS_MANIFEST_PATH], { realFiles: true })) !== null) return 2;
+      let result;
+      try {
+        result = await writeDocsInitDraft(docsInitFs, draft, { force: opts.force });
+      } catch (error) {
+        return initRefusal(error);
+      }
       process.stdout.write(formatDocsInitReport(draft, result));
       return result.ok ? 0 : 2;
     }
 
-    const initFs: InitFs = {
-      readFile: globber.readFile,
-      glob: globber.glob,
-      writeFile: async (path, contents) => {
-        await writeFile(path, contents, 'utf8');
-      },
-      realpath: realpathFromRoot,
-    };
+    const initFs: InitFs = { glob: globber.glob, ...ownFiles(POLICY_FILES), realpath: realpathFromRoot };
     let draft;
     try {
       // Init throws when a derived screen id is one the parser would refuse, when it finds more
@@ -854,7 +987,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       process.stderr.write(`usabl: ${shownError(err)}\n`);
       return 2;
     }
-    const result = await writeInitDrafts(initFs, draft, { force: opts.force });
+    // Both files are checked before either is written, so a link at the second one does not leave the
+    // first one written.
+    if ((await refuseOutsideProject('usabl init', POLICY_FILES, { realFiles: true })) !== null) return 2;
+    let result;
+    try {
+      result = await writeInitDrafts(initFs, draft, { force: opts.force });
+    } catch (error) {
+      return initRefusal(error);
+    }
     process.stdout.write(formatInitReport(draft, result));
     return result.ok ? 0 : 2;
   }
@@ -878,8 +1019,16 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
 
   if (opts.command === 'bypass') {
-    await mkdir(RECEIPT_DIR, { recursive: true });
-    await writeFile(BYPASS_ONCE_PATH, `${new Date().toISOString()}\n`, 'utf8');
+    // The bypass file is written only inside this folder. A link at .usabl or at the file that leads
+    // out stops with exit 2 and sets no bypass. The port makes the .usabl folder.
+    if ((await refuseOutsideProject('usabl bypass', [BYPASS_ONCE_PATH])) !== null) return 2;
+    // The Stop hook ignores a bypass behind a link and one git tracks, so writing one would set nothing.
+    const refusal = await bypassRefusal(process.cwd());
+    if (refusal !== null) {
+      process.stderr.write(`usabl: ${refusal}\n`);
+      return 2;
+    }
+    if (!(await writeInsideProject('usabl bypass', BYPASS_ONCE_PATH, `${new Date().toISOString()}\n`))) return 2;
     process.stdout.write('NOT verified - BYPASS set for the next stop only.\n');
     return 0;
   }
@@ -897,14 +1046,18 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return 2;
     }
     const config = await loadConfig(opts.configPath);
+    // The floor is written only inside this folder. A link at it that leads out is refused before
+    // the scan, so the browser never starts for a floor that cannot be written. A link that stays
+    // inside is followed only to a file that already is a floor (floor/linked.ts).
+    if ((await refuseOutsideProject('usabl baseline', [EVIDENCE_FLOOR_PATH])) !== null) return 2;
     const deps = await buildDeps(config, {
       ...(opts.trustedRef === null ? {} : { trustedRef: opts.trustedRef }),
     });
     try {
+      const floorFiles = makeProjectFiles(process.cwd());
       const baselineFs: BaselineFs = {
-        writeFile: async (path, contents) => {
-          await writeFile(path, contents, 'utf8');
-        },
+        writeFile: floorFiles.writeFile,
+        readThroughLink: floorThroughLink(floorFiles),
       };
       const outcome = await runBaseline(deps, config, baselineFs, {
         ...(opts.trustedRef === null ? {} : { trustedRef: opts.trustedRef }),
@@ -928,24 +1081,19 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return 2;
     }
     const config = await loadConfig(opts.configPath);
+    // The floor is read and written only inside this folder. A link at it that leads out is refused
+    // before the scan, so an outside file is never read as the floor or written.
+    if ((await refuseOutsideProject('usabl floor prune', [EVIDENCE_FLOOR_PATH])) !== null) return 2;
     const deps = await buildDeps(config, {
       ...(opts.trustedRef === null ? {} : { trustedRef: opts.trustedRef }),
     });
     try {
+      const floorFiles = makeProjectFiles(process.cwd());
       const floorFs: FloorPruneFs = {
-        readFile: async (path) => {
-          try {
-            return await readRegularText(path);
-          } catch (error) {
-            if (isErrnoException(error) && error.code === 'ENOENT') {
-              return null;
-            }
-            throw error;
-          }
-        },
-        writeFile: async (path, contents) => {
-          await writeFile(path, contents, 'utf8');
-        },
+        // Read at the floor's real path inside this folder.
+        readFile: async (path) => readTextOrNull(await resolveInsideProject(process.cwd(), path), path),
+        writeFile: floorFiles.writeFile,
+        readThroughLink: floorThroughLink(floorFiles),
       };
       const outcome = await runFloorPrune(deps, config, floorFs, {
         ...(opts.trustedRef === null ? {} : { trustedRef: opts.trustedRef }),
@@ -1062,12 +1210,16 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         throw new Error('doctor is read-only and never writes');
       },
     };
+    // Every file at a fixed path is read as install reads its files: never through a link out of this
+    // folder. doctorFs reads only a file the person names, with --config or USABL_STORAGE_STATE.
+    const projectFiles = makeProjectFiles(process.cwd());
     // The environment is read here, at the edge, so no collector reaches for a global.
     const deps: DoctorDeps = {
       fs: doctorFs,
+      projectFs: { readFile: projectFiles.readFile, glob: projectFiles.glob, writeFile: doctorFs.writeFile },
       // The branch rule reads the gate the way install --branch-rule does, so a folder or a file
       // usabl cannot read at the gate path says so in both commands instead of reading as missing.
-      readWorkflow: makeWorkflowReader(),
+      readWorkflow: makeProjectWorkflowReader(process.cwd()),
       gh: makeGhReader(),
       configPath: opts.configPath,
       env: process.env,
@@ -1084,6 +1236,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       // Read-only: git ls-files and check-ignore, and a stat for the permission bits.
       sessionFile: {
         ignoreState: (path) => gitIgnoreState(process.cwd(), path),
+        placeProblem: async () => (await savedSessionPlaceProblem(process.cwd()))?.message ?? null,
         mode: async (path) => {
           try {
             return (await stat(path)).mode;
@@ -1368,7 +1521,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     // A run planned with another config, or with the trusted ref's config through the judge, saves
     // none: its receipt would answer a stop planned with a config it did not read.
     // A check that could not judge against the tip saves no receipt, so the next stop runs the check.
-    const receipt = tipNotJudged === null ? receiptToSave(result, { ci: opts.ci, acceptedDebt, mainTip }) : null;
+    const receipt = tipNotJudged === null ? receiptToSave(result, { ci: opts.ci, acceptedDebt, mainTip, sessionHash: deps.sessionHash ?? null }) : null;
     // The root config is read once more just before the save. A second process that swapped it
     // while the check ran leaves bytes the check did not plan with, or a receipt bound to them.
     const configCheck =

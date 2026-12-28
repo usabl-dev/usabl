@@ -7,16 +7,18 @@
  * secrets and a real-looking token would trip it.
  */
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   SESSION_STATE_PATH,
+  SavedSessionRefused,
   STORAGE_STATE_ENV_VAR,
   gitIgnoreState,
   resolveStorageStatePath,
+  sessionIgnoreProblem,
   type GitIgnoreState,
 } from '../../src/deps/session.js';
 
@@ -115,6 +117,90 @@ describe('the saved session file', () => {
     await expect(failure).rejects.not.toThrow('SECRETPOISON');
   });
 
+  // The Stop hook blocks on this error and lets a stop go on after any other, so the type decides.
+  // The error still prints as "Error: " and its message, as before.
+  it.each(['tracked', 'tracked-other-case', 'not-ignored', 'unknown'] as const)('is refused with its own error when git answers %s', async (state) => {
+    const cwd = await workspace(LIVE_STATE);
+    const error: unknown = await resolveIn(cwd, state).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(SavedSessionRefused);
+    expect((error as SavedSessionRefused).refusal).toBe(state);
+    expect(String(error)).toMatch(/^Error: usabl will not use the saved session: /);
+  });
+
+  it('is refused with its own error when usabl cannot read it', async () => {
+    const cwd = await workspace(null);
+    await mkdir(join(cwd, SESSION_STATE_PATH), { recursive: true });
+    const error: unknown = await resolveIn(cwd, 'ignored').catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(SavedSessionRefused);
+    expect(String(error)).toMatch(/^Error: usabl cannot read the saved session at /);
+  });
+
+  it.each([
+    ['expired', EXPIRED_STATE],
+    ['not JSON', 'sid=SECRETPOISON'],
+  ])('raises a plain error when it is %s, because it is the person\'s own', async (_name, state) => {
+    const cwd = await workspace(state);
+    const error: unknown = await resolveIn(cwd, 'ignored').catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(SavedSessionRefused);
+  });
+
+  it.each(['gone.json', 'storage-state.json', '../../notes.txt/inner'])('is refused when it is a link that leads nowhere, to %s, whoever made it', async (target) => {
+    const cwd = await workspace(null);
+    await mkdir(join(cwd, '.usabl', 'session'), { recursive: true });
+    await writeFile(join(cwd, 'notes.txt'), 'x');
+    await symlink(target, join(cwd, SESSION_STATE_PATH));
+    for (const state of ['ignored', 'tracked', 'not-ignored', 'unknown'] as const) {
+      const error: unknown = await resolveIn(cwd, state).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(SavedSessionRefused);
+      expect((error as SavedSessionRefused).refusal).toBe('dead-link');
+      expect(String(error)).toContain(`a symbolic link that leads nowhere is at ${SESSION_STATE_PATH}.`);
+      expect(String(error)).not.toContain('inner');
+    }
+    await expect(resolveIn(cwd, 'ignored', { trustedRef: 'main' })).resolves.toBeNull();
+    await expect(resolveIn(cwd, 'ignored', { env: { CI: 'true' } })).resolves.toBeNull();
+  });
+
+  it('is loaded when it is a link to a session file, and git ignores the link', async () => {
+    const cwd = await workspace(null);
+    await mkdir(join(cwd, '.usabl', 'session'), { recursive: true });
+    await writeFile(join(cwd, 'state.json'), LIVE_STATE, { mode: 0o600 });
+    await symlink('../../state.json', join(cwd, SESSION_STATE_PATH));
+    await expect(resolveIn(cwd, 'ignored')).resolves.toBe(join(cwd, SESSION_STATE_PATH));
+  });
+
+  it.each(['.usabl', '.usabl/session'])('is refused when a link is at %s with a session behind it, whatever git says', async (path) => {
+    const cwd = await workspace(null);
+    await mkdir(join(cwd, 'cache', 'session'), { recursive: true });
+    await writeFile(join(cwd, 'cache', 'session', 'storage-state.json'), LIVE_STATE, { mode: 0o600 });
+    if (path === '.usabl/session') await mkdir(join(cwd, '.usabl'));
+    await symlink(join(cwd, path === '.usabl' ? 'cache' : 'cache/session'), join(cwd, path));
+    for (const state of ['ignored', 'tracked', 'not-ignored', 'unknown'] as const) {
+      const error: unknown = await resolveIn(cwd, state).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(SavedSessionRefused);
+      expect((error as SavedSessionRefused).refusal).toBe('not-a-folder');
+      expect(String(error)).toContain(`a symbolic link is at ${path}.`);
+    }
+  });
+
+  it.each(['.usabl', '.usabl/session'])('is refused with its own error when a file is at %s, whatever git says', async (path) => {
+    const cwd = await workspace(null);
+    await mkdir(join(cwd, path, '..'), { recursive: true });
+    await writeFile(join(cwd, path), 'SECRETPOISON');
+    for (const state of ['ignored', 'tracked', 'not-ignored', 'unknown'] as const) {
+      const error: unknown = await resolveIn(cwd, state).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(SavedSessionRefused);
+      expect((error as SavedSessionRefused).refusal).toBe('not-a-folder');
+      expect(String(error)).toContain(`a file is at ${path}.`);
+      expect(String(error)).not.toContain('SECRETPOISON');
+    }
+    // These runs never use a saved session, so nothing about it stops them. A stop is never such a run.
+    await expect(resolveIn(cwd, 'ignored', { trustedRef: 'main' })).resolves.toBeNull();
+    await expect(resolveIn(cwd, 'ignored', { env: { CI: 'true' } })).resolves.toBeNull();
+    const stop: unknown = await resolveStorageStatePath({ env: { CI: 'true' }, now: NOW_MS, cwd, strictSavedSession: true }).catch((err: unknown) => err);
+    expect((stop as SavedSessionRefused).refusal).toBe('not-a-folder');
+  });
+
   it('warns, with the fix, when other users on the machine can read it', async () => {
     const cwd = await workspace(LIVE_STATE, 0o644);
     const warnings: string[] = [];
@@ -204,5 +290,110 @@ describe('gitIgnoreState', () => {
     dirs.push(elsewhere);
     expect(await gitIgnoreState(dir, join(elsewhere, 'state.json'))).toBe('outside');
     expect(await gitIgnoreState(elsewhere, 'state.json')).toBe('unknown');
+  });
+
+  // A repository with a commit of these files, checked out in a linked worktree. Its .git is a file, so a
+  // hard link gives it a second name, as a file system that ignores letter case answers for .GIT.
+  async function worktree(files: string[], options: { ignoresCase: boolean }): Promise<string> {
+    const dir = await repo();
+    await writeFile(join(dir, '.gitignore'), '.usabl/\n');
+    for (const file of files) {
+      await mkdir(join(dir, file, '..'), { recursive: true });
+      await writeFile(join(dir, file), '{}');
+    }
+    await execFileAsync('git', ['add', '--force', '--all'], { cwd: dir });
+    await execFileAsync('git', ['-c', 'user.name=usabl test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '-m', 'init'], { cwd: dir });
+    const tree = join(dir, '..', `${basename(dir)}-tree`);
+    dirs.push(tree);
+    await execFileAsync('git', ['worktree', 'add', '--quiet', '--detach', tree], { cwd: dir });
+    if (options.ignoresCase) await link(join(tree, '.git'), join(tree, '.GIT'));
+    return tree;
+  }
+
+  it('finds a file git tracks under a name in another letter case, where the file system ignores case', async () => {
+    const tree = await worktree(['.USABL/session/storage-state.json', 'web/.usabl/Session/storage-state.json'], { ignoresCase: true });
+    await mkdir(join(tree, 'other'));
+    expect(await gitIgnoreState(tree, SESSION_STATE_PATH)).toBe('tracked-other-case');
+    expect(await gitIgnoreState(join(tree, 'web'), SESSION_STATE_PATH)).toBe('tracked-other-case');
+    // The path of the file the variable names is a full one.
+    expect(await gitIgnoreState(tree, join(tree, 'web', SESSION_STATE_PATH))).toBe('tracked-other-case');
+    expect(await gitIgnoreState(join(tree, 'other'), SESSION_STATE_PATH)).toBe('ignored');
+  });
+
+  it('names a step that works when the package folder itself differs in letter case', async () => {
+    const held = 'Web/.USABL/session/storage-state.json';
+    const tree = await worktree([held], { ignoresCase: true });
+    // The person works in web, which such a file system reads as Web.
+    const web = join(tree, 'web');
+    await mkdir(web);
+    expect(await gitIgnoreState(web, SESSION_STATE_PATH)).toBe('tracked-other-case');
+    const message = sessionIgnoreProblem('tracked-other-case', SESSION_STATE_PATH) ?? '';
+    const first = /Run (git rm --cached [^,]*), commit/u.exec(message)?.[1] ?? '';
+    const list = /names git holds with (git .* ls-files),/u.exec(message)?.[1] ?? '';
+    expect(first).toContain(':(icase)');
+
+    // git compares the folder a command runs in letter by letter, so the first step finds nothing.
+    await expect(execFileAsync('sh', ['-c', first], { cwd: web })).rejects.toThrow('did not match any files');
+    expect((await execFileAsync('sh', ['-c', list || 'false'], { cwd: tree })).stdout.split('\n')).toContain(held);
+    await execFileAsync('sh', ['-c', `git rm -q --cached "${held}"`], { cwd: tree });
+
+    expect(await gitIgnoreState(web, SESSION_STATE_PATH)).toBe('ignored');
+  });
+
+  it('leaves two names that differ in letter case apart where the file system keeps case', async () => {
+    const tree = await worktree(['.USABL/session/storage-state.json'], { ignoresCase: false });
+    expect(await gitIgnoreState(tree, SESSION_STATE_PATH)).toBe('ignored');
+  });
+
+  it('says that a file git tracks under both names is tracked, so the step for the usual name comes first', async () => {
+    const tree = await worktree(['.USABL/session/storage-state.json', SESSION_STATE_PATH], { ignoresCase: true });
+    expect(await gitIgnoreState(tree, SESSION_STATE_PATH)).toBe('tracked');
+  });
+
+  it('gives no answer, never ignored, when git lists no names or another repository at .usabl holds the file', async () => {
+    const dir = await repo();
+    await writeFile(join(dir, '.gitignore'), '.usabl/\n');
+    await mkdir(join(dir, '.usabl', 'session'), { recursive: true });
+    await writeFile(join(dir, SESSION_STATE_PATH), '{}');
+    expect(await gitIgnoreState(dir, SESSION_STATE_PATH)).toBe('ignored');
+
+    // A git first on PATH that fails when it is asked for the names in its index, and is the real git for
+    // everything else.
+    const real = (await execFileAsync('sh', ['-c', 'command -v git'])).stdout.trim();
+    const tools = await mkdtemp(join(tmpdir(), 'usabl-tools-'));
+    dirs.push(tools);
+    await writeFile(join(tools, 'git'), `#!/bin/sh\ncase "$*" in *--cached*) exit 128;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    vi.stubEnv('PATH', [tools, process.env['PATH'] ?? ''].join(delimiter));
+    try {
+      expect(await gitIgnoreState(dir, SESSION_STATE_PATH)).toBe('unknown');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(await gitIgnoreState(dir, SESSION_STATE_PATH)).toBe('ignored');
+
+    // The same answer as for a submodule there.
+    const inner = join(dir, '.usabl');
+    await execFileAsync('git', ['init', '--quiet'], { cwd: inner });
+    expect(await gitIgnoreState(dir, SESSION_STATE_PATH)).toBe('ignored');
+    await execFileAsync('git', ['add', '--force', '--all'], { cwd: inner });
+    expect(await gitIgnoreState(dir, SESSION_STATE_PATH)).toBe('unknown');
+  });
+});
+
+describe('sessionIgnoreProblem', () => {
+  it('names a step for a name in another letter case that works, and prints only fixed text', () => {
+    expect(sessionIgnoreProblem('tracked-other-case', SESSION_STATE_PATH)).toBe(
+      `git already tracks ${SESSION_STATE_PATH} under a name in another letter case, and this file system reads both names as one file, so the session in it would be committed. ` +
+        `Run git rm --cached ":(icase)${SESSION_STATE_PATH}", commit the removal, and sign in again with usabl session. ` +
+        'If git says that no file matches, go to the top folder of the repository, list the names git holds with git -c core.quotepath=off ls-files, ' +
+        `and find the one that ends with ${SESSION_STATE_PATH} in another letter case. Run git rm --cached with that name in that folder, commit the removal, and sign in again with usabl session.`,
+    );
+  });
+
+  it('says each reason git may have given no answer', () => {
+    expect(sessionIgnoreProblem('unknown', SESSION_STATE_PATH)).toBe(
+      `usabl could not confirm that git ignores ${SESSION_STATE_PATH}: this folder is not a git repository, git is not installed, or git failed, took too long, or gave no clear answer. ` +
+        'usabl keeps a session file only where git ignores it. Run usabl from the repository root. If it says this again there, run git status to see whether git works.',
+    );
   });
 });

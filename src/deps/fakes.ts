@@ -283,6 +283,8 @@ export function makeFakeDeps(overrides: Partial<FakeDepsSpec> = {}): Deps {
       },
     },
     requirements: spec.requirements ?? { version: 1, requirements: [] },
+    // A fake browser is never signed in.
+    sessionHash: 'none',
     checkRunner: {
       scan: async ({ id, url }) =>
         spec.scans[id] ?? {
