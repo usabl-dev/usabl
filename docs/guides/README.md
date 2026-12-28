@@ -1,7 +1,8 @@
 # Guides
 
 Start with the [README](../../README.md) for setup and the
-[release notes](../releases/v0.3.0.md) for upgrade steps.
+[0.3.1 release notes](../releases/v0.3.1.md) for upgrade steps. To upgrade from 0.2.2,
+read the [0.3.0 release notes](../releases/v0.3.0.md) first.
 
 The [walkthrough](https://usabl-dev.github.io/usabl/usabl-walkthrough.html),
 [system guide](https://usabl-dev.github.io/usabl/how-usabl-works.html) and

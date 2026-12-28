@@ -4,7 +4,7 @@ Use this guide to turn an accessibility observation into a report someone else
 can reproduce. You do not need to write code.
 
 Read [how to interpret a result](../../README.md#how-it-works) before comparing
-results across tools. For changes since 0.2.2, see the [release notes](../releases/v0.3.0.md).
+results across tools. For changes since 0.3.0, see the [release notes](../releases/v0.3.1.md).
 Report security problems [privately](../../SECURITY.md).
 
 ## Choose one surface

@@ -1,6 +1,6 @@
 # Adoption model
 
-This guide describes how to try usabl 0.3.0, add checks to a project and
+This guide describes how to try usabl 0.3.1, add checks to a project and
 [contribute a change](#5-contribute). Start with the [installation instructions](../README.md#install).
 Before you run `usabl baseline`, set `reachedWhen` for each screen that runs scripts.
 
@@ -318,8 +318,8 @@ read as a useful open tool.
 
 **Friction risk:**
 
-- Chromium is missing or slow to install. In 0.3.0, run `npx usabl install --browser`
-  before checking the app.
+- Chromium is missing or slow to install. Run `npx usabl install --browser` before
+  checking the app.
 - No config yet, so `check` has nothing to load (this is why `init` comes first)
 - Too many findings on a legacy app, which feels noisy before the floor is set
 
@@ -485,7 +485,7 @@ PatternFly team accepts the upstream rulepack proposal.
 
 | Channel | Purpose |
 |---|---|
-| **npm** (`usabl`) | Install usabl as a development dependency with `npm install --save-dev --save-exact usabl@0.3.0`. Run `npx usabl install --browser` before the first scan. |
+| **npm** (`usabl`) | Install usabl as a development dependency with `npm install --save-dev --save-exact usabl@0.3.1`. Run `npx usabl install --browser` before the first scan. |
 | **GitHub** (`usabl-dev/usabl`) | Source, issues, contributions, releases (Apache-2.0) |
 | **GitHub Action draft** | `usabl install --ci` writes the workflow; you pin the engine SHA and require the `usabl-required` check |
 

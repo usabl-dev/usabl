@@ -1,6 +1,6 @@
 # usabl
 
-![Version](https://img.shields.io/badge/version-0.3.0-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.3.1-blue?style=flat-square)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)](LICENSE)
 [![CI](https://github.com/usabl-dev/usabl/actions/workflows/usabl.yml/badge.svg?branch=main)](https://github.com/usabl-dev/usabl/actions/workflows/usabl.yml)
 
@@ -14,7 +14,7 @@ report to see which screens usabl checked and which it could not check.
 [Compare a broken button with its fix](https://usabl-dev.github.io/usabl/#example)
 or [try the sample app](docs/guides/proof-loop.md).
 
-[0.3.0 release notes and upgrade steps](docs/releases/v0.3.0.md)
+[0.3.1 release notes and upgrade steps](docs/releases/v0.3.1.md)
 
 ## How it works
 
@@ -34,13 +34,14 @@ or [try the sample app](docs/guides/proof-loop.md).
 
 ## Install
 
-[usabl 0.3.0 is on npm](https://www.npmjs.com/package/usabl/v/0.3.0).
-Pin this version to replace any existing link to a local copy.
+[usabl 0.3.1 is on npm](https://www.npmjs.com/package/usabl/v/0.3.1).
+The command below pins the exact version. If the project installed usabl from a
+local folder, the command replaces that link.
 
 Use Node.js 22 or later and Git 2.30 or later. In your app directory, run
 
 ```bash
-npm install --save-dev --save-exact usabl@0.3.0
+npm install --save-dev --save-exact usabl@0.3.1
 npx usabl install --browser
 ```
 
@@ -76,9 +77,10 @@ npx usabl install --ci            # pull request checks in GitHub Actions
 npx usabl doctor
 ```
 
-Codex runs the Stop hook only after each developer trusts it. Start Codex in the
-repository, run `/hooks`, review the usabl Stop hook, and trust it. Until then Codex
-skips the hook and shows nothing.
+Codex runs the Stop hook only after each developer trusts it. When Codex starts in
+the repository, it asks you to review the hook, and lists it as
+`usabl accessibility check`. You can also run `/hooks`. Until you trust the hook,
+Codex skips it and shows nothing when it stops.
 
 Try the [sample app](docs/guides/proof-loop.md) to see a regression and a repair.
 
@@ -156,7 +158,7 @@ from `usabl.config.json`. See the [CI gate guide](docs/guides/ci-gate.md).
 
 ## Status
 
-Version 0.3.0 is intended for team pilots. CI runs unit tests and integration
+Version 0.3.1 is intended for team pilots. CI runs unit tests and integration
 tests in Chromium. On the [usabl-app](https://github.com/usabl-dev/usabl-app)
 sample, the checks blocked a change that introduced a barrier and verified the repair.
 
@@ -175,7 +177,7 @@ sample, the checks blocked a change that introduced a barrier and verified the r
 
 ## Documentation
 
-- [Explore the 0.3.0 example and setup steps](https://usabl-dev.github.io/usabl/).
+- [Explore the example and setup steps](https://usabl-dev.github.io/usabl/).
 - [Choose a guide](docs/guides/README.md) for screen mapping, design requirements,
   testing or pull request checks.
 - [Read the changelog](CHANGELOG.md).
