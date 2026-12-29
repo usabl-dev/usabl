@@ -261,6 +261,8 @@ describe('something else where usabl keeps the saved session', { timeout: REAL_P
 
   beforeEach(async () => {
     state.env = {};
+    // usabl doctor reads the real environment, and its session row differs in CI.
+    vi.stubEnv('CI', undefined);
     h = await makeProjectLinks('usabl-session-place-');
     git(h.project, 'init', '-q', '-b', 'main');
     await h.put(h.project, {
@@ -342,6 +344,16 @@ describe('something else where usabl keeps the saved session', { timeout: REAL_P
       expect(row).toContain('[drifted]');
       expect(row).toContain(`${why('a file', at)} Until it is removed, "usabl check" stops with no verdict.`);
       expect(row).not.toContain('signed out');
+    });
+
+    it('is not named by usabl doctor with CI set, where usabl check scans signed out', async () => {
+      await checkoutOver(async () => h.put(h.project, { [at]: 'x\n' }));
+      vi.stubEnv('CI', 'true');
+
+      const row = await sessionRow();
+
+      expect(row).toContain('[missing]');
+      expect(row).toContain('usabl will scan signed out');
     });
 
     it('stops nothing once the person removes it with git rm, and a new session is used', async () => {
