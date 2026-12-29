@@ -125,7 +125,7 @@ export interface StopRun {
 export function stop(
   dist: string,
   repo: string,
-  options: { env?: Record<string, string | undefined>; sessionId?: string } = {},
+  options: { env?: Record<string, string | undefined>; sessionId?: string; active?: boolean } = {},
 ): Promise<StopRun> {
   // A variable set to undefined in `options.env` is left out of the child's environment.
   const env: Record<string, string> = {};
@@ -159,7 +159,7 @@ export function stop(
       clearTimeout(giveUp);
       resolveRun({ answerMs, exitMs: signal === 'SIGKILL' ? null : Date.now() - started, stdout, stderr });
     });
-    child.stdin.end(JSON.stringify({ session_id: options.sessionId ?? 'hard-deadline', stop_hook_active: false }));
+    child.stdin.end(JSON.stringify({ session_id: options.sessionId ?? 'hard-deadline', stop_hook_active: options.active === true }));
   });
 }
 

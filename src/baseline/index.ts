@@ -16,7 +16,8 @@ import { credentialKeyWords, ELEMENT_KEY_RULE, SCREEN_ID_KEY_RULE } from '../pri
 import { computeIdentity, FLOOR_VERSION, identityKey, identitySchemeFor } from '../primitives/identity.js';
 import { sortBy } from '../primitives/sortKey.js';
 import { runWithFloorGaps } from '../run.js';
-import { EVIDENCE_FLOOR_PATH, parseEvidenceFloor } from '../evidence/floor.js';
+import { EVIDENCE_FLOOR_PATH } from '../evidence/floor.js';
+import { heldFloor, linkedFloorRefusal, type HeldFloor, type LinkedFloorFs } from '../floor/linked.js';
 import { groupByScreen, isUnconfirmedAbsence, keptUnconfirmedLines, observeFloor } from '../floor/unconfirmed.js';
 import { boundField } from '../output/bounded-text.js';
 import {
@@ -34,7 +35,7 @@ import { checkGuard } from '../trust/guard.js';
 // Re-exported for the commands that already import it from here. It is defined with the parser.
 export { EVIDENCE_FLOOR_PATH };
 
-export interface BaselineFs {
+export interface BaselineFs extends LinkedFloorFs {
   writeFile(path: string, contents: string): Promise<void>;
 }
 
@@ -187,31 +188,15 @@ function stableFloor(
  * The floor this baseline would replace, read from the working tree, as prune reads it, because
  * that is the file this command overwrites.
  *
- * Missing or empty means there is nothing to carry. A file that exists and does not parse is a
- * refusal, never an empty floor: a merge conflict, a duplicate identity, or a hand edit gone wrong
- * would otherwise be replaced, and the debt it records, including barriers this run did not see,
- * would be lost without a word. The reason names what is wrong in usabl's own words and never
- * quotes the file, because a parse error can repeat its content and an identity carries page text.
+ * Missing or empty means there is nothing to carry, and refusedLink then refuses an empty file behind a
+ * link. A file that exists and does not parse is a refusal, never an empty floor: a merge
+ * conflict, a duplicate identity, or a hand edit gone wrong would otherwise be replaced, and the debt
+ * it records, including barriers this run did not see, would be lost without a word. The reason names
+ * what is wrong in usabl's own words and never quotes the file, because a parse error can repeat its
+ * content and an identity carries page text.
  */
-type PreviousFloor = { kind: 'none' } | { kind: 'floor'; floor: EvidenceFloor } | { kind: 'unreadable'; reason: string };
-
-async function readPreviousFloor(deps: Deps): Promise<PreviousFloor> {
-  const raw = await deps.fs.readFile(EVIDENCE_FLOOR_PATH);
-  if (raw === null || raw.trim().length === 0) return { kind: 'none' };
-  let value: unknown;
-  try {
-    value = JSON.parse(raw);
-  } catch {
-    return { kind: 'unreadable', reason: 'it is not valid JSON, which is what an unresolved merge conflict leaves behind' };
-  }
-  try {
-    return { kind: 'floor', floor: parseEvidenceFloor(value) };
-  } catch {
-    return {
-      kind: 'unreadable',
-      reason: 'it is not a valid evidence floor: an entry is malformed, two entries share one identity, or the counts are out of range',
-    };
-  }
+async function readPreviousFloor(deps: Deps): Promise<HeldFloor> {
+  return heldFloor(await deps.fs.readFile(EVIDENCE_FLOOR_PATH));
 }
 
 function formatUnreadableFloorRefusal(reason: string): string {
@@ -222,6 +207,27 @@ function formatUnreadableFloorRefusal(reason: string): string {
   ].join('\n');
 }
 
+function unreadableFloorRefusal(reason: string): BaselineOutcome {
+  return { exitCode: 4, wrote: false, message: formatUnreadableFloorRefusal(reason), entryCount: 0 };
+}
+
+/** The refusal when the floor is behind a link baseline does not write through, or null. */
+async function refusedLink(floorFs: BaselineFs): Promise<BaselineOutcome | null> {
+  const refusal = await linkedFloorRefusal(floorFs, 'usabl baseline', formatUnreadableFloorRefusal);
+  return refusal === null ? null : { ...refusal, wrote: false, entryCount: 0 };
+}
+
+/**
+ * Writes the floor, or returns the refusal when nothing was written. The link rule is asked again here,
+ * because the file can change while the scans run.
+ */
+async function writeFloor(floorFs: BaselineFs, floor: EvidenceFloor): Promise<BaselineOutcome | null> {
+  const refusal = await refusedLink(floorFs);
+  if (refusal !== null) return refusal;
+  await floorFs.writeFile(EVIDENCE_FLOOR_PATH, `${JSON.stringify(floor, null, 2)}\n`);
+  return null;
+}
+
 /**
  * The entries of the floor being replaced that this run did not see on a screen it cannot show
  * rendered, by the rule the gate and prune read. The new floor keeps them at their recorded count.
@@ -230,7 +236,7 @@ function formatUnreadableFloorRefusal(reason: string): string {
  * content failed to mount shows every barrier in that content as absent. Dropping them would turn
  * a rendering failure into a silent pay-down in the committed floor.
  */
-function unconfirmedCarry(previous: PreviousFloor, scans: readonly Result[]): FloorEntry[] {
+function unconfirmedCarry(previous: HeldFloor, scans: readonly Result[]): FloorEntry[] {
   if (previous.kind !== 'floor') return [];
   // Absence is read with the keys the floor was written with, as the gate and prune read it. A
   // version 2 floor collapsed a control repeated in every table row onto one entry, and counting
@@ -252,7 +258,7 @@ function unconfirmedCarry(previous: PreviousFloor, scans: readonly Result[]): Fl
  * floor would present it as measured, and the gate would stop disclosing that it is not. A
  * count-basis entry always carried a real count, so it is not one of these.
  */
-function placeholderCarry(previous: PreviousFloor, carried: FloorEntry[]): FloorEntry[] {
+function placeholderCarry(previous: HeldFloor, carried: FloorEntry[]): FloorEntry[] {
   if (previous.kind !== 'floor' || previous.floor.version !== 1) return [];
   return carried.filter((entry) => entry.identityBasis !== 'count');
 }
@@ -405,7 +411,7 @@ function formatCredentialKeyRefusal(found: CredentialKeyFound[]): string {
  * entry would accept that many accessibility barriers outside table rows, which nobody recorded. A version 3 floor already keys rows apart,
  * so its entries carry as they are.
  */
-function legacyKeyCarry(previous: PreviousFloor, carried: FloorEntry[]): FloorEntry[] {
+function legacyKeyCarry(previous: HeldFloor, carried: FloorEntry[]): FloorEntry[] {
   if (previous.kind !== 'floor' || identitySchemeFor(previous.floor) !== 'legacy') return [];
   return carried;
 }
@@ -677,7 +683,7 @@ function credentialKeyRefusal(floor: EvidenceFloor, carriedKeys: ReadonlySet<str
  * due date its identity had on the floor being replaced, so a plain re-baseline never drops a
  * deadline. Carried entries are copied from that floor as they are, with their own due date.
  */
-function withDueDates(stable: StableFloor, previous: PreviousFloor, due: string | undefined): StableFloor {
+function withDueDates(stable: StableFloor, previous: HeldFloor, due: string | undefined): StableFloor {
   const before = new Map<string, string>();
   if (previous.kind === 'floor') {
     for (const entry of previous.floor.entries) if (entry.due !== undefined) before.set(identityKey(entry), entry.due);
@@ -735,8 +741,10 @@ export async function runBaseline(
   // Read before the scan, so a floor that cannot be read is refused without running the browser.
   const previous = await readPreviousFloor(deps);
   if (previous.kind === 'unreadable') {
-    return { exitCode: 4, wrote: false, message: formatUnreadableFloorRefusal(previous.reason), entryCount: 0 };
+    return unreadableFloorRefusal(previous.reason);
   }
+  const linkRefusal = await refusedLink(floorFs);
+  if (linkRefusal !== null) return linkRefusal;
 
   const runOptions = {
     ...(opts.trustedRef === undefined ? {} : { trustedRef: opts.trustedRef }),
@@ -813,7 +821,8 @@ export async function runBaseline(
     const partialFloor = floorOf(stable, carried, 'partial');
     const partialRefusal = credentialKeyRefusal(partialFloor, carriedKeys);
     if (partialRefusal !== null) return partialRefusal;
-    await floorFs.writeFile(EVIDENCE_FLOOR_PATH, `${JSON.stringify(partialFloor, null, 2)}\n`);
+    const partialNotWritten = await writeFloor(floorFs, partialFloor);
+    if (partialNotWritten !== null) return partialNotWritten;
     const coveredScreens = [...cleanScreenIds].sort();
     const skippedScreens = [...new Set([...first.screens, ...second.screens].map((screen) => screen.screenId))]
       .filter((id) => !cleanScreenIds.has(id))
@@ -840,7 +849,8 @@ export async function runBaseline(
   const floor = floorOf(stable, carried, null);
   const refusal = credentialKeyRefusal(floor, carriedKeys);
   if (refusal !== null) return refusal;
-  await floorFs.writeFile(EVIDENCE_FLOOR_PATH, `${JSON.stringify(floor, null, 2)}\n`);
+  const notWritten = await writeFloor(floorFs, floor);
+  if (notWritten !== null) return notWritten;
   return {
     exitCode: 0,
     wrote: true,

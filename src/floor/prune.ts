@@ -6,6 +6,7 @@
 import type { Deps, FloorEntry, UsablConfig } from '../contracts/index.js';
 import { EVIDENCE_FLOOR_PATH } from '../baseline/index.js';
 import { parseEvidenceFloor } from '../evidence/floor.js';
+import { linkedFloorRefusal, linkedFloorRule, type LinkedFloorFs } from './linked.js';
 import { identityKey, identitySchemeFor } from '../primitives/identity.js';
 import { sortBy } from '../primitives/sortKey.js';
 import { run } from '../run.js';
@@ -23,7 +24,7 @@ import { neutralize } from '../primitives/neutralize.js';
 import { boundField } from '../output/bounded-text.js';
 import { scrubOutboundData } from '../surfaces/scrub.js';
 
-export interface FloorPruneFs {
+export interface FloorPruneFs extends LinkedFloorFs {
   readFile?(path: string): Promise<string | null>;
   writeFile(path: string, contents: string): Promise<void>;
 }
@@ -58,6 +59,17 @@ function formatDirtyGuardedPaths(paths: string[]): string {
     ...paths.map((path) => `  - ${neutralize(path)}`),
   ];
   return lines.join('\n');
+}
+
+const COMMAND = 'usabl floor prune';
+
+// The file behind the link is not a floor when prune is about to write.
+function formatUnreadableLinkedFloor(reason: string): string {
+  return [
+    `refused: ${EVIDENCE_FLOOR_PATH} exists but cannot be read, because ${reason}.`,
+    linkedFloorRule(COMMAND),
+    `make the file a valid evidence floor, or replace ${EVIDENCE_FLOOR_PATH} with a real file that is one, then run ${COMMAND} again.`,
+  ].join('\n');
 }
 
 function floorEntrySortKey(value: { screenId: string; layer: string; rule: string; elementKey: string | null }): string {
@@ -253,6 +265,9 @@ export async function runFloorPrune(
       version: floor.version,
       entries: sortBy(keptEntries, floorEntrySortKey),
     };
+    // Asked here and not only at the read, because the file can change while the scan runs.
+    const refusal = await linkedFloorRefusal(floorFs, COMMAND, formatUnreadableLinkedFloor);
+    if (refusal !== null) return { ...refusal, wrote: false, ...NOTHING };
     await floorFs.writeFile(EVIDENCE_FLOOR_PATH, `${JSON.stringify(nextFloor, null, 2)}\n`);
     return {
       exitCode: 0,

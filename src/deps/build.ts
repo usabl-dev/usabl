@@ -27,6 +27,7 @@ import { readRegularText, type ReadRefusals } from "./regular-file.js";
 import { resolveStorageState, type EnvReader } from "./session.js";
 import { readDependencyVersion, readScannerVersions } from "./scanner-versions.js";
 import { UNREADABLE_SCANNER_VERSION } from "../evidence/receipt.js";
+import { hashSession } from "../evidence/session-binding.js";
 
 const RUNNER_PACKAGE_PATHS = [
   // Built entries and chunks live in dist/.
@@ -227,6 +228,9 @@ export async function buildDeps(
     // Where the working-tree readers record each path they refused because it is not a regular
     // file. The Stop hook passes one and blocks on any path in it. See regular-file.ts.
     refusals?: ReadRefusals;
+    // Refuses every saved session usabl does not use, so the run never goes on signed out next to
+    // one. The Stop hook passes true. See StorageStateOptions in session.ts.
+    strictSavedSession?: boolean;
   } = {},
 ): Promise<Deps> {
   const cwd = options.cwd ?? process.cwd();
@@ -242,6 +246,7 @@ export async function buildDeps(
     trustedRef: options.trustedRef,
     warn: options.warn ?? ((line) => process.stderr.write(`${line}\n`)),
     ...(options.refusals === undefined ? {} : { refusals: options.refusals }),
+    ...(options.strictSavedSession === undefined ? {} : { strictSavedSession: options.strictSavedSession }),
   });
   const fs = makeFsGlob({ cwd, ...(options.refusals === undefined ? {} : { refusals: options.refusals }) });
   const git = makeGitReader({ cwd });
@@ -312,6 +317,8 @@ export async function buildDeps(
       ...(await readScannerVersions()),
       ...(engineVersions === undefined ? {} : { engines: engineVersions }),
     },
+    // The same contents the browser gets, so the file is not read again.
+    sessionHash: hashSession(storageState?.contents ?? null),
     browser,
     git,
     // Read as git objects at the fetched history branch, never from the working tree.

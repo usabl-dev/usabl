@@ -10,6 +10,7 @@
  */
 import type { EnginesConfig, UsablConfig } from '../contracts/index.js';
 import type { EnvReader } from '../deps/session.js';
+import { isOutsideProject, outsideProjectProblem } from '../install/project-files.js';
 import { parseUsablConfig } from '../intake/config.js';
 import {
   DEQUE_PACKAGE,
@@ -113,6 +114,17 @@ async function unguardedFiles(
     } catch (error) {
       if (!isFsReadError(error)) {
         throw error;
+      }
+      if (isOutsideProject(error)) {
+        // A scan opens a link here, so one that leads to nothing is no switch file, and one that
+        // leads out or into a Git folder is one usabl does not read.
+        if (error.reason === 'dangling') {
+          continue;
+        }
+        if (error.reason !== 'loop') {
+          problems.push(`${outsideProjectProblem(error)} and is not in guardedPaths`);
+          continue;
+        }
       }
       problems.push(`usabl could not check whether ${name} is in the project`);
     }

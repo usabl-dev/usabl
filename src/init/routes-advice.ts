@@ -6,6 +6,7 @@
  */
 import type { FsGlob } from '../contracts/index.js';
 import { parseDiscoveredManifest } from '../coverage/route-manifest.js';
+import { isOutsideProject } from '../install/project-files.js';
 import { parseUsablConfig } from '../intake/config.js';
 
 // The guide section that explains how to map screens without the sidecar init drafts.
@@ -25,9 +26,20 @@ const INIT_SKIPS =
  * when usabl cannot tell, such as when the file cannot be read.
  */
 export async function initWritesRoutes(fs: Pick<FsGlob, 'readFile' | 'glob'>, routerFile: string): Promise<boolean | null> {
+  // The parser reads a router it cannot open as one that is not there. Doctor's reader refuses one
+  // behind a link that leads out, which init would open, so that answer is unknown, never "none".
+  let refused = false;
+  const readFile = async (path: string): Promise<string | null> => {
+    try {
+      return await fs.readFile(path);
+    } catch (error) {
+      refused ||= isOutsideProject(error);
+      throw error;
+    }
+  };
   try {
-    const discovered = await parseDiscoveredManifest({ readFile: (path) => fs.readFile(path), glob: (patterns) => fs.glob(patterns) }, routerFile);
-    return discovered !== null && discovered.routes.length > 0;
+    const discovered = await parseDiscoveredManifest({ readFile, glob: (patterns) => fs.glob(patterns) }, routerFile);
+    return refused ? null : discovered !== null && discovered.routes.length > 0;
   } catch {
     return null;
   }

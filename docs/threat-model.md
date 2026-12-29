@@ -728,6 +728,13 @@ passing bundle from another run.
   open) makes the value `unreadable`, which never matches, so that stop checks every time. A
   receipt minted before this binding has none and does not verify, which costs one full check
   once. Ground truth, section 10, Receipt binding, has the exact rule.
+- The same tree can show other pages to another session, so a receipt answers only for the session its run
+  used. The receipt `usabl check` and the Stop hook save records the session the run used (`sessionHash`):
+  `none`, or a hash of the contents its browser was given. The hook answers from a receipt only when its
+  own session has the same value, whether the session comes from `USABL_STORAGE_STATE` or from the saved
+  file. A receipt with no value never answers, and one with a malformed value is not read. `verifyReceipt`
+  does not compare it, so a library caller compares it itself. It is no signature, so the limit below on
+  who wrote a receipt holds for it too.
 - Limit, stated plainly: other git-ignored files the app reads are still invisible to the run
   and the receipt when the config does not list them, for example a generated asset, a patched
   file under `node_modules`, or a new source file hidden through `.git/info/exclude`. An edit to
@@ -1338,7 +1345,9 @@ passing bundle from another run.
   `.usabl/receipt.json` could redirect a receipt write to another file the user can write; in
   CI the pull request head would pick the target. The receipt store refuses a link at either
   place, writes a temp file opened with no-follow and exclusive create, and renames it into
-  place. `usabl check --ci` saves no receipt.
+  place. The read keeps the same rule: a receipt behind a link at either place, inside the
+  repository or out, reads as no receipt. With a link at the receipt, the stop runs its checks. A link at
+  `.usabl` blocks the stop (Threat 12). `usabl check --ci` saves no receipt.
 - Residual: the store checks `.usabl` with `lstat`, then opens the temp file by its full path.
   No-follow covers only the last part of that path. A process running as the same user that
   swaps `.usabl` for a link between the check and the open puts the temp file, and then
@@ -2802,10 +2811,30 @@ it, or if usabl prints any of it in output, an error, or a Result.
 - Git: the file is written only where `git check-ignore` says git ignores it and `git ls-files`
   says git does not track it. This is checked before the browser opens and again right before the
   write. Otherwise it refuses and names the `.gitignore` line (`.usabl/`) or `git rm --cached`.
-- Use: a run loads the saved file only under the same rule. A tracked or unignored file stops the
-  run with no verdict. The saved file is never loaded when a trusted ref is set or in CI, because
-  there the code under review can write it; only `USABL_STORAGE_STATE` signs in, and the run says
-  once on stderr that it skipped the file.
+- Letter case: macOS and Windows read `.USABL/session/storage-state.json` and the saved file as one file
+  by default, and git finds nothing under the usual name. A session git tracks is the repository's and not
+  the person's own. So when git says it ignores the file, usabl also looks in git's index for a name that
+  differs only in letter case, on a file system that ignores it. It counts as tracked, for every command
+  that asks. The message gives a `git rm --cached` step that finds the name, and a second one from the top
+  folder of the repository. It never prints the name, because it is the repository's text and not usabl's.
+- Use: a run loads the saved file only under the same rule. A file git tracks, does not ignore, or
+  gives no answer about (one in a submodule), and a file usabl cannot read, stop the run with no verdict.
+  The saved file is never loaded
+  when a trusted ref is set or in CI, because there the code under review can write it; only
+  `USABL_STORAGE_STATE` signs in, and the run says once on stderr that it skipped the file.
+- Place: usabl keeps the session in real folders. A file or a symbolic link at `.usabl` or
+  `.usabl/session` stops the run, whoever made it, wherever the link leads, and whether or not a session
+  is behind it. So does a link at the session file that leads nowhere. git ignores the session, so git may
+  delete it to put a committed file or link in its place, with no message. usabl never reads what is there
+  as no session. It does not ask git who made the entry, because git's index does not always hold it.
+- The Stop hook never checks signed out while anything is at the saved session's path, because a check
+  with no session says nothing about a screen that needs a sign-in. On each refusal above the stop loads
+  no page, uses and saves no receipt, says NOT verified, and blocks once. The continuation goes through
+  and says the same. The hook also blocks on any saved session in CI, and asks about the place with CI set
+  too. `usabl check` in CI goes on without a saved session. A link at the file itself that leads to a real
+  session, and that git ignores, is used by both. A session that is expired or not JSON is the person's
+  own: it ends the hook with an error, which allows the stop and says NOT verified. With nothing at the
+  path, and no file or link where a folder above it belongs, a stop checks signed out.
 - Permissions: the folder is 0700 and the file 0600, written to a temporary name and renamed so a
   looser mode left by an older file is replaced. A run that finds looser bits warns with
   `chmod 600`; doctor reports the file as drifted.
@@ -2814,6 +2843,11 @@ it, or if usabl prints any of it in output, an error, or a Result.
   by a fixed sentence, and `redactStorageStatePath` already keeps the path out of browser errors.
   `usabl init` checks only that the file exists. The opened URL is the origin of `appBaseUrl`, so
   a query string in the config is not shown.
+- The saved receipt holds a hash of the session contents (Threat 4). The hash has no key, so it can
+  confirm a full copy of those contents. A session file holds random tokens, and the hash stays in the
+  local receipt file (0600, in `.usabl`). It is not in the Result, so it is in no JSON output, comment, or
+  artifact, and no message prints it. git ignores the receipt file only when the project has the `.usabl/`
+  ignore line. Without that line, a commit of every file takes the receipt and the hash with it.
 - CI: the generated workflows upload `usabl-result.json` and nothing else, and the Result never
   names the session file or holds anything from it.
 - Fixtures use low-entropy values (`SECRETPOISON`), because CI runs gitleaks on the whole history.
@@ -2821,9 +2855,31 @@ it, or if usabl prints any of it in output, an error, or a Result.
 **Tests:** `test/session/session.test.ts` (refusals before the browser and before the write,
 0600 and 0700, nothing printed), `test/deps/session-file.test.ts` (load only when ignored,
 tracked and unknown refused, expired and non-JSON refused without quoting, mode warning, real
-`git` states), `test/doctor/doctor.test.ts` (each problem and every fix named, nothing printed),
+`git` states), `test/surfaces/stop-hook-tracked-usabl-files.test.ts` (each refusal blocks a stop once,
+with no page loaded and no receipt used or saved), `test/surfaces/stop-hook-session-receipt.test.ts` (a
+stored receipt answers only the same session, and no output holds the hash),
+`test/surfaces/stop-hook-session-place.test.ts` (a file or a link in the place of a saved session stops
+the hook and `usabl check`), `test/surfaces/session-letter-case.test.ts` (a session git tracks under
+another letter case stops `usabl check`, `usabl baseline`, the hook, and `usabl session`, doctor names it,
+and the step in the message works; the file system is a stand-in), `test/doctor/doctor.test.ts` (each
+problem and every fix named, nothing printed),
 `test/install/ci.test.ts` (uploads), and `test/session/session-login.integration.test.ts` (a real
 login, then `usabl check` signed in, then doctor on mode 0644 and on a file git would commit).
+
+**Not handled:** with no session at all, a run checks what a signed-out visitor sees, and its verdict is
+about that page. When an app shows its sign-in page at the screen's own address, only the screen's
+readiness signal tells the two apart, and only when it is not on the sign-in page too. For a screen that
+declares none, usabl cannot tell. The rule that reads a password field as a sign-in page needs a session,
+or a move to another address. `usabl doctor` says that a run with no session scans signed out and can
+still mint a verdict. Name content only the real screen has in `reachedWhen`, and save a session with
+`usabl session`.
+
+**Not handled:** usabl sees only what is at the session's path now. When git deleted a saved session and
+nothing is in its place, the next run checks signed out, as it does when nobody saved a session.
+
+**Not handled:** git is what tells usabl that a session file is the person's own. A session file git
+tracks, or a link git tracks there, is refused. When git does not track it and ignores it, usabl uses it,
+also when it came with a branch.
 
 **Not handled:** the file is plain JSON on disk. Anyone who runs as the same user, and any backup
 of the folder, can read it. Delete it when the session is no longer needed.
@@ -3647,6 +3703,149 @@ checked a real usabl attestation.
 
 ---
 
+## Install boundary: symbolic links at the paths usabl uses
+
+**Scope:** a symbolic link in the project can lead to a file usabl does not own. The file can be outside
+the project folder, in its Git folder (`.git`), or at another place in the project. This section covers
+such a link at a fixed path a usabl command writes or doctor reads, or at a folder above it, such as
+`.codex/hooks.json` or `.codex` for `usabl install`. usabl writes these files only inside this project, and
+install and doctor read them only there.
+
+**Controls:**
+
+- The project folder is the real path of the folder the command runs in. The boundary is
+  `src/install/project-files.ts`. It resolves each path one part at a time with `lstat`, and
+  follows a link only when the link's real path is the project folder or below it. A path splits
+  only at the platform's separator, so on Linux and macOS a backslash is part of a name.
+- A `..` part anywhere in the path text is refused. It is never walked or folded, so it cannot step
+  over a link that was not checked. The fixed paths hold none.
+- A path whose real location has a part named `.git`, in any letter case, is refused, also in a nested
+  repository such as `vendor/x/.git`. The check covers each part of the path text and the whole real path
+  of each link, so it holds for a file link, a folder link above the file, and a path whose own text names
+  `.git`. The message says the link leads into a Git folder and that the command never writes into a Git
+  folder through a project path. A read is refused the same way, so a doctor row is unknown. The files in
+  a Git folder are git's own, so usabl writes there only through git commands.
+- A link that leads out of the folder, a link to a path that does not exist, and a link usabl
+  cannot follow to its end, such as a loop, are refused. The command writes nothing through that
+  path. The message names the path and the link, says the command writes only inside the folder it
+  runs in, and says to replace the link with a real file or folder inside the folder.
+- A command that replaces a whole file without first reading it as its own format writes only to a real
+  file in real folders: `usabl init` and the two `usabl verify` commands. They refuse a link that stays
+  inside too, because the file it leads to may not be one usabl wrote. The message names the link, says
+  the command writes this file only as a real file and that it wrote nothing, and says to replace the link
+  with a real file or folder.
+- A write through the boundary creates missing folders only below a real folder inside the project. Below
+  a regular file, or a link to one, it creates nothing and fails. It opens the file with `O_NOFOLLOW`, so
+  a link put at the last part after the check is refused.
+- A read through the boundary resolves the path first, then uses the regular file reader, so a
+  pipe or a device is still refused.
+
+What each command does:
+
+- `usabl install`: every target reads and writes through the boundary and exits 2 on a refusal. A
+  target that writes several files lists the files it wrote before it stopped.
+- `usabl doctor`: reads every file at a fixed project path through the boundary: the files install
+  writes, every workflow file, `.github/CODEOWNERS`, `.usabl-evidence.json`, `.usabl-waivers.json`,
+  `usabl.routes.json`, `usabl.docs.json`, the saved session, and the default `usabl.config.json`.
+  Each row that depends on a refused file is unknown, never wired or missing, and its next step names
+  the path and the link and says usabl does not read it. No text from the outside file is printed in
+  any row. Doctor lists no name from a folder a link leads out to: the required check and workflow
+  owners rows are unknown when `.github/workflows` leads out, and the policy scope row leaves out the
+  names below such a link. The rest of the report still prints, and doctor still exits 0.
+- `usabl install --branch-rule` and the doctor branch rule row: read the gate workflow through the
+  boundary, so the branch an outside file names is never printed or sent to GitHub. A refusal is
+  "cannot verify" with exit 2 in install and an unknown row in doctor.
+- `usabl init`: checks `usabl.config.json` and `usabl.routes.json` before it writes either one,
+  then reads them, to see whether one is already there, and writes them through the boundary.
+  `usabl init --docs` does the same for `usabl.docs.json`. A link at one of them, inside the project or
+  out, exits 2 with or without `--force`, writes nothing, and is never reported as a file that already
+  exists.
+- `usabl baseline` and `usabl floor prune`: check `.usabl-evidence.json` after they load the config
+  and before the scan starts, and exit 2 on a refusal. Prune reads the floor at its real path inside
+  the folder. Both write the floor through the boundary. Through a link that stays inside, baseline
+  writes only over a file that already is an evidence floor. It asks before the scans start and again
+  right before the write. A link to an empty file, to a file of blank space, or to a path that is not a
+  file exits 2, and a link to a file with other content exits 4. Nothing is written. The message names
+  the path and never where the link leads. Prune asks the same rule right before its write, with the same
+  exit codes. Both use `src/floor/linked.ts`. With no link at the path, the file is usabl's own, and prune
+  does not read it again before the write.
+- `usabl debt policy on` and `off`: check the default `usabl.config.json`, read it at its real path
+  inside the folder, write it through the boundary, and exit 2 on a refusal.
+- `usabl bypass`: writes `.usabl/bypass-once` through the boundary, and only when no part of the path
+  is a symbolic link, inside the project or out. A refusal exits 2, names the link, and sets no
+  bypass.
+- `usabl verify sensitivity`: checks `.usabl/sensitivity.json` before the run and again at the write,
+  through the boundary. A link at the file or at `.usabl`, inside the project or out, is refused. A
+  refusal exits 4 and says no attestation was written.
+- `usabl verify calibration`: does the same for `.usabl/calibration.json`, before the captures run and
+  again at the write. A refusal exits 4 and says no report was written.
+- `usabl session`: resolves the folder of `.usabl/session/storage-state.json` through the boundary
+  before the browser opens and again before the write. A link out at `.usabl` or `.usabl/session`
+  exits 2 and saves nothing. The file is still created new and renamed into place, so a link at the
+  file itself is replaced, never followed.
+- The Stop hook: it uses no receipt and no bypass through a symbolic link, inside the repository or out.
+  When `.usabl` or the file itself is a link of any kind, there is no receipt and no bypass, and nothing
+  is removed. A note names the link when it holds back a bypass. With a link at the file, the stop runs its
+  checks. A link at `.usabl` or `.usabl/session` blocks the stop, except with `USABL_STORAGE_STATE` set
+  (Threat 12). The port removes a file only when its
+  folder resolves inside the repository, and never what a link points to. When
+  `uiFileGlobs` in the config is empty, the hook reads `usabl.docs.json` through the same port, so a
+  manifest behind a refused link counts as none there.
+- The receipt that `usabl check` and the Stop hook save: the receipt store refuses any link at `.usabl` or
+  at the receipt, inside or out, so also a link into the Git folder. The save and the read use one check
+  for this (`src/deps/symbolic-link.ts`). The bypass file, `usabl init`, and the verify commands use it
+  too. The save says NOT saved, and the verdict of the run stands.
+- The other files in `.usabl` go through the boundary, so a `.usabl` link into the Git folder is
+  refused like a link that leads out: `usabl bypass` exits 2, the Stop hook neither takes nor
+  removes a bypass file there and uses no receipt there, `usabl session` saves nothing, and the
+  verify commands exit 4.
+
+`test/structure/project-writes.test.ts` counts, in each `.ts` file under `src/`, the direct calls to
+the Node.js file system functions that create, write, rename, change the mode of, or remove a file:
+a call by the imported name, or through a namespace, default, or `promises` import. Each file that
+makes such calls is on a list with its counts and how its paths are bounded, and a new direct call
+fails the test until it is on the list. The test does not see a call made in another way, such as a
+function passed on as a value or loaded with `createRequire`, a file that is not `.ts`, a write by a
+child process, or a bounded call swapped for an unbounded one with the same name in a listed file.
+
+**Tests:** `test/install/install-links-cli.test.ts` (each install target through `main()`: a folder
+link out, a file link out, a dangling link, a folder link and a file link that stay inside, the
+doctor row, and targets that wrote a file before they stopped, plus backslash names, a link to a
+file inside, and the required check row), `test/doctor/doctor-links-cli.test.ts` (each file doctor
+reads at a fixed path, and the branch rule, through `main()`), `test/install/project-files.test.ts` (the resolver and
+the texts), `test/init/init-links-cli.test.ts`, `test/floor/floor-links-cli.test.ts`,
+`test/baseline/linked-floor.test.ts` (baseline asks about a link again at the write; the prune cases are in the floor links test),
+`test/history/debt-policy-links-cli.test.ts`, `test/measure/verify-links-cli.test.ts`,
+`test/surfaces/usabl-folder-links.test.ts` (bypass, the Stop hook, and the receipt save),
+`test/surfaces/usabl-file-links-hook.test.ts` (a link at the bypass file or the receipt itself),
+`test/session/session-links.test.ts`, `test/install/project-files-git.test.ts` (the Git folder
+cases of the resolver and the texts), `test/install/git-folder-links-cli.test.ts` (init and install
+targets through `main()`, and the doctor row), `test/surfaces/usabl-folder-git-links.test.ts` (the
+`.usabl` files and the floor), and `test/structure/project-writes.test.ts`.
+
+**What stays open:** a folder above the file that becomes a link between the check and the write is not
+covered, because `O_NOFOLLOW` covers only the last part. A link that stays inside the project and out of
+every Git folder is followed by design, except for the receipt, the bypass file, the files of `usabl init`
+and `usabl verify`, and a link above the saved session. So a write by `usabl install`, `usabl baseline`,
+`usabl floor prune`, or `usabl debt policy` through such a link still changes the file it leads to,
+whoever made that file. Each of these reads the file as its own format first and refuses another one, so a
+file with another purpose stays as it was. A file already in that format, such as a JSON settings file
+under `node_modules`, is changed. An empty file behind a link, or one that holds only blank space, fails
+that read, so it stays as it was. A path the person names is used as named: `--out` of `usabl history
+record` and `usabl debt ledger`, `--config` of `usabl debt policy` when it names a file other than the
+default, `--out` of `usabl import figma`, and `--into` of `usabl extract-build`. Apart from install,
+doctor, and the files named above, a command follows links when it reads, so a read of the config, a
+source file, or a policy file follows a link that leads out. `usabl debt policy` with no `on` or `off`
+reads the config that way too, and writes nothing. `usabl install --cursor` reads the config for its rule
+globs the way every command reads config, so `--config` may name a file elsewhere. `usabl doctor` reads
+the config `--config` names, and the session file `USABL_STORAGE_STATE` names, as named. It reads the
+package of an optional engine from `node_modules`, where a package manager may put a link that leads out,
+and prints its version and the names of packages it needs that are missing.
+
+**Status:** [x] Shipped.
+
+---
+
 ## Decision: Stop hook fail-open on exit 4
 
 After the guard runs before any coverage, floor, or waiver parse, a diverged
@@ -3681,6 +3880,32 @@ notice only in its hook output log, not in the chat.
 - The one-shot escape hatch remains `.usabl/bypass-once` (`usabl bypass`). It is
   loud, consumed on the next stop, and is for emergencies, not a substitute for
   this policy.
+- The hook takes a bypass only from a real file in a real folder that git does not track. `usabl bypass`
+  writes such a file. A bypass is a person's own choice, and a file that is part of the repository is not.
+  When `.usabl` or the bypass file is a symbolic link, inside the project or out, the hook takes no bypass
+  and does not open the file, whether git tracks what is behind the link or not. The receipt read uses the
+  same check. With no link on the path, the hook asks git's index about the file, from the top folder of
+  each repository above it. So a file in a submodule, a file that is staged and not committed, and a name
+  that differs only in letter case on a file system that ignores case are all found. When git cannot
+  answer inside a repository, the hook takes no bypass.
+- A bypass file the hook does not take stays where it is, and the stop runs its checks, except that a
+  link at `.usabl` itself blocks the stop for the saved session (Threat 12). A note
+  after the answer says why and what to do. It changes no verdict and blocks nothing. The answer
+  the deadline gives does not carry it. `usabl bypass` exits 2 and writes nothing when a part of the
+  path is a link, when git tracks the file, or when git cannot answer, because the hook would ignore
+  the file.
+- `.usabl` as a regular file, a folder at the bypass file or the receipt, and a bypass file that cannot be
+  read are no bypass and no receipt, and the stop does not end on them with an error. A file or a link at
+  `.usabl` or `.usabl/session` also stops the run for the saved session, unless `USABL_STORAGE_STATE`
+  signs in, and the stop blocks once, with CI set too (Threat 12). `usabl check` in CI or with a trusted
+  ref goes on.
+- A saved session usabl refuses to use is not a crash, so the stop does not go on. It blocks once,
+  as a path that is not a regular file does (Threat 12). A saved session that is expired or not JSON
+  still ends the hook with an error, and the stop goes on as NOT verified. Git ignores that file, so it
+  is the person's own.
+- What stays open: an untracked real file at `.usabl/bypass-once` counts as the person's own, whoever
+  wrote it, also when a program that runs as the same user did. A file git tracks does not count, and
+  neither does a link.
 
 **Not this decision:** `regression`, `not_covered`, and `approval_required` still
 block. Diverged guarded policy still blocks, on exit 4 too. Exit 4 still cannot mint `verified`. A
@@ -3690,6 +3915,10 @@ read an unknown answer as a pass. A repository with no usabl config in the worki
 and none at the starting commit or on the trusted branch, is not set up for usabl: the hook allows
 with a plain "usabl is not configured here" note. A config at the starting commit that this branch
 removed blocks as approval required instead (Threat 1, "A branch that sets usabl up").
+
+**Tests:** `test/surfaces/stop-hook-tracked-usabl-files.test.ts` (the bypass file and the other files
+in `.usabl`, through the real hook and `usabl bypass`), `test/deps/symbolic-link.test.ts` (which part
+of a path is a link), and `test/deps/tracked-file.test.ts` (what git tracks, at a path and below it).
 
 **Status:** [x] Recorded. Matches the shipped Stop hook and runner error paths.
 

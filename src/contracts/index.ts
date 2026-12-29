@@ -421,6 +421,12 @@ export interface Receipt {
   // The CLI and the Stop hook add it when they save the receipt. The Stop hook answers from a receipt
   // only when it names the tip the stop would judge against, or none when the stop judges none.
   mainTip?: string;
+  // The session the run used: "none", or a hash of the storage state contents its browser was given.
+  // The CLI and the Stop hook add it when they save the receipt, and only the local receipt file holds
+  // it. It never goes into a result, a message, a log, or a page. verifyReceipt does not read it. The
+  // Stop hook answers from a receipt only when its own session has the same value, so a receipt
+  // without it never answers. See src/evidence/session-binding.ts.
+  sessionHash?: string;
   mintedAt: string;
 }
 
@@ -1475,6 +1481,10 @@ export interface Deps {
   // The design-intake bundle loaded once at build time (trusted-ref overlaid). The docs surface
   // reads this exact bundle so it never re-derives intake or drifts from what the run enforced.
   requirements: RequirementBundle;
+  // The value a saved receipt records for the session this run's browser gets. See
+  // Receipt.sessionHash: it must never reach an output. Null when the session has no hash, and absent
+  // in deps built by hand. No receipt then answers a stop.
+  sessionHash?: string | null;
 }
 
 // ---- config (operator file; engine does not hardcode origins) ----

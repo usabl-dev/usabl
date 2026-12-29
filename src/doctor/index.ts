@@ -12,6 +12,8 @@
  */
 import { FAILSAFE_SCHEMA, load } from 'js-yaml';
 import type { InstallFs } from '../install/index.js';
+import { isOutsideProject, OutsideProjectError, outsideProjectStep } from '../install/project-files.js';
+import { CONFIG_PATH } from '../install/app-origin.js';
 import { planOverlay } from '../install/overlay.js';
 import { planClaude, type TimeoutProblem } from '../install/claude.js';
 import {
@@ -66,6 +68,7 @@ import { parseWaiverLedger } from '../run.js';
 import {
   isStorageStateExpired,
   readStorageStateEnv,
+  savedSessionBlock,
   SESSION_STATE_PATH,
   sessionIgnoreProblem,
   sessionModeProblem,
@@ -162,9 +165,16 @@ export interface SurfaceReport {
 }
 
 export interface DoctorDeps {
-  // Read-only by contract: the install plan functions only call readFile and glob. Pass an
+  // The reader for a file the person names: the config --config names, and the session file
+  // USABL_STORAGE_STATE names. Read-only by contract: doctor only calls readFile and glob. Pass an
   // InstallFs whose writeFile throws so a doctor path that ever tried to write fails loudly.
   fs: InstallFs;
+  // The reader for every file at a fixed path in the project, such as .github/CODEOWNERS,
+  // .usabl-evidence.json, and the files usabl install writes. The CLI passes one that refuses a path
+  // that is a link, or sits below one, that leads out of the folder doctor runs in, so a row never
+  // reads as wired from a file outside, and no text from such a file is printed. Without it, those
+  // rows read through fs.
+  projectFs?: InstallFs;
   gh: GhReader;
   // The config path to inspect. Defaults to usabl.config.json at the call site, or whatever
   // the operator passed via --config.
@@ -184,11 +194,14 @@ export interface DoctorDeps {
   // Milliseconds since the Unix epoch, for judging session cookie expiry. Injected for the same
   // reason env is, and defaults to the wall clock so existing callers need not pass one.
   now?: () => number;
-  // What git says about the session file, and its permission bits. The CLI always passes both.
-  // A caller that leaves them out gets no git or mode check, and the report says so.
+  // What git says about the session file, its permission bits, and what is in its place.
+  // The CLI always passes all three. A caller that leaves them out gets no git or mode check, and the
+  // report says so.
   sessionFile?: {
     ignoreState(path: string): Promise<GitIgnoreState>;
     mode(path: string): Promise<number | null>;
+    // Why a run refuses what is in the place of the saved session, or null.
+    placeProblem?(): Promise<string | null>;
   };
   // Finds an installed engine package the way the run's dynamic import would, without loading it.
   // Injected so tests never depend on what node_modules holds. Defaults to a read of node_modules.
@@ -207,7 +220,7 @@ export interface DoctorDeps {
   // it: null only when nothing is at the path, and a throw for a folder or a file usabl cannot
   // read. fs.readFile reads a folder as no file, which would turn a gate usabl cannot read into a
   // missing gate, so it is required: a caller cannot fall back to that read by leaving it out. The
-  // CLI passes makeWorkflowReader.
+  // CLI passes makeProjectWorkflowReader, which refuses a link that leads out, as projectFs does.
   readWorkflow: (path: string) => Promise<string | null>;
 }
 
@@ -231,6 +244,11 @@ async function guardRead<T extends SurfaceReport | null>(
   try {
     return await collect();
   } catch (error) {
+    // A file behind a link that leads out of this folder is never read, so the row cannot be
+    // confirmed. The step names the path and the link.
+    if (isOutsideProject(error)) {
+      return { id, label, state: 'unknown', nextStep: outsideProjectStep(error) };
+    }
     if (!isFsReadError(error)) {
       throw error;
     }
@@ -246,11 +264,62 @@ async function guardRead<T extends SurfaceReport | null>(
   }
 }
 
+// The reader for every file at a fixed path in the project. See DoctorDeps.projectFs.
+function projectFs(deps: DoctorDeps): InstallFs {
+  return deps.projectFs ?? deps.fs;
+}
+
+// The config as text, or null when it is not there. The default config is a fixed path in the
+// project. A file the person names with --config is their choice and is read as named.
+function readConfigText(deps: DoctorDeps): Promise<string | null> {
+  return (deps.configPath === CONFIG_PATH ? projectFs(deps) : deps.fs).readFile(deps.configPath);
+}
+
+// The reader for a helper that reads the config at deps.configPath next to files of the project.
+function configAndProjectFs(deps: DoctorDeps): InstallFs {
+  const project = projectFs(deps);
+  return { ...project, readFile: (path) => (path === deps.configPath ? readConfigText(deps) : project.readFile(path)) };
+}
+
+// The same, for the routes step, which also reads the router file the config names. Only a boolean
+// comes of that read. A name the config writes with .. or as an absolute path is read as named, as
+// a run reads it. A link that leads out is refused, and the step is the one for a router usabl
+// cannot read.
+function routesStepFs(deps: DoctorDeps): InstallFs {
+  const project = configAndProjectFs(deps);
+  return {
+    ...project,
+    readFile: async (path) => {
+      try {
+        return await project.readFile(path);
+      } catch (error) {
+        if (isOutsideProject(error) && error.link === null) return deps.fs.readFile(path);
+        throw error;
+      }
+    },
+  };
+}
+
+// The workflow files GitHub runs, by path. The folder is read first: a folder reads as no file, and
+// one behind a link that leads out is refused, so the row is unknown and no name in an outside
+// folder is listed. The refusal names the files the row is about.
+async function workflowFiles(deps: DoctorDeps): Promise<string[]> {
+  const fs = projectFs(deps);
+  try {
+    await fs.readFile(WORKFLOWS_DIR);
+  } catch (error) {
+    if (isOutsideProject(error)) throw new OutsideProjectError(`${WORKFLOWS_DIR}/*.yml`, error.link, error.reason);
+    // Anything else says nothing about a link. The listing below answers as it always did.
+    if (!isFsReadError(error)) throw error;
+  }
+  return [...(await fs.glob(WORKFLOW_EXTENSIONS.map((ext) => `${WORKFLOWS_DIR}/*.${ext}`)))].sort();
+}
+
 async function collectConfig(deps: DoctorDeps): Promise<SurfaceReport> {
   // Read the bytes directly. loadConfig throws on a missing file, which would crash doctor,
   // so doctor reads with the null-on-missing fs and parses in a try/catch of its own. A real
   // fs read error (not a missing file) propagates to guardRead, which maps it to unknown.
-  const raw = await deps.fs.readFile(deps.configPath);
+  const raw = await readConfigText(deps);
   if (raw === null) {
     return {
       id: 'config',
@@ -273,7 +342,7 @@ async function collectConfig(deps: DoctorDeps): Promise<SurfaceReport> {
   // usabl check refuses a config with an empty uiFileGlobs list, so it is not wired. Same rule and
   // sentence as the loader. A docs manifest read error propagates to guardRead, as above.
   const refusal =
-    config.uiFileGlobs.length === 0 ? uiFileGlobsRefusal(config, await deps.fs.readFile('usabl.docs.json'), deps.configPath) : null;
+    config.uiFileGlobs.length === 0 ? uiFileGlobsRefusal(config, await projectFs(deps).readFile('usabl.docs.json'), deps.configPath) : null;
   if (refusal !== null) {
     return { id: 'config', label: CONFIG_LABEL, state: 'drifted', nextStep: refusal };
   }
@@ -289,7 +358,18 @@ async function collectSession(deps: DoctorDeps): Promise<SurfaceReport> {
   // printed, because it is the fixed path usabl itself chose inside the repository.
   const path = readStorageStateEnv(deps.env);
   if (path === null) {
-    const raw = await deps.fs.readFile(SESSION_STATE_PATH);
+    const raw = await projectFs(deps).readFile(SESSION_STATE_PATH);
+    // A run stops on this, also with a session behind a link, except in CI, where no run uses a saved
+    // session. So the row must not say that the next run scans signed out.
+    const problem = savedSessionBlock({ env: deps.env }) === null ? ((await deps.sessionFile?.placeProblem?.()) ?? null) : null;
+    if (problem !== null) {
+      return {
+        id: 'session',
+        label: SESSION_LABEL,
+        state: 'drifted',
+        nextStep: `${problem} Until it is removed, "usabl check" stops with no verdict.`,
+      };
+    }
     if (raw === null) {
       return {
         id: 'session',
@@ -358,10 +438,10 @@ async function judgeSessionFile(
       if (problem !== null) {
         problems.push(`${problem} "usabl check" will not use the session until then.`);
       }
-    } else if (ignore === 'tracked' || ignore === 'not-ignored') {
+    } else if (ignore === 'tracked' || ignore === 'tracked-other-case' || ignore === 'not-ignored') {
       // The variable's path is never printed, so the fix is phrased without it.
       problems.push(
-        `${STORAGE_STATE_ENV_VAR} names a file inside this repository that git ${ignore === 'tracked' ? 'already tracks' : 'does not ignore'}, so the session in it could be committed. Move the file outside the repository, or untrack it and add it to .gitignore.`,
+        `${STORAGE_STATE_ENV_VAR} names a file inside this repository that git ${ignore === 'not-ignored' ? 'does not ignore' : 'already tracks'}, so the session in it could be committed. Move the file outside the repository, or untrack it and add it to .gitignore.`,
       );
     }
     const mode = await checks.mode(file.path);
@@ -395,7 +475,7 @@ async function collectRoutes(deps: DoctorDeps): Promise<SurfaceReport> {
   // not duplicate, so even a wired manifest points the operator at the deeper check.
   let manifest;
   try {
-    manifest = await parseConfiguredManifest(deps.fs);
+    manifest = await parseConfiguredManifest(projectFs(deps));
   } catch (error) {
     // Separate a genuine fs read failure from a parse failure. An unreadable manifest cannot
     // be confirmed, so it re-throws to guardRead (unknown); only a real parse failure is the
@@ -415,7 +495,7 @@ async function collectRoutes(deps: DoctorDeps): Promise<SurfaceReport> {
       id: 'routes',
       label: ROUTES_LABEL,
       state: 'missing',
-      nextStep: await missingRoutesStepForDoctor(deps.fs, deps.configPath),
+      nextStep: await missingRoutesStepForDoctor(routesStepFs(deps), deps.configPath),
     };
   }
   return {
@@ -427,7 +507,7 @@ async function collectRoutes(deps: DoctorDeps): Promise<SurfaceReport> {
 }
 
 async function collectEvidenceFloor(deps: DoctorDeps): Promise<SurfaceReport> {
-  const raw = await deps.fs.readFile(EVIDENCE_FLOOR_PATH);
+  const raw = await projectFs(deps).readFile(EVIDENCE_FLOOR_PATH);
   if (raw === null) {
     return {
       id: 'evidence-floor',
@@ -457,7 +537,7 @@ async function collectEvidenceFloor(deps: DoctorDeps): Promise<SurfaceReport> {
  * one. A config doctor cannot read is the config report's to name, so this one is left out then.
  */
 async function collectDebtPolicy(deps: DoctorDeps): Promise<SurfaceReport | null> {
-  const raw = await deps.fs.readFile(deps.configPath);
+  const raw = await readConfigText(deps);
   if (raw === null) return null;
   let policy;
   try {
@@ -467,7 +547,15 @@ async function collectDebtPolicy(deps: DoctorDeps): Promise<SurfaceReport | null
   }
   if (!policyOn(policy)) return null;
   let dueDates = 0;
-  const floorText = await deps.fs.readFile(EVIDENCE_FLOOR_PATH);
+  let floorText: string | null;
+  try {
+    floorText = await projectFs(deps).readFile(EVIDENCE_FLOOR_PATH);
+  } catch (error) {
+    // The due dates are in a floor usabl does not read, so the row cannot say whether anything is
+    // overdue. Any other failed read leaves the row out, as before.
+    if (!isOutsideProject(error)) throw error;
+    return { id: 'debt-policy', label: DEBT_POLICY_LABEL, state: 'unknown', nextStep: outsideProjectStep(error) };
+  }
   if (floorText !== null) {
     try {
       dueDates = parseEvidenceFloor(JSON.parse(floorText)).entries.filter((entry) => entry.due !== undefined).length;
@@ -493,7 +581,7 @@ async function collectDebtPolicy(deps: DoctorDeps): Promise<SurfaceReport | null
 async function collectReadinessSignals(deps: DoctorDeps): Promise<SurfaceReport> {
   const id = 'readiness-signals';
   const label = READINESS_SIGNALS_LABEL;
-  const rawConfig = await deps.fs.readFile(deps.configPath);
+  const rawConfig = await readConfigText(deps);
   if (rawConfig === null) {
     return {
       id,
@@ -508,7 +596,7 @@ async function collectReadinessSignals(deps: DoctorDeps): Promise<SurfaceReport>
   } catch {
     return { id, label, state: 'unknown', nextStep: `${deps.configPath} does not parse, so doctor cannot read which screens declare a reachedWhen signal.` };
   }
-  const rawFloor = await deps.fs.readFile(EVIDENCE_FLOOR_PATH);
+  const rawFloor = await projectFs(deps).readFile(EVIDENCE_FLOOR_PATH);
   if (rawFloor === null) {
     return { id, label, state: 'wired', nextStep: '' };
   }
@@ -523,7 +611,7 @@ async function collectReadinessSignals(deps: DoctorDeps): Promise<SurfaceReport>
   // screen are never the same screen. So docs pages get their own guidance.
   let docsPageIds: Set<string>;
   try {
-    const manifest = await parseDocsManifest(deps.fs);
+    const manifest = await parseDocsManifest(projectFs(deps));
     docsPageIds = new Set(manifest === null ? [] : manifest.pages.map((page) => page.pageId));
   } catch (error) {
     if (isFsReadError(error)) throw error;
@@ -569,7 +657,7 @@ async function collectReadinessSignals(deps: DoctorDeps): Promise<SurfaceReport>
 }
 
 async function collectWaivers(deps: DoctorDeps): Promise<SurfaceReport> {
-  const raw = await deps.fs.readFile(WAIVERS_PATH);
+  const raw = await projectFs(deps).readFile(WAIVERS_PATH);
   if (raw === null) {
     return {
       id: 'waivers',
@@ -596,7 +684,7 @@ async function collectOverlay(deps: DoctorDeps): Promise<SurfaceReport> {
   // that shows both bundlers is unknown because install will not guess which one serves it, and
   // no bundler at all is missing. This drives off the same string-aware recognizers install uses,
   // so a commented-out or quoted mention never reads as wired.
-  const plan = await planOverlay(deps.fs);
+  const plan = await planOverlay(projectFs(deps));
   if (plan.action === 'already-wired') {
     return { id: 'overlay', label: OVERLAY_LABEL, state: 'wired', nextStep: '' };
   }
@@ -710,7 +798,7 @@ const CODEX_LINKED_WORKTREE_SENTENCE =
   'This folder is a linked Git worktree. Codex reads the hooks file of the main checkout, so run usabl doctor there to see what Codex runs.';
 
 async function collectCodexStopHook(deps: DoctorDeps): Promise<SurfaceReport> {
-  const plan = await planCodex(deps.fs, deps.linkedWorktree === undefined ? {} : { linkedWorktree: deps.linkedWorktree });
+  const plan = await planCodex(projectFs(deps), deps.linkedWorktree === undefined ? {} : { linkedWorktree: deps.linkedWorktree });
   const row = codexStopHookRow(plan);
   if (row.state !== 'missing' && row.state !== 'drifted') {
     return row;
@@ -844,7 +932,7 @@ async function collectStopHook(deps: DoctorDeps): Promise<SurfaceReport> {
   //   write -> missing: the file itself is absent.
   //   refuse -> unknown: an unparseable, foreign, or ambiguous Stop hook usabl cannot
   //     recognize. Doctor cannot positively confirm, so unknown, never wired.
-  const plan = await planClaude(deps.fs);
+  const plan = await planClaude(projectFs(deps));
   if (plan.action === 'already-wired') {
     return { id: 'stop-hook', label: STOP_HOOK_LABEL, state: 'wired', nextStep: '' };
   }
@@ -916,7 +1004,7 @@ async function collectSkill(
   const id = skillId(host, skill);
   const label = skillLabel(host, skill);
   const install = skill.installCommand;
-  const plan = await planSkill(deps.fs, skill);
+  const plan = await planSkill(projectFs(deps), skill);
   if (plan.action === 'already-wired') {
     return { id, label, state: 'wired', nextStep: '' };
   }
@@ -945,8 +1033,8 @@ async function collectSkill(
 }
 
 async function collectCursor(deps: DoctorDeps): Promise<SurfaceReport> {
-  const uiFileGlobs = await readCursorUiFileGlobs(deps.fs, deps.configPath);
-  const plan = await planCursor(deps.fs, uiFileGlobs);
+  const uiFileGlobs = await readCursorUiFileGlobs(configAndProjectFs(deps), deps.configPath);
+  const plan = await planCursor(projectFs(deps), uiFileGlobs);
   if (plan.action === 'already-wired') {
     return { id: 'cursor', label: CURSOR_LABEL, state: 'wired', nextStep: '' };
   }
@@ -1000,7 +1088,7 @@ async function missingSubmodulesStep(
   what: { path: string; effect: string; command: string },
 ): Promise<string | null> {
   if ((state !== 'wired' && state !== 'unpinned') || raw === null || setsUpSubmodules(raw)) return null;
-  if (!(await hasSubmodules(deps.fs))) return null;
+  if (!(await hasSubmodules(projectFs(deps)))) return null;
   const rewrite =
     state === 'wired'
       ? 'it rewrites the file to the draft with the setting and keeps its engine pin.'
@@ -1021,7 +1109,7 @@ async function collectCi(deps: DoctorDeps, label: string): Promise<SurfaceReport
   //   unpinned -> drifted: the workflow is otherwise correct but still ships the sentinel, so
   //     it is not yet enforceable. Present but not wired is drift, with a pin next step.
   //   drifted -> drifted: any structural difference from the draft.
-  const raw = await deps.fs.readFile(USABL_GATE_WORKFLOW_PATH);
+  const raw = await projectFs(deps).readFile(USABL_GATE_WORKFLOW_PATH);
   const state = classifyGateWorkflow(raw);
   const submodules = await missingSubmodulesStep(deps, raw, state, {
     path: USABL_GATE_WORKFLOW_PATH,
@@ -1065,7 +1153,7 @@ async function collectCi(deps: DoctorDeps, label: string): Promise<SurfaceReport
 async function collectHistoryCi(deps: DoctorDeps, label: string): Promise<SurfaceReport> {
   // The same recognizer rules as the gate, from the draft install writes, for whichever branch the
   // file names. The history workflow is optional, so missing is information, not a fault.
-  const raw = await deps.fs.readFile(USABL_HISTORY_WORKFLOW_PATH);
+  const raw = await projectFs(deps).readFile(USABL_HISTORY_WORKFLOW_PATH);
   const state = classifyHistoryWorkflow(raw);
   const submodules = await missingSubmodulesStep(deps, raw, state, {
     path: USABL_HISTORY_WORKFLOW_PATH,
@@ -1108,7 +1196,7 @@ async function collectDocsCi(deps: DoctorDeps, label: string): Promise<SurfaceRe
   // The same recognizer rules as the app gate, from the draft install writes, for whichever branch
   // the file names. The docs gate is optional, as the history workflow is, so missing is
   // information, not a fault.
-  const raw = await deps.fs.readFile(USABL_DOCS_GATE_WORKFLOW_PATH);
+  const raw = await projectFs(deps).readFile(USABL_DOCS_GATE_WORKFLOW_PATH);
   const state = classifyDocsGateWorkflow(raw);
   const submodules = await missingSubmodulesStep(deps, raw, state, {
     path: USABL_DOCS_GATE_WORKFLOW_PATH,
@@ -1159,7 +1247,7 @@ interface BranchLabels {
 async function readBranchLabels(deps: DoctorDeps): Promise<BranchLabels> {
   const read = async (path: string): Promise<string | null> => {
     try {
-      return await deps.fs.readFile(path);
+      return await projectFs(deps).readFile(path);
     } catch (error) {
       if (!isFsReadError(error)) throw error;
       return null;
@@ -1281,6 +1369,11 @@ async function collectBranchRule(deps: DoctorDeps, target: BranchTarget): Promis
   // verified is the only wired mapping. not-applied is a confident absence (missing).
   // cannot-verify (gh missing, ambiguous 404, unreadable response) is unknown, because
   // doctor cannot positively confirm the setting and must not guess it is present or absent.
+  // A gate behind a link that leads out is not read, so usabl does not know which branch to check.
+  // It asks GitHub nothing, and the step is the one the ci rows give.
+  if (target.source === 'assumed' && target.refused !== undefined) {
+    return { id: 'branch-rule', label: branchRuleLabel(target), state: 'unknown', nextStep: outsideProjectStep(target.refused) };
+  }
   // The branch the gate workflow on disk runs on, or main, assumed, when no gate names one.
   // What the check says about the branch it read (main assumed, or another default branch on
   // GitHub) goes into the next step, so doctor never hides it behind a wired line.
@@ -1412,7 +1505,7 @@ async function collectWorkflowOwners(deps: DoctorDeps, branch: string): Promise<
     state: 'missing',
     nextStep: `${detail}. ${fix}`,
   });
-  const raw = await deps.fs.readFile(CODEOWNERS_PATH);
+  const raw = await projectFs(deps).readFile(CODEOWNERS_PATH);
   if (raw === null) {
     return missing(`No ${CODEOWNERS_PATH}`);
   }
@@ -1456,8 +1549,7 @@ async function collectWorkflowOwners(deps: DoctorDeps, branch: string): Promise<
   }
 
   // Every workflow file present, by its last matching rule.
-  const present = await deps.fs.glob(WORKFLOW_EXTENSIONS.map((ext) => `${WORKFLOWS_DIR}/*.${ext}`));
-  for (const file of [...present].sort()) {
+  for (const file of await workflowFiles(deps)) {
     const rule = rules.filter((candidate) => candidate.state(file) !== 'none').pop();
     if (rule === undefined) {
       return missing(`${CODEOWNERS_PATH} gives ${file} no owner`);
@@ -1540,7 +1632,8 @@ function couldBeSecondGate(files: readonly string[], docsGateRecognised: boolean
 // than one file defines the job, or when a file usabl cannot read could be the second one, so a
 // repository with one gate sees the report it saw before.
 async function collectRequiredJobs(deps: DoctorDeps): Promise<SurfaceReport | null> {
-  const files = [...(await deps.fs.glob(WORKFLOW_EXTENSIONS.map((ext) => `${WORKFLOWS_DIR}/*.${ext}`)))].sort();
+  const fs = projectFs(deps);
+  const files = await workflowFiles(deps);
   const defining: string[] = [];
   // The files with a usabl-policy job and no usabl-required job: the shape of a 0.2.0 gate.
   const policyOnly: string[] = [];
@@ -1549,9 +1642,10 @@ async function collectRequiredJobs(deps: DoctorDeps): Promise<SurfaceReport | nu
   for (const file of files) {
     let raw: string | null;
     try {
-      raw = await deps.fs.readFile(file);
+      raw = await fs.readFile(file);
     } catch (error) {
-      if (!isFsReadError(error)) throw error;
+      // A file behind a link that leads out of this folder makes the row unknown with the link step.
+      if (isOutsideProject(error) || !isFsReadError(error)) throw error;
       unreadable.push(file);
       continue;
     }
@@ -1660,7 +1754,7 @@ async function guardedPathSamples(
   const literalsWithNoFile: string[] = [];
   for (const entry of entries) {
     const prefix = entry.path;
-    const present = await deps.fs.glob(prefix === '' ? ['**'] : [prefix, `${prefix}/**`]);
+    const present = await projectFs(deps).glob(prefix === '' ? ['**'] : [prefix, `${prefix}/**`]);
     samples.push(...present);
     if (!entry.glob) {
       const folder =
@@ -1700,7 +1794,7 @@ async function committedFiles(deps: DoctorDeps, prefix: string, present: string[
 // still requires an owner, so silence reads as green. Report it as drift so the disagreement is
 // loud, not something the next reviewer finds by luck.
 async function collectPolicyScope(deps: DoctorDeps): Promise<SurfaceReport> {
-  const codeownersRaw = await deps.fs.readFile(CODEOWNERS_PATH);
+  const codeownersRaw = await projectFs(deps).readFile(CODEOWNERS_PATH);
   if (codeownersRaw === null) {
     return {
       id: 'policy-scope',
@@ -1710,7 +1804,7 @@ async function collectPolicyScope(deps: DoctorDeps): Promise<SurfaceReport> {
     };
   }
   let guardedPaths: string[] = [];
-  const configRaw = await deps.fs.readFile(deps.configPath);
+  const configRaw = await readConfigText(deps);
   if (configRaw !== null) {
     try {
       const parsed: unknown = JSON.parse(configRaw);
@@ -1872,7 +1966,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<{ exitCode: 0; stdout
   // Engines are off or on, not wired or missing, so they print in a section of their own and never
   // move the surface counts in the header.
   const engines = await collectEngineReports({
-    readFile: (path) => deps.fs.readFile(path),
+    readFile: (path) => configAndProjectFs(deps).readFile(path),
     configPath: deps.configPath,
     env: deps.env,
     ...(deps.probeEnginePackage === undefined ? {} : { probePackage: deps.probeEnginePackage }),

@@ -18,10 +18,11 @@
  */
 import { execFile } from 'node:child_process';
 import type { BrowserContextOptions } from 'playwright';
-import { stat } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { lstat, stat } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { gitProcess } from './git-environment.js';
 import { readRegularText, type ReadRefusals } from './regular-file.js';
+import { heldInAnotherCase, trackedFile } from './tracked-file.js';
 import { promisify } from 'node:util';
 
 export const STORAGE_STATE_ENV_VAR = 'USABL_STORAGE_STATE';
@@ -37,11 +38,13 @@ export const SESSION_GITIGNORE_LINE = '.usabl/';
 /**
  * What git says about a path, for the one question that matters for a credential: could it be
  * committed? `ignored` is the only answer that lets a session file be written or loaded inside a
- * repository. `tracked` means git already holds the file, whatever .gitignore says. `outside`
- * means the path is not in this repository, so this repository cannot commit it. `unknown` means
- * git could not answer (no repository, or no git), and is never read as ignored.
+ * repository. `tracked` means git already holds the file, whatever .gitignore says, and
+ * `tracked-other-case` that it holds the file under a name in another letter case, on a file system that
+ * reads both names as one file. `outside` means the path is not in this repository, so this repository
+ * cannot commit it. `unknown` means git could not answer: no repository, no git, or another repository at
+ * a folder above the file holds it. It is never read as ignored.
  */
-export type GitIgnoreState = 'ignored' | 'tracked' | 'not-ignored' | 'outside' | 'unknown';
+export type GitIgnoreState = 'ignored' | 'tracked' | 'tracked-other-case' | 'not-ignored' | 'outside' | 'unknown';
 
 const execFileAsync = promisify(execFile);
 
@@ -51,6 +54,31 @@ function exitCodeOf(error: unknown): number | null {
   }
   const code = Reflect.get(error, 'code');
   return typeof code === 'number' ? code : null;
+}
+
+/**
+ * What git's index says about a file git ignores, by its name from the top folder. git compares a name
+ * letter by letter, and on macOS and Windows a file system reads .USABL and .usabl as one folder by
+ * default. So a file git tracks as .USABL/session/storage-state.json is at the saved session's path
+ * there, and it is the repository's, not the person's own. For .usabl/session/storage-state.json git says
+ * only that it ignores it, so this check is needed. git gave no error for the path, so no folder in it is
+ * a link.
+ */
+async function ignoredFileState(root: string, name: string): Promise<GitIgnoreState> {
+  const tracked = await trackedFile(root, name);
+  if (tracked === 'untracked') {
+    return 'ignored';
+  }
+  if (tracked !== 'tracked') {
+    return 'unknown';
+  }
+  try {
+    // This repository does not hold the name itself. When it holds none in another case, a repository in
+    // a folder above the file holds it, and usabl answers as it does for a submodule.
+    return (await heldInAnotherCase(root, name)) ? 'tracked-other-case' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
 }
 
 export async function gitIgnoreState(cwd: string, path: string): Promise<GitIgnoreState> {
@@ -81,10 +109,10 @@ export async function gitIgnoreState(cwd: string, path: string): Promise<GitIgno
   try {
     const git = gitProcess(root);
     await execFileAsync(git.file, ['check-ignore', '--quiet', '--', fromRoot], { cwd: root, env: git.env });
-    return 'ignored';
   } catch (error) {
     return exitCodeOf(error) === 1 ? 'not-ignored' : 'unknown';
   }
+  return ignoredFileState(root, fromRoot.split(sep).join('/'));
 }
 
 /**
@@ -98,10 +126,26 @@ export function sessionIgnoreProblem(state: GitIgnoreState, path: string): strin
   if (state === 'tracked') {
     return `git already tracks ${path}, so the session in it would be committed. Run git rm --cached ${path}, add the line ${SESSION_GITIGNORE_LINE} to .gitignore, and sign in again with usabl session.`;
   }
+  if (state === 'tracked-other-case') {
+    // git rm finds nothing under the usual name. With icase, git matches ASCII letters in any case, but
+    // not in the name of the folder the command runs in, and a few other letters read as ASCII ones on
+    // such a file system. So the text names a second step, from the top folder. There quotepath=off makes
+    // git print a letter outside ASCII as it is, not in an escaped form git rm does not find. The text
+    // never prints the name git holds, because that is the repository's text and not usabl's.
+    return (
+      `git already tracks ${path} under a name in another letter case, and this file system reads both names as one file, so the session in it would be committed. ` +
+      `Run git rm --cached ":(icase)${path}", commit the removal, and sign in again with usabl session. ` +
+      'If git says that no file matches, go to the top folder of the repository, list the names git holds with git -c core.quotepath=off ls-files, ' +
+      `and find the one that ends with ${path} in another letter case. Run git rm --cached with that name in that folder, commit the removal, and sign in again with usabl session.`
+    );
+  }
   if (state === 'not-ignored') {
     return `git does not ignore ${path}, so the session in it could be committed. Add the line ${SESSION_GITIGNORE_LINE} to .gitignore.`;
   }
-  return `usabl could not confirm that git ignores ${path}: this folder is not a git repository, or git is not installed. usabl keeps a session file only where git ignores it. Run usabl from the repository root.`;
+  return (
+    `usabl could not confirm that git ignores ${path}: this folder is not a git repository, git is not installed, or git failed, took too long, or gave no clear answer. ` +
+    'usabl keeps a session file only where git ignores it. Run usabl from the repository root. If it says this again there, run git status to see whether git works.'
+  );
 }
 
 // Group and other permission bits. Any of them set means another account on the machine can read
@@ -350,6 +394,32 @@ interface StorageStateOptions {
   trustedRef?: string | undefined;
   // Where the read of the saved session records its path when the path is not a regular file.
   refusals?: ReadRefusals;
+  // The Stop hook passes true. usabl then also refuses any saved session in CI, where other runs go on
+  // without it, and what is in the place of the session, as every run does outside CI. See
+  // savedSessionPlaceProblem. A stop never checks signed out while anything is at the path.
+  strictSavedSession?: boolean;
+}
+
+/**
+ * Why usabl refuses a saved session: what git says about it, a read that failed, a run in CI, a file or
+ * a link where its folder belongs, or a link at its path that leads nowhere.
+ */
+export type SessionRefusal = GitIgnoreState | 'unreadable' | 'ci' | 'not-a-folder' | 'dead-link';
+
+/**
+ * Something is at the saved session's path, or where its folder belongs, and usabl will not use it,
+ * because it may not be the person's own or because the run is in CI. A run that went on without it would
+ * check what a signed-out visitor sees. The Stop hook blocks on this error, and lets a stop go on after
+ * most others. The message is fixed text: it names only paths usabl chose. A session that is expired or
+ * not JSON raises a plain error, because git ignores that file, so it is the person's own.
+ */
+export class SavedSessionRefused extends Error {
+  constructor(
+    readonly refusal: SessionRefusal,
+    message: string,
+  ) {
+    super(message);
+  }
 }
 
 async function resolveFromEnvironment(options: StorageStateOptions): Promise<{ path: string; contents: StorageStateContents } | null> {
@@ -359,11 +429,20 @@ async function resolveFromEnvironment(options: StorageStateOptions): Promise<{ p
       return null;
     }
     const block = savedSessionBlock(options);
+    // Asked before the session is read, so a link with a session behind it gives the same answer. A stop
+    // asks in CI too, because git can put another file in place of the session there as anywhere else.
+    if (block === null || options.strictSavedSession === true) await refuseWhatIsInPlace(options.cwd);
     if (block !== null) {
+      if (options.strictSavedSession === true && (await savedSessionThere(options.cwd))) {
+        throw new SavedSessionRefused(
+          'ci',
+          `usabl will not use the saved session at ${SESSION_STATE_PATH}, because this run is in CI (the CI variable is set). Here only ${STORAGE_STATE_ENV_VAR} can sign in. Point it at a Playwright storage state JSON file, or unset CI if this is not a CI run.`,
+        );
+      }
       await reportSkippedSavedSession(options.cwd, block, options.warn);
       return null;
     }
-    return resolveSavedSession(options as typeof options & { cwd: string });
+    return resolveSavedSession({ ...options, cwd: options.cwd });
   }
   let raw: string;
   try {
@@ -414,6 +493,97 @@ async function reportSkippedSavedSession(
   );
 }
 
+function errorCode(error: unknown): unknown {
+  return typeof error === 'object' && error !== null ? Reflect.get(error, 'code') : undefined;
+}
+
+// Whether a link is at a path, something else, or nothing. It never follows the link. A lookup that
+// fails for another reason than a missing path is thrown.
+async function entryKind(path: string): Promise<'folder' | 'link' | 'file' | 'nothing'> {
+  try {
+    const found = await lstat(path);
+    if (found.isSymbolicLink()) return 'link';
+    return found.isDirectory() ? 'folder' : 'file';
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return 'nothing';
+    throw error;
+  }
+}
+
+// Whether a link leads to nothing: the target is missing, is below a file, or is the link itself.
+async function leadsNowhere(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return false;
+  } catch (error) {
+    const code = errorCode(error);
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') return true;
+    throw error;
+  }
+}
+
+/**
+ * What is in the place of the saved session, as the refusal of a run, or null when the place is usable.
+ * usabl keeps the session in real folders. git ignores them, and git may delete an ignored file to put a
+ * committed file or link in its place, with no message. So this check is needed: something else in the
+ * session's place does not mean that the person has no session, and a run must not read it that way.
+ *
+ * A file or a link at either folder is refused, wherever the link leads, and so is a link at the session
+ * file that leads nowhere. Who made it does not count, and git is not asked, because git's index does not
+ * always hold what is there. The text is usabl's own: it names one of three fixed paths and no value.
+ */
+export async function savedSessionPlaceProblem(cwd: string): Promise<SavedSessionRefused | null> {
+  const refusal = (reason: 'not-a-folder' | 'dead-link', what: string, path: string): SavedSessionRefused => {
+    const [found, kept] = reason === 'dead-link' ? [`${what} that leads nowhere`, 'file'] : [what, 'folder'];
+    return new SavedSessionRefused(
+      reason,
+      `usabl cannot look for a saved session, because a ${found} is at ${path}. usabl keeps the session in a ${kept} there. ` +
+        `If git put the ${what} in place, it may have deleted a saved session to do so. ` +
+        `Remove the ${what}, with git rm if git tracks it. Then run usabl session again if a screen here needs a sign-in.`,
+    );
+  };
+  // The outer folder first.
+  for (const path of ['.usabl', SESSION_STATE_DIR]) {
+    const kind = await entryKind(join(cwd, path));
+    if (kind === 'nothing') return null;
+    if (kind !== 'folder') return refusal('not-a-folder', kind === 'link' ? 'symbolic link' : 'file', path);
+  }
+  const file = join(cwd, SESSION_STATE_PATH);
+  const dead = (await entryKind(file)) === 'link' && (await leadsNowhere(file));
+  return dead ? refusal('dead-link', 'symbolic link', SESSION_STATE_PATH) : null;
+}
+
+// Whether anything is at the saved session's path. A path usabl cannot look up counts, because a session
+// may be there.
+async function savedSessionThere(cwd: string): Promise<boolean> {
+  try {
+    return (await entryKind(join(cwd, SESSION_STATE_PATH))) !== 'nothing';
+  } catch {
+    return true;
+  }
+}
+
+function unreadableSession(): SavedSessionRefused {
+  return new SavedSessionRefused(
+    'unreadable',
+    `usabl cannot read the saved session at ${SESSION_STATE_PATH}. Check its permissions, or delete it and sign in again with usabl session.`,
+  );
+}
+
+type SavedSessionOptions = StorageStateOptions & { cwd: string };
+
+// Refuses the run when something is in the place of the saved session.
+async function refuseWhatIsInPlace(cwd: string): Promise<void> {
+  let problem: SavedSessionRefused | null;
+  try {
+    problem = await savedSessionPlaceProblem(cwd);
+  } catch {
+    // A session may be there, and usabl cannot look.
+    throw unreadableSession();
+  }
+  if (problem !== null) throw problem;
+}
+
 /**
  * The session file `usabl session` saved, checked the same way the variable's file is, plus one
  * rule of its own: it sits inside the repository, so it is used only when git ignores it. A file
@@ -421,30 +591,20 @@ async function reportSkippedSavedSession(
  * away from a pull request, and in a CI checkout it can only be there because someone committed
  * it. A file other users can read is used, with a warning that names the fix.
  */
-async function resolveSavedSession(options: {
-  cwd: string;
-  now?: number;
-  gitIgnoreState?: (cwd: string, path: string) => Promise<GitIgnoreState>;
-  warn?: (line: string) => void;
-  refusals?: ReadRefusals;
-}): Promise<{ path: string; contents: StorageStateContents } | null> {
+async function resolveSavedSession(options: SavedSessionOptions): Promise<{ path: string; contents: StorageStateContents } | null> {
   const absolute = join(options.cwd, SESSION_STATE_PATH);
   let raw: string;
   try {
     // A pipe at the path is refused without waiting, never read as an empty file.
     raw = await readRegularText(absolute, { name: SESSION_STATE_PATH, ...(options.refusals === undefined ? {} : { refusals: options.refusals }) });
   } catch (error) {
-    if (typeof error === 'object' && error !== null && Reflect.get(error, 'code') === 'ENOENT') {
-      return null;
-    }
-    throw new Error(
-      `usabl cannot read the saved session at ${SESSION_STATE_PATH}. Check its permissions, or delete it and sign in again with usabl session.`,
-    );
+    if (errorCode(error) === 'ENOENT') return null;
+    throw unreadableSession();
   }
   const ignoreState = await (options.gitIgnoreState ?? gitIgnoreState)(options.cwd, SESSION_STATE_PATH);
   const ignoreProblem = sessionIgnoreProblem(ignoreState, SESSION_STATE_PATH);
   if (ignoreProblem !== null) {
-    throw new Error(`usabl will not use the saved session: ${ignoreProblem}`);
+    throw new SavedSessionRefused(ignoreState, `usabl will not use the saved session: ${ignoreProblem}`);
   }
   let parsed: unknown;
   try {

@@ -8,6 +8,11 @@
  * judge the pull request head would pick the target. So the real store refuses a link at the
  * folder or the file, writes a temp file opened with no-follow and exclusive create, and renames
  * it into place, as the session pin store does.
+ *
+ * The read keeps the same rule. The tree id a receipt is checked against does not cover every file
+ * a link can reach, so a receipt behind a link of any kind, inside the repository or out, reads as
+ * no receipt. usabl never saves one there. symbolicLinkAt is the one check for both. The one-use
+ * bypass file is read here too, and by the same rule.
  */
 import { randomBytes } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
@@ -15,6 +20,8 @@ import { lstat, mkdir, open, rename, unlink, type FileHandle } from 'node:fs/pro
 import { basename, dirname, resolve } from 'node:path';
 import type { Receipt, Result } from '../contracts/index.js';
 import { readRegularText, type ReadRefusals } from '../deps/regular-file.js';
+import { symbolicLinkAt } from '../deps/symbolic-link.js';
+import { isSessionHash } from '../evidence/session-binding.js';
 import { boundField } from '../output/bounded-text.js';
 import { neutralize } from '../primitives/neutralize.js';
 import { frameUntrustedBlock } from './scrub.js';
@@ -104,6 +111,9 @@ function isReceipt(value: unknown): value is Receipt {
     // Absent in a receipt whose run judged no tip of the trusted branch, and in one an older usabl
     // saved. The Stop hook then answers from it only when it judges no tip either.
     (value['mainTip'] === undefined || typeof value['mainTip'] === 'string') &&
+    // Absent in a receipt saved before the session was recorded. The Stop hook answers from no such
+    // receipt.
+    (value['sessionHash'] === undefined || isSessionHash(value['sessionHash'])) &&
     typeof value['mintedAt'] === 'string'
   );
 }
@@ -178,21 +188,26 @@ export async function saveReceipt(
  * receipt carries so the Stop hook can tell whether it was minted under more debt than a session pinned.
  * `mainTip` is the tip of the trusted branch the run was also judged against, or null for none, so the
  * Stop hook answers from the receipt only while it would judge against the same tip.
+ * `sessionHash` is the session the run used (see src/evidence/session-binding.ts), so the Stop hook
+ * answers from the receipt only with the same one. All three go into the copy that is saved, never into
+ * the result, so no output holds them.
  */
 export function receiptToSave(
   result: Pick<Result, 'verdict' | 'receipt'>,
-  options: { ci: boolean; acceptedDebt?: string | null; mainTip?: string | null },
+  options: { ci: boolean; acceptedDebt?: string | null; mainTip?: string | null; sessionHash?: string | null },
 ): Receipt | null {
   if (options.ci || result.verdict !== 'verified' || result.receipt === null) {
     return null;
   }
   const debt = options.acceptedDebt ?? null;
   const tip = options.mainTip ?? null;
-  if (debt === null && tip === null) return result.receipt;
+  const session = options.sessionHash ?? null;
+  if (debt === null && tip === null && session === null) return result.receipt;
   return {
     ...result.receipt,
     ...(debt === null ? {} : { acceptedDebt: debt }),
     ...(tip === null ? {} : { mainTip: tip }),
+    ...(session === null ? {} : { sessionHash: session }),
   };
 }
 
@@ -212,53 +227,57 @@ async function lstatOrNull(path: string): Promise<Stats | null> {
 }
 
 /**
- * The real receipt file system, rooted at the repository root. Reads follow the plain path. Writes
- * never follow a link: the folder and the file are checked with lstat, a temp file in the same
- * folder is opened with O_NOFOLLOW and O_EXCL, and a rename puts it in place. A rename replaces
- * the name and never follows a link at the target.
+ * The real receipt file system, rooted at the repository root. The receipt and the bypass file are
+ * never read through a link: one at .usabl or at the file, inside the repository or out, reads as no
+ * file. A read of any other path follows the plain path. Writes never follow a link: the folder and the file are
+ * checked with lstat, a temp file in the same folder is opened with O_NOFOLLOW and O_EXCL, and a
+ * rename puts it in place. A rename replaces the name and never follows a link at the target.
  */
 export function makeReceiptFs(root: string, refusals?: ReadRefusals): ReceiptFs {
   return {
     readFile: async (path) => {
+      if ((path === RECEIPT_PATH || path === BYPASS_ONCE_PATH) && (await symbolicLinkAt(root, path)) !== null) return null;
       try {
         // A pipe at the receipt or the bypass file is refused without waiting. See regular-file.ts.
         return await readRegularText(resolve(root, path), { name: path, ...(refusals === undefined ? {} : { refusals }) });
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        // Nothing there, a path below a regular file, or a folder. Each file read here may be
+        // missing, and .usabl can be a file, so none of these ends a stop.
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') {
           return null;
         }
         throw err;
       }
     },
     mkdir: async (path) => {
+      const link = await symbolicLinkAt(root, path);
+      if (link !== null) {
+        throw new ReceiptWriteRefused(link, 'is a symbolic link');
+      }
       const absolute = resolve(root, path);
       const stats = await lstatOrNull(absolute);
       if (stats === null) {
         await mkdir(absolute, { recursive: true });
         return;
       }
-      if (stats.isSymbolicLink()) {
-        throw new ReceiptWriteRefused(path, 'is a symbolic link');
-      }
       if (!stats.isDirectory()) {
         throw new ReceiptWriteRefused(path, 'is not a folder');
       }
     },
     writeFile: async (path, contents) => {
+      const link = await symbolicLinkAt(root, path);
+      if (link !== null) {
+        throw new ReceiptWriteRefused(link, 'is a symbolic link');
+      }
       const absolute = resolve(root, path);
       const folder = dirname(absolute);
       const folderName = dirname(path);
       const folderStats = await lstatOrNull(folder);
-      if (folderStats?.isSymbolicLink() === true) {
-        throw new ReceiptWriteRefused(folderName, 'is a symbolic link');
-      }
       if (folderStats === null || !folderStats.isDirectory()) {
         throw new ReceiptWriteRefused(folderName, 'is not a folder');
       }
       const fileStats = await lstatOrNull(absolute);
-      if (fileStats?.isSymbolicLink() === true) {
-        throw new ReceiptWriteRefused(path, 'is a symbolic link');
-      }
       if (fileStats !== null && !fileStats.isFile()) {
         throw new ReceiptWriteRefused(path, 'is not a regular file');
       }

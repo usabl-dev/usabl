@@ -21,6 +21,13 @@
  */
 import { FAILSAFE_SCHEMA, load } from 'js-yaml';
 import { REQUIRED_GATE_JOB, USABL_DOCS_GATE_WORKFLOW_PATH, USABL_GATE_WORKFLOW_PATH } from './ci.js';
+import {
+  isOutsideProject,
+  outsideProjectFix,
+  outsideProjectProblem,
+  outsideProjectReadRule,
+  type OutsideProjectError,
+} from './project-files.js';
 import { isSafeBranchName, workflowTrigger } from './repo-git.js';
 
 // The gate triggers on pull requests into the branch its workflow file names, so that is the
@@ -38,12 +45,13 @@ export const REQUIRED_CHECK = REQUIRED_GATE_JOB;
  * because it could not read one. A target a gate names carries the line of that file that names the
  * branch, counted from 1. When the app gate names it, docsGateBranch is the branch a docs gate names
  * too, when there is one usabl can read. An assumed target carries the reason, whether a gate file is
- * there at all, and the step that would let usabl read the branch.
+ * there at all, and the step that would let usabl read the branch. refused is set when that file is
+ * behind a link usabl does not read through, so doctor can give the step its other rows give.
  */
 export type BranchTarget =
   | { name: string; source: 'gate'; line: number; docsGateBranch?: string }
   | { name: string; source: 'docs-gate'; line: number }
-  | { name: string; source: 'assumed'; reason: string; gatePresent: boolean; step: string };
+  | { name: string; source: 'assumed'; reason: string; gatePresent: boolean; step: string; refused?: OutsideProjectError };
 
 // The step when there is no gate workflow: install writes one for the default branch git names.
 const INSTALL_CI_STEP = 'Run "usabl install --ci" to write the gate for your default branch, then run "usabl install --branch-rule" again.';
@@ -155,6 +163,16 @@ export async function gateBranchTarget(readFile: (path: string) => Promise<strin
     } catch (error) {
       // Something is at the path, but usabl cannot read it, so the branch is unknown. That is never
       // a missing gate, and never a reason to move on to the next file.
+      if (isOutsideProject(error)) {
+        return {
+          name: PROTECTED_BRANCH,
+          source: 'assumed',
+          reason: `${outsideProjectProblem(error)}, and ${outsideProjectReadRule(error)}`,
+          gatePresent: true,
+          step: `${outsideProjectFix(error)}, then run "usabl install --branch-rule" again.`,
+          refused: error,
+        };
+      }
       const why = unreadableReason(error);
       if (why === null) throw error;
       return {

@@ -130,7 +130,7 @@ export function resolveCursorUiFileGlobs(uiFileGlobs: string[]): string[] {
   return uiFileGlobs.length > 0 ? uiFileGlobs : DEFAULT_CURSOR_UI_FILE_GLOBS;
 }
 
-export async function readCursorUiFileGlobs(fs: InstallFs, configPath: string): Promise<string[]> {
+export async function readCursorUiFileGlobs(fs: Pick<InstallFs, 'readFile'>, configPath: string): Promise<string[]> {
   const raw = await fs.readFile(configPath);
   if (raw === null) {
     return DEFAULT_CURSOR_UI_FILE_GLOBS;

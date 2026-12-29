@@ -163,6 +163,28 @@ describe('receipt-store', () => {
     expect(await loadReceipt(fs)).toBeNull();
   });
 
+  it('saves the session the run used in a copy, never in the result, and loads it back', async () => {
+    const fs = new MemoryReceiptFs();
+    const result = { verdict: 'verified' as const, receipt: { ...receiptFixture } };
+    for (const sessionHash of ['none', '0'.repeat(64)]) {
+      const receipt = receiptToSave(result, { ci: false, sessionHash });
+      expect(receipt).toEqual({ ...receiptFixture, sessionHash });
+      expect(result.receipt).toEqual(receiptFixture);
+
+      await saveReceipt(fs, receipt ?? receiptFixture);
+      expect(await loadReceipt(fs)).toEqual({ ...receiptFixture, sessionHash });
+    }
+    expect(receiptToSave(result, { ci: false, sessionHash: null })).toEqual(receiptFixture);
+  });
+
+  it('rejects a stored receipt whose session is not one usabl records', async () => {
+    const fs = new MemoryReceiptFs();
+    for (const sessionHash of ['', 'None', '0'.repeat(63), '0'.repeat(65), `${'0'.repeat(64)}\n`, 'A'.repeat(64), null, 0, {}]) {
+      fs.writeRaw(RECEIPT_PATH, JSON.stringify({ ...receiptFixture, sessionHash }));
+      expect(await loadReceipt(fs), JSON.stringify(sessionHash)).toBeNull();
+    }
+  });
+
   it('keeps .usabl state ignored by git', async () => {
     const gitignorePath = new URL('../../.gitignore', import.meta.url);
     const gitignore = await readFile(gitignorePath, 'utf8');
