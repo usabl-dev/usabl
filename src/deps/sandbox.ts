@@ -1,7 +1,8 @@
 /**
- * Chromium's sandbox for the scan browser: how to tell a launch that failed because the system
- * cannot provide the sandbox from a launch that failed for any other reason, and the refusal a run
- * gets when it requires the sandbox.
+ * Chromium's sandbox for the browsers usabl starts, the scan browser and the one `usabl session` opens:
+ * how to tell a launch that failed because the system cannot provide the sandbox from a launch that
+ * failed for any other reason, the one rule for what happens then, and the refusal a run gets when it
+ * requires the sandbox.
  *
  * The sandbox is what contains a page that exploits a bug in Chromium's renderer. Without it such
  * a page runs with the rights of the user running usabl. Whether it was on never changes a verdict.
@@ -66,6 +67,29 @@ export class BrowserSandboxRequiredError extends Error {
         'root with a seccomp profile that permits them. Run "usabl doctor" for details.',
     );
     this.name = 'BrowserSandboxRequiredError';
+  }
+}
+
+/**
+ * Starts a browser with Chromium's sandbox. Only a launch that failed because the system cannot
+ * provide the sandbox is tried again without it, and only when the policy allows that. With "require"
+ * it throws BrowserSandboxRequiredError instead. Any other failure, such as a missing Chromium or a
+ * crash, is thrown as it is.
+ */
+export async function launchWithSandbox<T>(
+  launch: (options: { chromiumSandbox: boolean }) => Promise<T>,
+  policy: BrowserSandboxPolicy,
+): Promise<{ browser: T; sandboxed: boolean }> {
+  try {
+    return { browser: await launch({ chromiumSandbox: true }), sandboxed: true };
+  } catch (error) {
+    if (!isSandboxLaunchFailure(error instanceof Error ? error.message : String(error))) {
+      throw error;
+    }
+    if (policy === 'require') {
+      throw new BrowserSandboxRequiredError();
+    }
+    return { browser: await launch({ chromiumSandbox: false }), sandboxed: false };
   }
 }
 

@@ -1007,7 +1007,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       configPath: opts.configPath,
       loadConfig: (path) => loadConfig(path),
       gitIgnoreState,
-      openBrowser: (url) => openSessionBrowser(url),
+      openBrowser: (url, options) => openSessionBrowser(url, options),
       waitForConfirmation: waitForPerson,
       out: (line) => {
         process.stdout.write(`${line}\n`);

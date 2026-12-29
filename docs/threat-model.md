@@ -3097,6 +3097,11 @@ browser and read the session.
   choice is made once per browser process, when it starts. With a trusted ref, `"require"` in
   either the working tree or the trusted-ref config wins, so a pull request cannot turn it off for
   its own scan.
+- The browser `usabl session` opens for a person to sign in follows the same rule, with
+  `browserSandbox` from the config the command reads. With `"auto"`, when Chromium cannot start its
+  sandbox, the browser starts without it, and the terminal says so and names `usabl doctor` before the
+  app opens, so the person knows before they sign in. With `"require"` no page opens, nothing is
+  saved, and the command exits 4. Any other launch failure is reported and not tried again.
 - A caller's own browser is the caller's. A page passed to `checkPage` or `adoptPage` comes from a
   browser usabl did not launch, so usabl does not change its flags, and its sandbox and its
   debugging channel are the caller's exposure. Playwright leaves the sandbox off unless the caller
@@ -3105,16 +3110,22 @@ browser and read the session.
 **Not handled:**
 
 - The fallback is a disclosure, not a control. On a system that cannot provide the sandbox, the
-  default still scans without it. A team that scans pages it does not trust should set
-  `"browserSandbox": "require"`.
+  default still scans, and still opens the app to sign in, without it. A team that opens pages it
+  does not trust should set `"browserSandbox": "require"`.
 - The sandbox limits what a renderer exploit can reach. It does not limit what a page can do by
   ordinary web means, such as sending requests with the session it was given.
 - The failure messages usabl recognizes are Chromium's Linux sandbox messages. A sandbox failure on
-  another system is reported as an ordinary launch failure, which is a coverage gap, and is not
-  retried without the sandbox.
+  another system is reported as an ordinary launch failure, which is a coverage gap for a scan and an
+  error for `usabl session`, and is not retried without the sandbox.
 
-**Status:** [x] Sandbox on by default, a disclosed fallback, a `"require"` refusal, and CDP over a
-pipe only. [ ] The default still scans without the sandbox where the system cannot provide one.
+**Tests:** `test/deps/browser-sandbox.test.ts` and `test/run.browser-sandbox.test.ts` (scans),
+`test/session/session-sandbox.test.ts` (each rule for `usabl session`, with a stand-in launcher), and
+`test/session/session-login.integration.test.ts` (the command line of the running sign-in browser,
+with a control that runs without the sandbox).
+
+**Status:** [x] Sandbox on by default for scans and for `usabl session`, a disclosed fallback, a
+`"require"` refusal, and CDP over a pipe only. [ ] The default still goes on without the sandbox where
+the system cannot provide one.
 
 ---
 

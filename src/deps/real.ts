@@ -15,7 +15,7 @@ import { normalizeAxeResults, type AxeRunResultBuckets } from '../providers/axe/
 import { carryPlaywrightPage, registerPlaywrightPage } from '../providers/engines/shared.js';
 import { createLiveResolver } from '../providers/rulepack/live-value.js';
 import { runAxeInIsolatedWorld } from './axe-world.js';
-import { BrowserSandboxRequiredError, isBrowserSandboxRefusal, isSandboxLaunchFailure, type BrowserSandboxPolicy } from './sandbox.js';
+import { BrowserSandboxRequiredError, isBrowserSandboxRefusal, launchWithSandbox, type BrowserSandboxPolicy } from './sandbox.js';
 import {
   blockedOriginLabel,
   decideRedirectResponse,
@@ -3641,21 +3641,10 @@ export function makeSharedBrowser(
     await which.process.close().catch(() => undefined);
   };
 
-  // Starts a process with Chromium's sandbox. Only a launch that failed because the system cannot
-  // provide the sandbox is tried again without it, and only when the run allows that. Any other
-  // failure, such as a missing Chromium or a crash, is reported as it is.
+  // Starts a process by the one sandbox rule every usabl browser follows. See launchWithSandbox.
   const launchHandle = async (policy: BrowserSandboxPolicy): Promise<ProcessHandle> => {
-    try {
-      return { process: await launch({ chromiumSandbox: true }), contextFailures: 0, sandboxed: true };
-    } catch (error) {
-      if (!isSandboxLaunchFailure(error instanceof Error ? error.message : String(error))) {
-        throw error;
-      }
-      if (policy === 'require') {
-        throw new BrowserSandboxRequiredError();
-      }
-      return { process: await launch({ chromiumSandbox: false }), contextFailures: 0, sandboxed: false };
-    }
+    const { browser, sandboxed } = await launchWithSandbox(launch, policy);
+    return { process: browser, contextFailures: 0, sandboxed };
   };
 
   // A process without the sandbox serves only runs that allow one. A run that requires the

@@ -3289,8 +3289,8 @@ tab, and saves the Playwright storage state. It refuses with exit 2 before the b
 again right before the write, unless git ignores the path, and the refusal names the line to add to
 `.gitignore` (`.usabl/`) or, for a tracked file, `git rm --cached`. The folder is made 0700 and the
 file 0600, written to a temporary name and renamed. It saves nothing, and says so, when the browser
-quits before usabl can read the session or the browser holds no cookies and no site storage. It
-prints only the path and how many cookies and sites the file holds. A run uses the saved file only
+quits before usabl can read the session or the browser holds no cookies and no site storage. That
+browser follows `browserSandbox` as a scan does (section 22). It prints only the path and how many cookies and sites the file holds. A run uses the saved file only
 when git ignores it: a file git tracks or would commit stops the run with no verdict (exit 4) and
 the fix. So does a file usabl cannot read, and one git gives no answer about, such as a file in a
 submodule at `.usabl` or `.usabl/session`. A file git tracks under a name in another letter case, such as
@@ -9170,8 +9170,9 @@ not blocking).
    type-check it first (section 11.2), and an MCP wrapper must do the same when it
    ships. `neutralize()` at every egress.
 10. Requirement files (design intake) added to the guarded set.
-11. The scan browser starts with Chromium's sandbox. Without one, the run says so, or refuses
-    with exit 4 when `browserSandbox` is `"require"` (section 22, threat model Threat 14).
+11. The scan browser, and the browser `usabl session` opens, start with Chromium's sandbox.
+    Without one, the command says so, or refuses with exit 4 when `browserSandbox` is `"require"`
+    (section 22, threat model Threat 14).
 
 ### What the scrub reads
 
@@ -9656,7 +9657,10 @@ Chromium's own sandbox message (for example `No usable sandbox!` or
 `Running as root without --no-sandbox is not supported`) counts; a missing Chromium, a missing library, or a crash is
 reported as it is and never triggers the fallback. The decision is made once per browser process,
 when it starts, so every page of that process shares it. The CLI and the overlay share this launch
-path. With a trusted ref, `"require"` in either the working tree or the trusted-ref
+path. The browser `usabl session` opens follows the same rule through the same function,
+`launchWithSandbox` in `src/deps/sandbox.ts`. With `"auto"` and no sandbox, the terminal says that the
+sandbox is off, and names `usabl doctor`, before the app opens. With `"require"` it opens no page,
+saves nothing, and exits 4. With a trusted ref, `"require"` in either the working tree or the trusted-ref
 `usabl.config.json` wins, so a pull request cannot turn a required sandbox off for its own scan.
 Any other value is refused when the config is read, and the refusal names the field.
 

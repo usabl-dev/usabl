@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The browser `usabl session` opens follows `browserSandbox`, as the scan browser does. It starts with
+  Chromium's sandbox. When Chromium cannot start its sandbox on this system, `"auto"`, the default,
+  opens the browser without it, says so in the terminal before the app opens, and names
+  `usabl doctor`. `"require"` opens no page, saves nothing, and exits with code 4.
+
 ## 0.3.1
 
 Version 0.3.1 adds a Stop hook and two skills for the Codex CLI, corrects the text of two findings, and fixes two keyboard focus faults in the browser inspector. It also sets clearer rules for the files usabl writes and for the saved sign-in session. [Release notes and upgrade steps](docs/releases/v0.3.1.md)
