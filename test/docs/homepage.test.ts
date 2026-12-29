@@ -37,7 +37,7 @@ it('shows both recorded results without scripts and links the current npm packag
     expect(await notes.getAttribute('href')).toBe(`https://github.com/usabl-dev/usabl/releases/tag/v${version}`);
     const sample = page.getByRole('figure', { name: 'Recorded checks on the usabl sample app' });
     expect(await sample.isVisible()).toBe(true);
-    expect(await sample.innerText()).toMatch(/10 new findings[\s\S]+After repair, usabl verified/);
+    expect(await sample.innerText()).toMatch(/10 new findings[\s\S]+After the fix, usabl verified/);
     expect(await sample.getByRole('radio').count()).toBe(0);
     expect(await page.locator('#example').innerText()).toMatch(/Regression[\s\S]+Verified/i);
     expect(await page.locator('#start').innerText()).toContain(`usabl@${version}`);
@@ -49,8 +49,8 @@ it('shows the recorded sample app findings before and after repair by keyboard',
   await onHomepage(async page => {
     const scan = page.getByRole('figure', { name: 'Recorded checks on the usabl sample app' });
     const rows = scan.getByRole('listitem');
-    const before = scan.getByRole('radio', { name: 'Before repair' });
-    const after = scan.getByRole('radio', { name: 'After repair' });
+    const before = scan.getByRole('radio', { name: 'Before the fix' });
+    const after = scan.getByRole('radio', { name: 'After the fix' });
     const summary = scan.getByRole('status');
     expect(await before.isChecked()).toBe(true);
     expect(await scan.locator('.run-summary').innerText()).toContain('4 screens, 10 new findings');
@@ -78,8 +78,8 @@ it('shows the recorded sample app findings before and after repair by keyboard',
 it('switches the finding and its fix by keyboard without losing focus', async () => {
   await onHomepage(async page => {
     const example = page.locator('#example');
-    const fixed = example.getByRole('radio', { name: 'Name restored' });
-    const broken = example.getByRole('radio', { name: 'Name removed' });
+    const fixed = example.getByRole('radio', { name: 'With a name' });
+    const broken = example.getByRole('radio', { name: 'Without a name' });
     expect(await broken.isVisible()).toBe(true);
     expect(await broken.isChecked()).toBe(true);
     expect(await example.getByRole('status').innerText()).toContain('Regression');
@@ -112,8 +112,8 @@ it('shows a focus outline on each selected label even without focus-visible', as
 it('gives screen readers one complete status sentence for each selection', async () => {
   await onHomepage(async page => {
     for (const [group, first, fixed, broken] of [
-      ['#sample', 'Before repair', 'Verified. 4 screens, 0 new findings.', 'Regression. 4 screens, 10 new findings.'],
-      ['#example', 'Name removed', 'Verified. The button is named Clear filters.', 'Regression. The button has no accessible name.'],
+      ['#sample', 'Before the fix', 'Verified. 4 screens, 0 new findings.', 'Regression. 4 screens, 10 new findings.'],
+      ['#example', 'Without a name', 'Verified. The button is named Clear filters.', 'Regression. The button has no accessible name.'],
     ] as const) {
       const section = page.locator(group);
       const status = section.getByRole('status');
