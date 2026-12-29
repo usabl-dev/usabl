@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
+
+Version 0.3.1 adds a Stop hook and two skills for the Codex CLI, corrects the text of two findings, and fixes two keyboard focus faults in the browser inspector. It also sets clearer rules for the files usabl writes and for the saved sign-in session. [Release notes and upgrade steps](docs/releases/v0.3.1.md)
+
+### Added
 
 - `usabl install --codex` writes a Stop hook for the Codex CLI to `.codex/hooks.json`. The hook
   runs `usabl stop-hook --codex`, which answers in the format Codex reads. Codex runs the hook
@@ -26,10 +30,48 @@
   sandbox, `.agents` is read-only for commands the agent runs, so run `usabl install --codex-skill`
   in your own terminal. The installer writes a file that is absent, changes nothing when the file
   matches, and refuses a file that differs. `usabl doctor` reports each skill on its own row.
+
+### Changed
+
+- usabl commands write the files they manage only inside the folder they run in, and never inside a
+  `.git` folder. `usabl install` and `usabl doctor` also read those files only there. A symbolic
+  link that leads out, or to a path that does not exist, is refused. `usabl init` and the two
+  `usabl verify` commands refuse every link at the files they write. `usabl baseline` and
+  `usabl floor prune` write through a link inside the folder only when the file there is already an
+  evidence floor. The [release notes](docs/releases/v0.3.1.md#files-and-links) list the rules.
+- `.usabl` and `.usabl/session` must be real folders, and git must ignore a saved session. When usabl
+  refuses what is there, `usabl check` ends with exit code 4 outside CI and the Stop hook blocks
+  once. For a session that has expired or is not valid JSON, the Stop hook lets the stop go on and
+  says NOT verified. The Stop hook and `usabl bypass` use a bypass file only when it is a real file that git does
+  not track.
+- The Stop hook blocks once when the `CI` variable is set and a saved session is there. `usabl check`
+  still skips a saved session in CI.
 - The [homepage](https://usabl-dev.github.io/usabl/) shows how a button loses
   its accessible name and what changes when the name is restored.
 - We welcome outside pull requests. The [contributor guide](docs/guides/make-a-contribution.md)
   covers setup, testing and review.
+
+### Fixed
+
+- A saved result answers a later stop only when the sign-in session is the same. A result an older
+  version saved is not used, so the first stop after the update runs a full check.
+- The menu focus finding (`pf-kebab-expanded-state`) no longer says that users cannot reach the
+  menu items. It says how the check opened the menu, what the rule expects, and where focus was
+  after the check's wait: on the toggle, in the menu, outside the menu, or not readable. When the
+  finding appears has not changed.
+- The silent change advisory (`voicing/silent-change`) no longer says that a screen reader user
+  hears nothing. It says that the page changed, names the three signals the check did not see, and
+  says that the check does not run a screen reader. Its fix starts with a check with a screen
+  reader. The fixed sentences come before the step or the control path, so they stay when a long
+  text is cut to its length limit. The coverage gap texts of this check and of a flow requirement
+  no longer say what a screen reader spoke. When the advisory appears has not changed.
+- The in-app inspector keeps keyboard focus where it says it is. **Move focus to it** now reads
+  which element holds focus before it reports the move or sets up the Escape shortcut. When the
+  element does not hold focus, the status says what happened, and the inspector removes any
+  `tabindex` it lent to the element. A refresh after a save no longer drops focus to the page:
+  focus stays on the row of the same finding, the same action in an open row, or the same header
+  control. When the finding is no longer listed, focus moves to the panel with a status message.
+  The inspector acts only when focus was inside it, so it never takes focus from the app.
 
 ## 0.3.0
 

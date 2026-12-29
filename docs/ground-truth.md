@@ -1,18 +1,18 @@
-# usabl 0.3.0 technical reference
+# usabl 0.3.1 technical reference
 
-This document describes [usabl 0.3.0 on npm](https://www.npmjs.com/package/usabl/v/0.3.0),
-released on 17 December 2026 for team pilots. It covers the engine, checks,
-configuration and reports. The [tagged source](https://github.com/usabl-dev/usabl/tree/v0.3.0)
+This document describes [usabl 0.3.1](https://www.npmjs.com/package/usabl/v/0.3.1),
+a release for team pilots. It covers the engine, checks,
+configuration and reports. The [tagged source](https://github.com/usabl-dev/usabl/tree/v0.3.1)
 defines the behavior of this release. Sections 20, 23, 24 and 25 include plans
 and proposed measurements. Section 28 distinguishes shipped checks from proposals.
 
 Start with the [quick start](../README.md#quick-start) or the
-[sample app](guides/proof-loop.md). See the [release notes](releases/v0.3.0.md)
+[sample app](guides/proof-loop.md). See the [release notes](releases/v0.3.1.md)
 for upgrade steps. To propose a change, read the
 [contribution guide](../CONTRIBUTING.md).
 
 usabl uses the Apache License 2.0. It ships as a JavaScript module for Node.js
-22 or later. The [package manifest](https://github.com/usabl-dev/usabl/blob/v0.3.0/package.json)
+22 or later. The [package manifest](https://github.com/usabl-dev/usabl/blob/v0.3.1/package.json)
 maps the `usabl` command to `./dist/cli.js`. The library entry points are
 `usabl`, `usabl/vite`, `usabl/webpack`, `usabl/playwright`, `usabl/docs` and
 `usabl/measure`.
@@ -89,7 +89,7 @@ The `usabl docs` command generates reports.
 
 ## 3. Scope
 
-### Included in 0.3.0
+### Included in 0.3.1
 
 - The core maps changed files to screens, checks policy, evaluates evidence
   and issues receipts for verified runs.
@@ -157,7 +157,7 @@ These are proposals. Section 28 lists the limits of the current checks.
 
 Preview findings can help a person decide what to test. They do not change
 the verdict. usabl also understands `model-judgment` findings in an input
-result, but 0.3.0 does not call an AI model to generate them. Section 16
+result, but 0.3.1 does not call an AI model to generate them. Section 16
 describes possible future uses, such as reviewing the meaning of image text.
 
 ### What this product will never do
@@ -193,7 +193,7 @@ describes possible future uses, such as reviewing the meaning of image text.
 
 ### Module map
 
-The [release source](https://github.com/usabl-dev/usabl/tree/v0.3.0/src)
+The [release source](https://github.com/usabl-dev/usabl/tree/v0.3.1/src)
 contains the modules below. The gate combines duplicate findings (section 9).
 
 ```
@@ -269,7 +269,7 @@ for package publication.
 
 ## 5. Contracts
 
-The [0.3.0 TypeScript declarations](https://github.com/usabl-dev/usabl/blob/v0.3.0/src/contracts/index.ts)
+The [0.3.1 TypeScript declarations](https://github.com/usabl-dev/usabl/blob/v0.3.1/src/contracts/index.ts)
 define the types exported by `usabl`. Use those definitions when writing an
 integration. The table explains what to look for.
 
@@ -296,7 +296,7 @@ tell you how many fixes a developer made.
 
 ## 6. Injected dependencies
 
-The [`Deps` interface](https://github.com/usabl-dev/usabl/blob/v0.3.0/src/contracts/index.ts#L1465)
+The [`Deps` interface](https://github.com/usabl-dev/usabl/blob/v0.3.1/src/contracts/index.ts#L1471)
 supplies a clock, browser, Git reader, file system, check runner, version
 information and requirements. A history reader can supply the evidence
 needed to track debt. The [dependency builder](../src/deps/build.ts)
@@ -322,7 +322,7 @@ lists the test commands.
 
 ## 7. Scan layers
 
-The [provider contract](https://github.com/usabl-dev/usabl/blob/v0.3.0/src/contracts/index.ts#L1715-L1789)
+The [provider contract](https://github.com/usabl-dev/usabl/blob/v0.3.1/src/contracts/index.ts#L1725-L1783)
 defines `ProviderContext`, `Provider` and `ProviderOutput`. A provider reads
 the page, screen, configuration and profile. Its `run` method returns
 `Promise<Draft[] | ProviderOutput>`. A structured output can include rule
@@ -3669,7 +3669,7 @@ selector matches pays nothing extra.
 scripted app screens, the browser checked the loading screen during pauses of
 1.8, 2.1 and 4.0 seconds. None of those runs reported a gap. Raising
 `readyTimeoutMs` could not help because the loading screen had already settled.
-In 0.3.0, a scripted app screen without a signal leaves a coverage gap.
+Since 0.3.0, a scripted app screen without a signal leaves a coverage gap.
 Choose a `reachedWhen` signal that only the intended screen can satisfy.
 
 `usabl init` recommends a signal for every surface it drafts when the application looks
@@ -8113,7 +8113,7 @@ Use Node.js 22 or later and Git 2.30 or later. In the app repository, install
 the package and the matching browser.
 
 ```bash
-npm install --save-dev --save-exact usabl@0.3.0
+npm install --save-dev --save-exact usabl@0.3.1
 npx usabl install --browser
 ```
 
@@ -10070,7 +10070,7 @@ imports it, and a test proves that. What exists:
   The [calibration source](../src/measure/calibration/usabl-source.ts) records
   `silent-change` outcomes and does not yet record `stop-role` outcomes.
   The corpus has stop-role cases, but that comparison reports `no-usabl-data`.
-- **Human validation.** The 0.3.0 release evidence contains no measured
+- **Human validation.** The release evidence contains no measured
   agreement from a real reader using this command. The repository's
   `promotedObligations` list is empty.
 
@@ -10097,9 +10097,9 @@ Credibility checks before publishing a recording:
 
 ## 27. Settled decisions
 
-| Topic | Status in 0.3.0 |
+| Topic | Status in 0.3.1 |
 |---|---|
-| Distribution | [usabl on npm](https://www.npmjs.com/package/usabl/v/0.3.0), Apache-2.0, Node.js 22 or later. |
+| Distribution | [usabl on npm](https://www.npmjs.com/package/usabl/v/0.3.1), Apache-2.0, Node.js 22 or later. |
 | Development | [Public repository](https://github.com/usabl-dev/usabl). [Outside contributions](../CONTRIBUTING.md) are welcome. |
 | Stack | TypeScript, Vitest, Playwright, Chromium and axe-core. |
 | Design systems | Eight PatternFly rules and seven RHDS rules. Sections 7.2 and 7.2.1 describe when they run. |
