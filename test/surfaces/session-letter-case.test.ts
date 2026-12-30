@@ -250,7 +250,8 @@ describe('a saved session git tracks under another letter case', { timeout: REAL
     const row = await sessionRow();
 
     expect(row).toContain('drifted');
-    expect(row).toContain('USABL_STORAGE_STATE names a file inside this repository that git already tracks, so the session in it could be committed.');
+    // A run refuses a tracked file with nothing to compare it with, and doctor gives that refusal alone.
+    expect(row).toContain('usabl will not use the session file USABL_STORAGE_STATE names: git tracks it, or a link on its path, and usabl found no commit on the trusted branch to compare it with.');
     expect(row).not.toContain(tree);
     expect(row).not.toContain('git cannot commit it');
   });

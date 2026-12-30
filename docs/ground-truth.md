@@ -3313,6 +3313,25 @@ sign-in, so the stop loads no page, uses and saves no receipt, and blocks once (
 them with the `CI` variable set too, where `usabl check` goes on, and it also refuses any saved session in
 CI. With nothing at the path, every run scans signed out.
 
+**A session file git tracks that the variable names.** A file no repository tracks is used as it is, and so
+is one that only an unrelated repository tracks. A file this repository tracks, in the index or in HEAD, is used only when it
+is the same as at the base: the trusted ref when the run has one, and otherwise the commit where the branch
+checked out in that working tree left the default branch git records for origin. So a team can commit a test
+session on purpose. The same holds in every working tree of the repository, for each link git tracks on the
+path, and for a name in another letter case on a file system that ignores letter case.
+
+The bytes compared are the bytes the run signs in with, line endings aside. A git LFS file is compared by the
+content its pointer names. usabl runs no git filter, so it refuses a file whose bytes on disk come from any
+other filter. It compares only the files of this repository. A file tracked in a repository inside this one,
+or in a repository this one is a submodule of, is refused. A file an unrelated repository tracks is used as
+it is.
+
+When a file is refused, the run stops with no verdict (exit 4), and the Stop hook blocks once. The message
+gives the cause: the file differs, a git filter is set for it, there is no base, another repository tracks
+it, or git gave no clear answer. Each is fixed text and prints no path. A trusted ref git cannot read ends
+the run with the same message as any other run with that ref. `src/deps/session-source.ts` holds the rule,
+`src/deps/session-base.ts` finds the base, and every command that signs in follows them.
+
 Two limits remain. usabl sees only what is at the path now: when git deleted a saved session and nothing
 is in its place, the run scans signed out, as when nobody saved one. And when git does not track a session
 file, or a link to one, usabl reads it as the person's own, also when it came with a branch.
@@ -6692,7 +6711,7 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
     process group.
 - Input that is not JSON: allow with "NOT verified - the stop hook got input it could not read, so the stop went through and nothing was checked on this stop.", then the step to check the hook command in `.claude/settings.json` or `.cursor/hooks.json`, run `usabl doctor`, and run `usabl check` before calling the change accessible. In Codex mode the step names only `.codex/hooks.json` and adds "If you change the hook, Codex skips it until each developer trusts it again with /hooks in Codex." The notice about a session id usabl cannot use names Codex's `session_id` and `usabl install --codex` in Codex mode.
 - An internal error: fail open with disclosure. The runner prints "NOT verified - stop hook error: ..." and allows, never a silent allow. Git failing to read the config at HEAD is such an error. A run that started and failed with no verdict, and with no diverged guarded file, prints "NO VERDICT: RUN FAILED (exit 4): usabl is not blocking this stop, but the run did not finish, so it proved nothing about this change." followed by "Next: run usabl check again, or check the change by hand, before you call this change accessible." and allows.
-- A saved session usabl refuses to use: block once. The stop loads no page, and uses and saves no receipt. The message opens "NOT verified - usabl did not use the saved session at .usabl/session/storage-state.json", then gives the reason, the fix, what clears it, and `usabl bypass`. When a file or a link is where the session's folder belongs, it opens "NOT verified - something other than a real folder is where usabl keeps the saved session" and says to remove what is there. It names `usabl bypass` only when `.usabl` is a real folder, because the command writes its file there. For a link at the session file that leads nowhere, the first words stay and the step is to remove the link. A continuation goes through with the same words. "Where the session comes from" lists what usabl refuses. A saved session that is expired or not JSON is an internal error instead, as above.
+- A saved session usabl refuses to use: block once. The stop loads no page, and uses and saves no receipt. The message opens "NOT verified - usabl did not use the saved session at .usabl/session/storage-state.json", then gives the reason, the fix, what clears it, and `usabl bypass`. When a file or a link is where the session's folder belongs, it opens "NOT verified - something other than a real folder is where usabl keeps the saved session" and says to remove what is there. It names `usabl bypass` only when `.usabl` is a real folder, because the command writes its file there. For a link at the session file that leads nowhere, the first words stay and the step is to remove the link. A refused file that `USABL_STORAGE_STATE` names blocks the same way: the message opens "NOT verified - usabl did not use the session file USABL_STORAGE_STATE names", and says not to unset the variable to clear the block. A continuation goes through with the same words. "Where the session comes from" lists what usabl refuses. A saved session that is expired or not JSON is an internal error instead, as above.
 - Where a person sees an allow's notice. Every allow writes its lines to stderr. Claude Code
   does not show the stderr of a Stop hook that exits 0, and sends its plain stdout to the debug
   log. So in the Claude protocol, an allow also writes one JSON object to stdout,
@@ -8034,7 +8053,9 @@ no IndexedDB, and no stored credential) is drifted. It is also drifted when git 
 the file (`git ls-files` and `git check-ignore`, and a name in another letter case on a file system that
 ignores letter case; a file outside the repository cannot be
 committed) or when its group or other permission bits are set, and the next step names every
-fix at once: the `.gitignore` line, `git rm --cached`, `chmod 600`, or `usabl session`. Doctor
+fix at once: the `.gitignore` line, `git rm --cached`, `chmod 600`, or `usabl session`. For a
+file the variable names, doctor first asks whether a run would refuse it (see "Where the session comes
+from"). When it would, the row is drifted and gives that refusal alone. Doctor
 reads the same expiry rule `usabl check` refuses on, so the two surfaces cannot disagree about
 one file. Doctor reports whether a session is set and never prints the variable's path or the
 file contents. The saved file's fixed path is printed, because usabl chose it. The CI state is classified by `classifyGateWorkflow`: `missing`, `wired` (two

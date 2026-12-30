@@ -168,7 +168,8 @@ sample, the checks blocked a change that introduced a barrier and verified the r
   webpack-dev-server. Other bundlers are unsupported.
 - usabl has not been load tested against a large fleet of applications.
 - Screens behind a login need a stored session. Run `npx usabl session` once to sign in
-  and save one (it needs `.usabl/` in `.gitignore`), or set `USABL_STORAGE_STATE`. usabl
+  and save one (it needs `.usabl/` in `.gitignore`), or set `USABL_STORAGE_STATE` to a file
+  outside the repository. usabl
   detects many sign-in pages and reports them as gaps, but not every kind.
 - The generated CI workflow builds the pull request in a job with no secrets and
   checks the built app in a separate job. The app must build to static files.

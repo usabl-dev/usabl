@@ -440,3 +440,98 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the CI gate and a saved 
     }
   });
 });
+
+// A small app with a sign-in form and the orders screen at one address.
+describe.skipIf(process.env.USABL_INTEGRATION !== '1')('a session file in the repository that USABL_STORAGE_STATE names', { timeout: 180_000 }, () => {
+  const FILE = 'auth/state.json';
+  let app: Server;
+  let repo: string;
+  let originalCwd: string;
+
+  beforeAll(async () => {
+    app = createServer((req, res) => {
+      const signedIn = (req.headers.cookie ?? '').split(/;\s*/).includes(COOKIE);
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(signedIn ? ORDERS : SIGN_IN.replace(/ {2}<label for="password">.*\n/u, ''));
+    });
+    await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', () => resolve()));
+    const base = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
+    repo = await mkdtemp(join(tmpdir(), 'usabl-session-variable-'));
+    await mkdir(join(repo, 'src'));
+    await writeFile(join(repo, '.gitignore'), '.usabl/\nauth/\n');
+    await writeFile(join(repo, 'src', 'App.tsx'), "import { Orders } from './Orders'\nexport const App = () => <Orders />\n");
+    await writeFile(join(repo, 'src', 'Orders.tsx'), 'export const Orders = () => <main />\n');
+    await writeFile(
+      join(repo, 'usabl.config.json'),
+      `${JSON.stringify({
+        appBaseUrl: base,
+        uiFileGlobs: ['src/**'],
+        discovery: { routerFile: 'src/App.tsx', wideBlastGlobs: [] },
+        surfaces: [{ id: 'orders', url: `${base}/orders`, files: ['src/Orders.tsx'] }],
+        guardedPaths: [],
+      })}\n`,
+    );
+    await git(repo, 'init', '--quiet', '--initial-branch=main');
+    await git(repo, 'config', 'user.name', 'usabl test');
+    await git(repo, 'config', 'user.email', 'test@usabl.invalid');
+    await git(repo, 'add', '.');
+    await git(repo, 'commit', '--quiet', '-m', 'base');
+    await git(repo, 'update-ref', 'refs/remotes/origin/main', 'main');
+    await git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    // The branch tracks a session file at the path the variable names.
+    await git(repo, 'checkout', '--quiet', '-b', 'change');
+    await mkdir(join(repo, 'auth'));
+    await writeFile(join(repo, FILE), '{"cookies":[],"origins":[]}\n');
+    await git(repo, 'add', '--force', '.');
+    await git(repo, 'commit', '--quiet', '-m', 'change');
+    await git(repo, 'checkout', '--quiet', 'main');
+    await mkdir(join(repo, 'auth'), { recursive: true });
+    await writeFile(
+      join(repo, FILE),
+      JSON.stringify({
+        cookies: [{ name: 'sid', value: 'SECRETPOISON', domain: '127.0.0.1', path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' }],
+        origins: [],
+      }),
+      { mode: 0o600 },
+    );
+    await appendFile(join(repo, 'src', 'Orders.tsx'), '// changed\n');
+  }, 60_000);
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => app.close(() => resolve()));
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    vi.stubEnv('CI', undefined);
+    vi.stubEnv('USABL_STORAGE_STATE', join(repo, FILE));
+    originalCwd = process.cwd();
+    process.chdir(repo);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    process.chdir(originalCwd);
+  });
+
+  it('signs in with a file git does not track, and refuses a tracked one the trusted branch does not hold', async () => {
+    const printed: string[] = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+      printed.push(String(chunk));
+      return true;
+    }) as typeof process.stdout.write);
+    expect(await main(['check'])).toBe(1);
+    expect(printed.join('')).toContain('button-name');
+
+    await git(repo, 'checkout', '--quiet', 'change');
+    printed.length = 0;
+    const outcome = await main(['check']).then(
+      (code) => `exit ${String(code)}: ${printed.join('')}`,
+      (error: unknown) => (error as Error).message,
+    );
+
+    expect(outcome).toContain('usabl will not use the session file USABL_STORAGE_STATE names');
+    expect(outcome).not.toContain('SECRETPOISON');
+  });
+});

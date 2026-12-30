@@ -25,6 +25,7 @@ import { makeHistoryGit } from "../history/git.js";
 import { makeFsGlob } from "./fs.js";
 import { readRegularText, type ReadRefusals } from "./regular-file.js";
 import { resolveStorageState, type EnvReader } from "./session.js";
+import { trustedSessionBase } from "./session-base.js";
 import { readDependencyVersion, readScannerVersions } from "./scanner-versions.js";
 import { UNREADABLE_SCANNER_VERSION } from "../evidence/receipt.js";
 import { hashSession } from "../evidence/session-binding.js";
@@ -244,6 +245,7 @@ export async function buildDeps(
     env: options.env ?? process.env,
     cwd,
     trustedRef: options.trustedRef,
+    trustedBase: trustedSessionBase(cwd, options.trustedRef),
     warn: options.warn ?? ((line) => process.stderr.write(`${line}\n`)),
     ...(options.refusals === undefined ? {} : { refusals: options.refusals }),
     ...(options.strictSavedSession === undefined ? {} : { strictSavedSession: options.strictSavedSession }),

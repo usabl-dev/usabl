@@ -35,7 +35,8 @@ const MAX_LIST_BYTES = 512 * 1024 * 1024;
  */
 export type TrackedFile = 'tracked' | 'untracked' | 'outside' | 'unknown';
 
-async function holdsGitEntry(folder: string): Promise<boolean> {
+/** Whether a folder is the top of a repository, as git reads it: it has a .git entry. */
+export async function holdsGitEntry(folder: string): Promise<boolean> {
   try {
     await lstat(join(folder, '.git'));
     return true;
@@ -81,7 +82,7 @@ async function indexNames(top: string, path: string | null): Promise<string[]> {
 
 // Whether the file system that holds the repository ignores letter case, as macOS and Windows do by
 // default: .GIT then opens .git.
-async function ignoresCase(top: string): Promise<boolean> {
+export async function ignoresCase(top: string): Promise<boolean> {
   try {
     const [usual, other] = await Promise.all([lstat(join(top, '.git'), { bigint: true }), lstat(join(top, '.GIT'), { bigint: true })]);
     return usual.dev === other.dev && usual.ino === other.ino;
@@ -98,14 +99,26 @@ async function ignoresCase(top: string): Promise<boolean> {
  * when git fails.
  */
 export async function heldInAnotherCase(top: string, name: string): Promise<boolean> {
-  if (!(await ignoresCase(top))) return false;
+  return (await otherCaseNames(top, name)).length > 0;
+}
+
+async function otherCaseNames(top: string, name: string): Promise<string[]> {
+  if (!(await ignoresCase(top))) return [];
   const key = foldName(name);
-  return (await indexNames(top, null)).some((held) => held !== name && foldName(held) === key);
+  return (await indexNames(top, null)).filter((held) => held !== name && foldName(held) === key);
+}
+
+/**
+ * Every name the index of the repository at a top folder holds for a path: the path's own name, a name
+ * below it when git tracks a folder there, and the same name in another letter case where the file system
+ * ignores letter case. The name is from the top folder, with forward slashes. It throws when git fails.
+ */
+export async function namesHeld(top: string, name: string): Promise<string[]> {
+  return [...(await indexNames(top, name)), ...(await otherCaseNames(top, name))];
 }
 
 async function indexHolds(top: string, file: string): Promise<boolean> {
-  const name = relative(top, file).split(sep).join('/');
-  return (await indexNames(top, name)).length > 0 || (await heldInAnotherCase(top, name));
+  return (await namesHeld(top, relative(top, file).split(sep).join('/'))).length > 0;
 }
 
 export async function trackedFile(projectFolder: string, path: string): Promise<TrackedFile> {

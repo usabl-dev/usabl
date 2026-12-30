@@ -2835,6 +2835,14 @@ it, or if usabl prints any of it in output, an error, or a Result.
   session, and that git ignores, is used by both. A session that is expired or not JSON is the person's
   own: it ends the hook with an error, which allows the stop and says NOT verified. With nothing at the
   path, and no file or link where a folder above it belongs, a stop checks signed out.
+- The variable: a file this repository tracks that `USABL_STORAGE_STATE` names, and each link it tracks on
+  the path, is used only when it is the same as at the trusted ref, or with none as at the commit where the
+  branch left the default branch git records for origin. That holds in every working tree of the
+  repository. A file tracked in a repository inside this one, or in one this one is a submodule of, is
+  refused. usabl compares the bytes the run signs in with, and walks the path as the system opens it. On a
+  refusal, `usabl check` and `usabl baseline` stop with no verdict, the Stop hook blocks once, and doctor
+  gives the same reason. A file no repository tracks, which is what a CI workflow normally sets from a
+  secret, is used as it is. Keep the session file outside the repository.
 - Permissions: the folder is 0700 and the file 0600, written to a temporary name and renamed so a
   looser mode left by an older file is replaced. A run that finds looser bits warns with
   `chmod 600`; doctor reports the file as drifted.
@@ -2861,7 +2869,9 @@ stored receipt answers only the same session, and no output holds the hash),
 `test/surfaces/stop-hook-session-place.test.ts` (a file or a link in the place of a saved session stops
 the hook and `usabl check`), `test/surfaces/session-letter-case.test.ts` (a session git tracks under
 another letter case stops `usabl check`, `usabl baseline`, the hook, and `usabl session`, doctor names it,
-and the step in the message works; the file system is a stand-in), `test/doctor/doctor.test.ts` (each
+and the step in the message works; the file system is a stand-in),
+`test/surfaces/session-variable-source.test.ts` (each rule for a file the variable names, for the hook,
+`usabl check`, `usabl baseline`, the dev overlay, and doctor), `test/doctor/doctor.test.ts` (each
 problem and every fix named, nothing printed),
 `test/install/ci.test.ts` (uploads), and `test/session/session-login.integration.test.ts` (a real
 login, then `usabl check` signed in, then doctor on mode 0644 and on a file git would commit).
