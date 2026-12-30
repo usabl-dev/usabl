@@ -13,12 +13,13 @@ import type { CoverageGap, Deps, EvidenceFloor, FloorEntry, Finding, Result, Usa
 import { buildFindings, TRUNCATED_WALK_RULE } from '../gate/index.js';
 import { coverageIncomplete, notEvaluatedCounts } from '../coverage/completeness.js';
 import { credentialKeyWords, ELEMENT_KEY_RULE, SCREEN_ID_KEY_RULE } from '../primitives/credential-query.js';
-import { computeIdentity, FLOOR_VERSION, identityKey, identitySchemeFor } from '../primitives/identity.js';
+import { computeIdentity, FLOOR_VERSION, identityKey, identitySchemeFor, isSourceMarked } from '../primitives/identity.js';
 import { sortBy } from '../primitives/sortKey.js';
 import { runWithFloorGaps } from '../run.js';
 import { EVIDENCE_FLOOR_PATH } from '../evidence/floor.js';
 import { heldFloor, linkedFloorRefusal, type HeldFloor, type LinkedFloorFs } from '../floor/linked.js';
 import { groupByScreen, isUnconfirmedAbsence, keptUnconfirmedLines, observeFloor } from '../floor/unconfirmed.js';
+import { leftOutSourceMarkedLines } from '../floor/source-marked.js';
 import { boundField } from '../output/bounded-text.js';
 import {
   HIDDEN_RULE_ID,
@@ -245,10 +246,20 @@ function unconfirmedCarry(previous: HeldFloor, scans: readonly Result[]): FloorE
   const seen = scans.map((scan) => observeFloor(scan.screens, scheme));
   // Either scan is enough: a scan that could not show the part of the page rendered did not see
   // the barrier go away, whatever the other scan saw. An entry for a cut short walk is never
-  // carried: the gate reads it as a gap, and this command is the one that removes it.
+  // carried: the gate reads it as a gap, and this command is the one that removes it. Nor is an
+  // entry saved with a source marker in its key: it matches nothing, so it would stay for good and
+  // accept nothing. See sourceMarkedIn.
   return previous.floor.entries.filter(
-    (entry) => entry.rule !== TRUNCATED_WALK_RULE && seen.some((observation) => isUnconfirmedAbsence(entry, observation)),
+    (entry) =>
+      entry.rule !== TRUNCATED_WALK_RULE &&
+      !isSourceMarked(entry) &&
+      seen.some((observation) => isUnconfirmedAbsence(entry, observation)),
   );
+}
+
+/** The entries of the floor being replaced that were saved with source markers. None is written again. */
+function sourceMarkedIn(previous: HeldFloor): FloorEntry[] {
+  return previous.kind === 'floor' ? previous.floor.entries.filter(isSourceMarked) : [];
 }
 
 /**
@@ -841,6 +852,7 @@ export async function runBaseline(
           unplacedFileLines([first.coverage, second.coverage]),
         ),
         ...dueLine(opts.due, stable.entries.length, carried.length),
+        ...leftOutSourceMarkedLines(sourceMarkedIn(previous), opts.due !== undefined),
       ].join('\n'),
     };
   }
@@ -858,6 +870,7 @@ export async function runBaseline(
     message: [
       formatSuccessReport(floor.entries.length, stable.intermittent, carried),
       ...dueLine(opts.due, stable.entries.length, carried.length),
+      ...leftOutSourceMarkedLines(sourceMarkedIn(previous), opts.due !== undefined),
     ].join('\n'),
   };
 }

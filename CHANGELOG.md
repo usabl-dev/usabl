@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A recorded entry has the same key with the overlay plugin on, with it off, and on a production build.
+  usabl leaves the attributes `data-source-file` and `data-source-line` out of the key. The overlay
+  plugins add them in development, and a docs renderer can write them too. Findings still name their
+  source file and line. Entries without those attributes keep their keys.
+- **To do if you recorded entries with the overlay on:** look in `.usabl-evidence.json` for an
+  `elementKey` that contains `data-source-line` or `data-source-file`. Such an entry matches no finding,
+  so its accessibility barrier blocks as new. Run `usabl baseline` once to record it again, and set its
+  due date again if it had one. For a waiver with such a key, copy the new key from
+  `usabl check --json`. The text output, the pull request comment and the overlay name
+  `usabl baseline` for these entries. The notice for a screen usabl could not confirm rendered still
+  names `usabl floor prune --unconfirmed`, which keeps them.
+
 ## 0.3.1
 
 Version 0.3.1 adds a Stop hook and two skills for the Codex CLI, corrects the text of two findings, and fixes two keyboard focus faults in the browser inspector. It also sets clearer rules for the files usabl writes and for the saved sign-in session. [Release notes and upgrade steps](docs/releases/v0.3.1.md)

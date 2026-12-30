@@ -290,3 +290,28 @@ describe('first seen', () => {
     expect(track.identities[0]!.firstSeen).toBe('2026-09-15T00:00:00.000Z');
   });
 });
+
+describe('an entry saved with a source marker in its key', () => {
+  const MARKED = {
+    screenId: 'clusters', layer: 'axe', rule: 'color-contrast',
+    elementKey: 'clusters|color-contrast|struct:unknown:p[data-source-line="15"]', identityBasis: 'structural' as const, count: 1,
+  };
+  const FLOOR = floorOf([MARKED, DIALOG]);
+  const run = (marked: number, over: Partial<HistoryRecord> = {}): HistoryRecord =>
+    recordOf(FLOOR, [fullScreen('clusters', [[MARKED, marked], [DIALOG, 0]])], over);
+  const later = { sourceTree: 'tree-b', commit: COMMIT_B, time: '2026-10-02T00:00:00.000Z' };
+
+  it('is never confirmed fixed by records that saw nothing at it, and the entry beside it still is', () => {
+    const track = trackDebt(FLOOR, [run(0), run(0, later)]);
+    const stateOf = (entry: typeof MARKED | typeof DIALOG) => track.identities.find((identity) => identity.id === identityId(entry));
+
+    expect(stateOf(MARKED)).toMatchObject({ state: 'open', accepted: 1, firstCount: null, lastCount: null });
+    expect(countAt(track.floor, identityKey(MARKED))).toBe(1);
+    expect(stateOf(DIALOG)).toMatchObject({ state: 'confirmed-fixed', accepted: 0 });
+  });
+
+  it('keeps the date a record first saw a barrier there, so its age is still known', () => {
+    const track = trackDebt(floorOf([MARKED]), [run(1), run(0, later)]);
+    expect(track.identities[0]).toMatchObject({ state: 'open', firstSeen: '2026-10-01T00:00:00.000Z' });
+  });
+});
