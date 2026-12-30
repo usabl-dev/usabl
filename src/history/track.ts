@@ -24,10 +24,13 @@
  * floor written again by baseline or prune is a new acceptance, made by a person, and starts a new
  * history. First-seen dates read every record, because the identity hash does not change.
  *
+ * An entry saved with a source marker in its key matches nothing, so a record that saw no barrier
+ * there shows no fix. No count recorded for one is followed, and it keeps its full count.
+ *
  * Pure: the same floor and records always give the same result.
  */
 import type { EvidenceFloor, FloorEntry } from '../contracts/index.js';
-import { FLOOR_VERSION, identityKey } from '../primitives/identity.js';
+import { FLOOR_VERSION, identityKey, isSourceMarked } from '../primitives/identity.js';
 import { canonicalize } from '../primitives/canonical.js';
 import { compareCodeUnits } from '../primitives/sortKey.js';
 import { floorHashOf, identityId, type HistoryIdentity, type HistoryRecord, type HistoryScreen } from './record.js';
@@ -82,13 +85,14 @@ export function trackDebt(floor: EvidenceFloor, appended: readonly HistoryRecord
   const identities: TrackedIdentity[] = floor.entries.map((entry) => {
     const id = identityId(entry);
     const trackable = floor.version >= FLOOR_VERSION && idUses.get(`${entry.screenId}\u0000${id}`) === 1;
+    const marked = isSourceMarked(entry);
     const sameFloor: Observation[] = [];
     let firstSeen: string | null = null;
     for (const record of records) {
       const observed = observationIn(record, entry, id, identitiesByScreen);
       if (observed === null) continue;
       if (firstSeen === null && observed.count > 0) firstSeen = record.time;
-      if (record.floorHash === hash) sameFloor.push(observed);
+      if (record.floorHash === hash && !marked) sameFloor.push(observed);
     }
     const tracked = trackable ? follow(entry.count, sameFloor) : { accepted: entry.count, state: 'open' as const };
     return {

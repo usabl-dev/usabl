@@ -24,6 +24,7 @@ import {
   isGradientContrastReview,
 } from '../primitives/gradient-contrast.js';
 import { UNCONFIRMED_HEADING, unconfirmedNotice } from './floor-notice.js';
+import { SOURCE_MARKED_HEADING, sourceMarkedNotice, sourceMarkedNotObservedLine, splitHeadroom, splitNotObserved } from './source-marked.js';
 import { FULL_LIST_NOTE, listFileNotes, MAX_LISTED_FILES } from './file-notes.js';
 import { NOTES_HEADING, screenNotes } from './notes.js';
 import { formatAppSourceLocation, formatDocsSourceLocation } from './source-location.js';
@@ -226,21 +227,27 @@ function isRecordedNotBlocking(finding: Finding): boolean {
  * barriers at an identity than are present, a new barrier can take the difference and be recorded
  * as debt somebody already accepted. Re-arming closes that. Blocking instead was rejected because
  * these counts track how many rows a live table renders.
+ *
+ * Entries saved with source markers match nothing, so neither reading applies to them. They are
+ * listed after the others, under their own heading, with `usabl baseline` as the step.
  */
 function renderFloorHeadroom(result: Result): string[] {
-  if (result.floorHeadroom.length === 0) {
-    return [];
+  const { unmarked, marked } = splitHeadroom(result);
+  const entriesWord = (count: number): string => `${count} entr${count === 1 ? 'y' : 'ies'}`;
+  const place = (entry: { screenId: string; rule: string }): string =>
+    `    ${boundField(neutralizePrintedText(entry.screenId), 'screenId')} - ` +
+    `${boundField(neutralizePrintedText(entry.rule), 'rule')}: `;
+  const lines: string[] = [];
+  if (unmarked.length > 0) {
+    lines.push(`  ${HEADROOM_HEADING}: ${entriesWord(unmarked.length)}`, ...HEADROOM_NOTE.map((note) => `    ${note}`));
+    for (const entry of unmarked) {
+      lines.push(`${place(entry)}floor records ${entry.recorded}, this run saw ${entry.observed}`);
+    }
   }
-  const lines = [
-    `  ${HEADROOM_HEADING}: ${result.floorHeadroom.length} entr${result.floorHeadroom.length === 1 ? 'y' : 'ies'}`,
-    ...HEADROOM_NOTE.map((note) => `    ${note}`),
-  ];
-  for (const entry of result.floorHeadroom) {
-    lines.push(
-      `    ${boundField(neutralizePrintedText(entry.screenId), 'screenId')} - ` +
-      `${boundField(neutralizePrintedText(entry.rule), 'rule')}: ` +
-      `floor records ${entry.recorded}, this run saw ${entry.observed}`,
-    );
+  if (marked.length > 0) {
+    const total = marked.reduce((sum, entry) => sum + entry.entries, 0);
+    lines.push(`  ${SOURCE_MARKED_HEADING}: ${entriesWord(total)}`, `    ${sourceMarkedNotice(total)}`);
+    for (const entry of marked) lines.push(`${place(entry)}${entriesWord(entry.entries)}`);
   }
   return lines;
 }
@@ -546,13 +553,17 @@ export function formatSummary(result: Result, verdictNote?: string): string {
     // does not carry.
     lines.push(`  accessibility exit code: ${result.accessibilityExitCode}`);
   }
-  if (result.paidDownCount > 0) {
+  const notObserved = splitNotObserved(result);
+  if (notObserved.unmarked > 0) {
     // An observation, not a conclusion. These identities were not seen on a screen that scanned
     // cleanly, which a fixed barrier produces and so does a table rendering no rows today.
     lines.push(
-      `  floor entries not observed this run: ${result.paidDownCount}` +
+      `  floor entries not observed this run: ${notObserved.unmarked}` +
       ' (if they were fixed, run usabl floor prune to re-arm)',
     );
+  }
+  if (notObserved.marked > 0) {
+    lines.push(`  ${sourceMarkedNotObservedLine(notObserved.marked)}`);
   }
   if (result.receipt) {
     lines.push(`  receipt: sourceTree ${result.receipt.sourceTree} @ ${result.receipt.mintedAt}`);

@@ -16,10 +16,14 @@
  * into or run in is never dropped: it is reported as an unchecked frame, named by its origin, with
  * the reason. The caller turns each one into a coverage gap.
  *
+ * axe is also kept from naming an element by the source attributes the overlay plugins add. See
+ * HIDE_SOURCE_ATTRIBUTES_FUNCTION.
+ *
  * This unit never mints a verdict. It returns what axe returned, and the frames it could not check.
  */
 import axe from 'axe-core';
 import type { CDPSession, Frame as PwFrame, Page as PwPage } from 'playwright';
+import { selectsSourceMarker, SOURCE_MARKER_ATTRIBUTES } from '../primitives/source-markers.js';
 
 /** The world axe runs in, in every frame. */
 export const AXE_WORLD = 'usabl-axe';
@@ -161,11 +165,47 @@ async function createWorld(target: FrameTarget): Promise<number> {
   return contextId;
 }
 
+/**
+ * Makes axe build its selectors as if the elements had no source attributes.
+ *
+ * Before a run, axe counts every tag, class, and attribute on the page and keeps the counts in
+ * `axe._selectorData`. It uses an attribute in a selector only when the counts hold it. So the counts
+ * for the source attributes are taken out as axe stores them, and every selector comes out as it
+ * would on a page served without them. This changes one object in usabl's own world. The elements
+ * keep their attributes, so the page sees no change and the report can still read the source line.
+ *
+ * The property is not part of axe's public interface. RUN_PARTIAL_FUNCTION fails the run when axe
+ * did not store its counts here, and the run fails when a selector in the final result selects on a
+ * source attribute (see namesBySourceAttribute), so an axe that works another way is a gap, never a
+ * wrong selector.
+ */
+export const HIDE_SOURCE_ATTRIBUTES_FUNCTION = `function (names) {
+  let current;
+  axe.usablHidSourceAttributes = false;
+  Object.defineProperty(axe, '_selectorData', {
+    configurable: true,
+    enumerable: true,
+    get: () => current,
+    set: (data) => {
+      const counts = data === null || typeof data !== 'object' ? null : data.attributes;
+      if (counts !== null && typeof counts === 'object') {
+        for (const selector of Object.keys(counts)) {
+          if (names.some((name) => selector.startsWith(name + '='))) delete counts[selector];
+        }
+        axe.usablHidSourceAttributes = true;
+      }
+      current = data;
+    },
+  });
+}`;
+
 async function loadAxe(target: FrameTarget, contextId: number): Promise<void> {
   // A fresh copy for every run. A copy left from a run that timed out still holds its running
   // flag, and axe refuses to start while it is set.
   const loaded: unknown = await target.session.send('Runtime.evaluate', {
-    expression: `${axe.source};\ntypeof axe.runPartial === 'function'`,
+    expression:
+      `${axe.source};\n(${HIDE_SOURCE_ATTRIBUTES_FUNCTION})(${JSON.stringify(SOURCE_MARKER_ATTRIBUTES)});\n` +
+      "typeof axe.runPartial === 'function'",
     contextId,
     returnByValue: true,
   });
@@ -518,8 +558,12 @@ function findFrameUrl(tree: unknown, frameId: string): string | null {
 
 // Runs axe in a frame and takes the frame elements its result lists, in one call. The elements
 // are taken in the same task the run ends in, so no page task runs between the two.
-const RUN_PARTIAL_FUNCTION = `async function (context, options) {
+export const RUN_PARTIAL_FUNCTION = `async function (context, options) {
+  axe.usablHidSourceAttributes = false;
   const partial = await axe.runPartial(context, options);
+  if (axe.usablHidSourceAttributes !== true) {
+    throw new Error('usabl could not keep source attributes out of the selectors axe makes');
+  }
   const frames = partial !== null && typeof partial === 'object' && Array.isArray(partial.frames) ? partial.frames : [];
   const elements = frames.map((frame) => {
     try {
@@ -593,6 +637,22 @@ function isAxeResult(value: unknown): boolean {
     typeof value === 'object' &&
     !Array.isArray(value) &&
     ['violations', 'incomplete', 'passes', 'inapplicable'].every((bucket) => Array.isArray(getProp(value, bucket)))
+  );
+}
+
+// Whether any selector in a final axe result selects on a source attribute. A target holds one
+// selector per frame, and a list of them for a path into shadow roots. All four lists are read: the
+// passing elements are named the same way, so they show a changed axe on a page with no findings.
+function namesBySourceAttribute(results: unknown): boolean {
+  const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+  return ['violations', 'incomplete', 'passes', 'inapplicable'].some((bucket) =>
+    list(getProp(results, bucket)).some((rule) =>
+      list(getProp(rule, 'nodes')).some((node) =>
+        list(getProp(node, 'target'))
+          .flat()
+          .some((selector) => typeof selector === 'string' && selectsSourceMarker(selector)),
+      ),
+    ),
   );
 }
 
@@ -941,6 +1001,9 @@ export async function runAxeInIsolatedWorld(
     // A result that is not one would read as a page with no findings.
     if (!isAxeResult(results)) {
       throw new Error('axe finished its run on the page with no result usabl could read');
+    }
+    if (namesBySourceAttribute(results)) {
+      throw new Error('axe named an element by a source attribute, so usabl could not use its results');
     }
     return { results, uncheckedFrames: [...run.uncheckedFrames, ...unreached] };
   } finally {

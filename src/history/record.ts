@@ -17,7 +17,7 @@ import type { EvidenceFloor, FloorEntry, IdentityBasis, RenderEvidence, ScreenSc
 import { paydownConfirmed } from '../gate/index.js';
 import { canonicalHash, sha256 } from '../primitives/canonical.js';
 import { assertIso8601Utc } from '../primitives/iso8601.js';
-import { identityKey, identitySchemeFor } from '../primitives/identity.js';
+import { identityKey, identitySchemeFor, isSourceMarked } from '../primitives/identity.js';
 import { sortBy } from '../primitives/sortKey.js';
 import { describeIdProblem } from '../intake/id-grammar.js';
 import { observeFloor } from '../floor/unconfirmed.js';
@@ -135,6 +135,8 @@ export function buildRecord(input: RecordInput): HistoryRecord {
     for (const entry of entries) idCounts.set(identityId(entry), (idCounts.get(identityId(entry)) ?? 0) + 1);
     const identities: HistoryIdentity[] = [];
     for (const entry of entries) {
+      // Saved with a source marker in its key, so it matches nothing and its absence shows no fix.
+      if (isSourceMarked(entry)) continue;
       const id = identityId(entry);
       if (idCounts.get(id) !== 1) continue;
       const count = seen.observedCounts.get(identityKey(entry)) ?? 0;

@@ -7,7 +7,7 @@ import type { Deps, FloorEntry, UsablConfig } from '../contracts/index.js';
 import { EVIDENCE_FLOOR_PATH } from '../baseline/index.js';
 import { parseEvidenceFloor } from '../evidence/floor.js';
 import { linkedFloorRefusal, linkedFloorRule, type LinkedFloorFs } from './linked.js';
-import { identityKey, identitySchemeFor } from '../primitives/identity.js';
+import { identityKey, identitySchemeFor, isSourceMarked } from '../primitives/identity.js';
 import { sortBy } from '../primitives/sortKey.js';
 import { run } from '../run.js';
 import {
@@ -19,6 +19,7 @@ import {
   removedUnconfirmedLines,
   type UnconfirmedOnScreen,
 } from './unconfirmed.js';
+import { keptSourceMarkedLines } from './source-marked.js';
 import { checkGuard } from '../trust/guard.js';
 import { neutralize } from '../primitives/neutralize.js';
 import { boundField } from '../output/bounded-text.js';
@@ -86,6 +87,7 @@ function formatSuccessReport(
   keptUnscannedCount: number,
   keptUnconfirmed: UnconfirmedOnScreen[],
   removedUnconfirmed: UnconfirmedOnScreen[],
+  keptSourceMarked: readonly FloorEntry[],
 ): string {
   // Both numbers, and only the ones that happened. A prune that lowered a count without removing
   // an entry would otherwise report "removed 0 floor entries" over a real floor diff.
@@ -107,7 +109,7 @@ function formatSuccessReport(
   if (keptUnscannedCount > 0) {
     lines.push(`kept ${plural(keptUnscannedCount, 'floor entry', 'floor entries')} on screens this run did not scan cleanly.`);
   }
-  lines.push(...keptUnconfirmedLines(keptUnconfirmed));
+  lines.push(...keptUnconfirmedLines(keptUnconfirmed), ...keptSourceMarkedLines(keptSourceMarked));
   return lines.join('\n');
 }
 
@@ -204,7 +206,15 @@ export async function runFloorPrune(
     let keptUnscannedCount = 0;
     const keptUnconfirmed: FloorEntry[] = [];
     const removedUnconfirmed: FloorEntry[] = [];
+    const keptSourceMarked: FloorEntry[] = [];
     for (const entry of floor.entries) {
+      // Saved with a source marker in its key, so it matches nothing, whatever the page shows. Its
+      // absence is no pay-down, and baseline, not prune, is the command that replaces it.
+      if (isSourceMarked(entry)) {
+        keptEntries.push(entry);
+        keptSourceMarked.push(entry);
+        continue;
+      }
       // Keep entries for any screen we did not fully verify this run: not affected,
       // not scanned, or scanned with a coverage gap. Absence is not proof of a fix.
       if (!cleanlyScannedScreens.has(entry.screenId)) {
@@ -246,7 +256,11 @@ export async function runFloorPrune(
       return {
         exitCode: 0,
         wrote: false,
-        message: [formatNoopReport(), ...keptUnconfirmedLines(groupByScreen(keptUnconfirmed))].join('\n'),
+        message: [
+          formatNoopReport(),
+          ...keptUnconfirmedLines(groupByScreen(keptUnconfirmed)),
+          ...keptSourceMarkedLines(keptSourceMarked),
+        ].join('\n'),
         ...NOTHING,
         keptUnconfirmedCount,
       };
@@ -281,6 +295,7 @@ export async function runFloorPrune(
         keptUnscannedCount,
         groupByScreen(keptUnconfirmed),
         groupByScreen(removedUnconfirmed),
+        keptSourceMarked,
       ),
       prunedCount,
       loweredCount,
