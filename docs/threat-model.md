@@ -2243,8 +2243,9 @@ clickable `mailto:` link, a notification to a user who has access to the reposit
 link to a repository object. None of these can forge a verdict, close the untrusted-text
 frame, or leak engine data. Every page-derived value in the comment is now written as an
 inline code span under an engine-authored label, `element: `, `selector: `, `experience: `,
-`why: `, `fix: `, `source: `, `candidates: `, `ref: `, `reason: `, `observed: `,
-`element path: `, and `engine summary: `,
+`why: `, `fix: `, `source: `, `candidates: `, `ref: `, `reason: `, `observed: `, `element path: `,
+`failing element: `, `also needs a person to review: `, `review reason: `, `review check: `,
+`more to review: `, and `engine summary: `,
 inside the untrusted frame, whose markers stay outside the spans. GitHub's post-render
 filters skip code spans, so nothing in the value becomes a link, a mention, or a
 notification. The span is fenced with one more backtick than the longest run inside the
@@ -2375,7 +2376,8 @@ any file they add under a guarded directory, so a guarded path is text that auth
 Deciding by author does not survive either case, so these surfaces now decide by carrier too.
 
 The dev-server overlay's result endpoint frames each finding's text by carrier as well: the
-element path, name, role, and key, what a user experiences, why it matters, and the fix. Why and
+element path, name, role, and key, what a user experiences, why it matters, and the fix, and the
+element path, reason, and fix of each check in `needsReview`. Why and
 the fix used to be passed through unframed because a provider writes them, but for every axe rule
 without a curated note they are axe's failure summary, which quotes the page. The overlay client
 unwraps the frame before it shows a value and writes every value with `textContent`, so a person

@@ -79,6 +79,12 @@ export interface Finding extends Draft {
   elementKey: string | null; // null when identityBasis is 'count'
   identityBasis: IdentityBasis;
   status: 'new' | 'carried' | 'fixed' | 'waived';
+  // Failing findings only: the checks with this finding's identity that usabl could not decide, each
+  // with its own element, words, and evidence. A person must review them. They share the finding's
+  // status and waiver. The floor counts deterministic drafts, including these.
+  needsReview?: Draft[];
+  // Failures on other elements at this identity keep their own paths and evidence.
+  otherFailures?: Draft[];
   // Docs findings only: source mapping run() attaches after the gate. Absent on app findings and on
   // docs findings whose page closure could not be resolved. Presentation only, never gates.
   docsSource?: DocsSourceMapping;

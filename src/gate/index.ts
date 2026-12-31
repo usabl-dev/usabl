@@ -416,7 +416,9 @@ const CLASS_RANK: Record<Draft['evidenceClass'], number> = {
  * the drafts arrived in, because the last tie-break is the draft's own text.
  *
  * Class first, because only deterministic evidence gates and a surviving preview draft would
- * quietly disarm a barrier. Then the PatternFly layer, whose why and fix are written for the
+ * quietly disarm a barrier. Then confidence, a failure before a draft usabl could not decide, so the
+ * element, the words and the evidence a finding shows are those of a draft that has the confidence
+ * it reports. Rank failures by severity, then prefer the PatternFly layer. Its fixes are written for the
  * design system and read better than the generic axe wording. Then element path and layer, which
  * decide nothing about the verdict and exist only so the same inputs always render the same way.
  */
@@ -427,6 +429,8 @@ const SEVERITY_RANK: Record<Finding['severity'], number> = {
   minor: 3,
 };
 
+const CONFIDENCE_RANK: Record<Draft['confidence'], number> = { fail: 0, unverified: 1 };
+
 /**
  * Everything about a draft that two drafts at one identity can still differ on once class, layer,
  * element path and severity have tied. Canonical, so the key does not depend on the order a
@@ -434,7 +438,6 @@ const SEVERITY_RANK: Record<Finding['severity'], number> = {
  */
 function tieBreakKey(f: Finding): string {
   return canonicalize([
-    f.confidence,
     f.role,
     f.elementName,
     f.whatUserExperiences,
@@ -444,7 +447,9 @@ function tieBreakKey(f: Finding): string {
   ]);
 }
 
-function byPreference(a: Finding, b: Finding): number {
+// Saved entries and findingKey use the layer chosen by class, PatternFly preference,
+// path and layer name. Neither confidence nor severity changes that choice.
+function bySavedLayer(a: Finding, b: Finding): number {
   const byClass = CLASS_RANK[a.evidenceClass] - CLASS_RANK[b.evidenceClass];
   if (byClass !== 0) return byClass;
   const byLayer = Number(b.layer === 'pf') - Number(a.layer === 'pf');
@@ -453,55 +458,72 @@ function byPreference(a: Finding, b: Finding): number {
   // some distinct strings as equal, which would hand the choice back to arrival order.
   const byPath = compareCodeUnits(a.elementPath, b.elementPath);
   if (byPath !== 0) return byPath;
-  const byLayerName = compareCodeUnits(a.layer, b.layer);
-  if (byLayerName !== 0) return byLayerName;
-  // Worst severity wins the presentation. A reader who sees one row standing for several barriers
-  // should see the most serious of them, not whichever the scanner happened to report first.
+  return compareCodeUnits(a.layer, b.layer);
+}
+
+function byPreference(a: Finding, b: Finding): number {
+  const byClass = CLASS_RANK[a.evidenceClass] - CLASS_RANK[b.evidenceClass];
+  if (byClass !== 0) return byClass;
+  const byConfidence = CONFIDENCE_RANK[a.confidence] - CONFIDENCE_RANK[b.confidence];
+  if (byConfidence !== 0) return byConfidence;
   const bySeverity = SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity];
+  if (a.confidence === 'fail' && bySeverity !== 0) return bySeverity;
+  const byTarget = bySavedLayer(a, b);
+  if (byTarget !== 0) return byTarget;
   if (bySeverity !== 0) return bySeverity;
   // The last resort, and the one that makes the order total. Without it two drafts that tie on
-  // every field above but differ in prose, evidence or confidence still collapsed to whichever
+  // every field above but differ in prose or evidence still collapsed to whichever
   // arrived first, so the finding BYTES moved with arrival order even where the verdict did not.
   // Only drafts identical on every field compared here can tie now, and those are interchangeable.
   return compareCodeUnits(tieBreakKey(a), tieBreakKey(b));
 }
 
-/**
- * The confidence the collapsed finding carries, aggregated across the drafts it stands for rather
- * than inherited from whichever one won the presentation tie-break.
- *
- * `fail` dominates `unverified`. That is the verdict priority the engine already documents: a
- * blocking failure outranks missing coverage, because a real barrier is the actionable answer and
- * answering not_covered first would bury it. A definite barrier and an unconfirmed one at the same
- * identity means there is a definite barrier there.
- *
- * Aggregating here is what makes the verdict order independent. The representative's confidence is
- * a verdict input, so while it was inherited, one `fail` draft and one `unverified` draft at one
- * identity produced `regression` in one arrival order and `not_covered` in the other. Only drafts
- * of the winner's own class are aggregated, so advisory evidence can never raise the confidence of
- * a deterministic finding.
- */
-function aggregateConfidence(group: Finding[], evidenceClass: Draft['evidenceClass']): Draft['confidence'] {
-  const sameClass = group.filter((f) => f.evidenceClass === evidenceClass);
-  return sameClass.some((f) => f.confidence === 'fail') ? 'fail' : 'unverified';
+/** The draft inside a finding, without the identity and status the gate gave it. */
+function draftOf(finding: Finding): Draft {
+  const { elementKey: _elementKey, identityBasis: _identityBasis, status: _status, ...draft } = finding;
+  return draft;
 }
 
 /**
  * One finding standing for every draft that landed on one identity.
  *
- * The evidence of the drafts that did not win is folded in behind the winner's, so a PatternFly
- * why and fix does not erase the axe observation that identified the same control. Folding runs in
- * sorted order for the same reason the winner is chosen by a total order: the merged evidence must
- * not depend on arrival order either.
+ * The confidence is a verdict input, and it is the winner's own. `fail` dominates `unverified`: a
+ * definite barrier and an unconfirmed one at the same identity means there is a definite barrier
+ * there, and answering not_covered first would bury it. byPreference ranks a failure first inside
+ * the winner's class, so the winner fails exactly when any draft of its class does, whatever order
+ * the drafts arrived in. Class ranks above confidence, so advisory evidence can never raise the
+ * confidence of a deterministic finding.
+ *
+ * Under a failing winner, the drafts of its class that usabl could not decide are kept whole in
+ * `needsReview`, each with its own element, words and evidence. They are not findings, because a
+ * finding of their own would add to the counts, the receipt, the floor and what a waiver covers.
+ * They are already in the tally the floor is compared with.
+ *
+ * Only matching observations on the same element can fill gaps in its evidence.
+ * Keep failures on other elements separate so their evidence stays with its source.
  */
 function collapse(group: Finding[]): Finding {
   const sorted = [...group].sort(byPreference);
   const winner = sorted[0]!;
+  const layer = group.reduce((a, b) => bySavedLayer(a, b) <= 0 ? a : b).layer;
+  const needsReview: Draft[] = [];
+  const otherFailures: Draft[] = [];
   let evidence = winner.evidence;
-  for (const loser of sorted.slice(1)) {
-    evidence = mergeEvidence(evidence, loser.evidence);
+  for (const other of sorted.slice(1)) {
+    if (other.evidenceClass !== winner.evidenceClass) continue;
+    if (other.confidence !== winner.confidence) {
+      needsReview.push(draftOf(other));
+    } else if (other.elementPath === winner.elementPath) {
+      evidence = mergeEvidence(evidence, other.evidence);
+    } else if (other.confidence === 'fail') {
+      otherFailures.push(draftOf(other));
+    }
   }
-  return { ...winner, evidence, confidence: aggregateConfidence(group, winner.evidenceClass) };
+  return {
+    ...winner, layer, evidence,
+    ...(needsReview.length === 0 ? {} : { needsReview }),
+    ...(otherFailures.length === 0 ? {} : { otherFailures }),
+  };
 }
 
 /** Whether a waiver covers a finding: same rule, same screen, and a scope of '*' or its element key. */

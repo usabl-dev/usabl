@@ -9,7 +9,7 @@
  * it to its cap, and frames it, the way it does with every other field.
  */
 import type { Finding } from '../contracts/index.js';
-import { scrubOutboundData } from '../surfaces/scrub.js';
+import { scrubOutboundData, stripSelectorSecrets } from '../surfaces/scrub.js';
 import type { TextCap } from './bounded-text.js';
 import { formatAppSourceLocation, formatDocsSourceLocation } from './source-location.js';
 
@@ -178,7 +178,7 @@ export function elementPieces(finding: Finding): FindingPiece[] {
   const source = sourcePieces(finding);
   return [
     { label: 'element', value: elementWords(finding), cap: 'element' },
-    { label: 'selector', value: text(finding.elementPath) || 'not recorded', cap: 'selector' },
+    { label: 'selector', value: stripSelectorSecrets(text(finding.elementPath)) || 'not recorded', cap: 'selector' },
     ...(source.length > 0 ? source : [{ label: 'source', value: UNKNOWN_SOURCE, cap: 'source' } as const]),
   ];
 }

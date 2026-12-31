@@ -13,9 +13,12 @@ import { makeSharedBrowser, type RealBrowserOptions, type SharedBrowser } from '
 import { run } from '../run.js';
 import { unconfirmedNotice } from '../output/floor-notice.js';
 import { sourceMarkedNotice, splitHeadroom, splitNotObserved, type HeadroomSplit } from '../output/source-marked.js';
+import { boundField } from '../output/bounded-text.js';
+import { MAX_LISTED_FILES } from '../output/file-notes.js';
+import { needsReviewOf } from '../output/needs-review.js';
 import { overdueLine, overdueNextStep } from '../output/debt.js';
 import { hasKnownLimits, screenNotes } from '../output/notes.js';
-import { frameUntrusted, scrubResult } from './scrub.js';
+import { frameUntrusted, scrubResult, stripSelectorSecrets, stripUrlSecrets } from './scrub.js';
 import { neutralize } from '../primitives/neutralize.js';
 import { SANDBOX_OFF_NOTICE } from '../output/sandbox-notice.js';
 import { injectJsxSourceAttributes, shouldInjectJsxSource } from './vite-jsx-source.js';
@@ -47,6 +50,7 @@ export interface OverlayProjection {
     status: Result['findings'][number]['status'];
     confidence: Result['findings'][number]['confidence'];
     elementPath: string;
+    displayPath?: string;
     elementName: string | null;
     role: string | null;
     elementKey: string | null;
@@ -55,6 +59,10 @@ export interface OverlayProjection {
     why: string;
     fix: string;
     appSource: Result['findings'][number]['appSource'] | null;
+    // The checks at this identity that usabl could not decide, each on its own element. Empty when
+    // there are none. No count includes them.
+    needsReviewCount: number;
+    needsReview: Array<{ elementPath: string; whatUserExperiences: string; fix: string }>;
   }>;
   // The number of findings in this projection. The list is flat, one entry per finding, so this is
   // simply its length. There is no collapsing here and therefore no "showing N of M" to disclose.
@@ -410,7 +418,16 @@ export function projectOverlay(
       gaps: safe.coverage.gaps.map((gap) => ({ ref: gap.ref, state: gap.state, reason: frameUntrusted(gap.reason) })),
       nothingToCheck: safe.coverage.nothingToCheck,
     },
-    findings: safe.findings.map((finding) => {
+    findings: safe.findings.map((finding, index) => {
+      const rawPath = result.findings[index]?.elementPath;
+      const pathRewritten = rawPath !== undefined && rawPath !== finding.elementPath;
+      const reviews = needsReviewOf(finding);
+      const displayPath = stripSelectorSecrets(finding.elementPath);
+      // When credential scrubbing rewrote the selector (such as stripping a secret query),
+      // the scrubbed string could now match a different element on the page (for example
+      // <a href="/x"> instead of <a href="/x?secret=abc">). Omit the locator selector so the
+      // inspector never highlights a guess, while keeping displayPath for the Element block.
+      const locatorPath = pathRewritten ? '' : finding.elementPath;
       return {
         rule: finding.rule,
         screenId: finding.screenId,
@@ -419,7 +436,8 @@ export function projectOverlay(
         evidenceClass: finding.evidenceClass,
         status: finding.status,
         confidence: finding.confidence,
-        elementPath: frameUntrusted(finding.elementPath),
+        elementPath: frameUntrusted(locatorPath),
+        ...(displayPath === locatorPath ? {} : { displayPath: frameUntrusted(displayPath) }),
         elementName: finding.elementName === null ? null : frameUntrusted(finding.elementName),
         role: finding.role === null ? null : frameUntrusted(finding.role),
         elementKey: finding.elementKey === null ? null : frameUntrusted(finding.elementKey),
@@ -432,6 +450,12 @@ export function projectOverlay(
         why: frameUntrusted(finding.why),
         fix: frameUntrusted(finding.fix),
         appSource: finding.appSource ?? null,
+        needsReviewCount: reviews.length,
+        needsReview: reviews.slice(0, MAX_LISTED_FILES).map((check) => ({
+          elementPath: frameUntrusted(boundField(stripSelectorSecrets(check.elementPath), 'source')),
+          whatUserExperiences: frameUntrusted(boundField(stripUrlSecrets(check.whatUserExperiences), 'experience')),
+          fix: frameUntrusted(boundField(stripUrlSecrets(check.fix), 'fix')),
+        })),
       };
     }),
     findingsTotalCount: safe.findings.length,

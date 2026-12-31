@@ -217,6 +217,14 @@ describe('projectPrComment', () => {
     expect(markdown).not.toContain('Create cluster 21');
   });
 
+  it('omits a relative URL query from a keyboard stop selector', () => {
+    const stop = { ...makeStop(0, ''), announcement: [], elementPath: 'a[href="/docs?q=hidden"]' };
+    const result = baseResult({
+      screens: [{ screenId: 'help', url: 'https://app.local/help', stops: [stop], drafts: [], gaps: [], applicability: [], reachedSelectorPresent: null }],
+    });
+    expect(projectPrComment(result)).toContain('element path: `a[href="/docs"]`');
+  });
+
   it('distinguishes a fallback path from text observed at a keyboard stop', () => {
     const empty = { ...makeStop(0, ''), announcement: [], elementPath: 'section > a' };
     const blank = { ...makeStop(2, ''), elementPath: 'nav > a' };

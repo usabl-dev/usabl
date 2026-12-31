@@ -4,6 +4,7 @@
  * It must never mutate Result, mint a verdict, or pass through untrusted text unsanitized.
  */
 import type { CoverageGap, Finding, Result } from '../contracts/index.js';
+import { stripSelectorSecrets } from '../surfaces/scrub.js';
 import { neutralize } from '../primitives/neutralize.js';
 import { printableName } from '../primitives/tree-names.js';
 import { isJudgeDisclosure, judgeLine } from '../judge/disclosure.js';
@@ -15,7 +16,8 @@ import {
   gapHeadline,
   isBlockingBarrier,
 } from './disclosure.js';
-import { boundField } from './bounded-text.js';
+import { boundField, type TextCap } from './bounded-text.js';
+import { checkOrAbsence, elementOrAbsence, needsReviewHeadline, needsReviewOf } from './needs-review.js';
 import { additionalScreenNotice, ADVISORY_HEADING, ADVISORY_NOTE_SENTENCES, isAdvisoryFinding } from './disclosure.js';
 import { SANDBOX_OFF_NOTICE } from './sandbox-notice.js';
 import {
@@ -385,7 +387,37 @@ function renderFinding(finding: Finding, fixLabel: string): string[] {
   // Always printed. Most axe rules carry no curated note, so an absent fix is a common and
   // real state, and a missing line reads as a rendering bug rather than as an absence.
   lines.push(`        ${fixLabel}: ${fix}`);
+  lines.push(...renderNeedsReview(finding));
   return lines;
+}
+
+/**
+ * The checks this failing finding carries that usabl could not decide, each with its own element,
+ * reason, and what to check. The failing element is named first, so the two are never confused.
+ * Checks that say the same thing are printed once with every element under them, because a screen
+ * can carry one per button. At most MAX_LISTED_FILES are named, and the rest are counted.
+ */
+function renderNeedsReview(finding: Finding): string[] {
+  const items = needsReviewOf(finding);
+  if (items.length === 0) {
+    return [];
+  }
+  const printed = (text: string, cap: TextCap): string => boundField(neutralizePrintedText(text), cap);
+  const byWords = new Map<string, string[]>();
+  for (const item of items.slice(0, MAX_LISTED_FILES)) {
+    const words = [
+      `          ${printed(item.whatUserExperiences, 'experience')}`,
+      `            check: ${printed(checkOrAbsence(item), 'fix')}`,
+    ].join('\n');
+    byWords.set(words, [...(byWords.get(words) ?? []), `            element: ${printed(stripSelectorSecrets(elementOrAbsence(item)), 'source')}`]);
+  }
+  const hidden = items.length - MAX_LISTED_FILES;
+  return [
+    `        failing element: ${printed(stripSelectorSecrets(elementOrAbsence(finding)), 'source')}`,
+    `        ${needsReviewHeadline(items.length)}`,
+    ...[...byWords].flatMap(([words, elements]) => [...words.split('\n'), ...elements]),
+    ...(hidden > 0 ? [`          ${hidden} more not shown. usabl check --json lists every one.`] : []),
+  ];
 }
 
 const SEVERITY_ORDER: Finding['severity'][] = ['critical', 'serious', 'moderate', 'minor'];
@@ -416,7 +448,7 @@ function renderGradientGroup(findings: Finding[]): string[] {
   // Each element keeps its own source lines under it, as a finding printed on its own does. Sorted
   // by the printed path, with the source lines as a tie-break, so the order never depends on input.
   const elements = findings
-    .map((finding) => ({ path: neutralizePrintedText(finding.elementPath), source: renderSourceLines(finding, '            ') }))
+    .map((finding) => ({ path: neutralizePrintedText(stripSelectorSecrets(finding.elementPath)), source: renderSourceLines(finding, '            ') }))
     .sort((left, right) => compareText(left.path, right.path) || compareText(left.source.join('\n'), right.source.join('\n')));
   const subject = count === 1 ? '1 element, because it has' : `${String(count)} elements, because each has`;
   return [

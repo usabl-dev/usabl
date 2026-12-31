@@ -10,8 +10,10 @@ import { sortBy } from '../primitives/sortKey.js';
 import { configError } from '../intake/config-error.js';
 import { describeIdProblem } from '../intake/id-grammar.js';
 import { FINDING_SEVERITIES, FINDING_STATUSES, knownWordText, wholeNumberText } from './carried.js';
+import { needsReviewOf, reviewCount } from './needs-review.js';
 
 export const DEFAULT_NOISE_BUDGET = 5;
+const MAX_REVIEW_OWNERS = 3;
 
 export const SHOW_ALL_JSON_HINT =
   'Run `usabl check --json` for the full list';
@@ -27,6 +29,9 @@ export interface CollapsedFindingGroup {
   representative: Finding;
   // The other findings the group stands for, in the same order the representative was picked by.
   others: Finding[];
+  // Each check stays with the failure that owns its element and repair.
+  reviewOwners: Finding[];
+  omittedReviews: number;
 }
 
 export interface NoiseBudgetView {
@@ -42,6 +47,8 @@ export interface NoiseBudgetView {
   // How many rule groups there are before the budget slices them, so a surface that shows fewer
   // groups than `groups` holds can say how many it shows out of how many.
   totalGroupCount: number;
+  // Undecided checks attached to rule groups hidden by the noise budget.
+  omittedReviews?: number;
   showAllHint: string | null;
 }
 
@@ -145,18 +152,20 @@ export function collapseFindingsByRule(findings: readonly Finding[]): CollapsedF
 
   const groups: CollapsedFindingGroup[] = [];
   for (const bucket of byKey.values()) {
-    const [representative, ...others] = sortBy(bucket, (finding) =>
+    const ordered = sortBy(bucket, (finding) =>
       [
         String(STATUS_RANK[finding.status]),
         String(SEVERITY_RANK[finding.severity]),
         finding.elementKey ?? '',
       ].join('\0'),
     );
+    const [representative, ...others] = ordered;
     if (representative === undefined) {
       continue;
     }
     // Take the group fields from the representative, not from splitting the key. All findings in a
     // bucket share these values, and reading them directly avoids decoding the injective key.
+    const owners = ordered.filter((finding) => needsReviewOf(finding).length > 0);
     groups.push({
       screenId: representative.screenId,
       layer: representative.layer,
@@ -167,6 +176,8 @@ export function collapseFindingsByRule(findings: readonly Finding[]): CollapsedF
       count: bucket.length,
       representative,
       others,
+      reviewOwners: owners.slice(0, MAX_REVIEW_OWNERS),
+      omittedReviews: reviewCount(owners.slice(MAX_REVIEW_OWNERS)),
     });
   }
 
@@ -211,6 +222,7 @@ export function applyNoiseBudget(
       collapsed: false,
       maxShown,
       totalGroupCount: 0,
+      omittedReviews: 0,
       showAllHint: null,
     };
   }
@@ -221,6 +233,8 @@ export function applyNoiseBudget(
   const grouped = groups.length < findings.length;
   const collapsed = groups.length > maxShown;
   const shown = collapsed ? groups.slice(0, maxShown) : groups;
+  const hidden = collapsed ? groups.slice(maxShown) : [];
+  const omittedReviews = hidden.reduce((sum, group) => sum + reviewCount(group.reviewOwners) + group.omittedReviews, 0);
   const showAllHint =
     grouped || collapsed
       ? formatShowAllHint(
@@ -240,6 +254,7 @@ export function applyNoiseBudget(
     collapsed,
     maxShown,
     totalGroupCount: groups.length,
+    omittedReviews,
     showAllHint,
   };
 }
@@ -258,6 +273,7 @@ export function applyNoiseBudgetPerSurface(
   const allGroups: CollapsedFindingGroup[] = [];
   let totalCount = 0;
   let totalGroupCount = 0;
+  let omittedReviews = 0;
   let collapsed = false;
   let grouped = false;
 
@@ -266,6 +282,7 @@ export function applyNoiseBudgetPerSurface(
     totalGroupCount += allScreenGroups.length;
     const view = applyNoiseBudget(screenFindings, resolveBudgetForSurface(config, screenId));
     totalCount += view.totalCount;
+    omittedReviews += view.omittedReviews ?? 0;
     allGroups.push(...view.groups);
     if (view.collapsed) {
       collapsed = true;
@@ -284,6 +301,7 @@ export function applyNoiseBudgetPerSurface(
     collapsed,
     maxShown: resolveNoiseBudgetDefault(config),
     totalGroupCount,
+    omittedReviews,
     // Disclose the total whenever grouping or truncation means the shown groups do not map one to
     // one to findings, so the overlay's group list and its finding count never disagree silently.
     showAllHint:

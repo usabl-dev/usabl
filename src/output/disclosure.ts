@@ -175,7 +175,7 @@ export function fixOrAbsence(finding: Finding): string {
  * coverage, is exactly a verified run. The gate remains the only verdict authority; this reads
  * the status and confidence it already wrote.
  */
-export function isBlockingBarrier(finding: Finding): boolean {
+export function isBlockingBarrier(finding: Pick<Finding, 'evidenceClass' | 'status' | 'confidence'>): boolean {
   if (finding.evidenceClass !== 'deterministic') {
     return false;
   }
@@ -202,7 +202,7 @@ export function isBlockingBarrier(finding: Finding): boolean {
  * stays with isBlockingBarrier, which returns false for every finding this returns true for. It
  * closes over nothing, so the overlay carries its source into the browser as it is.
  */
-export function isAdvisoryFinding(finding: Finding): boolean {
+export function isAdvisoryFinding(finding: Pick<Finding, 'evidenceClass'>): boolean {
   return finding.evidenceClass === 'preview' || finding.evidenceClass === 'model-judgment';
 }
 

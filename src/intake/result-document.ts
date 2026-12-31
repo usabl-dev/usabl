@@ -19,7 +19,7 @@
  * The draft and coverage readers are also exported for the gate, which checks the drafts and the
  * coverage a library caller hands it against the same contract, with its own wording.
  *
- * This unit checks shape, and two agreements. Each verdict must carry the exit code the engine
+ * This unit checks shape, the drafts attached to a finding, and two verdict agreements. Each verdict must carry the exit code the engine
  * writes for it, because usabl enforce exits on the code while usabl comment shows the verdict.
  * And the verdict and the accessibility verdict must be a pair the engine writes, for the same
  * reason. It must never decide a verdict, and it does not judge whether the other values agree
@@ -288,6 +288,24 @@ function finding(value: unknown, field: string): Finding {
   // is not one the engine writes, the same rule the floor applies to a row entry.
   if (out.identityBasis === 'row' && out.elementKey === null) {
     refuse(at(field, 'elementKey'), 'must be a string for a row finding');
+  }
+  // Publication scrubs names, paths and row evidence differently from the saved key.
+  // Only the gate sees the original values needed to compute that key.
+  for (const key of ['needsReview', 'otherFailures'] as const) {
+    if (!has(source, key)) continue;
+    const path = at(field, key);
+    const entries = list(source[key], path, draft);
+    if (out.confidence !== 'fail' || out.status === 'fixed' || entries.length === 0) {
+      refuse(path, 'must list checks on an observed failure');
+    }
+    const confidence = key === 'needsReview' ? 'unverified' : 'fail';
+    for (const entry of entries) {
+      if (entry.confidence !== confidence || entry.evidenceClass !== out.evidenceClass ||
+          entry.screenId !== out.screenId || entry.rule !== out.rule) {
+        refuse(path, `must hold only ${confidence} checks of the same class, screen and rule as the finding`);
+      }
+    }
+    out[key] = entries;
   }
   if (has(source, 'docsSource')) out.docsSource = docsSource(source['docsSource'], at(field, 'docsSource'));
   if (has(source, 'appSource')) out.appSource = appSource(source['appSource'], at(field, 'appSource'));

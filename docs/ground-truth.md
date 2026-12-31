@@ -419,7 +419,8 @@ check) give them a group of their own, so they never merge with a contrast resul
 measure. Every other contrast result, including other needs-review reasons, is printed as
 before. None of this changes a finding, an identity, the floor, a verdict, an exit code,
 or a receipt: new ones still block as not covered, and recorded ones still do not. `usabl
-check --json` lists each one as its own finding.
+check --json` lists each one as its own finding, except one that shares its identity with a
+contrast failure. That failing finding carries it in `needsReview` (section 9, Dedup).
 
 ### 7.2 PatternFly rulepack
 
@@ -4191,14 +4192,60 @@ The field stays `string` so a later provider can add a layer without a gate chan
 ### Dedup
 
 Collapse Drafts that share `rule` + identity across layers. Keep one Finding. Prefer
-deterministic evidence, then the PatternFly why/fix when both axe and the rulepack fire on
-the same control. Evidence class outranks layer because only deterministic evidence gates,
+deterministic evidence. For failures of equal severity prefer the PatternFly explanation and fix. Evidence class outranks layer because only deterministic evidence gates,
 so a preview Draft must never be the survivor that represents a deterministic barrier.
 Ranking by class first also makes the choice independent of the order Drafts arrived in.
 The later tie-breaks (element path, layer name, and the rest of the Draft) compare UTF-16 code
 units, never the machine's locale. A locale compare sorts "a" before "B", where code units put
 "B" first, and it reads two spellings of one accented letter as equal, which would leave the
 choice to arrival order. The tracked identities of the debt history are ordered the same way.
+
+Within one evidence class, a failing Draft comes before one usabl could not decide, ahead of the
+layer. Among failures the highest severity comes first, ahead of layer and path.
+For saved entries and `findingKey()`, the layer still follows evidence class, PatternFly
+preference, element path, then layer name. It can differ from the layer that measured the failure.
+The Finding fails exactly when a Draft of its class does, and its element, name, words,
+fix, and evidence come from a Draft that has the confidence it reports. For example, two
+paragraphs in one container share a structural identity. When axe measured a failure on one and
+could not measure the other because of a gradient, the Finding points to the measured one.
+
+The undecided Drafts of that class are kept whole on the failing Finding, in `needsReview`, sorted
+the same way. Each keeps its own element, words, and evidence. They are not Findings of their own,
+because one more Finding at the identity would add to the counts, the receipt, and what a waiver
+covers. They share the status and waiver of the Finding. The floor count already includes them,
+as it includes every deterministic Draft. When the failure is fixed and the other check still
+cannot decide, the next run reports that check as the Finding.
+
+Evidence from another Draft is merged into the Finding only when that Draft is about the same
+element and has the same evidence class and confidence. Failures of that class on other elements
+keep their own paths and evidence in `otherFailures`. Every Draft stays in `screens[].drafts`.
+JSON keeps every such failure, with no limit on the length of `otherFailures`. For example,
+if 300 distinct elements fail under one identity in the same class, one supplies the Finding
+and the other 299 appear in that list. The JSON grows with the number of failures. The list
+adds no Findings to the totals.
+
+Only an observed failure can carry either list. The Result reader checks that each attached
+Draft has the same class, screen and rule as its parent. It requires `unverified` for
+`needsReview` and `fail` for `otherFailures`. The gate groups Drafts before publication.
+The reader cannot rebuild the key from published text because removing credentials and URL
+parameters can change a selector, an accessible name or a table path.
+
+Every surface shows `needsReview` with its own element, reason, and check, beside the element that
+failed. The terminal lists up to 20 under the finding, after `not in the counts above:`. The
+inspector marks the row "Also here: 1 check undecided, needs a person to review" and lists up to 20
+when the row is open. The host bounds the fields and sends up to 20 checks and the full count.
+The inspector groups elements with the same advice in a list. The pull request comment, the
+Stop hook, and the self-check name the first check per finding and count the rest inside the
+untrusted frame: `failing element:`,
+`also needs a person to review:`, `review reason:`, `review check:`, and `more to review:`. A
+printed rule group names up to three failing elements with checks to review. Each check stays
+beside its own failing element and repair. When the group limit or the message size leaves out
+review details, a line counts the undecided checks omitted and points to `usabl check --json`.
+The Stop hook leaves review details out of its advisory group, which prints no fix.
+
+Printed selectors omit URL queries and fragments, including those in quoted attributes with
+relative URLs or URLs starting with `//`. The inspector uses the full scrubbed selector to
+locate the element. JSON identity fields stay available for matching.
 
 Only deterministic Drafts are counted against the floor, because only deterministic Drafts
 are what `usabl baseline` counted when it wrote the floor.
@@ -7057,13 +7104,14 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
   that is not one of the contract's words is printed as an unrecognized verdict on every
   surface, including a name every object inherits, such as `toString`, which a plain table
   lookup used to find and print as the source of a function.
-- When a message is over its budget, each barrier first takes a short form, from the last one back:
-  what a user experiences and the fix are cut to 120 characters, and the other elements of a
-  repeated rule are left out. The element, its selector, and its file stay. The closing note then
-  reads "[shortened to fit the message budget, N line(s) omitted (K finding group(s) cut to shorter
-  text); run usabl check --json for the full list]". K counts only groups whose text changed.
-  When that is not enough, whole barriers are dropped, from the last one back. A barrier's
-  headline goes with its pieces in the frame, so no headline is left whose rule is
+- When a message is over its budget, the checks a finding carries in `needsReview` are dropped
+  first, from the last barrier, and the barrier stays. Next, each barrier takes a short form, from
+  the last one back: what a user experiences and the fix are cut to 120 characters, and the other
+  elements of a repeated rule are left out. The element, its selector, and its file stay. The
+  closing note then reads "[shortened to fit the message budget, N line(s) omitted (K finding
+  group(s) cut to shorter text); run usabl check --json for the full list]". K counts only groups
+  whose text changed. When that is not enough, whole barriers are dropped, from the last one back.
+  A barrier's headline goes with its pieces in the frame, so no headline is left whose rule is
   nowhere in the message. Coverage gap lines go only after every barrier is gone. The note
   says how many lines and how many barriers were left out, in the form "[shortened to fit
   the message budget, N line(s) omitted (K accessibility barrier(s) left out); run usabl check --json for
@@ -7203,7 +7251,8 @@ then `### Accessibility debt` when the floor holds debt or the change fixed some
 "This PR fixes 2 accessibility barriers. 14 remain; the oldest has been open 41 days. 1 is
 intermittent.", followed, when automatic tracking is off, by why and how to turn it on,
 then the finding sections `### New accessibility barriers` (new failing findings),
-`### New checks that need a person to review` (new findings usabl could not decide),
+`### New checks that need a person to review` (new findings usabl could not decide, and a line that
+points to the undecided checks a failing finding carries),
 `### Known (recorded debt)`, and `### Advisory (non-gating)`, or `### Findings (collapsed by rule)` for the deterministic lane
 when the noise budget collapses it, then `### Coverage gaps`, then
 `### Disclosed, does not block` when any screen carries a provider note, and
@@ -7239,7 +7288,9 @@ characters, UTF-16 code units, or bytes has not been checked live. A text is nev
 than code units, or fewer code units than characters, so the body is under 65,536 in each.
 Every carried value is cut to a fixed length, marked `[shortened, N characters omitted]`.
 Coverage gaps are named up to 20 per state, and one line counts the rest of each state, as the
-transcript names up to 20 stops per screen. When the body is still over the bound, whole items
+transcript names up to 20 stops per screen. Optional review details go first, starting at the end.
+The notice for new checks reports how many checks remain visible or points to the total in JSON.
+When the body is still over the bound, whole items
 are cut, lowest priority first: announcements, disclosed notes, excluded files (one group of
 files that share a reason at a time), advisory findings, recorded debt and other findings that
 do not gate, notices for floored accessibility barriers not seen, gaps after the first of each

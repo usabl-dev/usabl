@@ -52,6 +52,17 @@
   `usabl check --json`. The text output, the pull request comment and the overlay name
   `usabl baseline` for these entries. The notice for a screen usabl could not confirm rendered still
   names `usabl floor prune --unconfirmed`, which keeps them.
+- A failing finding now points to an element that failed. When a contrast failure and a contrast
+  check axe could not measure share one identity, such as two paragraphs in one container, the
+  finding shows the path, explanation, fix, and evidence of the element axe measured. The other
+  check stays visible under the finding in the terminal, the browser inspector, the pull request
+  comment, the Stop hook, and the self-check, and in `usabl check --json` as `needsReview` on the
+  finding. When several elements fail, the most severe failure supplies the repair.
+  The other elements keep their evidence in `otherFailures`. Verdicts, exit codes, counts,
+  saved entries, and waivers work as before.
+- `usabl comment` and `usabl enforce` read attached checks after usabl removes sensitive text.
+  Grouped reports name up to three failing elements with checks to review per rule group and
+  count the checks left out. Printed selectors omit URL queries and fragments.
 
 ## 0.3.1
 
