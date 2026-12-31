@@ -27,6 +27,7 @@ import type {
 import { computeCoverage } from './coverage/planner.js';
 import { parseDocsManifest, type DocsManifest } from './coverage/docs-manifest.js';
 import { computeDocsCoverage } from './coverage/docs-planner.js';
+import { scanProgress, type ScanProgress } from './coverage/scan-progress.js';
 import { markUnseenScreens } from './coverage/unseen.js';
 import { mapFindingToSource, type DocsPageClosure } from './docs/source-map.js';
 import { enrichAppFindings } from './app/source-map.js';
@@ -70,6 +71,9 @@ export interface RunOptions {
   // that tip, so the run also lowers the floor by the fixes main confirmed up to it and judges with
   // the stricter floor. Absent, as in CI and in a plain usabl check, the run is judged as before.
   mainTip?: string;
+  // Called as each screen's scan starts and finishes, for a caller that shows progress. Data only: it
+  // changes nothing the run decides, and one that throws changes nothing either. See scan-progress.ts.
+  onScreen?: (progress: ScanProgress) => void;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -206,12 +210,16 @@ async function runCore(deps: Deps, config: UsablConfig, opts: RunOptions, floorG
     const scanned: ScreenScan[] = [];
     const canScan = loadedRequirements.ok && !nothingToCheck;
     if (canScan) {
-      for (const s of planned) {
-        scanned.push(await deps.checkRunner.scan({
+      const progress = scanProgress(opts.onScreen, planned, debt.effectiveFloor);
+      for (const [index, s] of planned.entries()) {
+        progress.started(index);
+        const scan = await deps.checkRunner.scan({
           id: s.screenId,
           url: s.url,
           ...('profile' in s && s.profile !== undefined ? { profile: s.profile } : {}),
-        }));
+        });
+        scanned.push(scan);
+        progress.finished(index, scan);
       }
     }
     // A screen the engine never reached still returns a scan, and axe still fires document-level

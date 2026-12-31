@@ -82,6 +82,7 @@ const FLOOR = '.usabl-evidence.json';
 
 describe('usabl baseline and floor prune with a symbolic link at the floor', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
   let h: ProjectLinks;
+  const originalTTY = process.stderr.isTTY;
 
   function git(cwd: string, ...args: string[]): string {
     return execFileSync('git', ['-c', 'user.name=usabl test', '-c', 'user.email=test@example.invalid', ...args], {
@@ -116,6 +117,7 @@ describe('usabl baseline and floor prune with a symbolic link at the floor', { t
   }
 
   beforeEach(async () => {
+    process.stderr.isTTY = true;
     state.barrier = true;
     state.builds = 0;
     state.scans = 0;
@@ -124,6 +126,7 @@ describe('usabl baseline and floor prune with a symbolic link at the floor', { t
   });
 
   afterEach(async () => {
+    process.stderr.isTTY = originalTTY;
     await h.cleanup();
   });
 
@@ -218,6 +221,13 @@ describe('usabl baseline and floor prune with a symbolic link at the floor', { t
     const CHANGED_DURING_SCANS = 3;
     const FULL = { name: 'baseline', args: ['baseline'] };
     const PARTIAL = { name: 'baseline --partial', args: ['baseline', '--partial'] };
+    // What the two scans of a partial baseline print, one line for each screen.
+    const PARTIAL_SCANS = [1, 2]
+      .flatMap((scan) => [
+        `usabl: scan ${scan} of 2, screen 1 of 2, home: 1 accessibility barrier observed (includes any recorded or waived)\n`,
+        `usabl: scan ${scan} of 2, screen 2 of 2, gapped: not fully checked\n`,
+      ])
+      .join('');
 
     // A repository whose floor is a committed link to a file git ignores, made after the commit. With
     // --partial it has a second screen that reports a gap, so the partial floor is the one written.
@@ -269,7 +279,8 @@ describe('usabl baseline and floor prune with a symbolic link at the floor', { t
         expect(code).toBe(args.includes('--partial') ? exit : CHANGED_DURING_SCANS);
         expect(stdout).toBe('');
         if (code === CHANGED_DURING_SCANS) expect(stderr).toContain('changed while usabl was checking them');
-        else if (contents === '') expect(stderr).toBe(EMPTY_BEHIND_LINK);
+        // The whole text again: the line for each screen of both scans, then the refusal.
+        else if (contents === '') expect(stderr).toBe(PARTIAL_SCANS + EMPTY_BEHIND_LINK);
         else expect(stderr).toContain(`refused: ${FLOOR} exists but cannot be read, because it is not valid JSON`);
       });
 

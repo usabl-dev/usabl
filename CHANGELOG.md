@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- `usabl check` and `usabl baseline` show progress for each screen when standard error is a
+  terminal. Redirected logs, JSON, the self-check and the Stop hook get no progress lines.
+  Each line reports what automated checks observed, including any recorded or waived
+  accessibility barriers. It flags undecided checks, gaps and known limits. The final report
+  says what blocks. Standard output, exit codes, receipts and baseline files stay the same.
+
 ### Changed
 
 - The browser `usabl session` opens follows `browserSandbox`, as the scan browser does. It starts with

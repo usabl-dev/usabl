@@ -6041,6 +6041,25 @@ lines. When none was measured, it says no screen was measured and points to the 
 verdict and the exit code do not change. A run with `--trusted-ref` or `--json` prints no such
 lines.
 
+When standard error is a terminal, `usabl check` and `usabl baseline` print one line there as
+each screen finishes. It gives the screen number, total, id and what the automated checks saw.
+`baseline` labels each of its two scans. Redirecting standard error to a pipe or file turns
+these lines off, so a log in the repository receives no progress during the scan. `--json`,
+`--self-check`, the Stop hook and the overlay also show no progress.
+
+The count of accessibility barriers observed includes any already recorded or waived. It counts
+each identity once and leaves out advisory findings. Undecided checks have a separate count.
+Only the gate decides what blocks. A screen with a gap says "not fully checked". A listed region
+the keyboard walk could not read adds "with known limits". A screen usabl never saw contributes
+no findings. A zero count describes only what the automated checks could confirm.
+
+`RunOptions.onScreen` works with or without a terminal. It gets the planned screen id, number
+and total at the start and finish. The finish adds counts, `hasGap` and `knownLimits`. No page
+text is passed. Calls run in order. If a callback returns a promise, later events wait for it,
+but the scan continues. A throw or rejection stops further calls, including queued events and
+the rest of both baseline scans. The run gives one Node warning with a scrubbed error and keeps
+its result. Errors in usabl's own count follow the usual run error path.
+
 **Typical uses:**
 
 - Local: `usabl check` (the default) on changed files or named surfaces.

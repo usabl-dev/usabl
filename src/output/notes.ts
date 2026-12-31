@@ -32,11 +32,11 @@ export interface ScreenNote {
 }
 
 /** Whether the Result holds a known limit: a region the walk could not read that the team listed. */
-export function hasKnownLimits(result: Result): boolean {
+export function hasKnownLimits(result: Pick<Result, 'screens'>): boolean {
   return screenNotes(result).some((note) => note.ref === UNREAD_REGION_NOTE_REF);
 }
 
-export function screenNotes(result: Result): ScreenNote[] {
+export function screenNotes(result: Pick<Result, 'screens'>): ScreenNote[] {
   const screens: unknown = result.screens;
   if (!Array.isArray(screens)) {
     return [];
