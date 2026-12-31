@@ -31,8 +31,8 @@
   keyboard, menu, and dialog checks test. The verdict, the exit codes, and the JSON do not change.
 - The terminal report lists the screens it checked, and apart from them the screens it could not
   fully check.
-- The inspector says that no accessible name was recorded, because a check can leave the name out
-  for an element that has one.
+- The inspector describes the element without a comment on its accessible name when the check
+  did not record one. A check can leave the name out for an element that has one.
 - The browser `usabl session` opens follows `browserSandbox`, as the scan browser does. It starts with
   Chromium's sandbox. When Chromium cannot start its sandbox on this system, `"auto"`, the default,
   opens the browser without it, says so in the terminal before the app opens, and names
@@ -70,6 +70,33 @@
 - `usabl comment` and `usabl enforce` read attached checks after usabl removes sensitive text.
   Grouped reports name up to three failing elements with checks to review per rule group and
   count the checks left out. Printed selectors omit URL queries and fragments.
+- In the inspector, "Go to this screen" moves keyboard focus to the findings of the new screen and says
+  which screen it is, when the app changes screen in place and when it loads a new page. The name of
+  each link ends with its screen. A cancelled link leaves focus alone. An arrival during a scan
+  is announced once, when the result arrives. The next result clears the arrival message.
+- The inspector keeps keyboard focus when the app changes its route. Focus stays on the same finding or
+  control when the new screen has it too, and moves to the findings of the new screen when it does not.
+  A change of route on the same screen redraws nothing. Focus in the app stays in the app.
+- The focus ring of a finding shows whole, and a finding you open stays in view.
+- In the inspector, the title of a finding is short and starts with the element and the problem, such as
+  "Dashboard link: contrast 2.05 to 1". Findings with the same title are numbered. The full text is
+  inside the finding, under "What a user experiences". Each finding is a heading under its group.
+  Titles name input types, separate words at tag boundaries and leave out comments, styles and scripts.
+  They remove passwords and sign-in details even when tags split a URL or token.
+- The inspector's messages name the element in words, not by its selector. When a check recorded no
+  name, the inspector no longer says that the element has none.
+- At 400 percent zoom, and in a window 320 CSS pixels wide, every control of the inspector is in view,
+  and the panel scrolls as one piece.
+- A save no longer scrolls the page to the highlighted element. Escape still returns from the flagged
+  element to the inspector after a save.
+- The inspector uses the system font at the browser's text size. Its English text reads from left to
+  right on any page. The header has a white focus ring, and forced colors show when Wide is on.
+- A save keeps your place in the findings and announces a short result only when the message changes.
+  Check again announces the scan and its result. Unhighlight and Show more announce what changed.
+- Page Down and End can scroll past the findings to Coverage. When the results have no controls,
+  Tab reaches a group named Results. If the first finding appears while that group has focus,
+  focus moves to the results heading. If the results become empty, focus moves to the panel heading.
+  Escape closes the inspector without passing the key to the page.
 
 ## 0.3.1
 

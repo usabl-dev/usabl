@@ -29,6 +29,9 @@ export const overlayClientSource = `(() => {
   const OPEN_STORAGE_KEY = 'usabl.overlay.open';
   const WIDE_STORAGE_KEY = 'usabl.overlay.wide';
   const DOCK_STORAGE_KEY = 'usabl.overlay.dock';
+  // Set for one page load, when a link in the panel starts it. See arriveFromLink.
+  const FOLLOWED_STORAGE_KEY = 'usabl.overlay.followed';
+  const FOLLOWED_LIMIT_MS = 60000;
   const COMPACT_WIDTH = 'min(420px, calc(100vw - 24px))';
   const WIDE_WIDTH = 'min(640px, calc(100vw - 24px))';
   // The four corners the panel can dock to. The panel is fixed, so a finding in the panel's own
@@ -143,9 +146,6 @@ export const overlayClientSource = `(() => {
   const SEVERITY_WORD = { critical: 'Critical', serious: 'Serious', moderate: 'Moderate', minor: 'Minor' };
   const UNRATED_RANK = 4;
 
-  const MISSING_ELEMENT_TEXT =
-    'This was flagged here at the last scan; it is not on the page right now.';
-
   // The two headings the findings on a screen are listed under, and the words the header uses when
   // it refers to them. One name each, written once, so the sentence in the header and the heading
   // in the list can never say different things about the same finding. The blocking group holds
@@ -177,7 +177,7 @@ export const overlayClientSource = `(() => {
   // from the full list. They only bound what is built into the DOM at one time.
   const ROW_PAGE_SIZE = 40;
   const MAX_REVIEW_CHECKS = ${MAX_LISTED_FILES};
-  const MAX_TITLE_CHARS = 2000;
+  const MAX_STATUS_NAME_CHARS = 80;
   const MAX_PROSE_CHARS = 2000;
   const MAX_SELECTOR_CHARS = 400;
   const SHORTENED_NOTE = ' [shortened for display]';
@@ -198,6 +198,9 @@ export const overlayClientSource = `(() => {
     expandedKey: null,
     highlightKey: null,
     highlightCleanup: null,
+    // The element the outline is drawn on, and the function that puts the outline over it again.
+    highlightTarget: null,
+    placeHighlight: null,
     // The exact marker node and the exact element we borrowed a tabindex from, with its original
     // value. Cleanup restores these references and never queries the document for things to undo,
     // because a document-wide query undoes elements the overlay does not own.
@@ -214,9 +217,19 @@ export const overlayClientSource = `(() => {
     // The live location the last render split the findings by.
     splitLocation: null,
     liveStatus: null,
+    locateStatusVersion: 0,
+    showingArrival: false,
     verdictStatus: null,
+    // What the last render has to say about the result, and the last text that was said.
+    verdictSentence: '',
     lastVerdictAnnouncement: '',
     navHooked: false,
+    // A possible full page load. Only the destination can confirm it.
+    pendingLink: null,
+    // True from a page load that such a link started until its first result is shown.
+    arriving: false,
+    // True while a route change redraws the panel. See handleRouteChange.
+    routing: false,
   };
 
   // Persisted preferences are a convenience. A browser with storage disabled, a private window that
@@ -256,6 +269,11 @@ export const overlayClientSource = `(() => {
     return value;
   }
 
+  function prefix(text, limit) {
+    const last = text.charCodeAt(limit - 1);
+    return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+  }
+
   // Unwrap the frame, then bound the length. A single 10MB title used to take most of a second to
   // lay out and could be used to stall the panel. Cutting it is honest as long as we say we cut it,
   // and the full text is still in the Result that usabl check prints.
@@ -264,7 +282,7 @@ export const overlayClientSource = `(() => {
     if (text.length <= limit) {
       return text;
     }
-    return text.slice(0, limit) + SHORTENED_NOTE;
+    return prefix(text, limit) + SHORTENED_NOTE;
   }
 
   // Object.hasOwn, not a bare index, so an unexpected severity string can never read an inherited
@@ -710,6 +728,8 @@ export const overlayClientSource = `(() => {
         blocking: isBlocking,
         advisory: isAdvisory,
         key: seenCount === 0 ? base : base + '#' + seenCount,
+        element: displayText(finding.title.element),
+        problem: displayText(finding.title.problem),
       });
     };
     for (const finding of blocking) {
@@ -721,7 +741,25 @@ export const overlayClientSource = `(() => {
     for (const finding of advisory) {
       add(finding, false, true);
     }
+    numberAlike(rows);
     return rows;
+  }
+
+  // Three buttons with no name have one title between them. A number tells them apart, by their
+  // place in this list.
+  function numberAlike(rows) {
+    const alike = new Map();
+    for (const row of rows) {
+      const title = JSON.stringify([row.element, row.problem]);
+      alike.set(title, (alike.get(title) || []).concat(row));
+    }
+    for (const group of alike.values()) {
+      if (group.length > 1) {
+        group.forEach((row, index) => {
+          row.element += ' (' + (index + 1) + ' of ' + group.length + ')';
+        });
+      }
+    }
   }
 
   function make(tag, className, text) {
@@ -1154,7 +1192,6 @@ export const overlayClientSource = `(() => {
 
   const OVERLAY_STYLE = \`
       :host {
-        color-scheme: light;
         --ink: #101827;
         --ink-surface: #172033;
         --paper: #f7f5ef;
@@ -1179,10 +1216,6 @@ export const overlayClientSource = `(() => {
         --mute: #e8ebf0;
         --mute-ink: #3d485a;
         --on-dark: #dce3ef;
-        font-family: system-ui, "Segoe UI", Arial, sans-serif;
-        font-size: 16px;
-        line-height: 1.5;
-        text-rendering: optimizeLegibility;
       }
 
       *, *::before, *::after {
@@ -1193,13 +1226,28 @@ export const overlayClientSource = `(() => {
         font: inherit;
       }
 
-      h2, h3, h4, p, dl, dd, ul {
+      /* Room for the focus ring when a control scrolls into view. The ring reaches 5px past it. */
+      button, a, h3 {
+        scroll-margin: 8px;
+      }
+
+      h2, h3, h4, h5, h6, p, dl, dd, ul {
         margin: 0;
+      }
+
+      /* A finding's heading is there for the outline. The button in it carries the look. */
+      h5 {
+        font: inherit;
       }
 
       /* The host is click-through so the collapsed badge never blocks the app underneath it. Only
          the badge itself and the open panel take pointer events. */
       .shell {
+        color-scheme: light;
+        font-family: system-ui, "Segoe UI", Arial, sans-serif;
+        font-size: medium;
+        line-height: 1.5;
+        text-rendering: optimizeLegibility;
         display: flex;
         flex-direction: column;
         align-items: flex-end;
@@ -1226,7 +1274,7 @@ export const overlayClientSource = `(() => {
         border-radius: 999px;
         background: var(--ink);
         color: var(--white);
-        font-size: 0.9375rem;
+        font-size: 0.9375em;
         font-weight: 700;
         cursor: pointer;
         box-shadow: 0 4px 10px rgba(16, 24, 39, 0.28);
@@ -1246,14 +1294,13 @@ export const overlayClientSource = `(() => {
       }
 
       .badge-word {
-        font-size: 0.9375rem;
         font-weight: 700;
         letter-spacing: 0.01em;
         line-height: 1;
       }
 
       .badge-symbol {
-        font-size: 1.0625rem;
+        font-size: calc(17em / 15);
         line-height: 1;
       }
 
@@ -1333,10 +1380,27 @@ export const overlayClientSource = `(() => {
       .icon-button:focus-visible,
       .finding-button:focus-visible,
       .detail-action:focus-visible,
+      h2:focus-visible,
+      h3:focus-visible,
       .elsewhere-link:focus-visible,
       .editor-link:focus-visible {
         outline: 3px solid var(--cobalt);
         outline-offset: 2px;
+      }
+
+      h2:focus-visible,
+      .icon-button:focus-visible {
+        outline-color: var(--white);
+      }
+
+      /* Paint the bottom of the ring above the detail that follows the heading. */
+      .finding-button:focus-visible {
+        position: relative;
+      }
+
+      .panel-body:focus-visible {
+        outline: 3px solid var(--cobalt);
+        outline-offset: -3px;
       }
 
       /* The badge sits on the host app's content, which can be any colour, so a single-colour ring
@@ -1374,7 +1438,7 @@ export const overlayClientSource = `(() => {
       .more-note {
         margin-top: 10px;
         color: var(--slate);
-        font-size: 0.75rem;
+        font-size: 0.75em;
       }
 
       .more-button {
@@ -1387,7 +1451,7 @@ export const overlayClientSource = `(() => {
 
       .elsewhere-nolink {
         color: var(--amber-ink);
-        font-size: 0.75rem;
+        font-size: 0.75em;
         font-weight: 650;
       }
 
@@ -1398,15 +1462,19 @@ export const overlayClientSource = `(() => {
         color: var(--white);
       }
 
+      /* The title and the controls sit side by side while both fit. In a narrow window, and at 400
+         percent zoom, the controls go under the title and wrap, so none of them is cut off. */
       .panel-bar {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
         gap: 10px;
       }
 
       h2 {
-        font-size: 0.9375rem;
+        flex: 1 1 7em;
+        font-size: 0.9375em;
         font-weight: 760;
         letter-spacing: -0.01em;
         line-height: 1.3;
@@ -1414,6 +1482,7 @@ export const overlayClientSource = `(() => {
 
       .panel-controls {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 6px;
       }
@@ -1431,7 +1500,7 @@ export const overlayClientSource = `(() => {
         border-radius: 8px;
         background: var(--ink-surface);
         color: var(--white);
-        font-size: 0.8125rem;
+        font-size: 0.8125em;
         font-weight: 700;
         cursor: pointer;
       }
@@ -1444,6 +1513,27 @@ export const overlayClientSource = `(() => {
         border-color: var(--white);
         background: var(--white);
         color: var(--ink);
+      }
+
+      @media (forced-colors: active) {
+        .panel-header {
+          --on-dark: CanvasText;
+          --white: CanvasText;
+          --ink: Canvas;
+        }
+
+        .icon-button {
+          color: ButtonText;
+          background: ButtonFace;
+        }
+
+        .icon-button[aria-pressed="true"] {
+          forced-color-adjust: none;
+          background: Highlight;
+          color: HighlightText;
+          border-color: ButtonText;
+          outline-color: ButtonText;
+        }
       }
 
       .banner {
@@ -1461,7 +1551,7 @@ export const overlayClientSource = `(() => {
         min-height: 28px;
         padding: 3px 11px;
         border-radius: 999px;
-        font-size: 0.875rem;
+        font-size: 0.875em;
         font-weight: 760;
         letter-spacing: -0.01em;
         white-space: nowrap;
@@ -1479,7 +1569,7 @@ export const overlayClientSource = `(() => {
 
       .banner-exit {
         color: var(--on-dark);
-        font-size: 0.75rem;
+        font-size: 0.75em;
         font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
       }
 
@@ -1487,7 +1577,7 @@ export const overlayClientSource = `(() => {
         margin-top: 9px;
         max-width: 66ch;
         color: var(--on-dark);
-        font-size: 0.8125rem;
+        font-size: 0.8125em;
         overflow-wrap: anywhere;
         text-wrap: pretty;
       }
@@ -1504,22 +1594,21 @@ export const overlayClientSource = `(() => {
 
       .screen-label {
         color: var(--white);
-        font-size: 0.8125rem;
+        font-size: 0.8125em;
         font-weight: 700;
       }
 
       .screen-path {
         color: var(--on-dark);
         font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-        font-size: 0.75rem;
+        font-size: 0.75em;
         overflow-wrap: anywhere;
       }
 
       .screen-counts {
         margin-left: auto;
         color: var(--on-dark);
-        font-size: 0.75rem;
-        white-space: nowrap;
+        font-size: 0.75em;
       }
 
       .panel-body {
@@ -1534,7 +1623,7 @@ export const overlayClientSource = `(() => {
         border-bottom: 1px solid var(--rule);
         background: var(--cobalt-light);
         color: var(--ink);
-        font-size: 0.8125rem;
+        font-size: 0.8125em;
         line-height: 1.4;
         overflow-wrap: anywhere;
       }
@@ -1543,18 +1632,12 @@ export const overlayClientSource = `(() => {
         display: none;
       }
 
-      .locate-selector {
-        font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-        font-size: 0.75rem;
-      }
-
       .manual-guide {
         display: inline-flex;
         align-items: center;
         min-height: 44px;
         color: inherit;
       }
-
       .section {
         padding: 14px 16px;
         border-top: 1px solid var(--rule);
@@ -1566,20 +1649,21 @@ export const overlayClientSource = `(() => {
 
       .section-heading {
         display: flex;
+        flex-wrap: wrap;
         align-items: baseline;
         justify-content: space-between;
-        gap: 12px;
+        gap: 0 12px;
         margin-bottom: 10px;
       }
 
       h3 {
-        font-size: 0.9375rem;
+        font-size: 0.9375em;
         line-height: 1.35;
       }
 
-      h4 {
+      h4, h6 {
         color: var(--slate);
-        font-size: 0.75rem;
+        font-size: 0.75em;
         font-weight: 700;
         letter-spacing: 0.02em;
         text-transform: uppercase;
@@ -1587,8 +1671,7 @@ export const overlayClientSource = `(() => {
 
       .section-count {
         color: var(--slate);
-        font-size: 0.75rem;
-        white-space: nowrap;
+        font-size: 0.75em;
       }
 
       /* One group of rows: a heading that names what the rows are, an optional line under it, then
@@ -1600,25 +1683,29 @@ export const overlayClientSource = `(() => {
 
       .group-heading {
         display: flex;
+        flex-wrap: wrap;
         align-items: baseline;
         justify-content: space-between;
-        gap: 12px;
+        gap: 0 12px;
         margin-bottom: 6px;
       }
 
       .group-note {
         margin-bottom: 8px;
         color: var(--graphite);
-        font-size: 0.75rem;
+        font-size: 0.75em;
         line-height: 1.45;
       }
 
       /* The list scrolls inside its own bounded box, so a screen with forty findings never pushes
-         the coverage footer off the bottom of the window. No hard cap on how many rows exist. */
+         the coverage footer off the bottom of the window. No hard cap on how many rows exist. The
+         padding is room for a row's focus ring, which this box would cut off, and the margin takes
+         it back so the rows stay in line with the text around them. */
       .finding-scroll {
         max-height: 46vh;
+        margin: -8px;
+        padding: 8px;
         overflow-y: auto;
-        overscroll-behavior: contain;
       }
 
       .finding-list {
@@ -1640,13 +1727,13 @@ export const overlayClientSource = `(() => {
         padding: 8px 11px;
         border: 1px solid var(--rule);
         border-radius: 7px;
-        font-size: 0.75rem;
+        font-size: 0.75em;
         line-height: 1.45;
       }
 
       .finding-button {
         display: flex;
-        align-items: center;
+        align-items: flex-start;
         gap: 9px;
         width: 100%;
         min-height: 44px;
@@ -1666,7 +1753,6 @@ export const overlayClientSource = `(() => {
       }
 
       .finding-button[aria-expanded="true"] {
-        align-items: flex-start;
         border-color: var(--cobalt);
         border-bottom-left-radius: 0;
         border-bottom-right-radius: 0;
@@ -1677,12 +1763,9 @@ export const overlayClientSource = `(() => {
         flex: 0 0 auto;
         width: 10px;
         height: 10px;
+        margin-top: 5px;
         border-radius: 999px;
         background: var(--slate);
-      }
-
-      .finding-button[aria-expanded="true"] .severity-dot {
-        margin-top: 6px;
       }
 
       .finding-button[data-severity="critical"] .severity-dot { background: #8f2027; }
@@ -1690,18 +1773,19 @@ export const overlayClientSource = `(() => {
       .finding-button[data-severity="moderate"] .severity-dot { background: var(--amber); }
       .finding-button[data-severity="minor"] .severity-dot { background: var(--slate); }
 
+      .finding-state {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 8px;
+        margin-top: 1px;
+      }
+
       .severity-word {
-        flex: 0 0 auto;
-        min-width: 4.5em;
         color: var(--graphite);
-        font-size: 0.75rem;
+        font-size: 0.75em;
         font-weight: 760;
         letter-spacing: 0.01em;
         text-transform: uppercase;
-      }
-
-      .finding-button[aria-expanded="true"] .severity-word {
-        padding-top: 1px;
       }
 
       .finding-title-wrap {
@@ -1713,27 +1797,18 @@ export const overlayClientSource = `(() => {
       .finding-review {
         display: block;
         color: var(--graphite);
-        font-size: 0.75rem;
+        font-size: 0.75em;
         font-weight: 650;
       }
 
-      /* Collapsed rows clamp the title to one line. The full string stays in the DOM, so the
-         accessible name is never the truncated version, and expanding simply drops the clamp. */
-      .finding-title {
-        display: -webkit-box;
-        -webkit-box-orient: vertical;
-        -webkit-line-clamp: 1;
-        overflow: hidden;
-        min-width: 0;
-        font-size: 0.875rem;
+      /* The whole title shows, on as many lines as it needs. It is short, and a cut one could leave
+         out the problem. */
+      .finding-name {
+        display: block;
+        font-size: 0.875em;
         font-weight: 650;
         line-height: 1.4;
         overflow-wrap: anywhere;
-      }
-
-      .finding-button[aria-expanded="true"] .finding-title {
-        display: block;
-        overflow: visible;
         text-wrap: pretty;
       }
 
@@ -1755,7 +1830,7 @@ export const overlayClientSource = `(() => {
       .detail-block p {
         margin-top: 3px;
         color: var(--graphite);
-        font-size: 0.8125rem;
+        font-size: 0.8125em;
         line-height: 1.45;
         overflow-wrap: anywhere;
         text-wrap: pretty;
@@ -1774,14 +1849,14 @@ export const overlayClientSource = `(() => {
         margin-top: 3px;
         color: var(--ink);
         font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-        font-size: 0.75rem;
+        font-size: 0.75em;
         overflow-wrap: anywhere;
       }
 
       .detail-meta {
         color: var(--slate);
         font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-        font-size: 0.6875rem;
+        font-size: 0.6875em;
         overflow-wrap: anywhere;
       }
 
@@ -1800,7 +1875,7 @@ export const overlayClientSource = `(() => {
         border-radius: 8px;
         background: var(--white);
         color: #1745bd;
-        font-size: 0.8125rem;
+        font-size: 0.8125em;
         font-weight: 700;
         cursor: pointer;
         white-space: nowrap;
@@ -1815,7 +1890,7 @@ export const overlayClientSource = `(() => {
         align-items: center;
         min-height: 44px;
         color: #1745bd;
-        font-size: 0.8125rem;
+        font-size: 0.8125em;
         font-weight: 700;
         text-decoration: underline;
       }
@@ -1823,7 +1898,7 @@ export const overlayClientSource = `(() => {
       .elsewhere-lead {
         margin-bottom: 10px;
         color: var(--graphite);
-        font-size: 0.8125rem;
+        font-size: 0.8125em;
         line-height: 1.45;
         text-wrap: pretty;
       }
@@ -1856,7 +1931,7 @@ export const overlayClientSource = `(() => {
       }
 
       .elsewhere-name {
-        font-size: 0.875rem;
+        font-size: 0.875em;
         font-weight: 680;
         overflow-wrap: anywhere;
       }
@@ -1871,7 +1946,7 @@ export const overlayClientSource = `(() => {
         border-radius: 999px;
         background: var(--mute);
         color: var(--mute-ink);
-        font-size: 0.6875rem;
+        font-size: 0.6875em;
         font-weight: 700;
       }
 
@@ -1881,7 +1956,7 @@ export const overlayClientSource = `(() => {
         border-radius: 999px;
         background: var(--mute);
         color: var(--mute-ink);
-        font-size: 0.6875rem;
+        font-size: 0.6875em;
         font-weight: 700;
       }
 
@@ -1892,7 +1967,7 @@ export const overlayClientSource = `(() => {
 
       .elsewhere-worst {
         color: var(--slate);
-        font-size: 0.6875rem;
+        font-size: 0.6875em;
         font-weight: 650;
         text-transform: uppercase;
       }
@@ -1901,7 +1976,7 @@ export const overlayClientSource = `(() => {
         width: 100%;
         color: var(--slate);
         font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-        font-size: 0.6875rem;
+        font-size: 0.6875em;
         overflow-wrap: anywhere;
       }
 
@@ -1914,7 +1989,7 @@ export const overlayClientSource = `(() => {
         border-radius: 8px;
         background: var(--white);
         color: #1745bd;
-        font-size: 0.8125rem;
+        font-size: 0.8125em;
         font-weight: 700;
         text-decoration: none;
         white-space: nowrap;
@@ -1934,7 +2009,7 @@ export const overlayClientSource = `(() => {
         display: grid;
         grid-template-columns: minmax(110px, 0.8fr) minmax(0, 1.2fr);
         gap: 8px 12px;
-        font-size: 0.8125rem;
+        font-size: 0.8125em;
       }
 
       dt {
@@ -1964,8 +2039,13 @@ export const overlayClientSource = `(() => {
         border-radius: 999px;
         background: var(--cobalt-light);
         color: var(--cobalt-ink);
-        font-size: 0.75rem;
+        font-size: 0.75em;
         font-weight: 650;
+      }
+
+      /* Tokens are 12 parts to the grid text's 13. */
+      :is(.coverage-list, .receipt-grid) :is(.screen-token, .path-token) {
+        font-size: calc(12em / 13);
       }
 
       .path-token {
@@ -1989,7 +2069,7 @@ export const overlayClientSource = `(() => {
 
       .empty {
         color: var(--slate);
-        font-size: 0.8125rem;
+        font-size: 0.8125em;
       }
 
       .receipt {
@@ -2006,7 +2086,7 @@ export const overlayClientSource = `(() => {
 
       .notice {
         color: var(--graphite);
-        font-size: 0.8125rem;
+        font-size: 0.8125em;
         line-height: 1.45;
         text-wrap: pretty;
       }
@@ -2023,19 +2103,11 @@ export const overlayClientSource = `(() => {
       }
 
       @media (max-width: 520px) {
-        :host {
-          font-size: 15px;
-        }
-
         .panel-header,
         .section,
         .locate-status {
           padding-left: 13px;
           padding-right: 13px;
-        }
-
-        .finding-scroll {
-          max-height: 38vh;
         }
 
         .coverage-list,
@@ -2046,6 +2118,29 @@ export const overlayClientSource = `(() => {
 
         dd + dt {
           margin-top: 7px;
+        }
+      }
+
+      /* A narrow or a low window, which is also what zoom makes. The header can take most of the
+         height, so the panel scrolls as one piece instead of leaving a slit for the results. */
+      @media (max-width: 520px), (max-height: 520px) {
+        .panel {
+          overflow: hidden auto;
+          overscroll-behavior: contain;
+        }
+
+        .panel-body {
+          flex: none;
+          overflow: visible;
+        }
+
+        .finding-scroll {
+          max-height: none;
+          overflow: visible;
+        }
+
+        .icon-button {
+          padding: 0 8px;
         }
       }
 
@@ -2067,9 +2162,12 @@ export const overlayClientSource = `(() => {
 
     const host = document.createElement('aside');
     host.id = HOST_ID;
+    host.lang = 'en';
+    host.dir = 'ltr';
     host.setAttribute(HOST_ATTRIBUTE, '');
     host.setAttribute('aria-label', 'usabl development tools');
     host.style.setProperty('all', 'initial', 'important');
+    host.style.setProperty('direction', 'ltr', 'important');
     host.style.setProperty('position', 'fixed', 'important');
     // The corner insets are set by applyDock once the shadow root exists, so the badge and panel dock
     // to the persisted corner and can be moved later.
@@ -2125,9 +2223,9 @@ export const overlayClientSource = `(() => {
     liveStatus.setAttribute('aria-live', 'polite');
     const body = make('div', 'panel-body');
 
-    // A second, visually hidden live region for the verdict itself. Without it a screen reader user
-    // watching a fix loop hears nothing: the banner changes from regression to verified silently.
-    // It is written only when the sentence actually changes, so a re-render does not repeat it.
+    // A visually hidden live region for the verdict and the count after Show more. A reader
+    // following a fix hears when the banner changes from regression to verified.
+    // A redraw repeats neither an unchanged verdict nor a count.
     //
     // It lives on the shell, OUTSIDE the panel, on purpose. The panel is hidden while the overlay is
     // collapsed, and a live region inside a hidden subtree is not in the accessibility tree, so its
@@ -2146,6 +2244,7 @@ export const overlayClientSource = `(() => {
 
     shadow.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && state.open) {
+        event.stopPropagation();
         event.preventDefault();
         setOpen(host, false, true);
       }
@@ -2402,12 +2501,23 @@ export const overlayClientSource = `(() => {
   // from everything it found. That mutates page-owned elements that happen to carry the marker, and
   // it misses an element that detached and reattached, leaving a stray tabindex behind. Ownership is
   // a reference we hold, never a selector we run.
+  //
+  // While the element has focus it keeps the tabindex until focus leaves. Without it the element
+  // cannot hold focus, so the user would be dropped to the document.
   function releaseBorrowedTabindex() {
     const borrowed = state.borrowedTabindex;
     state.borrowedTabindex = null;
     if (!borrowed) {
       return;
     }
+    if (holdsFocus(borrowed.node)) {
+      borrowed.node.addEventListener('blur', () => giveBackTabindex(borrowed), { once: true });
+      return;
+    }
+    giveBackTabindex(borrowed);
+  }
+
+  function giveBackTabindex(borrowed) {
     try {
       if (borrowed.previous === null) {
         borrowed.node.removeAttribute('tabindex');
@@ -2431,13 +2541,16 @@ export const overlayClientSource = `(() => {
   }
 
   // Arm the return-to-panel shortcut. While focus sits on the flagged element, Escape sends it back
-  // to the control that moved it (the "Move focus to it" button) and is kept away from the app
+  // to the action that moved it, "Move focus to it" in the finding's row, and is kept away from the app
   // underneath, so an app that also closes on Escape does not fire. The listener lives on the element
   // itself, so a keydown reaches it only while it has focus: Tabbing off it makes Escape mean whatever
   // the page says, and Shift+Tabbing back onto it makes the shortcut work again, with no re-arming on
   // our part. It is torn down only when focus moves to another finding, the row closes, or the panel
   // closes, which is what releaseFocusReturn is called for on each of those paths.
-  function armFocusReturn(target, returnTo) {
+  //
+  // It holds the key of the row and not the button, because a save rebuilds every row while the user
+  // is on the element, and a button from before the save can no longer take focus.
+  function armFocusReturn(target, key) {
     releaseFocusReturn();
     const onKeydown = (event) => {
       if (event.key !== 'Escape') {
@@ -2446,15 +2559,11 @@ export const overlayClientSource = `(() => {
       event.preventDefault();
       event.stopPropagation();
       releaseFocusReturn();
+      const returned = focusRowAction(key);
       releaseBorrowedTabindex();
-      if (returnTo && typeof returnTo.focus === 'function') {
-        try {
-          returnTo.focus();
-        } catch (_error) {
-          // The button may be gone if the row closed underneath us. Nothing to focus, nothing to do.
-        }
+      if (returned) {
+        setLocateStatus('Keyboard focus returned to the usabl panel.');
       }
-      setLocateStatus('Keyboard focus returned to the usabl panel.', '');
     };
     target.addEventListener('keydown', onKeydown, true);
     state.focusReturn = () => {
@@ -2462,37 +2571,81 @@ export const overlayClientSource = `(() => {
     };
   }
 
-  function clearHighlight() {
+  // Put focus on the action that moved it to the page, or on its row, or on the panel, whichever is
+  // first to take it. False when none does.
+  function focusRowAction(key) {
+    const root = state.host && state.host.shadowRoot;
+    if (!root) {
+      return false;
+    }
+    const row = rowByKey(key);
+    const places = row ? [row.focusButton, row.button] : [];
+    for (const place of places.concat(root.querySelector('.panel'))) {
+      if (place) {
+        place.focus();
+        if (root.activeElement === place) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function removeMarker() {
     if (typeof state.highlightCleanup === 'function') {
       state.highlightCleanup();
       state.highlightCleanup = null;
     }
     state.highlightKey = null;
+    state.highlightTarget = null;
+    state.placeHighlight = null;
     if (state.marker) {
       state.marker.remove();
       state.marker = null;
     }
+  }
+
+  function clearHighlight() {
+    removeMarker();
     releaseBorrowedTabindex();
     releaseFocusReturn();
     syncHighlightToggle();
   }
 
-  function setLocateStatus(text, selector) {
-    const region = state.liveStatus;
-    if (!region) {
-      return;
+  // After a redraw, put the outline on the element the finding names now. The page may have rendered
+  // that element again, or moved it, or removed it. This never scrolls the page and says nothing
+  // unless the element is gone, because a save is not a request to go anywhere.
+  function keepHighlight() {
+    const key = state.highlightKey;
+    if (key !== null) {
+      const row = rowByKey(key);
+      const target = row ? resolveTarget(row.finding) : null;
+      if (target === null) {
+        clearHighlight();
+        if (row) {
+          reportMissingElement(row);
+        }
+      } else if (target === state.highlightTarget) {
+        state.placeHighlight();
+      } else {
+        removeMarker();
+        drawMarker(target, key);
+      }
     }
-    region.replaceChildren(document.createTextNode(text));
-    if (selector) {
-      const code = document.createElement('code');
-      code.className = 'locate-selector';
-      code.textContent = selector;
-      region.appendChild(document.createTextNode(' '));
-      region.appendChild(code);
+    syncHighlightToggle();
+  }
+
+  function setLocateStatus(text, arrival = false) {
+    state.locateStatusVersion += 1;
+    state.showingArrival = arrival;
+    if (state.liveStatus) {
+      state.liveStatus.replaceChildren(document.createTextNode(text));
     }
   }
 
   function clearLocateStatus() {
+    state.locateStatusVersion += 1;
+    state.showingArrival = false;
     if (state.liveStatus) {
       state.liveStatus.replaceChildren();
     }
@@ -2506,7 +2659,6 @@ export const overlayClientSource = `(() => {
   // finding is about.
   function resolveTarget(finding) {
     const path = displayText(finding.elementPath).trim();
-    const selector = displayText(finding.displayPath ?? finding.elementPath).trim();
     let target = null;
     try {
       target = path ? document.querySelector(path) : null;
@@ -2519,32 +2671,35 @@ export const overlayClientSource = `(() => {
       || target === inspector
       || (inspector && (inspector.contains(target) || target.contains(inspector)))
     ) {
-      return { selector, target: null };
+      return null;
     }
-    return { selector, target };
+    return target;
   }
 
-  // Honest status: the finding was true at scan time and the DOM has changed since. We name the
-  // selector so a developer can see exactly what was flagged, and we never claim a locate worked.
-  function reportMissingElement(selector) {
-    setLocateStatus(MISSING_ELEMENT_TEXT, selector);
+  // Honest status: the finding was true at scan time and the DOM has changed since. We never claim a
+  // locate worked. The open row shows the selector, so a developer can see exactly what was flagged.
+  function reportMissingElement(row) {
+    setLocateStatus(sentenceStart(elementLabel(row)) + ' was flagged here at the last scan. It is not on the page right now.');
   }
 
-  function elementLabel(finding, selector) {
-    return displayText(finding.elementName) || selector || 'the flagged element';
+  // The element in words, for a message that is read aloud: its recorded name, or the words the
+  // title of its row starts with. Never the selector, which nobody can follow by ear.
+  function elementLabel(row) {
+    const name = displayText(row.finding.elementName).trim();
+    return name.length > MAX_STATUS_NAME_CHARS ? prefix(name, MAX_STATUS_NAME_CHARS) + '…' : name || row.element;
   }
 
   // Scroll to the flagged element and outline it. This never moves focus. A developer who activates
   // a row with the keyboard stays in the list; "Move focus to it" is the explicit way to leave it.
-  function highlightFinding(finding, key) {
+  function highlightFinding(row) {
     clearHighlight();
-    const found = resolveTarget(finding);
-    if (found.target === null) {
-      reportMissingElement(found.selector);
+    const key = row.key;
+    const target = resolveTarget(row.finding);
+    if (target === null) {
+      reportMissingElement(row);
       return false;
     }
 
-    const target = found.target;
     const reducedMotion = prefersReducedMotion();
     target.scrollIntoView({
       behavior: reducedMotion ? 'auto' : 'smooth',
@@ -2554,24 +2709,32 @@ export const overlayClientSource = `(() => {
     // Once the target is in view, get the panel out of its way if it is covering it. With reduced
     // motion the scroll is instant, so the rect is final now and the dodge runs at once. With a smooth
     // scroll the rect settles a frame or two later, so the dodge waits for the next frame.
-    const highlightedText = 'Highlighted ' + elementLabel(finding, found.selector) + ' on the page.';
-    let dodgeOutcome = 'clear';
-    if (state.host) {
-      if (reducedMotion || typeof window.requestAnimationFrame !== 'function') {
-        dodgeOutcome = dodgePanelAwayFrom(state.host, target);
-      } else {
-        afterScrollSettles(target, () => {
-          if (state.host && state.highlightKey === key) {
-            if (dodgePanelAwayFrom(state.host, target) === 'blocked') {
-              // The status was already written below. Rewrite it once with the extra sentence, so
-              // a screen reader user hears why the element is still partly covered.
-              setLocateStatus(highlightedText + ' ' + DODGE_BLOCKED_TEXT, '');
-            }
-          }
-        });
-      }
-    }
+    const highlightedText = 'Highlighted ' + elementLabel(row) + ' on the page.';
+    const dodgeNow = reducedMotion || typeof window.requestAnimationFrame !== 'function';
+    const dodgeOutcome = state.host && dodgeNow ? dodgePanelAwayFrom(state.host, target) : 'clear';
 
+    drawMarker(target, key);
+    syncHighlightToggle();
+    setLocateStatus(dodgeOutcome === 'blocked' ? highlightedText + ' ' + DODGE_BLOCKED_TEXT : highlightedText);
+
+    if (state.host && !dodgeNow) {
+      const statusVersion = state.locateStatusVersion;
+      afterScrollSettles(target, () => {
+        // Only dodge and rewrite the highlight status while it is still the active status.
+        // Moving focus or pressing Escape replaces the status before a smooth scroll settles,
+        // so a late highlight callback must never overwrite it.
+        if (state.host && state.highlightKey === key && state.locateStatusVersion === statusVersion) {
+          if (dodgePanelAwayFrom(state.host, target) === 'blocked') {
+            setLocateStatus(highlightedText + ' ' + DODGE_BLOCKED_TEXT);
+          }
+        }
+      });
+    }
+    return true;
+  }
+
+  // Draw the outline over one element and keep it there while the page scrolls or changes size.
+  function drawMarker(target, key) {
     const marker = document.createElement('div');
     marker.id = HIGHLIGHT_ID;
     marker.setAttribute(HIGHLIGHT_ATTRIBUTE, '');
@@ -2624,12 +2787,8 @@ export const overlayClientSource = `(() => {
       window.removeEventListener('resize', position);
     };
     state.highlightKey = key;
-    syncHighlightToggle();
-    setLocateStatus(
-      dodgeOutcome === 'blocked' ? highlightedText + ' ' + DODGE_BLOCKED_TEXT : highlightedText,
-      '',
-    );
-    return true;
+    state.highlightTarget = target;
+    state.placeHighlight = position;
   }
 
   // Whether the element holds keyboard focus now. Its own root reports the focused element, which
@@ -2680,16 +2839,16 @@ export const overlayClientSource = `(() => {
 
   // The explicit opt in. This moves real keyboard and assistive-technology focus onto the flagged
   // element so a screen reader user hears what the finding is about.
-  function focusFinding(finding, returnTo) {
-    const found = resolveTarget(finding);
-    if (found.target === null) {
-      reportMissingElement(found.selector);
+  function focusFinding(row) {
+    const returnTo = row.focusButton;
+    const target = resolveTarget(row.finding);
+    if (target === null) {
+      reportMissingElement(row);
       return;
     }
     // A prior visit may still have Escape armed on a different element. Take it down before we move
     // focus, so only the element focus is about to land on carries the return shortcut.
     releaseFocusReturn();
-    const target = found.target;
     // Bring the element into view first, then get the panel out of its way, so a sighted keyboard
     // user can see the element the focus landed on and it is not left behind the panel. Focus itself
     // uses preventScroll because the scrollIntoView above already placed the element.
@@ -2705,18 +2864,19 @@ export const overlayClientSource = `(() => {
     const dodgeNow = focusReducedMotion || typeof window.requestAnimationFrame !== 'function';
     const dodgeOutcome = state.host && dodgeNow ? dodgePanelAwayFrom(state.host, target) : 'clear';
     const movedText =
-      'Keyboard focus moved to ' + elementLabel(finding, found.selector)
+      'Keyboard focus moved to ' + elementLabel(row)
       + '. Press Escape to return to the usabl panel.';
     if (state.host && !dodgeNow) {
       afterScrollSettles(target, () => {
         // This runs after the smooth scroll settles, which can be after the user has already pressed
         // Escape to return to the panel. Only re-assert the dodge status while focus is still on the
         // element; otherwise this late write would clobber "Keyboard focus returned to the usabl panel."
-        if (document.activeElement !== target) {
+        // A save in between can also have taken the shortcut away, and the text promises it.
+        if (document.activeElement !== target || !state.focusReturn) {
           return;
         }
         if (state.host && dodgePanelAwayFrom(state.host, target) === 'blocked') {
-          setLocateStatus(movedText + ' ' + DODGE_BLOCKED_TEXT, '');
+          setLocateStatus(movedText + ' ' + DODGE_BLOCKED_TEXT);
         }
       });
     }
@@ -2740,7 +2900,7 @@ export const overlayClientSource = `(() => {
       target.focus({ preventScroll: true });
     } catch (_error) {
       releaseBorrowedTabindex();
-      setLocateStatus('Could not move focus to this element.', found.selector);
+      setLocateStatus('Could not move focus to ' + elementLabel(row) + '.');
       return;
     }
     // A browser ignores a focus request it will not honor and throws no error. A disabled control,
@@ -2753,7 +2913,7 @@ export const overlayClientSource = `(() => {
       // The browser ignored the request outright, so focus never moved. It stays where it was, in the
       // panel or, when a browser did not focus the pressed action, in the page.
       if (deepActiveElement() === focusBefore) {
-        setLocateStatus(focusNotHeldText(elementLabel(finding, found.selector), true), '');
+        setLocateStatus(focusNotHeldText(elementLabel(row), true));
         return;
       }
       const onDocument = () => !document.activeElement || document.activeElement === document.body;
@@ -2778,13 +2938,13 @@ export const overlayClientSource = `(() => {
           }
         }
       }
-      setLocateStatus(focusNotHeldText(elementLabel(finding, found.selector), false), '');
+      setLocateStatus(focusNotHeldText(elementLabel(row), false));
       return;
     }
     // Focus landed, so wire Escape to send it back to the button that moved it. Only after a real
     // focus, never on the failure paths above.
-    armFocusReturn(target, returnTo);
-    setLocateStatus(dodgeOutcome === 'blocked' ? movedText + ' ' + DODGE_BLOCKED_TEXT : movedText, '');
+    armFocusReturn(target, row.key);
+    setLocateStatus(dodgeOutcome === 'blocked' ? movedText + ' ' + DODGE_BLOCKED_TEXT : movedText);
   }
 
   function applyRowState() {
@@ -2838,7 +2998,11 @@ export const overlayClientSource = `(() => {
     applyRowState();
     const row = rowByKey(key);
     if (row) {
-      highlightFinding(row.finding, key);
+      highlightFinding(row);
+      // The row that closed may have been above this one, which moves this one up and out of the
+      // list box. Show as much of the open row as fits, then make sure its title is in view.
+      row.item.scrollIntoView({ block: 'nearest' });
+      row.button.scrollIntoView({ block: 'nearest' });
     }
   }
 
@@ -2860,7 +3024,7 @@ export const overlayClientSource = `(() => {
       return;
     }
     const block = make('div', 'detail-block');
-    block.appendChild(make('h4', '', heading));
+    block.appendChild(make('h6', '', heading));
     block.appendChild(make('p', '', value));
     parent.appendChild(block);
   }
@@ -2881,7 +3045,7 @@ export const overlayClientSource = `(() => {
     const checks = reviewChecksOf(finding).slice(0, MAX_REVIEW_CHECKS);
     if (checks.length === 0) return;
     const block = make('div', 'detail-block detail-review');
-    block.appendChild(make('h4', '', 'Also needs a person to review'));
+    block.appendChild(make('h6', '', 'Also needs a person to review'));
     const list = make('ul');
     const byWords = new Map();
     for (const check of checks) {
@@ -2918,6 +3082,11 @@ export const overlayClientSource = `(() => {
     const finding = row.finding;
     const detail = row.detail;
 
+    // The title is a few words. The full text is here, unless the title already is that text.
+    const experience = displayText(finding.whatUserExperiences).trim();
+    if (experience !== row.problem) {
+      appendDetailBlock(detail, 'What a user experiences', experience);
+    }
     appendDetailBlock(detail, 'Why this matters', finding.why);
     // The fix is kept for a recorded finding, because a developer may choose to pay the debt down,
     // and it is not phrased as an instruction, because nothing here is asking them to. An advisory
@@ -2928,13 +3097,17 @@ export const overlayClientSource = `(() => {
       finding.fix,
     );
 
+    // A check can leave out the name of an element that has one. So with no recorded name this shows
+    // the words the title starts with, and never says that the name is missing.
     const elementBlock = make('div', 'detail-block');
-    elementBlock.appendChild(make('h4', '', 'Element'));
-    const elementName = boundedText(finding.elementName, MAX_SELECTOR_CHARS).trim();
-    elementBlock.appendChild(make('p', '', elementName || 'No accessible name was recorded at scan time.'));
+    elementBlock.appendChild(make('h6', '', 'Element'));
     elementBlock.appendChild(
-      make('code', 'detail-selector', boundedText(finding.displayPath ?? finding.elementPath, MAX_SELECTOR_CHARS)),
+      make('p', '', boundedText(finding.elementName, MAX_SELECTOR_CHARS).trim() || sentenceStart(row.element)),
     );
+    const selector = boundedText(finding.displayPath ?? finding.elementPath, MAX_SELECTOR_CHARS);
+    if (selector) {
+      elementBlock.appendChild(make('code', 'detail-selector', selector));
+    }
     detail.appendChild(elementBlock);
     appendNeedsReview(detail, finding);
 
@@ -2948,8 +3121,9 @@ export const overlayClientSource = `(() => {
     showAgain.addEventListener('click', () => {
       if (state.highlightKey === row.key) {
         clearHighlight();
+        setLocateStatus('Highlight removed.');
       } else {
-        highlightFinding(finding, row.key);
+        highlightFinding(row);
       }
     });
     row.highlightButton = showAgain;
@@ -2957,7 +3131,8 @@ export const overlayClientSource = `(() => {
 
     const focusButton = make('button', 'detail-action', 'Move focus to it');
     focusButton.type = 'button';
-    focusButton.addEventListener('click', () => focusFinding(finding, focusButton));
+    focusButton.addEventListener('click', () => focusFinding(row));
+    row.focusButton = focusButton;
     actions.appendChild(focusButton);
 
     const editorHref = editorDeepLink(row.workspaceRoot, finding.appSource);
@@ -2969,6 +3144,10 @@ export const overlayClientSource = `(() => {
       actions.appendChild(openEditor);
     }
     detail.appendChild(actions);
+  }
+
+  function sentenceStart(text) {
+    return text.charAt(0).toUpperCase() + text.slice(1);
   }
 
   function renderFindingRow(entry, index, workspaceRoot, total) {
@@ -2994,26 +3173,33 @@ export const overlayClientSource = `(() => {
     const dot = make('span', 'severity-dot');
     dot.setAttribute('aria-hidden', 'true');
     button.appendChild(dot);
-    // The severity WORD sits next to the dot, so severity is never carried by colour alone.
-    button.appendChild(make('span', 'severity-word', severityWord(finding.severity)));
-    // The clamped title sits inside a wrapper rather than being a flex child itself, because a flex
-    // item is blockified and the line clamp would never take effect.
+    // The name of the button is its text: the element, the problem, then the severity. The element
+    // comes first because it is what tells one row from the next.
     const titleWrap = make('span', 'finding-title-wrap');
+    const name = make('span', 'finding-name');
+    name.appendChild(make('span', 'finding-element', sentenceStart(entry.element)));
+    name.appendChild(document.createTextNode(': '));
+    name.appendChild(make('span', 'finding-title', entry.problem));
+    titleWrap.appendChild(name);
+    // The severity WORD is on every row, so severity is never carried by the colour of the dot alone.
+    const stateLine = make('span', 'finding-state');
+    stateLine.appendChild(make('span', 'severity-word', severityWord(finding.severity)));
     // A blocking finding usabl could not decide names its state on the row, so a reader can tell
     // it from an accessibility barrier found without opening it. Text, never colour alone.
     if (entry.blocking && finding.confidence === 'unverified') {
-      titleWrap.appendChild(make('span', 'finding-confidence', 'Check undecided, needs a person to review'));
+      stateLine.appendChild(make('span', 'finding-confidence', 'Check undecided, needs a person to review'));
     }
-    titleWrap.appendChild(
-      make('span', 'finding-title', boundedText(finding.whatUserExperiences, MAX_TITLE_CHARS)),
-    );
     // A failing finding can carry checks usabl could not decide. The row says so, so a reader knows
     // of them without opening it.
     const reviewCount = reviewCountOf(finding);
     if (reviewCount > 0) {
-      titleWrap.appendChild(make('span', 'finding-review', 'Also here: ' + formatBlockingSplit(0, reviewCount)));
+      stateLine.appendChild(make('span', 'finding-review', 'Also here: ' + formatBlockingSplit(0, reviewCount)));
     }
+    titleWrap.appendChild(stateLine);
     button.appendChild(titleWrap);
+    // A heading one level under its group, so a screen reader user can move from finding to finding.
+    const heading = make('h5');
+    heading.appendChild(button);
 
     const detail = make('div', 'finding-detail');
     detail.id = detailId;
@@ -3021,13 +3207,15 @@ export const overlayClientSource = `(() => {
 
     button.addEventListener('click', () => activateRow(entry.key));
 
-    item.appendChild(button);
+    item.appendChild(heading);
     item.appendChild(detail);
     return {
       item,
       button,
       detail,
       key: entry.key,
+      element: entry.element,
+      problem: entry.problem,
       finding,
       blocking: entry.blocking,
       advisory: entry.advisory,
@@ -3259,6 +3447,7 @@ export const overlayClientSource = `(() => {
     const remaining = make('p', 'more-note');
     const moreButton = make('button', 'detail-action more-button');
     moreButton.type = 'button';
+    moreButton.dataset.place = 'show-more';
 
     const appendPage = () => {
       const start = state.rows.length;
@@ -3290,6 +3479,8 @@ export const overlayClientSource = `(() => {
       const firstNewIndex = state.rows.length;
       appendPage();
       applyRowState();
+      // The count already shows beside the button. Speak it only for a user request.
+      state.verdictStatus.textContent = remaining.textContent;
       // Focus stays on the control the user pressed while more rows exist. When the last page lands
       // the control disappears, so focus moves to the FIRST row that was just added, not the last.
       // Focusing the last row would let a forward Tab skip past every row between the old end and it,
@@ -3398,6 +3589,16 @@ export const overlayClientSource = `(() => {
       if (href !== null) {
         const link = make('a', 'elsewhere-link', 'Go to this screen');
         link.href = href;
+        // Every one of these links shows the same words, so the name adds the screen after them.
+        link.setAttribute('aria-label', 'Go to this screen: ' + displayText(entry.screenId));
+        link.dataset.place = 'screen:' + entry.screenId;
+        link.addEventListener('click', (event) => {
+          // With a modifier key the browser opens a new tab or window, and this page stays.
+          if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+            // A listener on the page can still cancel this click after the link handles it.
+            state.pendingLink = { path: href, at: Date.now(), event };
+          }
+        });
         item.appendChild(link);
       } else if (entry.path) {
         item.appendChild(
@@ -3489,8 +3690,8 @@ export const overlayClientSource = `(() => {
     const section = make('section', 'section receipt');
     section.appendChild(make('h3', '', 'Run record'));
     const grid = make('dl', 'receipt-grid');
-    appendDefinition(grid, 'Source tree', receipt.sourceTree.slice(0, 8));
-    appendDefinition(grid, 'Policy', receipt.policyHash.slice(0, 8));
+    appendDefinition(grid, 'Source tree', prefix(receipt.sourceTree, 8));
+    appendDefinition(grid, 'Policy', prefix(receipt.policyHash, 8));
     appendDefinition(grid, 'Runner', receipt.runnerVersion);
     appendDefinition(grid, 'Checked screens', receipt.checkedScreens);
     appendDefinition(grid, 'Not covered', receipt.notCovered);
@@ -3678,7 +3879,7 @@ export const overlayClientSource = `(() => {
     const oneStatement = verdict.key === 'idle' || verdict.key === 'no-verdict';
     const headerChildren = oneStatement ? [bar, banner, ...notes] : [bar, banner, ...notes, screenLine];
     header.replaceChildren(...headerChildren);
-    announceVerdict(verdict, noteLines, payload);
+    state.verdictSentence = verdictSentence(verdict, noteLines, payload, split);
   }
 
   // The engine's reason for a run that ended without a verdict, bounded the way the body shows it.
@@ -3687,29 +3888,37 @@ export const overlayClientSource = `(() => {
     return reason || 'usabl gave no reason.';
   }
 
-  // What the header shows, written to the hidden live region once per real change.
-  //
-  // Without this a screen reader user watching a fix loop hears nothing at all: the banner goes from
-  // regression to verified in silence. The announcement is built from the very lines the header
-  // renders, so it can never say "no findings" over a screen the header says was not checked, and
-  // a change that only the lines carry, such as the accessibility verdict flipping while approval
-  // is still pending, is announced too. A run with no verdict adds the engine's reason, which is
-  // the one fact the body shows for that state and the only thing that can change within it. The
-  // region is written only when the text differs from the last one, so opening the panel or a
-  // re-render on a route change to the same state does not repeat it.
-  function announceVerdict(verdict, noteLines, payload) {
-    if (!state.verdictStatus) {
+  // Keep the first line and the counts. While approval is pending, the accessibility
+  // verdict can change on its own, so keep it even when the list of paths is long.
+  function verdictSentence(verdict, noteLines, payload, split) {
+    if (verdict.key === 'pending') return '';
+    let detail = noteLines[0];
+    if (verdict.key === 'no-verdict') {
+      detail += ' ' + noVerdictReason(payload);
+    } else if (verdict.key === 'approval') {
+      const outcome = accessibilityLine(payload, split);
+      detail = detail.length + outcome.length > 270 ? outcome : detail + ' ' + outcome;
+    } else if (!state.scanning && !state.error) {
+      const counts = nonBlockingCounts(split.hereRecorded.length, split.hereAdvisory.length);
+      if (counts) detail += ' ' + counts + ' on this screen.';
+    }
+    return shortMessage('usabl: ' + verdict.word + '. ' + detail);
+  }
+
+  function shortMessage(sentence) {
+    return sentence.length > 300 ? prefix(sentence, 300).trimEnd() + '… The panel has the rest.' : sentence;
+  }
+
+  // Say the sentence of the last render. The region is written only when the text differs from the
+  // last one, so opening the panel or a re-render on a route change to the same state does not repeat
+  // it. When another message has already told the user the result, the region is emptied, so one
+  // change is one message and no old result is left there to read.
+  function announceVerdict(alreadySaid) {
+    if (!state.verdictStatus || state.verdictSentence === state.lastVerdictAnnouncement) {
       return;
     }
-    let sentence = 'usabl: ' + verdict.word + '. ' + noteLines.join(' ');
-    if (verdict.key === 'no-verdict' && !state.scanning && !state.error) {
-      sentence += ' ' + noVerdictReason(payload);
-    }
-    if (sentence === state.lastVerdictAnnouncement) {
-      return;
-    }
-    state.lastVerdictAnnouncement = sentence;
-    state.verdictStatus.textContent = sentence;
+    state.lastVerdictAnnouncement = state.verdictSentence;
+    state.verdictStatus.textContent = alreadySaid ? '' : state.verdictSentence;
   }
 
   function renderBadge(host, payload, split) {
@@ -3854,6 +4063,11 @@ export const overlayClientSource = `(() => {
     const split = (state.error || !state.payload)
       ? emptySplit(window.location.pathname)
       : partitionByScreen(payload, window.location.pathname, liveLocationKey());
+    const body = host.shadowRoot.querySelector('.panel-body');
+    const list = state.open && state.split && state.split.currentScreenId === split.currentScreenId
+      ? body.querySelector('.finding-scroll') : null;
+    const scrollTop = list ? list.scrollTop : 0;
+    const oldRows = state.rows;
     state.split = split;
     state.splitLocation = liveLocationKey();
     state.rows = [];
@@ -3864,6 +4078,28 @@ export const overlayClientSource = `(() => {
     renderHeader(host, payload, split);
     renderBody(host, payload, split);
 
+    // Give a reader a way to scroll results that contain no buttons or links.
+    if (body.firstElementChild && !body.querySelector('button, a[href]')) {
+      body.setAttribute('role', 'group');
+      body.setAttribute('aria-label', 'Results');
+      body.tabIndex = 0;
+    } else {
+      if (host.shadowRoot.activeElement === body && !focusResults(host)) {
+        const title = host.shadowRoot.querySelector('.panel-header h2');
+        title.tabIndex = -1;
+        title.focus();
+      }
+      body.removeAttribute('role');
+      body.removeAttribute('aria-label');
+      body.removeAttribute('tabindex');
+    }
+
+    // Keep extra pages only if the same rows still occupy them.
+    if (list && oldRows.length > ROW_PAGE_SIZE && state.screenEntries
+      && oldRows.every((row, index) => state.screenEntries[index]?.key === row.key)) {
+      buildRowFor(oldRows[oldRows.length - 1].key);
+    }
+
     // A row that no longer exists cannot stay expanded, and its highlight cannot stay on the page.
     // A row whose finding is still listed stays open, even past the first page of rows.
     if (state.expandedKey !== null && buildRowFor(state.expandedKey) === null) {
@@ -3873,6 +4109,10 @@ export const overlayClientSource = `(() => {
     }
     applyRowState();
     syncOpen(host, false);
+    if (scrollTop) {
+      const nextList = body.querySelector('.finding-scroll');
+      if (nextList) nextList.scrollTop = scrollTop;
+    }
   }
 
   // The built row for a finding on this screen, after building pages up to it when the finding is
@@ -3913,7 +4153,8 @@ export const overlayClientSource = `(() => {
   }
 
   // What holds keyboard focus inside the inspector before a redraw: the finding row, or a control
-  // in the open row's detail, or a header control, by its place. It also keeps the screen the panel
+  // in the open row's detail, or a header control, by its place, or another control of the results by
+  // the name of its place, or the heading of the results. It also keeps the screen the panel
   // was showing, as the split chose it, so a redraw can tell when the page has moved on. Null when
   // focus is not in the inspector, so a redraw never reaches into the app.
   function inspectorFocus(host) {
@@ -3928,7 +4169,7 @@ export const overlayClientSource = `(() => {
     };
     for (const row of state.rows) {
       if (row.button === node) {
-        return { node, screen, rowKey: row.key, detailIndex: -1, headerIndex: -1 };
+        return { node, screen, rowKey: row.key, detailIndex: -1, headerIndex: -1, place: null };
       }
       if (row.detail.contains(node)) {
         return {
@@ -3937,25 +4178,55 @@ export const overlayClientSource = `(() => {
           rowKey: row.key,
           detailIndex: panelControls(row.detail).indexOf(node),
           headerIndex: -1,
+          place: null,
         };
       }
     }
     const header = root.querySelector('.panel-header');
     const headerIndex = header && header.contains(node) ? panelControls(header).indexOf(node) : -1;
-    return { node, screen, rowKey: null, detailIndex: -1, headerIndex };
+    const place = node === resultsHeading(host) ? 'heading' : node.dataset.place || null;
+    return { node, screen, rowKey: null, detailIndex: -1, headerIndex, place };
+  }
+
+  // The heading of what the panel shows for the current screen: its findings, or why there are none.
+  function resultsHeading(host) {
+    return host.shadowRoot.querySelector('.panel-body > .section:not(.tamper-notice) h3');
+  }
+
+  // Focus the heading of the results, where a user who came to a new screen starts to read. It is not
+  // a Tab stop. False when there is no heading or it did not take focus.
+  function focusResults(host) {
+    const heading = resultsHeading(host);
+    if (!heading) {
+      return false;
+    }
+    heading.tabIndex = -1;
+    heading.focus();
+    return host.shadowRoot.activeElement === heading;
+  }
+
+  // What a user in the panel hears and sees when the page has gone to another screen: which screen it
+  // is now, and the first line the header says about it.
+  function nowOnText(findingGone) {
+    const split = state.split;
+    const first = explanationFor(state.payload || EMPTY_PAYLOAD, state.error, state.scanning, split)[0];
+    return shortMessage('Now on ' + (split.currentScreenId === null ? split.currentPath : displayText(split.currentScreenId)) + '. '
+      + (findingGone ? 'The finding you were on is not listed here. ' : '') + first);
   }
 
   // A refresh replaces every row and header control, and the browser drops focus from a removed
   // node to the document body. A keyboard user reading a finding then lost their place on every
   // save. Put focus on the rebuilt copy of what held it, wherever that row now sits. When that is
-  // gone or cannot take focus, focus goes to the panel itself, the one place that is always there.
+  // gone because the page went to another screen, or because the user followed a link there, focus
+  // goes to the heading of the new results. In every other case focus goes to the panel itself, the
+  // one place that is always there. True when this told the user the result of the new screen.
   function restoreInspectorFocus(host, before) {
     if (!before || before.node.isConnected) {
-      return;
+      return false;
     }
     const active = document.activeElement;
     if (active && active !== document.body) {
-      return;
+      return false;
     }
     const root = host.shadowRoot;
     let target = null;
@@ -3974,33 +4245,43 @@ export const overlayClientSource = `(() => {
       }
     } else if (before.headerIndex >= 0) {
       target = panelControls(root.querySelector('.panel-header'))[before.headerIndex] || null;
+    } else if (before.place !== null && before.place !== 'heading') {
+      target = Array.from(root.querySelectorAll('[data-place]')).find((node) => node.dataset.place === before.place);
     }
     if (target && !target.disabled) {
       target.focus();
       if (root.activeElement === target) {
-        return;
+        return false;
       }
+    }
+    const newScreen = screenChanged(before.screen);
+    if ((newScreen || before.place === 'heading') && focusResults(host)) {
+      if (newScreen) {
+        setLocateStatus(nowOnText(gone), true);
+      }
+      return newScreen;
     }
     const panel = root.querySelector('.panel');
     if (!panel || panel.hidden) {
-      return;
+      return false;
     }
     panel.focus();
     if (gone) {
-      setLocateStatus(goneFindingText(before.screen), '');
+      setLocateStatus(goneFindingText());
     }
+    return false;
   }
 
-  // Why the row that had focus was not rebuilt. The page may have moved to another screen, and a
-  // redraw during a scan, or on a route change, is no new result at all. Only a result that lists
+  // True when the page has left the screen the panel was showing.
+  function screenChanged(before) {
+    return before.location !== state.splitLocation && before.screenId !== state.split.currentScreenId;
+  }
+
+  // Why the row that had focus was not rebuilt, on the same screen. Only a result that lists
   // findings for this screen can be said to lack the finding. A failed read has no result, and a
   // gap, an unmatched or ambiguous screen, or a run with no verdict lists nothing here.
-  function goneFindingText(before) {
+  function goneFindingText() {
     const after = ' Keyboard focus moved to the usabl panel. Press Tab to go on from the top of the panel.';
-    const screenId = state.split ? state.split.currentScreenId : null;
-    if (before && before.location !== state.splitLocation && before.screenId !== screenId) {
-      return 'The page moved to another screen, so the finding you were on is not listed here.' + after;
-    }
     if (state.error) {
       return 'The new check did not return a result, so the finding you were on is not listed.' + after;
     }
@@ -4014,37 +4295,40 @@ export const overlayClientSource = `(() => {
   // A re-scan keeps the last result on screen and marks the panel as scanning. Wiping the panel back
   // to a skeleton on every save would make the fix loop flicker, and there is nothing dishonest
   // about showing the previous result while plainly saying a new scan is running.
-  function renderScanning(host) {
+  function renderScanning(host, requested) {
     state.error = false;
     state.scanning = true;
-    const focusBefore = inspectorFocus(host);
-    clearHighlight();
     if (host) {
+      const focusBefore = inspectorFocus(host);
       render(host);
-      restoreInspectorFocus(host, focusBefore);
+      keepHighlight();
+      const said = restoreInspectorFocus(host, focusBefore);
+      if (requested) announceVerdict(said);
     }
   }
 
   function renderPayload(payload, error) {
     const host = ensureInspector();
-    // The page may have been re-rendered under us, so the old outline can point at a node that is
-    // no longer there. Drop it and re-anchor below if the row it belonged to survived.
-    clearHighlight();
     if (!host) {
       return;
     }
     const focusBefore = inspectorFocus(host);
+    // An arrival describes the previous scan. Keep unrelated messages about focus and highlights.
+    if (state.showingArrival) clearLocateStatus();
     state.payload = Object.assign({ loaded: true }, payload);
     state.error = error === true;
     state.scanning = false;
     render(host);
-    if (state.open && state.expandedKey !== null) {
-      const row = rowByKey(state.expandedKey);
-      if (row) {
-        highlightFinding(row.finding, row.key);
+    keepHighlight();
+    let said = restoreInspectorFocus(host, focusBefore);
+    if (state.arriving) {
+      state.arriving = false;
+      if (!said && focusBefore) {
+        setLocateStatus(nowOnText(false), true);
+        said = true;
       }
     }
-    restoreInspectorFocus(host, focusBefore);
+    announceVerdict(said);
   }
 
   // Re-partition the current-screen and elsewhere split after an in-app route change.
@@ -4052,18 +4336,100 @@ export const overlayClientSource = `(() => {
   // A single-page app changes route without a full reload, so the overlay must re-render or it keeps
   // showing the previous screen's findings. Any expanded row and any highlight belonged to the
   // screen we just left, so both are dropped.
+  //
+  // Focus put back into the panel can make the page change its route again, because the page hears
+  // focusin. That change is not handled inside this one. A second pass shows where the page ended,
+  // and there is no third, so a page that does this every time cannot keep the panel in a loop.
   function handleRouteChange() {
-    if (state.scanning || state.error || !state.payload) {
+    // During a scan the next result handles the change. The page stayed in this document.
+    if (liveLocationKey() !== state.splitLocation) {
+      state.pendingLink = null;
+    }
+    if (state.routing || state.scanning || state.error || !state.payload) {
       return;
     }
     const host = state.host;
     if (!host || !host.isConnected || !host.shadowRoot) {
       return;
     }
+    state.routing = true;
+    try {
+      for (let pass = 0; pass < 2 && liveLocationKey() !== state.splitLocation; pass += 1) {
+        showRoute(host);
+      }
+    } finally {
+      state.routing = false;
+    }
+  }
+
+  function showRoute(host) {
+    const split = partitionByScreen(state.payload, window.location.pathname, liveLocationKey());
+    if (sameScreen(split, state.split)) {
+      // The same findings, such as after a filter wrote to the query. Nothing is redrawn, so a user
+      // who reads a finding, or is on the element it names, keeps their place.
+      state.split = split;
+      state.splitLocation = liveLocationKey();
+      const path = host.shadowRoot.querySelector('.screen-path');
+      if (path) {
+        path.textContent = split.currentPath;
+      }
+      // The page renders after it changes the route. Two frames later the outline goes back on its
+      // element, or goes away with it.
+      window.requestAnimationFrame(() => window.requestAnimationFrame(keepHighlight));
+      return;
+    }
+    const focusBefore = inspectorFocus(host);
     clearHighlight();
     clearLocateStatus();
     state.expandedKey = null;
     render(host);
+    announceVerdict(restoreInspectorFocus(host, focusBefore));
+  }
+
+  // True when two splits of one result list the same findings for the page.
+  function sameScreen(one, other) {
+    return one.currentScreenId === other.currentScreenId
+      && (one.currentScreenId !== null || normalizePath(one.currentPath) === normalizePath(other.currentPath))
+      && one.ambiguous === other.ambiguous
+      && one.gap === other.gap
+      && one.unattributedGaps === other.unattributedGaps;
+  }
+
+  // A link to another screen can load a whole new page, and a new page starts with focus on the
+  // document. So the page that is left notes that the user followed a link in the panel, for the next
+  // page load in this tab only, and that page puts focus on the results of the new screen. Focus the
+  // app has taken by then stays where it is, and a closed panel stays closed.
+  function noteFollowedLink() {
+    const link = state.pendingLink;
+    state.pendingLink = null;
+    if (!link || link.event.defaultPrevented || link.path === normalizePath(window.location.pathname)) {
+      return;
+    }
+    try {
+      window.sessionStorage.setItem(FOLLOWED_STORAGE_KEY, JSON.stringify({ path: link.path, at: link.at }));
+    } catch (_error) {
+      // Without storage the new page cannot know. Focus starts on the document, as on any page load.
+    }
+  }
+
+  function arriveFromLink(host) {
+    let link;
+    try {
+      const note = window.sessionStorage.getItem(FOLLOWED_STORAGE_KEY);
+      window.sessionStorage.removeItem(FOLLOWED_STORAGE_KEY);
+      link = JSON.parse(note);
+    } catch (_error) {
+      return;
+    }
+    // A cancelled click can be followed by a reload or a visit to a different page.
+    if (!state.open || !link || link.path !== normalizePath(window.location.pathname) || !Number.isFinite(link.at)
+      || Date.now() - link.at > FOLLOWED_LIMIT_MS) {
+      return;
+    }
+    const active = document.activeElement;
+    if (!active || active === document.body) {
+      state.arriving = focusResults(host);
+    }
   }
 
   // Wrap history.pushState and history.replaceState so client-side navigation emits an event we can
@@ -4090,6 +4456,7 @@ export const overlayClientSource = `(() => {
     window.addEventListener('popstate', handleRouteChange);
     window.addEventListener('hashchange', handleRouteChange);
     window.addEventListener('usabl:locationchange', handleRouteChange);
+    window.addEventListener('pagehide', noteFollowedLink);
   }
 
   // Two refreshes can be in flight at once around a save, because the dev server drops its cached
@@ -4131,11 +4498,12 @@ export const overlayClientSource = `(() => {
     const generation = refreshGeneration;
     const isCurrent = () => generation === refreshGeneration;
     if (options.scanning) {
-      renderScanning(host);
+      renderScanning(host, options.fresh);
     } else if (!state.payload) {
       // First read, nothing to claim yet. Draw the "No result yet" state so the panel is not empty
       // while the response is on its way.
       render(host);
+      arriveFromLink(host);
     }
     const url = options.fresh ? RESULT_ENDPOINT + '?fresh=1' : RESULT_ENDPOINT;
     try {

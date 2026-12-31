@@ -2386,8 +2386,9 @@ any file they add under a guarded directory, so a guarded path is text that auth
 Deciding by author does not survive either case, so these surfaces now decide by carrier too.
 
 The dev-server overlay's result endpoint frames each finding's text by carrier as well: the
-element path, name, role, and key, what a user experiences, why it matters, and the fix, and the
-element path, reason, and fix of each check in `needsReview`. Why and
+element path, name, role, and key, the short title made from them and from the recorded markup, what
+a user experiences, why it matters, and the fix, and the element path, reason, and fix of each check in
+`needsReview`. Why and
 the fix used to be passed through unframed because a provider writes them, but for every axe rule
 without a curated note they are axe's failure summary, which quotes the page. The overlay client
 unwraps the frame before it shows a value and writes every value with `textContent`, so a person

@@ -7159,6 +7159,49 @@ into the page as their own source, so it sorts findings by the same rules as eve
 Advisory findings are never counted as recorded, here or in the list of other screens (section
 16).
 
+Each finding in the panel has a short title: the element in words, then the problem, then the
+severity, such as "Dashboard link: contrast 2.05 to 1". `src/output/finding-title.ts` makes it from
+what the check recorded: the role and the name, or the tag and the text of the markup. A rule whose
+own text is long has a few words of its own there. Any other rule shows the first sentence of what a
+user experiences, and the full text is inside the finding. Findings with the same title get a number,
+as "Button (2 of 3): no accessible name". The title is presentation only. It is in the overlay
+projection and not in the Result, and nothing keys or compares it. When a check recorded no name, the
+panel does not say that the name is missing, because the element can have one.
+
+The title uses the input type when it has no role. It skips comments, styles and scripts. It reads
+the original markup before scrubbing, separates words at tag boundaries and decodes character
+references once. It also checks the text with the tags removed and no spaces added. If joining
+the words reveals a secret, the title omits the whole label. The title is shortened after scrubbing.
+
+The panel is a region with headings: its title at level 2, its parts at level 3, each group of
+findings at level 4, each finding at level 5, and the parts of an open finding at level 6. Messages
+name the element in words. The selector is text in the open finding.
+
+The panel uses English, left to right, and the system font at the browser's default text size.
+Its controls wrap in a narrow window. At 520 CSS pixels wide or high and below, the panel scrolls
+as one piece. In larger windows, Page Down and End can scroll from the findings into the rest of
+the panel. When the results contain text but no controls, Tab reaches a group named Results.
+Escape closes the panel and returns focus to the badge. The key does not bubble up to the app.
+
+If the Results group has focus when the first finding appears, focus moves to the results heading.
+If the results become empty, focus moves to the panel heading. Following a screen link moves focus
+to the new results heading, even if a save arrives while the page loads. The panel checks the
+destination path and ignores a trailing slash. A cancelled link leaves focus alone. A change of
+screen during a scan is announced once when the result arrives. The next result clears that message.
+
+When the app changes screens, focus in the app stays there. Focus in the panel stays on the
+same control when it is still present. A save preserves the scroll position in the findings on the same screen. If the rows
+already shown are unchanged, the panel keeps any extra pages the reader opened.
+
+The panel announces the verdict, the first line of the explanation and the counts of recorded
+and advisory findings here, when present. While approval is pending, the message includes the
+separate accessibility verdict, even if the list of guarded files is too long to read aloud.
+A run without a verdict includes the reason. After 300 characters the message points to the panel
+for the rest. A save repeats no unchanged message. Only Check again announces "Scanning" and
+repeats the result even if it stayed the same. "No result yet" is silent. Unhighlight announces
+that the highlight is gone. The count beside Show more is plain text. Only pressing Show more
+announces how many findings are now shown.
+
 The Vite plugin adds the overlay loader to the page only in `vite serve`. In `vite build`, and
 before Vite has resolved its config, `transformIndexHtml` returns the HTML unchanged, so a
 production bundle never carries a loader for `/__usabl/client.js`, a module only the dev server

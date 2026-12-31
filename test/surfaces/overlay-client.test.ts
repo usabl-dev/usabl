@@ -357,25 +357,29 @@ describe('overlay badge and panel', { timeout: 60_000 }, () => {
     await page.context().close();
   });
 
-  it('says when the scan did not record an accessible name in the element details', async () => {
+  it('shows the role and selector alone when the scan did not record a name', async () => {
     const one = result({ findings: [finding({ elementName: null })] });
     const page = await mount(projectOverlay(one), { path: '/clusters' });
     const panel = await openPanel(page);
     await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
     const element = panel.locator('.detail-block').filter({ hasText: '#cluster-details' });
-    expect(await element.getByText('No accessible name was recorded at scan time.', { exact: true }).isVisible()).toBe(true);
+    expect(await element.locator('p').allTextContents()).toEqual(['Button']);
+    expect(await element.locator('code').textContent()).toBe('#cluster-details');
+    expect(await element.innerText()).not.toMatch(/accessible name/i);
     await page.context().close();
   });
 
   it('locates by the full selector and prints it without the query or fragment', async () => {
     const elementPath = 'a[href="/docs?ref=hidden#part"]';
-    const page = await mount(projectOverlay(result({ findings: [finding({ elementPath, elementName: null })] })), { path: '/clusters' });
+    const link = finding({ elementPath, elementName: null, role: 'link', evidence: { extra: { html: '<a>Docs</a>' } } });
+    const page = await mount(projectOverlay(result({ findings: [link] })), { path: '/clusters' });
     await page.locator('main').evaluate((main) => main.insertAdjacentHTML('beforeend', '<a href="/docs?ref=hidden#part">Docs</a>'));
     const panel = await openPanel(page);
     await panel.locator('.finding-button').first().click();
     expect(await page.locator(HIGHLIGHT).isVisible()).toBe(true);
     expect(await panel.locator('.detail-selector').textContent()).toBe('a[href="/docs"]');
-    expect(await page.locator(OVERLAY).getByText('Highlighted a[href="/docs"] on the page.').isVisible()).toBe(true);
+    expect(await page.locator(OVERLAY).getByText('Highlighted Docs link on the page.').isVisible()).toBe(true);
+    expect(await panel.innerText()).not.toContain('ref=hidden');
     await page.context().close();
   });
 
@@ -607,19 +611,19 @@ describe('overlay badge and panel', { timeout: 60_000 }, () => {
     const status = host.locator('.locate-status');
     expect(await status.getAttribute('role')).toBe('status');
     expect(await status.getAttribute('aria-live')).toBe('polite');
-    expect(await status.textContent()).toContain(
-      'This was flagged here at the last scan; it is not on the page right now.',
-    );
-    expect(await status.textContent()).toContain('#gone-since-scan');
+    const gone = 'View cluster details was flagged here at the last scan. It is not on the page right now.';
+    expect(await status.textContent()).toBe(gone);
+    // The status is read aloud, so it names the element in words. The row shows the selector.
+    expect(await panel.locator('.finding-detail code').textContent()).toBe('#gone-since-scan');
 
     // Both explicit buttons report the same honest status rather than claiming success.
     await panel.getByRole('button', { name: 'Highlight it' }).click();
     expect(await page.locator(HIGHLIGHT).count()).toBe(0);
-    expect(await status.textContent()).toContain('it is not on the page right now');
+    expect(await status.textContent()).toBe(gone);
 
     await panel.getByRole('button', { name: 'Move focus to it' }).click();
     expect(await page.evaluate(() => document.activeElement?.id ?? '')).not.toBe('gone-since-scan');
-    expect(await status.textContent()).toContain('it is not on the page right now');
+    expect(await status.textContent()).toBe(gone);
 
     await page.context().close();
   });
@@ -642,8 +646,8 @@ async function badgeLabel(page: Page): Promise<string> {
 
 /**
  * What the header shows, rebuilt from the DOM: the verdict word without its decorative symbol, then
- * every note line, then the no-verdict reason when that section is present. The live region must
- * equal this, so a screen reader user hears exactly what a sighted reader sees.
+ * every note line, then the no-verdict reason when that section is present. Use this to compare the
+ * short announcement with the full text in the panel.
  */
 async function announcementShown(page: Page): Promise<string> {
   return page.locator(OVERLAY).evaluate((host) => {
@@ -767,6 +771,7 @@ describe('the fix loop', { timeout: 30_000 }, () => {
     expect(await badgeLabel(page)).toBe('usabl: no result yet. Open inspector.');
     const panel = await openPanel(page);
     expect(await bannerWord(page)).toBe('○No result yet');
+    expect(await page.locator(OVERLAY).locator('.visually-hidden[role="status"]').textContent()).toBe('');
 
     initial.release();
     await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('✕Regression');
@@ -1820,7 +1825,7 @@ describe('the overlay is itself accessible and read only', { timeout: 30_000 }, 
     await page.context().close();
   });
 
-  it('stays inside a narrow viewport with many long findings and scrolls the list internally', async () => {
+  it('stays inside a narrow viewport with many long findings and scrolls the panel as one piece', async () => {
     const findings = Array.from({ length: 24 }, (_, index) =>
       finding({
         rule: `rule-${index + 1}`,
@@ -1834,9 +1839,9 @@ describe('the overlay is itself accessible and read only', { timeout: 30_000 }, 
     const host = page.locator(OVERLAY);
     const panel = await openPanel(page);
 
-    // No hard cap on the list. Every finding has a row; the container bounds the height instead.
+    // No hard cap on the list. Every finding has a row; the panel bounds the height instead.
     expect(await panel.locator('.finding-button').count()).toBe(24);
-    const scroll = await panel.locator('.finding-scroll').evaluate((node) => ({
+    const scroll = await panel.evaluate((node) => ({
       clientHeight: node.clientHeight,
       scrollHeight: node.scrollHeight,
     }));
@@ -1855,31 +1860,23 @@ describe('the overlay is itself accessible and read only', { timeout: 30_000 }, 
     await page.context().close();
   });
 
-  it('truncates a collapsed title and shows the whole one when the row opens', async () => {
-    const long = 'A very long accessibility impact sentence that will not fit on one line at all. '.repeat(3);
+  it('shows the whole of a short title, and the full text when the row opens', async () => {
+    const long = 'A long accessibility impact sentence that names the problem. ' + 'Then it goes on for a while. '.repeat(9);
     const page = await mount(
       projectOverlay(result({ findings: [finding({ whatUserExperiences: long })] })),
       { path: '/clusters' },
     );
     const panel = await openPanel(page);
-    const title = panel.locator('.finding-title');
+    const name = panel.locator('.finding-name');
 
-    // The full string is always in the DOM, so the accessible name is never the truncated version.
-    expect((await title.textContent())?.trim()).toBe(long.trim());
-    // Collapsed: the rendered box is shorter than the text it holds, so the title is visibly cut.
-    const collapsed = await title.evaluate((node) => ({
-      clipped: node.scrollHeight > node.clientHeight,
-      height: node.clientHeight,
-    }));
-    expect(collapsed.clipped).toBe(true);
+    // The title is the element and the first sentence, and none of it is cut off.
+    expect(await name.textContent()).toBe(
+      'View cluster details button: A long accessibility impact sentence that names the problem.',
+    );
+    expect(await name.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(false);
 
     await panel.locator('.finding-button').click();
-    const expanded = await title.evaluate((node) => ({
-      clipped: node.scrollHeight > node.clientHeight,
-      height: node.clientHeight,
-    }));
-    expect(expanded.clipped).toBe(false);
-    expect(expanded.height).toBeGreaterThan(collapsed.height);
+    expect(await panel.locator('.detail-block p').first().textContent()).toBe(long.trim());
 
     await page.context().close();
   });
@@ -2584,7 +2581,7 @@ describe('the overlay only touches what it owns', { timeout: 40_000 }, () => {
     expect(await page.locator(HIGHLIGHT).count()).toBe(0);
     expect(
       await page.locator(OVERLAY).locator('.locate-status').textContent(),
-    ).toContain('it is not on the page right now');
+    ).toContain('It is not on the page right now');
 
     await panel.getByRole('button', { name: 'Move focus to it' }).click();
     expect(await page.locator('body').getAttribute('tabindex')).toBeNull();
@@ -2798,15 +2795,12 @@ describe('the overlay announces state changes and stays visible on any host', { 
     const verdictStatus = host.locator('.visually-hidden[role="status"]');
 
     const before =
-      'usabl: Approval required. Guarded file changed: usabl.config.json. '
-      + 'Where a code owner is assigned to that path, a code owner other than the author approves it on the pull request; '
-      + 'the policy check on the pull request says exactly what it needs. Nothing in this panel or on your machine can approve it. '
-      + 'Accessibility for this run: NOT COVERED (exit 3). '
-      + 'If the change was unintended, revert the file and this state clears.';
+      'usabl: Approval required. Guarded file changed: usabl.config.json. Accessibility for this run: NOT COVERED (exit 3).';
     await expect.poll(async () => verdictStatus.textContent(), { timeout: 10_000 }).toBe(before);
 
     const panel = await openPanel(page);
-    expect(await verdictStatus.textContent()).toBe(await announcementShown(page));
+    expect(await announcementShown(page)).toContain('Nothing in this panel or on your machine can approve it.');
+    expect(await announcementShown(page)).toContain('Accessibility for this run: NOT COVERED (exit 3).');
     await panel.getByRole('button', { name: 'Check again' }).click();
     await expect
       .poll(async () => verdictStatus.textContent())
@@ -2814,7 +2808,9 @@ describe('the overlay announces state changes and stays visible on any host', { 
     await expect
       .poll(async () => verdictStatus.textContent(), { timeout: 10_000 })
       .toBe(before.replace('NOT COVERED (exit 3)', 'NO BLOCKING ACCESSIBILITY BARRIERS (exit 0)'));
-    expect(await verdictStatus.textContent()).toBe(await announcementShown(page));
+    expect(await announcementShown(page)).toContain(
+      'Accessibility for this run: NO BLOCKING ACCESSIBILITY BARRIERS (exit 0).',
+    );
 
     await page.context().close();
   });
@@ -3141,14 +3137,17 @@ describe('the overlay bounds its own work', { timeout: 60_000 }, () => {
     );
     const panel = await openPanel(page);
 
+    // The title is a few words. An ellipsis says that it goes on.
     const title = await panel.locator('.finding-title').textContent();
-    expect(title?.length ?? 0).toBeLessThan(2100);
-    expect(title).toContain('[shortened for display]');
+    expect(title?.length ?? 0).toBeLessThanOrEqual(90);
+    expect(title).toMatch(/…$/);
 
     await panel.locator('.finding-button').click();
-    const why = await panel.locator('.detail-block p').first().textContent();
-    expect(why?.length ?? 0).toBeLessThan(2100);
-    expect(why).toContain('[shortened for display]');
+    for (const heading of ['What a user experiences', 'Why this matters']) {
+      const text = await panel.locator('.detail-block', { hasText: heading }).locator('p').textContent();
+      expect(text?.length ?? 0).toBeLessThan(2100);
+      expect(text).toContain('[shortened for display]');
+    }
 
     await page.context().close();
   });
@@ -3555,6 +3554,34 @@ describe('the overlay moves out of the way of the element it points at', { timeo
     await context0(page);
   });
 
+  it('does not overwrite a newer focus or Escape status when a smooth scroll from highlighting settles late', async () => {
+    const page = await mountWithTarget({
+      targetCss: 'position: absolute; left: 421px; top: 2400px; width: 480px; height: 700px;',
+      dockSeed: 'top-left',
+      holdSmoothScroll: true,
+    });
+    const host = page.locator(OVERLAY);
+    const panel = host.getByRole('region', { name: 'usabl accessibility inspector' });
+    const status = host.locator('.locate-status');
+
+    // Open the row (starts smooth scroll #1), then move focus (starts smooth scroll #2) and press
+    // Escape before either scroll settles. When both scrolls later finish over a blocked viewport,
+    // the late highlight callback must not clobber the Escape status.
+    await panel.locator('.finding-button').click();
+    await panel.getByRole('button', { name: 'Move focus to it' }).click();
+    await page.keyboard.press('Escape');
+    expect(await status.textContent()).toContain('Keyboard focus returned to the usabl panel.');
+
+    await releaseHeldScroll(page, 1);
+    await releaseHeldScroll(page, 2);
+    await passFrames(page, 12);
+    const finalStatus = await status.textContent();
+    expect(finalStatus).toContain('Keyboard focus returned to the usabl panel.');
+    expect(finalStatus).not.toContain('Highlighted');
+
+    await context0(page);
+  });
+
   it('keeps the host click-through with only the panel taking pointer events after a dock move', async () => {
     const page = await mountWithTarget({ targetCss: 'left: 20px; top: 80px;', reducedMotion: true });
     const host = page.locator(OVERLAY);
@@ -3656,7 +3683,7 @@ describe('the panel tells work apart from recorded debt', { timeout: 40_000 }, (
 
     // The debt sits under its own heading, which says what it is, and no barrier heading exists.
     expect(await groupHeadings(page)).toEqual(['Recorded, not blocking']);
-    expect(await rowTitlesUnder(page, 'Recorded, not blocking')).toEqual(['Carried contrast debt.']);
+    expect(await rowTitlesUnder(page, 'Recorded, not blocking')).toEqual(['low contrast']);
     expect(
       await panel
         .getByText('usabl already recorded these. They do not block this run. Fix them when you choose to.', {
@@ -3666,7 +3693,7 @@ describe('the panel tells work apart from recorded debt', { timeout: 40_000 }, (
     ).toBe(true);
 
     // The fix is still there for a developer who chooses to pay it down, worded as a choice.
-    await panel.getByRole('button', { name: /Carried contrast debt/ }).click();
+    await panel.getByRole('button', { name: /low contrast/ }).click();
     expect(
       await panel.getByRole('heading', { name: 'How to fix it when you choose to' }).isVisible(),
     ).toBe(true);
@@ -3844,9 +3871,9 @@ describe('the panel tells work apart from recorded debt', { timeout: 40_000 }, (
     expect(await panel.getByText('1 accessibility barrier found, accepted by waiver. It does not block.', { exact: true }).isVisible()).toBe(true);
     expect(await panel.getByText('Fix this screen', { exact: false }).count()).toBe(0);
     expect(await groupHeadings(page)).toEqual(['Recorded, not blocking']);
-    expect(await rowTitlesUnder(page, 'Recorded, not blocking')).toEqual(['Waived link name.']);
+    expect(await rowTitlesUnder(page, 'Recorded, not blocking')).toEqual(['no accessible name']);
 
-    await panel.getByRole('button', { name: /Waived link name/ }).click();
+    await panel.getByRole('button', { name: /no accessible name/ }).click();
     expect(
       await panel.getByRole('heading', { name: 'How to fix it when you choose to' }).isVisible(),
     ).toBe(true);
@@ -3892,8 +3919,8 @@ describe('the panel tells work apart from recorded debt', { timeout: 40_000 }, (
     expect(await groupHeadings(page)).toEqual(['Findings that block this run', 'Recorded, not blocking']);
     expect(await rowTitlesUnder(page, 'Findings that block this run')).toEqual(['New focus barrier.']);
     expect(await rowTitlesUnder(page, 'Recorded, not blocking')).toEqual([
-      'Carried contrast debt.',
-      'Waived link name.',
+      'low contrast',
+      'no accessible name',
     ]);
 
     // The badge counts what blocks, not what is listed.
@@ -3902,7 +3929,7 @@ describe('the panel tells work apart from recorded debt', { timeout: 40_000 }, (
     // The barrier keeps the plain fix heading; the debt keeps the one that says it is a choice.
     await panel.getByRole('button', { name: /New focus barrier/ }).click();
     expect(await panel.getByRole('heading', { name: 'How to fix it', exact: true }).isVisible()).toBe(true);
-    await panel.getByRole('button', { name: /Carried contrast debt/ }).click();
+    await panel.getByRole('button', { name: /low contrast/ }).click();
     expect(
       await panel.getByRole('heading', { name: 'How to fix it when you choose to' }).isVisible(),
     ).toBe(true);
@@ -4304,12 +4331,12 @@ describe('advisory findings in the overlay', { timeout: 60_000 }, () => {
 
     expect(await headings(page)).toEqual(['Findings that block this run', 'Recorded, not blocking', ADVISORY_HEADING]);
     expect(await titlesUnder(page, 'Findings that block this run')).toEqual([
-      'A screen reader announces this button with no name.',
+      'no accessible name',
       'After step 2, the focused control had no accessible name.',
     ]);
-    expect(await titlesUnder(page, 'Recorded, not blocking')).toEqual(['An image has no text alternative.']);
+    expect(await titlesUnder(page, 'Recorded, not blocking')).toEqual(['no alternative text']);
     expect(await titlesUnder(page, ADVISORY_HEADING)).toEqual([
-      'After step 1, the expected announcement words were missing. Observed announcement text: "".',
+      'After step 1, the expected announcement words were missing.',
     ]);
     expect(await panel.getByText(ADVISORY_NOTE, { exact: true }).isVisible()).toBe(true);
     // The header names the advisory finding apart from the recorded one.
@@ -4561,7 +4588,7 @@ describe('Move focus to it reports only a focus move that happened', { timeout: 
 
     expect(await focusedElement(page)).toBe('inspector:Move focus to it');
     expect(await locateStatus(page)).toBe(
-      'This was flagged here at the last scan; it is not on the page right now. #cluster-details',
+      'View cluster details was flagged here at the last scan. It is not on the page right now.',
     );
 
     await page.context().close();
@@ -4610,15 +4637,15 @@ describe('Move focus to it reports only a focus move that happened', { timeout: 
     // The panel must not cover the element, or a later frame adds a sentence to the status read below.
     expect(await panelCovers(page, '#cluster-details')).toBe(false);
     await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
-    // The focus handler removes the element and pushes a route. The route change rebuilds the
-    // panel, so the action that was pressed is gone too, and focus falls to the document.
+    // The focus handler removes the element and pushes the route of another screen. The new screen
+    // rebuilds the panel, so the action that was pressed is gone too, and focus falls to the document.
     await page.evaluate(() => {
       const target = document.getElementById('cluster-details') as HTMLElement;
       target.addEventListener(
         'focus',
         () => {
           target.remove();
-          history.pushState({}, '', location.pathname);
+          history.pushState({}, '', '/elsewhere');
         },
         { once: true },
       );
@@ -4768,9 +4795,9 @@ const FOCUS_LOST_NO_RESULT_TEXT =
 const FOCUS_LOST_NO_LIST_TEXT =
   'The new result does not list findings for this screen, so the finding you were on is not shown. '
   + 'Keyboard focus moved to the usabl panel. Press Tab to go on from the top of the panel.';
-const FOCUS_LOST_OTHER_SCREEN_TEXT =
-  'The page moved to another screen, so the finding you were on is not listed here. '
-  + 'Keyboard focus moved to the usabl panel. Press Tab to go on from the top of the panel.';
+/** What the status says when the page moved to nodes, with the first line the header has for it. */
+const nowOnNodesText = (firstLine: string): string =>
+  `Now on nodes. The finding you were on is not listed here. ${firstLine}`;
 
 /** The two findings on clusters from result(), and one finding on a second screen, nodes. */
 const clustersAndNodes = (): Result => {
@@ -4889,7 +4916,7 @@ describe('a refresh keeps keyboard focus where the developer left it', { timeout
     });
     const panel = await openPanel(page);
     await panel.getByRole('button', { name: 'Show 20 more' }).click();
-    await panel.locator('.finding-button', { hasText: /Finding 44$/ }).focus();
+    await panel.locator('.finding-button', { hasText: /Finding 44(?!\d)/ }).focus();
     expect(await focusedElement(page)).toBe('inspector:row:Finding 44');
 
     // The redraw builds only the first page again. The row the developer is on must still be there.
@@ -5040,10 +5067,10 @@ describe('a refresh keeps keyboard focus where the developer left it', { timeout
     });
     const panel = await openPanel(page);
     await panel.getByRole('button', { name: 'Show 20 more' }).click();
-    await panel.locator('.finding-button', { hasText: /Finding 44$/ }).click();
+    await panel.locator('.finding-button', { hasText: /Finding 44(?!\d)/ }).click();
     await panel.getByRole('button', { name: 'Move focus to it' }).focus();
     // The fixture page has no #target-44, so opening the row reports that.
-    const missing = 'This was flagged here at the last scan; it is not on the page right now. #target-44';
+    const missing = 'View cluster details was flagged here at the last scan. It is not on the page right now.';
     expect(await focusedElement(page)).toBe('inspector:Move focus to it');
     expect(await expandedRowTitles(page)).toEqual(['Finding 44']);
     expect(await locateStatus(page)).toBe(missing);
@@ -5079,7 +5106,7 @@ describe('a refresh keeps keyboard focus where the developer left it', { timeout
     });
     const panel = await openPanel(page);
     await panel.getByRole('button', { name: 'Show 20 more' }).click();
-    await panel.locator('.finding-button', { hasText: /Finding 44$/ }).click();
+    await panel.locator('.finding-button', { hasText: /Finding 44(?!\d)/ }).click();
     await panel.getByRole('button', { name: 'Move focus to it' }).focus();
 
     await pushRefresh(page);
@@ -5108,13 +5135,13 @@ describe('a refresh keeps keyboard focus where the developer left it', { timeout
       ],
     });
     const panel = await openPanel(page);
-    await panel.locator('.finding-button', { hasText: /Finding 3$/ }).focus();
+    await panel.locator('.finding-button', { hasText: /Finding 3(?!\d)/ }).focus();
     expect(await focusedElement(page)).toBe('inspector:row:Finding 3');
     expect(await panel.locator('.more-note').textContent()).toBe('Showing 40 of 200 findings on this screen.');
 
     await pushRefresh(page);
     await expect
-      .poll(async () => panel.locator('.finding-button', { hasText: /Finding 3$/ }).count(), { timeout: 10_000 })
+      .poll(async () => panel.locator('.finding-button', { hasText: /Finding 3(?!\d)/ }).count(), { timeout: 10_000 })
       .toBe(0);
     await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('✕Regression');
     expect(await panel.locator('.finding-button').count()).toBe(40);
@@ -5147,8 +5174,10 @@ describe('a refresh keeps keyboard focus where the developer left it', { timeout
     rescan.release();
     await expect.poll(async () => rowTitles(page), { timeout: 10_000 }).toEqual(['Nodes barrier.']);
     await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('✕Regression');
-    expect(await focusedElement(page)).toBe('inspector:panel');
-    expect(await locateStatus(page)).toBe(FOCUS_LOST_OTHER_SCREEN_TEXT);
+    expect(await focusedElement(page)).toBe('inspector:Findings on this screen');
+    expect(await locateStatus(page)).toBe(
+      nowOnNodesText('usabl found 1 accessibility barrier on this screen. Fix it first.'),
+    );
 
     await page.context().close();
   });
@@ -5174,8 +5203,8 @@ describe('a refresh keeps keyboard focus where the developer left it', { timeout
     first.release();
     await expect.poll(async () => rowTitles(page), { timeout: 10_000 }).toEqual(['Nodes barrier.']);
     expect(await bannerWord(page)).toBe('…Scanning');
-    expect(await focusedElement(page)).toBe('inspector:panel');
-    expect(await locateStatus(page)).toBe(FOCUS_LOST_OTHER_SCREEN_TEXT);
+    expect(await focusedElement(page)).toBe('inspector:Findings on this screen');
+    expect(await locateStatus(page)).toBe(nowOnNodesText('usabl is scanning the screens your change affects.'));
 
     second.release();
     await page.context().close();

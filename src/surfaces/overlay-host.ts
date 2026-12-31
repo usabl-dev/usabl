@@ -12,6 +12,7 @@ import type { BrowserDriver, Deps, Result, UsablConfig } from '../contracts/inde
 import { buildDeps } from '../deps/build.js';
 import { makeSharedBrowser, type RealBrowserOptions, type SharedBrowser } from '../deps/real.js';
 import { run } from '../run.js';
+import { findingTitle } from '../output/finding-title.js';
 import { unconfirmedNotice } from '../output/floor-notice.js';
 import { sourceMarkedNotice, splitHeadroom, splitNotObserved, type HeadroomSplit } from '../output/source-marked.js';
 import { boundField } from '../output/bounded-text.js';
@@ -57,6 +58,8 @@ export interface OverlayProjection {
     elementKey: string | null;
     identityBasis: Result['findings'][number]['identityBasis'];
     whatUserExperiences: string;
+    // The short title of the row: the element in words, and the problem in a few. See findingTitle.
+    title: { element: string; problem: string };
     why: string;
     fix: string;
     appSource: Result['findings'][number]['appSource'] | null;
@@ -432,6 +435,9 @@ export function projectOverlay(
       // <a href="/x"> instead of <a href="/x?secret=abc">). Omit the locator selector so the
       // inspector never highlights a guess, while keeping displayPath for the Element block.
       const locatorPath = pathRewritten ? '' : finding.elementPath;
+      // Scrubbing HTML as prose can consume an opening tag. Read the original markup
+      // so the title can scrub the complete text before shortening it.
+      const title = findingTitle(result.findings[index]!);
       return {
         rule: finding.rule,
         screenId: finding.screenId,
@@ -447,6 +453,7 @@ export function projectOverlay(
         elementKey: finding.elementKey === null ? null : frameUntrusted(finding.elementKey),
         identityBasis: finding.identityBasis,
         whatUserExperiences: frameUntrusted(finding.whatUserExperiences),
+        title: { element: frameUntrusted(title.element), problem: frameUntrusted(title.problem) },
         // Framed by carrier, not by author, as the pull request comment frames them. why and fix are
         // provider prose for a curated rule, but for every other axe rule they fall back to axe's
         // failure summary, which quotes attribute values from the page. The client unwraps the frame
