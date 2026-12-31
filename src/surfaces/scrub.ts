@@ -1031,6 +1031,121 @@ function withoutUrlSecrets(raw: string): string {
   return parsed.toString();
 }
 
+const REDACTED_MARKER = '[REDACTED]';
+
+type AttrOpenerResult =
+  | { matched: true; quote: '"' | "'"; valueStart: number }
+  | { matched: false; nextIndex: number };
+
+// Match `[<attr>=<ws><quote>` starting at `from` without a regular expression so escaped brackets
+// and repeated openers stay strictly linear on untrusted input.
+function matchQuotedAttrOpener(text: string, from: number): AttrOpenerResult {
+  if (text[from] !== '[') return { matched: false, nextIndex: from + 1 };
+  let j = from + 1;
+  while (j < text.length) {
+    const ch = text[j]!;
+    if (ch === '\\') {
+      if (j + 1 >= text.length) return { matched: false, nextIndex: text.length };
+      j += 2;
+      continue;
+    }
+    if (ch === '[' || ch === ']' || ch === '"' || ch === "'" || ch === '=') break;
+    j += 1;
+  }
+  if (j === from + 1 || j >= text.length || text[j] !== '=') {
+    return { matched: false, nextIndex: Math.max(from + 1, j) };
+  }
+  j += 1;
+  while (j < text.length && text[j]!.trim() === '') j += 1;
+  const quote = text[j];
+  if (quote === '"' || quote === "'") {
+    return { matched: true, quote, valueStart: j + 1 };
+  }
+  return { matched: false, nextIndex: j };
+}
+
+function hasClosingQuoteBeforeNextAttr(text: string, quote: '"' | "'", from: number): boolean {
+  for (let i = from; i < text.length; ) {
+    const ch = text[i]!;
+    if (ch === '\\') {
+      i += 2;
+    } else if (ch === quote) {
+      return true;
+    } else if (ch === '[') {
+      const next = matchQuotedAttrOpener(text, i);
+      if (next.matched) {
+        if (next.quote === quote) return false;
+        i = next.valueStart;
+      } else {
+        i = next.nextIndex;
+      }
+    } else {
+      i += 1;
+    }
+  }
+  return false;
+}
+
+// Strip query strings and fragments inside quoted selector attribute values without rewriting
+// bare URLs outside attribute brackets. Skipping escaped characters at the top level handles
+// escaped brackets such as \[ in linear time, and supports CSS-escaped, non-ASCII, and
+// digit-escaped attribute names. On legacy pre-scrubbed text where credential scrub absorbed the
+// closing quote and bracket into [REDACTED], stop there only when no closing quote appears
+// before the next quoted attribute opener.
+function stripQuotedAttributeQueries(text: string): string {
+  let out = '';
+  let copied = 0;
+  for (let i = 0; i < text.length; ) {
+    const ch = text[i]!;
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch !== '[') {
+      i += 1;
+      continue;
+    }
+    const opener = matchQuotedAttrOpener(text, i);
+    if (!opener.matched) {
+      i = opener.nextIndex;
+      continue;
+    }
+    const quote = opener.quote;
+    let start = -1;
+    let end = opener.valueStart;
+    let restored: string | null = null;
+    let knownClosed = false;
+    for (; end < text.length && text[end] !== quote; end++) {
+      if (start < 0 && (text[end] === '?' || text[end] === '#')) start = end;
+      if (start >= 0 && !knownClosed && text.startsWith(REDACTED_MARKER, end)) {
+        const after = end + REDACTED_MARKER.length;
+        if (after === text.length || text[after]!.trim() === '') {
+          if (hasClosingQuoteBeforeNextAttr(text, quote, after)) {
+            knownClosed = true;
+          } else {
+            restored = `${quote}]`;
+            end = after;
+            break;
+          }
+        }
+      }
+      if (text[end] === '\\') end++;
+    }
+    if (start >= 0) {
+      out += text.slice(copied, start) + (restored ?? '');
+      copied = end;
+    }
+    i = restored === null ? end + 1 : end;
+  }
+  return out + text.slice(copied);
+}
+
+// A selector can also hold a relative or absolute URL. Read each quoted attribute once, past
+// escaped quotes, and leave the quote and the rest of the selector in place.
+export function stripSelectorSecrets(text: string): string {
+  return stripUrlSecrets(stripQuotedAttributeQueries(text));
+}
+
 /**
  * Every absolute URL in the text, without its sign-in credentials, query string, and fragment.
  * Those are where applications put session tokens and signed links, and a page address reaches
@@ -1076,29 +1191,35 @@ export function searchesThatSkipMisses(): Array<Record<'pattern' | 'start' | 'at
   ];
 }
 
-function scrubUnknown(value: unknown, scrubText: (text: string) => string = scrubString): unknown {
+function scrubSelector(text: string): string {
+  const scrubbed = scrubString(text);
+  if (scrubbed === text) return text;
+  // When a selector carries a credential inside a quoted attribute, scrubString can absorb the
+  // closing quote, bracket, and attached pseudo-classes such as :nth-child(1). Strip quoted
+  // attribute queries first and then scrub the rest so sibling steps stay intact without rewriting
+  // bare URLs outside attribute selectors.
+  return scrubString(stripQuotedAttributeQueries(text));
+}
+
+function scrubUnknown(value: unknown, scrubText: (text: string) => string = scrubString, inEvidence = false): unknown {
   if (typeof value === 'string') {
     return scrubText(value);
   }
 
   if (Array.isArray(value)) {
-    return value.map((entry) => scrubUnknown(entry, scrubText));
+    return value.map((entry) => scrubUnknown(entry, scrubText, inEvidence));
   }
 
   if (isPlainObject(value)) {
-    const scrubbed: Record<string, unknown> = {};
-
-    // Walk the object graph as data so nested fields are scrubbed without text-surgery on JSON blobs.
-    for (const [key, nested] of Object.entries(value)) {
-      if (isSecretKey(key)) {
-        // Key-based redaction catches secrets even when values do not look token-shaped.
-        scrubbed[key] = '[REDACTED]';
-        continue;
-      }
-      scrubbed[key] = scrubUnknown(nested, scrubText);
-    }
-
-    return scrubbed;
+    // Keep every key, including __proto__, as data in both copies.
+    return Object.fromEntries(Object.entries(value).map(([key, nested]) => [
+      key,
+      isSecretKey(key)
+        ? '[REDACTED]'
+        : !inEvidence && key === 'elementPath' && typeof nested === 'string' && scrubText === scrubString
+          ? scrubSelector(nested)
+          : scrubUnknown(nested, scrubText, inEvidence || key === 'evidence'),
+    ]));
   }
 
   return value;
@@ -1234,21 +1355,20 @@ const IDENTITY_FIELDS: ReadonlySet<string> = new Set([
   'surfaces',
 ]);
 
-function stripUrlsOutsideIdentity(value: unknown): unknown {
+function stripUrlsOutsideIdentity(value: unknown, inEvidence = false): unknown {
   if (typeof value === 'string') {
     return stripUrlSecrets(value);
   }
 
   if (Array.isArray(value)) {
-    return value.map((entry) => stripUrlsOutsideIdentity(entry));
+    return value.map((entry) => stripUrlsOutsideIdentity(entry, inEvidence));
   }
 
   if (isPlainObject(value)) {
-    const stripped: Record<string, unknown> = {};
-    for (const [key, nested] of Object.entries(value)) {
-      stripped[key] = IDENTITY_FIELDS.has(key) ? nested : stripUrlsOutsideIdentity(nested);
-    }
-    return stripped;
+    // A page can choose a key such as elementPath inside evidence. It is not a matching field.
+    return Object.fromEntries(Object.entries(value).map(([key, nested]) => [
+      key, !inEvidence && IDENTITY_FIELDS.has(key) ? nested : stripUrlsOutsideIdentity(nested, inEvidence || key === 'evidence'),
+    ]));
   }
 
   return value;

@@ -35,6 +35,8 @@ import {
   type CollapsedFindingGroup,
   type NoiseBudgetView,
 } from '../output/noise-budget.js';
+import { stripSelectorSecrets } from './scrub.js';
+import { needsReviewPieces, reviewCount } from '../output/needs-review.js';
 
 /**
  * What the run did not examine, one entry per gap state, bounded by the number of states.
@@ -223,11 +225,26 @@ function groupDetail(group: CollapsedFindingGroup, n: string, short: boolean): s
   ];
 }
 
+/**
+ * The undecided checks a failing group carries, as framed pieces after its fix. The failing element
+ * is named beside them, so a reader never takes the element to review for the one to fix.
+ */
+function groupReviews(group: CollapsedFindingGroup, label: string) {
+  return {
+    reviewPieces: needsReviewPieces(group.representative, group.reviewOwners).map(
+      (piece) => `${piece.label}${label}: ${boundField(stripSelectorSecrets(piece.value), piece.cap)}`,
+    ),
+    reviewCount: reviewCount(group.reviewOwners),
+    omittedReviews: group.omittedReviews,
+  };
+}
+
 /** The barriers a model-facing message lists, ready for assembleBoundedMessage. */
 export interface BarrierLines {
   groupHeading?: string;
   groups: BoundedGroup[];
   groupFooter: (shownGroups: number) => string | null;
+  omittedReviews?: number;
 }
 
 /**
@@ -268,11 +285,13 @@ export function barrierLines(view: NoiseBudgetView): BarrierLines {
           headline: `${undecided ? 'Check undecided, needs a person to review' : 'Accessibility barrier'}: ${formatCollapsedGroupStatus(group)}`,
           pieces: [...named, ...groupDetail(group, '', false)],
           shortPieces: [...named, ...groupDetail(group, '', true)],
+          ...groupReviews(group, ''),
           ...(undecided ? { undecided: true } : {}),
         },
       ],
       // One barrier is the whole list, so there is no count to disclose beside it.
       groupFooter: () => null,
+      ...(view.omittedReviews ? { omittedReviews: view.omittedReviews } : {}),
     };
   }
 
@@ -290,6 +309,7 @@ export function barrierLines(view: NoiseBudgetView): BarrierLines {
         : `- accessibility barrier ${n}: ${formatCollapsedGroupStatus(group)}`,
       pieces: [...named, ...groupDetail(group, String(n), false)],
       shortPieces: [...named, ...groupDetail(group, String(n), true)],
+      ...groupReviews(group, ` (${n})`),
       // Carried so the note that counts left-out groups names them by kind.
       ...(undecided ? { undecided: true } : {}),
     };
@@ -301,7 +321,12 @@ export function barrierLines(view: NoiseBudgetView): BarrierLines {
       : undecidedGroups === view.groups.length
         ? 'Checks undecided, need a person to review:'
         : 'Findings that block this run:';
-  return { groupHeading, groups, groupFooter };
+  return {
+    groupHeading,
+    groups,
+    groupFooter,
+    ...(view.omittedReviews ? { omittedReviews: view.omittedReviews } : {}),
+  };
 }
 
 /** The advisory findings a model-facing message lists, ready for assembleBoundedMessage. */

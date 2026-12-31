@@ -22,6 +22,7 @@ import { additionalScreenNotice, ADVISORY_HEADING, ADVISORY_NOTE, isAdvisoryFind
 import { elementPieces, otherElements } from '../output/finding-element.js';
 import { unconfirmedNotice } from '../output/floor-notice.js';
 import { sourceMarkedNotObservedLine, splitNotObserved } from '../output/source-marked.js';
+import { needsReviewPieces, reviewCount, reviewOmission } from '../output/needs-review.js';
 import { hasKnownLimits, screenNotes } from '../output/notes.js';
 import { debtSentence, overdueFacts, overdueLabels, overdueNextStep, overdueWarningSentence, trackingOffSentence } from '../output/debt.js';
 import {
@@ -35,6 +36,7 @@ import { describeVerdict, formatVerdictWord, LOADED_ONLY } from '../output/verdi
 import {
   scrubPublishedResult,
   scrubString,
+  stripSelectorSecrets,
   UNTRUSTED_FRAME_END,
   UNTRUSTED_FRAME_START,
 } from './scrub.js';
@@ -462,6 +464,9 @@ function renderConformance(result: Result): string[] {
 //   source and candidates are path text. A docs mapping comes from the repository, but an app
 //   mapping can be read from a renderer-injected DOM attribute, so a page can choose it. Spanned,
 //   and a path reads well in a code span anyway.
+//   the elements are selectors the page chose. They are printed only when a finding also carries a
+//   check usabl could not decide, to keep the two elements apart. A selector can quote a URL, and
+//   nothing matches on the printed copy, so its URLs lose their query and fragment.
 //
 // Only the engine-authored header (severity, screen id, layer, rule) stays outside the frame.
 // That matches how the stop hook frames its block.
@@ -570,6 +575,8 @@ type ItemTier = CutTier | typeof NEVER_CUT;
 interface CommentItem {
   head: string[];
   detail: string[];
+  // A separate frame so the size limit can drop it without cutting the fix.
+  review?: { lines: string[]; count: number };
   tier: ItemTier;
   detailTier?: CutTier;
   cut: boolean;
@@ -682,6 +689,7 @@ function renderParts(parts: CommentPart[]): string {
     for (const entry of part.items) {
       if (!entry.cut) {
         lines.push(...entry.head, ...(entry.detailCut ? [] : entry.detail));
+        if (entry.review) lines.push(...entry.review.lines);
       }
     }
     lines.push(...part.close);
@@ -788,11 +796,19 @@ function formatFinding(finding: Finding, withStatus: boolean): string[] {
   );
 }
 
+function withReview(entry: CommentItem, finding: Finding, owners: Finding[] = [finding]): CommentItem {
+  const pieces = needsReviewPieces(finding, owners).map((piece) => ({ ...piece, value: stripSelectorSecrets(piece.value) }));
+  if (pieces.length > 0) {
+    entry.review = { lines: framedMarkdownLines(pieces).map((line) => '  ' + line), count: reviewCount(owners) };
+  }
+  return entry;
+}
+
 // A finding as an item. A gating finding keeps its first line until the very last tier; its frame
 // goes earlier. Any other finding goes whole at its lane's tier.
 function findingItem(finding: Finding, withStatus: boolean, tier: CutTier): CommentItem {
   const lines = formatFinding(finding, withStatus);
-  return isBlockingBarrier(finding) ? itemFrom(lines, 'gating', 'gating-detail') : itemFrom(lines, tier);
+  return withReview(isBlockingBarrier(finding) ? itemFrom(lines, 'gating', 'gating-detail') : itemFrom(lines, tier), finding);
 }
 
 function renderFindingGroup(
@@ -812,6 +828,57 @@ function renderFindingGroup(
   );
 }
 
+// The new findings usabl could not decide. A failing finding can carry more such checks in its own
+// item above, so this section points to them rather than reading as if there were none.
+function renderNewChecks(deterministicNew: Finding[], failures: CommentSection, carried: number): CommentSection {
+  const group = renderFindingGroup(
+    'New checks that need a person to review',
+    deterministicNew.filter((finding) => finding.confidence === 'unverified'),
+    'recorded',
+  );
+  if (carried === 0) {
+    return group;
+  }
+  group.after = () => {
+    const shown = failures.items.filter((entry) => entry.review).length;
+    const checks = carried === 1 ? '1 check' : `${wholeNumber(carried)} checks`;
+    const count = shown === carried ? checks : `${wholeNumber(shown)} of ${checks}`;
+    const notice = shown === 0
+      ? `New failures carry ${checks} for review.`
+      : `${count} ${shown === 1 ? 'is' : 'are'} listed above with the failing elements.`;
+    return [`- ${notice} See \`usabl check --json\` for the full list.`];
+  };
+  return group;
+}
+
+// Remove optional review frames before the normal cut order. The reserve for
+// section cut notices does not apply here. No finding or gap has been cut.
+function fitReviews(parts: CommentPart[], checks: CommentSection | null, total: number, notice: string[], limit: number): void {
+  if (total === 0) return;
+  const entries = parts.flatMap((part) => part.kind === 'section' ? part.items.filter((entry) => entry.review) : []);
+  // Count checks on owners outside the group limit as well as whole frames removed below.
+  let omitted = total - entries.reduce((sum, entry) => sum + entry.review!.count, 0);
+  if (omitted > 0) notice[0] = reviewOmission(omitted);
+  const excess = () => utf8Length(renderParts(parts)) + 1 - limit;
+  let over = excess();
+  for (const entry of entries.reverse()) {
+    if (over <= 0) return;
+    over -= utf8LinesSize(entry.review!.lines);
+    omitted += entry.review!.count;
+    notice[0] = reviewOmission(omitted);
+    delete entry.review;
+    // The notice changes length when the number shown changes.
+    if (over <= 0) over = excess();
+  }
+  if (checks && over > 0 && checks.items.length === 0) {
+    // Use the space of the empty section before cutting any finding or gap.
+    const count = omitted === 1 ? '1 check' : `${wholeNumber(omitted)} checks`;
+    checks.before = [`${count} for review omitted. \`usabl check --json\``];
+    checks.after = [];
+    notice.length = 0;
+  }
+}
+
 // The advisory section. Each advisory finding is an item cut at the advisory tier. The note goes
 // with the first of them, so it is cut with the last one to go and never shows alone. When some
 // are cut, the section's count line says how many, and the note under the verdict counts them with
@@ -825,7 +892,7 @@ function renderAdvisorySection(findings: Finding[]): CommentSection {
   return section(
     [`### ${ADVISORY_HEADING}`],
     findings.map((finding, index) =>
-      item([...(index === 0 ? note : []), ...formatFinding(finding, false)], [], 'advisory'),
+      withReview(item([...(index === 0 ? note : []), ...formatFinding(finding, false)], [], 'advisory'), finding),
     ),
     [],
     FINDINGS,
@@ -1014,9 +1081,10 @@ function renderCollapsedFindings(findings: Finding[], config?: UsablConfig): Com
     ['### Findings (collapsed by rule)'],
     view.groups.map((group) => {
       const lines = formatCollapsedFinding(group);
-      return isBlockingBarrier(group.representative)
+      const entry = isBlockingBarrier(group.representative)
         ? itemFrom(lines, 'gating', 'gating-detail')
         : itemFrom(lines, 'recorded');
+      return withReview(entry, group.representative, group.reviewOwners);
     }),
     // The hint counts the rule groups shown. When the size bound cut some, it is worked out again
     // from the groups still shown, so it never says more are shown than the comment holds.
@@ -1278,7 +1346,7 @@ function keyboardStopPiece(stop: TranscriptStop): FramedPiece {
   const pieces = [...tree, ...updates];
   return pieces.length > 0
     ? { label: 'observed', value: pieces.join(', '), cap: 'announcement' }
-    : { label: 'element path', value: stop.elementPath, cap: 'announcement' };
+    : { label: 'element path', value: stripSelectorSecrets(stop.elementPath), cap: 'announcement' };
 }
 
 // One item per screen: its heading and its stops. The size bound cuts a screen whole.
@@ -1377,28 +1445,24 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
   const collapsedGating = renderCollapsedFindings(deterministic, config);
   const blank = fixed(['']);
   const advisorySection = renderAdvisorySection(advisory);
-  const findingSections: CommentPart[] =
-    collapsedGating !== null
-      ? [collapsedGating, blank, advisorySection]
-      : [
-          // A new finding usabl could not decide blocks the run, but it is not an accessibility
-          // barrier found, so it has its own heading. Failures first, as the terminal lists them.
-          renderFindingGroup(
-            'New accessibility barriers',
-            deterministicNew.filter((finding) => finding.confidence === 'fail'),
-            'recorded',
-          ),
-          blank,
-          renderFindingGroup(
-            'New checks that need a person to review',
-            deterministicNew.filter((finding) => finding.confidence === 'unverified'),
-            'recorded',
-          ),
-          blank,
-          renderFindingGroup('Known (recorded debt)', deterministicRecorded, 'recorded', true),
-          blank,
-          advisorySection,
-        ];
+  const findingSections: CommentPart[] = [];
+  let checks: CommentSection | null = null;
+  const reviewNotice: string[] = [];
+  if (collapsedGating) {
+    findingSections.push(collapsedGating, blank, advisorySection);
+  } else {
+    const failures = renderFindingGroup(
+      'New accessibility barriers',
+      deterministicNew.filter((finding) => finding.confidence === 'fail'),
+      'recorded',
+    );
+    checks = renderNewChecks(deterministicNew, failures, reviewCount(deterministicNew));
+    findingSections.push(
+      failures, blank, checks, blank,
+      renderFindingGroup('Known (recorded debt)', deterministicRecorded, 'recorded', true),
+      blank, advisorySection,
+    );
+  }
   const optional = (part: CommentSection | null): CommentPart[] => (part === null ? [] : [part]);
 
   // Every section is printed for a real verdict, "none" included: under a real verdict an empty
@@ -1415,6 +1479,7 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
     { kind: 'cut-note' },
     fixed(['', ...renderReceipt(safe), '', ...renderConformance(safe), '', ...renderDebt(safe), ...renderOverdueWarning(safe)]),
     ...optional(renderOverdueBlocking(safe)),
+    fixed(reviewNotice),
     ...findingSections,
     blank,
     ...optional(renderFloorUnconfirmed(safe)),
@@ -1424,6 +1489,7 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
     blank,
     renderKeyboardStops(safe),
   ];
+  fitReviews(parts, checks, reviewCount(deterministic) + reviewCount(advisory), reviewNotice, limit);
   return advisory.length === 0
     ? renderWithinLimit(parts, limit)
     : renderWithAdvisory(parts, advisorySection, advisory, limit);

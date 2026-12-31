@@ -7,10 +7,12 @@ import {
   ADVISORY_HEADING,
   ADVISORY_NOTE,
   ADVISORY_SOURCE,
+  NO_FIX_RECORDED,
   formatBlockingSplit,
   isAdvisoryFinding,
   isBlockingBarrier,
 } from '../output/disclosure.js';
+import { MAX_LISTED_FILES } from '../output/file-notes.js';
 import { REDACTED, UNTRUSTED_FRAME_END, UNTRUSTED_FRAME_START } from './scrub.js';
 
 /** The badge label before any result has arrived. Tests wait for the badge to leave it. */
@@ -171,6 +173,7 @@ export const overlayClientSource = `(() => {
   // of findings. None of these bounds change what is REPORTED: the counts and the total always come
   // from the full list. They only bound what is built into the DOM at one time.
   const ROW_PAGE_SIZE = 40;
+  const MAX_REVIEW_CHECKS = ${MAX_LISTED_FILES};
   const MAX_TITLE_CHARS = 2000;
   const MAX_PROSE_CHARS = 2000;
   const MAX_SELECTOR_CHARS = 400;
@@ -1714,7 +1717,8 @@ export const overlayClientSource = `(() => {
         min-width: 0;
       }
 
-      .finding-confidence {
+      .finding-confidence,
+      .finding-review {
         display: block;
         color: var(--graphite);
         font-size: 0.75rem;
@@ -1763,6 +1767,14 @@ export const overlayClientSource = `(() => {
         line-height: 1.45;
         overflow-wrap: anywhere;
         text-wrap: pretty;
+      }
+
+      .detail-review ul {
+        padding-inline-start: 1.25rem;
+      }
+
+      .detail-review li + li {
+        margin-top: 12px;
       }
 
       .detail-selector {
@@ -2501,10 +2513,11 @@ export const overlayClientSource = `(() => {
   // and scrolled the whole document. An element that contains the inspector is never the element a
   // finding is about.
   function resolveTarget(finding) {
-    const selector = displayText(finding.elementPath).trim();
+    const path = displayText(finding.elementPath).trim();
+    const selector = displayText(finding.displayPath ?? finding.elementPath).trim();
     let target = null;
     try {
-      target = selector ? document.querySelector(selector) : null;
+      target = path ? document.querySelector(path) : null;
     } catch (_error) {
       target = null;
     }
@@ -2860,6 +2873,46 @@ export const overlayClientSource = `(() => {
     parent.appendChild(block);
   }
 
+  // The checks at this finding's identity that usabl could not decide, each with its own element.
+  // No count in the panel includes them.
+  function reviewChecksOf(finding) {
+    return Array.isArray(finding.needsReview) ? finding.needsReview : [];
+  }
+
+  function reviewCountOf(finding) {
+    const total = finding.needsReviewCount;
+    const shown = reviewChecksOf(finding).length;
+    return Number.isSafeInteger(total) && total >= shown ? total : shown;
+  }
+
+  function appendNeedsReview(detail, finding) {
+    const checks = reviewChecksOf(finding).slice(0, MAX_REVIEW_CHECKS);
+    if (checks.length === 0) return;
+    const block = make('div', 'detail-block detail-review');
+    block.appendChild(make('h4', '', 'Also needs a person to review'));
+    const list = make('ul');
+    const byWords = new Map();
+    for (const check of checks) {
+      const reason = boundedText(check.whatUserExperiences, MAX_PROSE_CHARS);
+      const fix = boundedText(check.fix, MAX_PROSE_CHARS).trim() || ${JSON.stringify(NO_FIX_RECORDED)};
+      const key = JSON.stringify([reason, fix]);
+      if (!byWords.has(key)) {
+        const item = make('li');
+        if (reason) item.appendChild(make('p', '', reason));
+        item.appendChild(make('p', '', fix));
+        list.appendChild(item);
+        byWords.set(key, item);
+      }
+      byWords.get(key).appendChild(make('code', 'detail-selector', boundedText(check.elementPath, MAX_SELECTOR_CHARS)));
+    }
+    block.appendChild(list);
+    const hidden = reviewCountOf(finding) - checks.length;
+    if (hidden > 0) {
+      block.appendChild(make('p', '', String(hidden) + ' more not shown. usabl check --json lists every one.'));
+    }
+    detail.appendChild(block);
+  }
+
   // Built on first expand, not on render.
   //
   // Every row used to build its whole detail body up front, so a screen with a few thousand findings
@@ -2888,9 +2941,10 @@ export const overlayClientSource = `(() => {
     const elementName = boundedText(finding.elementName, MAX_SELECTOR_CHARS).trim();
     elementBlock.appendChild(make('p', '', elementName || 'No accessible name was recorded at scan time.'));
     elementBlock.appendChild(
-      make('code', 'detail-selector', boundedText(finding.elementPath, MAX_SELECTOR_CHARS)),
+      make('code', 'detail-selector', boundedText(finding.displayPath ?? finding.elementPath, MAX_SELECTOR_CHARS)),
     );
     detail.appendChild(elementBlock);
+    appendNeedsReview(detail, finding);
 
     detail.appendChild(
       make('p', 'detail-meta', finding.rule + ' · ' + finding.layer + ' · ' + finding.severity),
@@ -2961,6 +3015,12 @@ export const overlayClientSource = `(() => {
     titleWrap.appendChild(
       make('span', 'finding-title', boundedText(finding.whatUserExperiences, MAX_TITLE_CHARS)),
     );
+    // A failing finding can carry checks usabl could not decide. The row says so, so a reader knows
+    // of them without opening it.
+    const reviewCount = reviewCountOf(finding);
+    if (reviewCount > 0) {
+      titleWrap.appendChild(make('span', 'finding-review', 'Also here: ' + formatBlockingSplit(0, reviewCount)));
+    }
     button.appendChild(titleWrap);
 
     const detail = make('div', 'finding-detail');

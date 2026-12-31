@@ -721,8 +721,8 @@ describe('a promoted voice finding is blocking on every surface', () => {
 
   it('overlay: the predicates the panel carries put it in the blocking group', () => {
     const projected = projectOverlay(result).findings.find((one) => one.rule === RULES.promoted)!;
-    expect(isBlockingBarrier(projected as Finding)).toBe(true);
-    expect(isAdvisoryFinding(projected as Finding)).toBe(false);
+    expect(isBlockingBarrier(projected)).toBe(true);
+    expect(isAdvisoryFinding(projected)).toBe(false);
   });
 });
 

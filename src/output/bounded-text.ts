@@ -17,6 +17,8 @@
  * message bound removes whole framed pieces before the frame is built.
  */
 
+import { reviewOmission } from './needs-review.js';
+
 /**
  * Caps per field, in UTF-16 code units, with the reason for each.
  *
@@ -88,7 +90,9 @@ export type TextCap = keyof typeof TEXT_CAPS;
  * guarded paths. With whole advice that is over this budget, so each group takes its short form:
  * what a user experiences and the fix at the shortAdvice cap, and the candidate list at the
  * shortCandidates cap. The five groups and their files then fit. A test holds that worst case. The
- * bound also covers an operator-raised noise budget, where whole groups can still be left out.
+ * bound also covers an operator-raised noise budget, where whole groups can still be left out. The
+ * undecided checks a finding carries are not in this sum: they take the room that is left and are
+ * dropped first.
  */
 export const AGENT_MESSAGE_BUDGET = 16_500;
 
@@ -185,6 +189,8 @@ export interface BoundedMessageInput {
   // A scaffold line printed after the group headlines, built from how many groups are shown, so a
   // count in it matches what the message really holds. Null prints nothing.
   groupFooter?: (shownGroups: number) => string | null;
+  // Undecided checks omitted from rule groups hidden before reaching this assembler.
+  omittedReviews?: number;
   // Pieces printed in the frame after every group's pieces, such as the coverage gap lines.
   tailPieces?: string[];
   // Advisory findings, each a headline printed after the blocking groups and their footer, under
@@ -206,6 +212,12 @@ export interface BoundedGroup {
   // The same pieces with long advice cut shorter and repeated elements left out. A message over its
   // budget shows groups this way, from the last one back, before it leaves any group out.
   shortPieces?: string[];
+  // Pieces printed after `pieces` that go before any group does, so they never cost a blocking item
+  // its room.
+  reviewPieces?: string[];
+  // A frame can account for several checks, and the owner limit can leave out more.
+  reviewCount?: number;
+  omittedReviews?: number;
   undecided?: boolean;
 }
 
@@ -256,6 +268,7 @@ export function assembleBoundedMessage(input: BoundedMessageInput): string {
   let omitted = 0;
   // How many groups changed when they took their short form.
   let cutShorter = 0;
+  let omittedReviews = (input.omittedReviews ?? 0) + groups.reduce((sum, group) => sum + (group.omittedReviews ?? 0), 0);
 
   // Empty when no advisory group is shown, so a message with none renders as it always did.
   const advisoryLines = (advisory: readonly BoundedGroup[]): string[] => {
@@ -281,16 +294,18 @@ export function assembleBoundedMessage(input: BoundedMessageInput): string {
       ...(footer === null ? [] : [footer]),
     ];
   };
-  const framed = (): string[] => [...lead, ...groups.flatMap((group) => group.pieces), ...tail];
+  const groupPieces = (group: BoundedGroup): string[] => [...group.pieces, ...(group.reviewPieces ?? [])];
+  const framed = (): string[] => [...lead, ...groups.flatMap(groupPieces), ...tail];
 
   // The advisory groups shown go after the blocking ones, outside the frame and inside it. Those
   // left out are counted in the note with their lines.
   const render = (advisory: readonly BoundedGroup[] = [], advisoryLeftOut: readonly BoundedGroup[] = []): string => {
     const lines = [...scaffold, ...groupLines(), ...advisoryLines(advisory)];
-    const pieces = [...lead, ...groups.flatMap((group) => group.pieces), ...advisory.flatMap((group) => group.pieces), ...tail];
+    const pieces = [...lead, ...groups.flatMap(groupPieces), ...advisory.flatMap((group) => group.pieces), ...tail];
     if (pieces.length > 0) {
       lines.push(input.frame(pieces));
     }
+    if (omittedReviews > 0) lines.push(reviewOmission(omittedReviews));
     const advisoryOmitted = advisoryLeftOut.reduce((n, group) => n + 1 + group.pieces.length, 0);
     if (omitted + advisoryOmitted + cutShorter > 0) {
       // Groups are dropped from the end, so the dropped ones are the tail of the original list.
@@ -325,7 +340,8 @@ export function assembleBoundedMessage(input: BoundedMessageInput): string {
       return full;
     }
 
-    // Barriers go first, whole and from the end, because each is one of many and the note names
+    // The checks a finding carries for review go first, from the last group, because the finding
+    // stays without them. Then barriers, whole and from the end, because each is one of many and the note names
     // how many went. Coverage lines go after them, because there are at most a handful and each
     // one limits what the whole run can claim. Then leading pieces past the kept ones, then
     // scaffold lines past the kept ones.
@@ -335,6 +351,14 @@ export function assembleBoundedMessage(input: BoundedMessageInput): string {
       groups.length > 0 || tail.length > 0 || lead.length > keepPieces || scaffold.length > input.keep;
     const lengthOf = (lines: string[]): number => lines.reduce((total, line) => total + line.length + 1, 0);
     const drop = (): number => {
+      const reviewed = groups.map((entry) => (entry.reviewPieces?.length ?? 0) > 0).lastIndexOf(true);
+      if (reviewed >= 0) {
+        const { reviewPieces = [], ...rest } = groups[reviewed]!;
+        groups[reviewed] = rest;
+        omittedReviews += rest.reviewCount ?? 0;
+        omitted += reviewPieces.length;
+        return lengthOf(reviewPieces);
+      }
       if (inFullForm > 0) {
         inFullForm -= 1;
         const group = groups[inFullForm]!;
@@ -362,7 +386,7 @@ export function assembleBoundedMessage(input: BoundedMessageInput): string {
     // line costs its length plus a newline, the frame costs its two markers, and the note costs
     // its longest form. This over-counts by a few characters, so it never stops short.
     const frameCost = input.frame([]).length + 1;
-    const lineCount = scaffold.length + lead.length + tail.length + groups.reduce((n, g) => n + 1 + g.pieces.length, 0);
+    const lineCount = scaffold.length + lead.length + tail.length + groups.reduce((n, g) => n + 1 + groupPieces(g).length, 0);
     const footerCost = (input.groupFooter?.(totalGroups)?.length ?? 0) + 1;
     let estimate =
       lengthOf(scaffold) + lengthOf(groupLines()) + footerCost + lengthOf(framed()) + frameCost +

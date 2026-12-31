@@ -3,7 +3,12 @@ import type { Draft, ScreenScan, UsablConfig, WaiverLedger } from '../../src/con
 import { makeFakeDeps } from '../../src/deps/fakes.js';
 import { runBaseline } from '../../src/baseline/index.js';
 import { parseEvidenceFloor } from '../../src/evidence/floor.js';
-import { gate } from '../../src/gate/index.js';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { run } from '../../src/run.js';
+import { loadReceipt, makeReceiptFs, receiptToSave, saveReceipt } from '../../src/surfaces/receipt-store.js';
+import { findingKey, gate } from '../../src/gate/index.js';
 import { testConfig } from '../helpers.js';
 
 class MemoryBaselineFs {
@@ -115,6 +120,36 @@ function parseWrittenFloor(writer: MemoryBaselineFs): { version: number; entries
 }
 
 describe('runBaseline', () => {
+  it('saves the preferred layer and counts a mixed identity once in the receipt', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'usabl-mixed-'));
+    try {
+      const review = draft({ layer: 'pf', confidence: 'unverified', elementPath: '#gradient' });
+      const failure = draft({ elementPath: '#measured' });
+      const config = testConfig();
+      const scans = { clusters: scanWith([review, failure]) };
+      const baseline = await runBaseline(makeFakeDeps({ ...withPolicyFiles({}), scans }), config, {
+        writeFile: (path, data) => writeFile(join(root, path), data),
+      });
+      expect(baseline.wrote).toBe(true);
+      const raw = await readFile(join(root, '.usabl-evidence.json'), 'utf8');
+      const result = await run(makeFakeDeps({
+        ...withPolicyFiles({ '.usabl-evidence.json': raw }), scans,
+        changed: [{ code: 'M', path: 'fixtures/app/src/ClustersPage.tsx' }],
+      }), config);
+      const fs = makeReceiptFs(root);
+      expect(await saveReceipt(fs, receiptToSave(result, { ci: false })!)).toEqual({ status: 'saved' });
+      expect((await loadReceipt(fs))?.findingsSummary).toEqual({ new: 0, carried: 1, fixed: 0, unverified: 0 });
+      const key = 'clusters|color-contrast|name:save';
+      expect(parseEvidenceFloor(JSON.parse(raw)).entries).toEqual([{
+        screenId: 'clusters', rule: 'color-contrast', layer: 'pf', identityBasis: 'name', elementKey: key, count: 2,
+      }]);
+      expect(findingKey(result.findings[0]!)).toBe(`clusters|pf|color-contrast|${key}`);
+      expect(result.findings[0]).toMatchObject({ status: 'carried', elementPath: '#measured', needsReview: [review] });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('copies deterministic identity fields and records the observed count for every basis', async () => {
     const config = testConfig();
     const deps = makeFakeDeps({

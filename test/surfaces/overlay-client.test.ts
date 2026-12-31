@@ -367,6 +367,18 @@ describe('overlay badge and panel', { timeout: 60_000 }, () => {
     await page.context().close();
   });
 
+  it('locates by the full selector and prints it without the query or fragment', async () => {
+    const elementPath = 'a[href="/docs?ref=hidden#part"]';
+    const page = await mount(projectOverlay(result({ findings: [finding({ elementPath, elementName: null })] })), { path: '/clusters' });
+    await page.locator('main').evaluate((main) => main.insertAdjacentHTML('beforeend', '<a href="/docs?ref=hidden#part">Docs</a>'));
+    const panel = await openPanel(page);
+    await panel.locator('.finding-button').first().click();
+    expect(await page.locator(HIGHLIGHT).isVisible()).toBe(true);
+    expect(await panel.locator('.detail-selector').textContent()).toBe('a[href="/docs"]');
+    expect(await page.locator(OVERLAY).getByText('Highlighted a[href="/docs"] on the page.').isVisible()).toBe(true);
+    await page.context().close();
+  });
+
   it('keeps exactly one row open, locates on activation, and never steals focus', async () => {
     const page = await mount(projectOverlay(result()), { path: '/clusters' });
     const host = page.locator(OVERLAY);
@@ -4044,6 +4056,65 @@ describe('the panel tells work apart from recorded debt', { timeout: 40_000 }, (
     // A failing row needs no state label; only an undecided check carries one.
     expect(await panel.locator('.current-screen .finding-confidence').count()).toBe(0);
 
+    await page.context().close();
+  });
+
+  // One failing finding can carry a check usabl could not decide on another element. The panel keeps
+  // the two elements apart, and the counts name the failure alone.
+  it('shows the checks a failing finding carries, with their own element and advice', async () => {
+    const undecided = (elementPath: string) => {
+      const { elementKey: _key, identityBasis: _basis, status: _status, ...draft } = finding({
+        elementPath,
+        confidence: 'unverified',
+        whatUserExperiences: '<b>Undecided</b> contrast.',
+        fix: 'Check both ends of the gradient.',
+      });
+      return draft;
+    };
+    const page = await mount(
+      projectOverlay(
+        result({
+          summary: 'regression: 1 accessibility barrier found',
+          findings: [finding({ elementPath: '#close-dialog', needsReview: [undecided('#plain-target')] })],
+        }),
+      ),
+      { path: '/clusters' },
+    );
+    const panel = await openPanel(page);
+
+    expect(await blockingCountText(page)).toBe('1 accessibility barrier found');
+    expect(await panel.locator('.finding-review').allTextContents()).toEqual([
+      'Also here: 1 check undecided, needs a person to review',
+    ]);
+    expect(await panel.locator('.finding-confidence').count()).toBe(0);
+    await panel.locator('.finding-button').first().click();
+    const review = panel.locator('.detail-review');
+    expect(await review.getByRole('heading', { name: 'Also needs a person to review' }).isVisible()).toBe(true);
+    expect(await review.locator('p').allTextContents()).toEqual(['<b>Undecided</b> contrast.', 'Check both ends of the gradient.']);
+    expect(await review.locator('b').count()).toBe(0);
+    // The failing element first, then the element to review.
+    expect(await panel.locator('.detail-selector').allTextContents()).toEqual(['#close-dialog', '#plain-target']);
+
+    await page.context().close();
+  });
+
+  it('lists review checks by wording, names a missing fix and reports the full count', async () => {
+    const checks = Array.from({ length: 23 }, (_, n) => finding({
+      confidence: 'unverified', whatUserExperiences: 'Check contrast.', fix: n === 0 ? '' : 'Check both ends.',
+      elementPath: '#target-' + n,
+    }));
+    const page = await mount(projectOverlay(result({ findings: [finding({ needsReview: checks })] })), { path: '/clusters' });
+    const panel = await openPanel(page);
+    expect(await panel.locator('.finding-review').textContent()).toContain('23 checks undecided');
+    await panel.locator('.finding-button').first().click();
+    const review = panel.locator('.detail-review');
+    expect(await review.getByRole('list').count()).toBe(1);
+    const items = review.getByRole('listitem');
+    expect(await items.count()).toBe(2);
+    expect(await items.first().textContent()).toContain('no fix recorded for this rule');
+    expect(await items.last().locator('code').count()).toBe(19);
+    expect(await review.getByText('Check both ends.', { exact: true }).count()).toBe(1);
+    expect(await review.textContent()).toContain('3 more not shown');
     await page.context().close();
   });
 

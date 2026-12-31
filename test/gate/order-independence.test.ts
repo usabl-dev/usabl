@@ -18,7 +18,7 @@
  * there is no pair the comparator leaves to arrival order.
  */
 import { describe, expect, it } from 'vitest';
-import { gate } from '../../src/gate/index.js';
+import { findingKey, gate } from '../../src/gate/index.js';
 import { canonicalize } from '../../src/primitives/canonical.js';
 import { computeIdentity } from '../../src/primitives/identity.js';
 import type { Coverage, Draft, EvidenceFloor, GateInput } from '../../src/contracts/index.js';
@@ -230,6 +230,100 @@ describe('the verdict does not depend on draft arrival order', () => {
 
     expect(answer.verdict).toBe('verified');
     expect(JSON.parse(answer.findings)[0].status).toBe('carried');
+  });
+});
+
+// Two paragraphs in one container share a structural identity. The browser measured the contrast of
+// one and could not measure the other, so one draft fails and the other needs a person to review.
+function measured(nth: number, over: Partial<Draft> = {}): Draft {
+  return {
+    rule: 'color-contrast', layer: 'axe', severity: 'serious', evidenceClass: 'deterministic',
+    screenId: 'clusters', elementPath: `p:nth-child(${nth})`, elementName: null, role: null,
+    whatUserExperiences: 'The contrast is too low', why: 'Low contrast is hard to read', fix: 'Darken the text',
+    evidence: { extra: { html: `<p>measured ${nth}</p>`, axeData: { contrastRatio: 1.35, messageKey: null } } },
+    confidence: 'fail', ...over,
+  };
+}
+
+function unmeasured(nth: number, over: Partial<Draft> = {}): Draft {
+  return measured(nth, {
+    whatUserExperiences: 'Needs review: the background is a gradient', why: 'A gradient has many colors',
+    fix: 'Check both ends of the gradient',
+    evidence: { extra: { html: `<p>unmeasured ${nth}</p>`, axeData: { messageKey: 'bgGradient' }, onlyUnmeasured: true } },
+    confidence: 'unverified', ...over,
+  });
+}
+
+describe('a finding points to an element that has the confidence it reports', () => {
+  // [what, drafts, the draft the finding must show, the drafts it must list for review, other failures]
+  const cases: Array<[string, Draft[], Draft, Draft[], Draft[]?]> = [
+    ['the unmeasured element first on the page', [unmeasured(3), measured(4)], measured(4), [unmeasured(3)]],
+    ['the measured element first on the page', [measured(3), unmeasured(4)], measured(3), [unmeasured(4)]],
+    ['two unmeasured elements around a failure', [unmeasured(2), measured(3), unmeasured(4)], measured(3), [unmeasured(2), unmeasured(4)]],
+    ['two failures and an unmeasured element', [unmeasured(1), measured(5), measured(3)], measured(3), [unmeasured(1)], [measured(5)]],
+    ['an unmeasured PatternFly draft and an axe failure', [unmeasured(3, { layer: 'pf' }), measured(4)], measured(4, { layer: 'pf' }), [unmeasured(3, { layer: 'pf' })]],
+    ['an unmeasured draft of worse severity', [unmeasured(3, { severity: 'critical' }), measured(4)], measured(4), [unmeasured(3, { severity: 'critical' })]],
+    ['an unmeasured result on the failing element', [unmeasured(3), measured(3)], measured(3), [unmeasured(3)]],
+  ];
+
+  it.each(cases)('%s', (_what, drafts, shown, needsReview, otherFailures) => {
+    const findings = JSON.parse(oneAnswerForEveryOrder(drafts).findings);
+    expect(findings).toHaveLength(1);
+    // The path, explanation, repair, evidence and confidence all belong to one draft.
+    expect(findings[0]).toEqual({
+      ...shown,
+      ...(otherFailures ? { otherFailures } : {}),
+      elementKey: computeIdentity(shown).elementKey, identityBasis: 'structural', status: 'new',
+      needsReview,
+    });
+  });
+
+  it.each(['axe', 'pf'])('shows the critical failure ahead of an earlier minor %s failure', (layer) => {
+    const review = unmeasured(1, { severity: 'critical' });
+    const minor = measured(2, { layer, severity: 'minor', fix: 'Minor repair' });
+    const critical = measured(3, { severity: 'critical', fix: 'Critical repair' });
+    const [finding] = JSON.parse(oneAnswerForEveryOrder([review, minor, critical]).findings);
+    expect(finding).toMatchObject({ ...critical, layer, otherFailures: [minor], needsReview: [review] });
+    expect(finding.evidence).toEqual(critical.evidence);
+    expect(findingKey(finding)).toBe(`clusters|${layer}|color-contrast|${computeIdentity(critical).elementKey}`);
+  });
+
+  it.each(['fail', 'unverified'] as const)('keeps preview %s evidence out of a deterministic failure', (confidence) => {
+    const review = unmeasured(1);
+    const [finding] = JSON.parse(oneAnswerForEveryOrder([
+      measured(1, { layer: 'pf', evidence: {} }), review,
+      measured(1, { evidenceClass: 'preview', confidence, evidence: { extra: { html: 'preview' } } }),
+    ]).findings);
+    expect(finding.evidence).toEqual({});
+    expect(finding.needsReview).toEqual([review]);
+  });
+
+  it('lists nothing for review when no draft failed, or when every draft failed', () => {
+    for (const drafts of [[unmeasured(3), unmeasured(4)], [measured(3), measured(4)]]) {
+      const [finding] = JSON.parse(oneAnswerForEveryOrder(drafts).findings);
+      expect(finding.elementPath).toBe('p:nth-child(3)');
+      expect(finding).not.toHaveProperty('needsReview');
+      expect(finding.otherFailures).toEqual(drafts[0]!.confidence === 'fail' ? [measured(4)] : undefined);
+    }
+  });
+
+  it('never lists an advisory draft for review beside a deterministic failure', () => {
+    const [finding] = JSON.parse(
+      oneAnswerForEveryOrder([unmeasured(3, { evidenceClass: 'preview' }), measured(4)]).findings,
+    );
+    expect(finding.elementPath).toBe('p:nth-child(4)');
+    expect(finding).not.toHaveProperty('needsReview');
+    // Evidence from the other element does not read as evidence of this one.
+    expect(finding.evidence).toEqual(measured(4).evidence);
+  });
+
+  it('keeps the evidence another check adds about the same element', () => {
+    const [finding] = JSON.parse(
+      oneAnswerForEveryOrder([unmeasured(3), measured(3), measured(3, { layer: 'pf', evidence: { extra: { probe: 'token' } } })]).findings,
+    );
+    expect(finding.layer).toBe('pf');
+    expect(finding.needsReview).toEqual([unmeasured(3)]);
+    expect(finding.evidence.extra).toEqual({ probe: 'token', ...measured(3).evidence.extra });
   });
 });
 
