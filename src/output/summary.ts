@@ -27,8 +27,8 @@ import { UNCONFIRMED_HEADING, unconfirmedNotice } from './floor-notice.js';
 import { SOURCE_MARKED_HEADING, sourceMarkedNotice, sourceMarkedNotObservedLine, splitHeadroom, splitNotObserved } from './source-marked.js';
 import { FULL_LIST_NOTE, listFileNotes, MAX_LISTED_FILES } from './file-notes.js';
 import { NOTES_HEADING, screenNotes } from './notes.js';
-import { formatAppSourceLocation, formatDocsSourceLocation } from './source-location.js';
-import { describeVerdict, formatVerdictLine } from './verdict-line.js';
+import { elementPieces, sourcePieces, type FindingPiece } from './finding-element.js';
+import { describeVerdict, formatVerdictLine, LOADED_ONLY_LINES } from './verdict-line.js';
 import { overdueFacts, overdueLabels, overdueNextStep, overdueWarningSentence } from './debt.js';
 
 /**
@@ -315,6 +315,27 @@ function renderOverdueDebt(result: Result): string[] {
 }
 
 /**
+ * The screens this run scanned, by id. A screen with a gap was not fully checked, so it is listed on
+ * its own line and never under the checked ones. At most MAX_LISTED_FILES are named on each line.
+ */
+function renderScreens(result: Result): string[] {
+  const line = (label: string, screens: Result['screens']): string[] => {
+    if (screens.length === 0) {
+      return [];
+    }
+    const names = screens
+      .slice(0, MAX_LISTED_FILES)
+      .map((screen) => boundField(neutralizePrintedText(screen.screenId), 'screenId'));
+    const hidden = screens.length - names.length;
+    return [`  ${label}: ${screens.length} (${names.join(', ')}${hidden > 0 ? `, and ${hidden} more` : ''})`];
+  };
+  return [
+    ...line('screens checked', result.screens.filter((screen) => screen.gaps.length === 0)),
+    ...line('screens not fully checked', result.screens.filter((screen) => screen.gaps.length > 0)),
+  ];
+}
+
+/**
  * One line when any screen was scanned in a browser without Chromium's sandbox. It never changes
  * the verdict, so it appears under any run. The words are usabl's own; only the count varies.
  */
@@ -333,34 +354,15 @@ function renderBrowserSandbox(result: Result): string[] {
  * on its own and by each element of a grouped entry, so grouping never drops the file to open.
  */
 function renderSourceLines(finding: Finding, indent: string): string[] {
-  const lines: string[] = [];
-  const source = finding.docsSource;
-  const appSource = finding.appSource;
-  if (source && source.file) {
-    lines.push(`${indent}source: ${boundField(neutralizePrintedText(formatDocsSourceLocation(source)), 'source')}`);
-    if (source.candidates.length > 1) {
-      lines.push(
-        `${indent}candidates: ${boundField(source.candidates.map(neutralizePrintedText).join(', '), 'candidates')}`,
-      );
-    }
-  } else if (appSource) {
-    if (appSource.file) {
-      lines.push(`${indent}source: ${boundField(neutralizePrintedText(formatAppSourceLocation(appSource)), 'source')}`);
-    }
-    if (
-      appSource.candidates.length > 0 &&
-      (appSource.file === null || appSource.candidates.length > 1)
-    ) {
-      lines.push(
-        `${indent}candidates: ${boundField(appSource.candidates.map(neutralizePrintedText).join(', '), 'candidates')}`,
-      );
-    }
-  }
-  return lines;
+  return renderPieces(sourcePieces(finding), indent);
+}
+
+function renderPieces(pieces: readonly FindingPiece[], indent: string): string[] {
+  return pieces.map(({ label, value, cap }) => `${indent}${label}: ${boundField(neutralizePrintedText(value), cap)}`);
 }
 
 /**
- * One finding, with its source mapping and its fix.
+ * One finding, with its element, its source mapping, and its fix.
  *
  * Every free-text field is neutralized, then bounded on its own, so a huge page string prints its
  * start and a visible note. Status and severity are usabl's own words and stay whole.
@@ -379,7 +381,7 @@ function renderFinding(finding: Finding, fixLabel: string): string[] {
   lines.push(
     `    [${finding.status}] ${screenId} · ${layer}/${rule} (${finding.severity}): ${whatUserExperiences}`,
   );
-  lines.push(...renderSourceLines(finding, '        '));
+  lines.push(...renderPieces(elementPieces(finding), '        '));
   // Always printed. Most axe rules carry no curated note, so an absent fix is a common and
   // real state, and a missing line reads as a rendering bug rather than as an absence.
   lines.push(`        ${fixLabel}: ${fix}`);
@@ -423,7 +425,7 @@ function renderGradientGroup(findings: Finding[]): string[] {
     `        why: ${GRADIENT_CONTRAST_WHY}`,
     `        check: ${GRADIENT_CONTRAST_CHECK}`,
     `        elements (${String(count)}):`,
-    ...elements.flatMap((element) => [`          ${boundField(element.path, 'source')}`, ...element.source]),
+    ...elements.flatMap((element) => [`          ${boundField(element.path, 'selector')}`, ...element.source]),
     '        usabl check --json lists each one as its own finding.',
   ];
 }
@@ -499,12 +501,16 @@ export function formatSummary(result: Result, verdictNote?: string): string {
   const verdict = describeVerdict(result);
   lines.push(`usabl: ${formatVerdictLine(verdict, verdictNote)}`);
   lines.push(`  ${verdict.meaning}`);
+  if (result.verdict === 'verified') {
+    lines.push(...LOADED_ONLY_LINES.map((line) => `  ${line}`));
+  }
   if (verdict.exitCode === 4) {
     lines.push('  next: run usabl check again, or check the change by hand.');
   }
   // The gate's own summary, with its counts, printed whole and labelled so it reads as the
   // gate's sentence rather than as a second verdict.
   lines.push(`  gate summary: ${boundField(neutralizePrintedText(result.summary), 'summary')}`);
+  lines.push(...renderScreens(result));
 
   // Blocking work first, always. Recorded debt after it, never above it: a reader who has
   // something to fix must not have to scroll past a list of things that are not blocking to

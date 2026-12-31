@@ -12,6 +12,20 @@
 
 ### Changed
 
+- The terminal report, the pull request comment, the Stop hook, and the self-check name the element
+  of each finding: its role, its accessible name or `no accessible name`, its selector, and its file.
+  When usabl has only candidate files, the report lists them, and when it knows no file it says so. A
+  file worked out from the changed files, and not read from the page, says so too. Where one entry
+  stands for several findings of a rule, it names up to five elements. A Stop hook message over its
+  size limit shortens what a user experiences and the fix before it leaves out a finding. It counts
+  only groups whose text changed. Reports keep the end of long selectors to tell siblings apart.
+- A pass says what it does not cover: usabl checked the screens as they loaded, and did not check what
+  appears only after a click or key press, except what a flow, a voice requirement, or its own
+  keyboard, menu, and dialog checks test. The verdict, the exit codes, and the JSON do not change.
+- The terminal report lists the screens it checked, and apart from them the screens it could not
+  fully check.
+- The inspector says that no accessible name was recorded, because a check can leave the name out
+  for an element that has one.
 - The browser `usabl session` opens follows `browserSandbox`, as the scan browser does. It starts with
   Chromium's sandbox. When Chromium cannot start its sandbox on this system, `"auto"`, the default,
   opens the browser without it, says so in the terminal before the app opens, and names

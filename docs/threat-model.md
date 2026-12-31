@@ -2242,8 +2242,9 @@ reference cannot stop them. Page text in a pull request comment could therefore 
 clickable `mailto:` link, a notification to a user who has access to the repository, or a
 link to a repository object. None of these can forge a verdict, close the untrusted-text
 frame, or leak engine data. Every page-derived value in the comment is now written as an
-inline code span under an engine-authored label, `experience: `, `why: `, `fix: `,
-`source: `, `candidates: `, `ref: `, `reason: `, `observed: `, `element path: `, and `engine summary: `,
+inline code span under an engine-authored label, `element: `, `selector: `, `experience: `,
+`why: `, `fix: `, `source: `, `candidates: `, `ref: `, `reason: `, `observed: `,
+`element path: `, and `engine summary: `,
 inside the untrusted frame, whose markers stay outside the spans. GitHub's post-render
 filters skip code spans, so nothing in the value becomes a link, a mention, or a
 notification. The span is fenced with one more backtick than the longest run inside the
@@ -2345,8 +2346,8 @@ The stop hook and the self-check are held to the same rule, by carrier, through 
 mechanism. They print plain text to a language model with no renderer involved, so the seal
 there is the untrusted frame rather than a code span. Every value the Result carries is
 inside the frame or is type-checked first: the gate's summary, each barrier's rule, layer,
-screen id, experience, fix, and source, each coverage gap's ref and reason, the guarded file
-paths, and the receipt's `sourceTree`, both on a verified run and on the stop hook's fast
+screen id, element, selector, experience, fix, and source, each coverage gap's ref and
+reason, the guarded file paths, and the receipt's `sourceTree`, both on a verified run and on the stop hook's fast
 path, where the receipt is read from a file in the work tree. A verdict is looked up only
 among a table's own entries, so a verdict named after something every object inherits, such
 as `toString`, is printed as unrecognized and never as the source of a function. What those

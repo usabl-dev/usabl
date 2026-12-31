@@ -357,6 +357,16 @@ describe('overlay badge and panel', { timeout: 60_000 }, () => {
     await page.context().close();
   });
 
+  it('says when the scan did not record an accessible name in the element details', async () => {
+    const one = result({ findings: [finding({ elementName: null })] });
+    const page = await mount(projectOverlay(one), { path: '/clusters' });
+    const panel = await openPanel(page);
+    await panel.getByRole('button', { name: /Focus stays behind the dialog/i }).click();
+    const element = panel.locator('.detail-block').filter({ hasText: '#cluster-details' });
+    expect(await element.getByText('No accessible name was recorded at scan time.', { exact: true }).isVisible()).toBe(true);
+    await page.context().close();
+  });
+
   it('keeps exactly one row open, locates on activation, and never steals focus', async () => {
     const page = await mount(projectOverlay(result()), { path: '/clusters' });
     const host = page.locator(OVERLAY);

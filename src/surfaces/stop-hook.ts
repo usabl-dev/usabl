@@ -9,7 +9,7 @@ import { wholeNumberText } from '../output/carried.js';
 import { overdueAcceptAgain, overdueFacts, overdueLabels } from '../output/debt.js';
 import { ADVISORY_HEADING, ADVISORY_SOURCE, isAdvisoryFinding, isBlockingBarrier } from '../output/disclosure.js';
 import { applyNoiseBudget, resolveNoiseBudgetDefault } from '../output/noise-budget.js';
-import { blockingCauses, describeVerdict, formatVerdictWord } from '../output/verdict-line.js';
+import { blockingCauses, describeVerdict, formatVerdictWord, LOADED_ONLY } from '../output/verdict-line.js';
 import {
   advisoryLines,
   barrierLines,
@@ -354,7 +354,7 @@ function summaryPiece(result: Result): string {
  * is an accessibility barrier or a check usabl could not decide, and its headline says which.
  * Every value the Result carried goes inside one frame, each with a short inline label so the
  * model can map evidence to cause: the gate's summary first, then the guarded file paths, then
- * each item's rule, layer, screen id, experience, and fix, and each gap detail.
+ * each item's rule, layer, screen id, element, file, experience, and fix, and each gap detail.
  *
  * Inside the frame the pieces read in the order a reader needs them: each item opens with an
  * "accessibility barrier:" or "check undecided:" line naming its layer and rule, and the
@@ -490,7 +490,7 @@ const STORED_RECEIPT_LIMITS =
  * the committed policy, the engine, and the scanners as they were when it was minted; it says
  * nothing about the policy at the start of the session. Only a stop that compared the session
  * pins says they match. A receipt records no known limits, so the line says that any the scan had
- * are not shown here, and names the command that shows them.
+ * are not shown here, and names the command that shows them. The line ends with what no pass covers.
  */
 export function formatStoredReceiptAllow(
   sourceTree: unknown,
@@ -502,7 +502,7 @@ export function formatStoredReceiptAllow(
   const line =
     `VERIFIED (exit 0, stored receipt, not re-scanned${note}): this result comes from a stored receipt. ` +
     'usabl did not scan this change again on this stop. The receipt matches this tree, the committed policy, the engine, and the scanners.' +
-    `${pinClause} ${STORED_RECEIPT_LIMITS} You may stop.`;
+    `${pinClause} ${STORED_RECEIPT_LIMITS} You may stop. On the scan behind the receipt, ${LOADED_ONLY}`;
   return assembleBoundedMessage({
     scaffold: [line],
     keep: 1,
@@ -584,7 +584,7 @@ export function evaluateStopDecision(
   if (safe.verdict === 'verified') {
     const sourceTree = safe.receipt?.sourceTree;
     const verdict = describeVerdict(safe);
-    const line = `${formatVerdictWord(verdict, passNote)}: the gate verified this change. You may stop.`;
+    const line = `${formatVerdictWord(verdict, passNote)}: the gate verified this change. You may stop. ${LOADED_ONLY}`;
     // A verified run is where the floor notice matters most: floored debt on a screen whose
     // content may not have mounted. It does not change the decision. It travels with it, framed.
     // Provider notes travel with it the same way, after the floor notices, and the excluded files

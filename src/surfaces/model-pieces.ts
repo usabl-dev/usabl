@@ -9,10 +9,11 @@
  * Held here so the two surfaces cannot disagree about what is scaffold and what is a piece.
  * This unit formats text only. It must never decide a verdict.
  */
-import type { Finding, Result } from '../contracts/index.js';
+import type { Result } from '../contracts/index.js';
 import { boundField, type BoundedGroup } from '../output/bounded-text.js';
 import { NOT_A_LIST, wholeNumberText } from '../output/carried.js';
 import { FULL_LIST_NOTE, listFileNotes } from '../output/file-notes.js';
+import { elementPieces, otherElements, type FindingPiece } from '../output/finding-element.js';
 import { unconfirmedNotice } from '../output/floor-notice.js';
 import { NOTES_HEADING, screenNotes } from '../output/notes.js';
 import { describeVerdict, formatVerdictWord } from '../output/verdict-line.js';
@@ -187,6 +188,41 @@ function boundGroup(group: CollapsedFindingGroup): CollapsedFindingGroup {
   };
 }
 
+/**
+ * The element pieces of one finding as framed lines. When usabl knows a file, the candidate list is
+ * left out, because the file is the place to open and the list can be long.
+ */
+function elementLines(pieces: readonly FindingPiece[], label: string, short: boolean): string[] {
+  const hasSource = pieces.some((piece) => piece.label === 'source');
+  return pieces
+    .filter((piece) => !(hasSource && piece.label === 'candidates'))
+    .map((piece) => {
+      const cap = short && piece.label === 'candidates' ? 'shortCandidates' : piece.cap;
+      return `${piece.label}${label}: ${boundField(piece.value, cap)}`;
+    });
+}
+
+/**
+ * The framed lines of one group after its rule and screen: which element and which file, then the
+ * other elements of the same rule, then what a user experiences and the fix. The element and the
+ * file come first, so they are read before any long advice. The short form is for a message over
+ * its budget: it leaves the other elements out, which the count in the headline still discloses,
+ * and cuts the advice shorter.
+ */
+function groupDetail(group: CollapsedFindingGroup, n: string, short: boolean): string[] {
+  const finding = group.representative;
+  const label = n === '' ? '' : ` (${n})`;
+  const place = (position: string): string => ` (${n === '' ? '' : `${n}, `}${position})`;
+  return [
+    ...elementLines(elementPieces(finding), label, short),
+    ...(short
+      ? []
+      : otherElements(finding, group.others).flatMap((other) => elementLines(other.pieces, place(other.position), short))),
+    `experience${label}: ${boundField(finding.whatUserExperiences, short ? 'shortAdvice' : 'experience')}`,
+    `fix${label}: ${boundField(fixOrAbsence(finding), short ? 'shortAdvice' : 'fix')}`,
+  ];
+}
+
 /** The barriers a model-facing message lists, ready for assembleBoundedMessage. */
 export interface BarrierLines {
   groupHeading?: string;
@@ -198,8 +234,8 @@ export interface BarrierLines {
  * The barriers a model-facing message lists, one group per rule.
  *
  * A group's headline, outside the frame, carries only its checked status, severity, and count.
- * Its pieces, inside the frame, name the layer and rule, the screen, any extra pieces the surface
- * adds (the self-check adds the source location), the experience, and the fix. One barrier reads
+ * Its pieces, inside the frame, name the layer and rule, the screen, the element with its selector
+ * and file, the experience, and the fix. One barrier reads
  * `Accessibility barrier: [new serious]` with unnumbered pieces. Several are numbered, so a headline and its
  * pieces match by number and no label is built from a value the Result carried.
  *
@@ -213,10 +249,7 @@ export interface BarrierLines {
  * headline and its pieces together and never keeps a headline whose rule is nowhere in the
  * message. The footer is built from how many groups survive, so its count is the count shown.
  */
-export function barrierLines(
-  view: NoiseBudgetView,
-  extraPieces: (finding: Finding, label: string) => string[] = () => [],
-): BarrierLines {
+export function barrierLines(view: NoiseBudgetView): BarrierLines {
   const groupFooter = (shownGroups: number): string | null =>
     view.grouped || view.collapsed || shownGroups < view.groups.length
       ? formatShowAllHint(
@@ -228,17 +261,13 @@ export function barrierLines(
   if (view.groups.length === 1 && !view.collapsed) {
     const group = boundGroup(view.groups[0]!);
     const undecided = isUndecided(group);
+    const named = [`${undecided ? 'check undecided' : 'accessibility barrier'}: ${group.layer}/${group.rule}`, `screen: ${group.screenId}`];
     return {
       groups: [
         {
           headline: `${undecided ? 'Check undecided, needs a person to review' : 'Accessibility barrier'}: ${formatCollapsedGroupStatus(group)}`,
-          pieces: [
-            `${undecided ? 'check undecided' : 'accessibility barrier'}: ${group.layer}/${group.rule}`,
-            `screen: ${group.screenId}`,
-            ...extraPieces(group.representative, ''),
-            `experience: ${boundField(group.representative.whatUserExperiences, 'experience')}`,
-            `fix: ${boundField(fixOrAbsence(group.representative), 'fix')}`,
-          ],
+          pieces: [...named, ...groupDetail(group, '', false)],
+          shortPieces: [...named, ...groupDetail(group, '', true)],
           ...(undecided ? { undecided: true } : {}),
         },
       ],
@@ -251,17 +280,16 @@ export function barrierLines(
     const group = boundGroup(raw);
     const n = index + 1;
     const undecided = isUndecided(group);
+    const named = [
+      `${undecided ? 'check undecided' : 'accessibility barrier'} ${n}: ${group.layer}/${group.rule}`,
+      `screen (${n}): ${group.screenId}`,
+    ];
     return {
       headline: undecided
         ? `- check undecided ${n}, needs a person to review: ${formatCollapsedGroupStatus(group)}`
         : `- accessibility barrier ${n}: ${formatCollapsedGroupStatus(group)}`,
-      pieces: [
-        `${undecided ? 'check undecided' : 'accessibility barrier'} ${n}: ${group.layer}/${group.rule}`,
-        `screen (${n}): ${group.screenId}`,
-        ...extraPieces(group.representative, ` (${n})`),
-        `experience (${n}): ${boundField(group.representative.whatUserExperiences, 'experience')}`,
-        `fix (${n}): ${boundField(fixOrAbsence(group.representative), 'fix')}`,
-      ],
+      pieces: [...named, ...groupDetail(group, String(n), false)],
+      shortPieces: [...named, ...groupDetail(group, String(n), true)],
       // Carried so the note that counts left-out groups names them by kind.
       ...(undecided ? { undecided: true } : {}),
     };

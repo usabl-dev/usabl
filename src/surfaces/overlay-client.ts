@@ -2886,7 +2886,7 @@ export const overlayClientSource = `(() => {
     const elementBlock = make('div', 'detail-block');
     elementBlock.appendChild(make('h4', '', 'Element'));
     const elementName = boundedText(finding.elementName, MAX_SELECTOR_CHARS).trim();
-    elementBlock.appendChild(make('p', '', elementName || 'No accessible name at scan time.'));
+    elementBlock.appendChild(make('p', '', elementName || 'No accessible name was recorded at scan time.'));
     elementBlock.appendChild(
       make('code', 'detail-selector', boundedText(finding.elementPath, MAX_SELECTOR_CHARS)),
     );

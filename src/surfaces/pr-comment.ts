@@ -5,8 +5,6 @@
  */
 import type {
   ConformanceSummary,
-  AppSourceMapping,
-  DocsSourceMapping,
   Finding,
   Result,
   TranscriptStop,
@@ -21,6 +19,7 @@ import { listFileNotes } from '../output/file-notes.js';
 import { computeConformance } from '../output/conformance.js';
 import { fixOrAbsence, isBlockingBarrier, UNRECOGNIZED_GAP_STATE } from '../output/disclosure.js';
 import { additionalScreenNotice, ADVISORY_HEADING, ADVISORY_NOTE, isAdvisoryFinding } from '../output/disclosure.js';
+import { elementPieces, otherElements } from '../output/finding-element.js';
 import { unconfirmedNotice } from '../output/floor-notice.js';
 import { sourceMarkedNotObservedLine, splitNotObserved } from '../output/source-marked.js';
 import { hasKnownLimits, screenNotes } from '../output/notes.js';
@@ -32,8 +31,7 @@ import {
   resolveNoiseBudgetDefault,
   type CollapsedFindingGroup,
 } from '../output/noise-budget.js';
-import { formatAppSourceLocation, formatDocsSourceLocation } from '../output/source-location.js';
-import { describeVerdict, formatVerdictWord } from '../output/verdict-line.js';
+import { describeVerdict, formatVerdictWord, LOADED_ONLY } from '../output/verdict-line.js';
 import {
   scrubPublishedResult,
   scrubString,
@@ -451,34 +449,6 @@ function renderConformance(result: Result): string[] {
   return lines;
 }
 
-// The source location and candidates as pieces for the untrusted frame. An app finding's source
-// file can be read from a renderer-injected DOM attribute, so it is page-influenced and belongs
-// inside the frame with the rest of the dynamic finding text. The frame scrubs each value, so
-// these are passed raw rather than pre-neutralized.
-function sourcePieces(
-  source: DocsSourceMapping | undefined,
-  appSource: AppSourceMapping | undefined,
-): FramedPiece[] {
-  if (source !== undefined && source.file !== null) {
-    const pieces: FramedPiece[] = [{ label: 'source', value: formatDocsSourceLocation(source), cap: 'source' }];
-    if (source.candidates.length > 1) {
-      pieces.push({ label: 'candidates', value: source.candidates.join(', '), cap: 'candidates' });
-    }
-    return pieces;
-  }
-  if (appSource !== undefined && appSource.file !== null) {
-    const pieces: FramedPiece[] = [{ label: 'source', value: formatAppSourceLocation(appSource), cap: 'source' }];
-    if (appSource.candidates.length > 1) {
-      pieces.push({ label: 'candidates', value: appSource.candidates.join(', '), cap: 'candidates' });
-    }
-    return pieces;
-  }
-  if (appSource !== undefined && appSource.candidates.length > 0) {
-    return [{ label: 'candidates', value: appSource.candidates.join(', '), cap: 'candidates' }];
-  }
-  return [];
-}
-
 // One frame around every dynamic finding field, and every value in it in a code span. Where each
 // value comes from decides that:
 //
@@ -487,17 +457,25 @@ function sourcePieces(
 //   why and fix are provider-authored for the built-in providers, but only five axe rules carry
 //   a curated note; for every other rule both fall back to axe's failureSummary, whose check
 //   messages quote attribute values from the page. So they are page-influenced and spanned.
+//   element is the role and the accessible name, and selector is a path that can hold an id or a
+//   class. The page writes all of them. Spanned.
 //   source and candidates are path text. A docs mapping comes from the repository, but an app
 //   mapping can be read from a renderer-injected DOM attribute, so a page can choose it. Spanned,
 //   and a path reads well in a code span anyway.
 //
 // Only the engine-authored header (severity, screen id, layer, rule) stays outside the frame.
 // That matches how the stop hook frames its block.
-function findingPieces(finding: Finding): FramedPiece[] {
+//
+// The element and its file come first, so a reader finds the place before the advice. `others` are
+// the findings a collapsed group stands for besides this one; some of them are named too.
+function findingPieces(finding: Finding, others: readonly Finding[] = []): FramedPiece[] {
   return [
+    ...elementPieces(finding),
+    ...otherElements(finding, others).flatMap(({ position, pieces }) =>
+      pieces.map((piece) => ({ ...piece, label: `${piece.label} (${position})` })),
+    ),
     { label: 'experience', value: finding.whatUserExperiences, cap: 'experience' },
     { label: 'why', value: finding.why, cap: 'why' },
-    ...sourcePieces(finding.docsSource, finding.appSource),
     { label: 'fix', value: fixOrAbsence(finding), cap: 'fix' },
   ];
 }
@@ -1015,7 +993,7 @@ function formatCollapsedFinding(group: CollapsedFindingGroup): string[] {
   // The headline names the screen id, layer, rule, and severity, so the frame follows it directly.
   // A second line naming the same four values only repeated them. The frame lines are
   // continuations of the item, not a nested item, so they render inside this item.
-  return listItem('-', headline, framedMarkdownLines(findingPieces(finding)));
+  return listItem('-', headline, framedMarkdownLines(findingPieces(finding, group.others)));
 }
 
 function renderCollapsedFindings(findings: Finding[], config?: UsablConfig): CommentSection | null {
@@ -1429,6 +1407,7 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
     fixed([
       COMMENT_MARKER,
       projectHeadline(safe.verdict, hasKnownLimits(safe), approvalReasons(safe).requirementsUnloaded),
+      ...(safe.verdict === 'verified' ? ['', LOADED_ONLY] : []),
       ...renderAccessibilitySplit(safe),
       ...additionalScreenNotice(safe.coverage),
       ...renderJudge(safe),

@@ -6928,7 +6928,9 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
   from a stored receipt. usabl did not scan this change again on this stop. The receipt matches
   this tree, the committed policy, the engine, and the scanners. A stored receipt does not record
   known limits, so any the scan had are not shown here; run usabl check to see them. You may
-  stop." When this stop compared the pins and found no drift, "Guarded policy files match the
+  stop. On the scan behind the receipt, usabl checked the screens as they loaded. ..." It ends with
+  the same words a fresh pass prints (see `verified` on a fresh scan below).
+  When this stop compared the pins and found no drift, "Guarded policy files match the
   session pins." comes before the sentence on known limits. When the pins were not used, the parentheses also carry the
   `session drift not checked` note and the pin notice follows on stderr, as on a full run.
   A receipt is a local file with no signature. A user with a shell on the same machine can
@@ -6971,7 +6973,15 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
 - `verified` on a fresh scan: mint receipt and allow. Mint only after every affected
   surface was scanned. Never mint on a sample. The meaning line on every surface is
   "No new accessibility barrier blocks this change. It can proceed." and the stop hook allows with
-  "VERIFIED (exit 0): the gate verified this change. You may stop.", followed by the
+  "VERIFIED (exit 0): the gate verified this change. You may stop.". The terminal report, the
+  pull request comment, the stop hook, and the self-check then say what a pass does not cover:
+  "usabl checked the screens as they loaded. It did not check what appears only after a click or
+  key press, except what a flow, a voice requirement, or its own keyboard, menu, and dialog checks
+  test." The checks that press a key or click test narrow things. The keyboard walk reads the
+  controls Tab reaches, the PatternFly probes open menus and declared dialogs and test where focus
+  goes, and a flow or a voice requirement tests what it states. None of them scans what opened. A
+  Result does not record whether a flow or a voice requirement ran, so the words are the same on
+  every pass. No other verdict prints them. The stop hook's line is followed by the
   receipt's `sourceTree` inside the untrusted frame when there is a receipt. When the run found
   advisory findings, one line after the decision counts them and names the check that lists
   them (section 16); in Claude Code that line makes the allow a `systemMessage` the person sees.
@@ -7028,10 +7038,12 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
   An accessibility barrier's headline outside the frame reads
   `- accessibility barrier 1: [new serious] (×3)` under the heading `Accessibility barriers:`,
   and its pieces inside the frame carry the same number:
-  `accessibility barrier 1: axe/color-contrast`, `screen (1): ...`, `experience (1): ...`,
+  `accessibility barrier 1: axe/color-contrast`, `screen (1): ...`, `element (1): ...`,
+  `selector (1): ...`, `source (1): ...` or `candidates (1): ...`, `experience (1): ...`,
   `fix (1): ...`. One reads `Accessibility barrier: [new serious] (×3)` with
-  `accessibility barrier: <layer>/<rule>` and `screen: <id>` inside, then its experience and
-  fix. A group of new findings usabl could not decide is not an accessibility barrier found:
+  `accessibility barrier: <layer>/<rule>` and `screen: <id>` inside, then the same pieces with no
+  number. See "How a report names the element" below.
+  A group of new findings usabl could not decide is not an accessibility barrier found:
   its headline reads `- check undecided 2, needs a person to review: [new serious]` (or
   `Check undecided, needs a person to review: [new serious]` alone), and its rule piece
   `check undecided 2: axe/color-contrast`. A group never mixes a failing finding with an
@@ -7045,8 +7057,13 @@ Fires on the assistant's Stop lifecycle event. Behavior matrix:
   that is not one of the contract's words is printed as an unrecognized verdict on every
   surface, including a name every object inherits, such as `toString`, which a plain table
   lookup used to find and print as the source of a function.
-- When a message is over its budget, whole barriers are dropped first, from the last one: a
-  barrier's headline goes with its pieces in the frame, so no headline is left whose rule is
+- When a message is over its budget, each barrier first takes a short form, from the last one back:
+  what a user experiences and the fix are cut to 120 characters, and the other elements of a
+  repeated rule are left out. The element, its selector, and its file stay. The closing note then
+  reads "[shortened to fit the message budget, N line(s) omitted (K finding group(s) cut to shorter
+  text); run usabl check --json for the full list]". K counts only groups whose text changed.
+  When that is not enough, whole barriers are dropped, from the last one back. A barrier's
+  headline goes with its pieces in the frame, so no headline is left whose rule is
   nowhere in the message. Coverage gap lines go only after every barrier is gone. The note
   says how many lines and how many barriers were left out, in the form "[shortened to fit
   the message budget, N line(s) omitted (K accessibility barrier(s) left out); run usabl check --json for
@@ -7148,6 +7165,32 @@ that does not run Vite. A Vite app with no config gets the draft, which Vite the
 app always has a config, and install never edits one: it names the dev config (the one a
 `webpack serve` script names, else a `webpack.dev.*` file, else `webpack.config.*`) and prints
 the two lines to add, in `require` or `import` form to match the file.
+
+**How a report names the element.** The terminal report, the pull request comment, the Stop hook,
+and the self-check take these words from one place, `src/output/finding-element.ts`, so they agree.
+
+- `element:` is the role and the accessible name, such as `button "Save"`. When the check read the
+  element and found no name, or a rule that fails only for a missing name failed, it reads
+  `button, no accessible name`. axe records no role and no name on a finding, so an axe finding gives
+  the tag from the markup, such as `<button>`, and the text inside it, as `<button> with the text
+  "Save"`. The report skips quoted attributes and reads `Save &amp; close` as `Save & close`.
+  When there is no name or text to show, as when axe supplies only an opening tag, the line says
+  the name was not recorded by this check. It says a name is missing only when a check showed that.
+- `selector:` is the element's selector. For a long selector the report keeps the end, so a reader
+  can tell sibling elements apart. A note at the start says how many characters were left out.
+- `source:` is the file, with the line when usabl read one from the rendered page. A file usabl worked
+  out from the changed files says `(inferred from the changed files)`. When usabl has only candidate
+  files, `candidates:` lists them and no file is named as the source. When it has neither, the line
+  reads `source: not known. usabl could not tell which file this element comes from.`
+
+These lines come before what a user experiences and the fix. Where one entry stands for several
+findings of one rule, in the comment's collapsed list, the Stop hook, and the self-check, it names up
+to five elements, as `element (2 of 7): ...`. The name, the role, the selector, and the file are page
+text, so each report scrubs, cuts, and frames them like any other value the Result carries.
+
+The terminal report also lists the screens the run scanned: `screens checked: 2 (orders, people)`,
+and `screens not fully checked: 1 (team)` for a screen with a gap. Each line names at most 20 and
+counts the rest.
 
 ### 11.4 CI/PR comment (trusted-ref policy read)
 

@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Finding, FloorUnconfirmed, Result, UsablConfig } from '../../src/contracts/index.js';
 import { AGENT_MESSAGE_BUDGET } from '../../src/output/bounded-text.js';
+import { LOADED_ONLY } from '../../src/output/verdict-line.js';
 import { testConfig } from '../helpers.js';
 import { unconfirmedNotice } from '../../src/output/floor-notice.js';
 import { formatSummary } from '../../src/output/summary.js';
@@ -109,7 +110,7 @@ describe('the Stop hook', () => {
 
   it('keeps the verified line unchanged when there is nothing to say', () => {
     const decision = evaluateStopDecision(result({ floorUnconfirmed: [] }), { stopHookActive: false });
-    expect(decision.message).toBe('VERIFIED (exit 0): the gate verified this change. You may stop.');
+    expect(decision.message).toBe(`VERIFIED (exit 0): the gate verified this change. You may stop. ${LOADED_ONLY}`);
   });
 
   it('gives the notice in a block message too', () => {

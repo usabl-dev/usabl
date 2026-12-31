@@ -26,6 +26,8 @@ const baseResult = (over: Partial<Result>): Result => ({
   ...over,
 });
 
+const UNKNOWN_SOURCE = 'not known. usabl could not tell which file this element comes from.';
+
 describe('formatSummary', () => {
   it('renders the verdict headline', () => {
     expect(formatSummary(baseResult({}))).toContain('VERIFIED');
@@ -188,7 +190,7 @@ describe('formatSummary', () => {
     });
   });
 
-  it('labels the barrier list and keeps source and fix under each barrier', () => {
+  it('labels the barrier list and keeps element, source and fix under each barrier', () => {
     const out = formatSummary(
       baseResult({
         verdict: 'regression',
@@ -220,7 +222,12 @@ describe('formatSummary', () => {
     const barriers = lines.indexOf('  blocking this run: 1 accessibility barrier found');
     expect(barriers).toBeGreaterThan(1);
     expect(lines[barriers + 1]).toBe('    [new] clusters · axe/button-name (serious): A button with no accessible name');
-    expect(lines[barriers + 2]).toBe('        fix: Add aria-label');
+    expect(lines.slice(barriers + 2, barriers + 6)).toEqual([
+      '        element: button "Save"',
+      '        selector: button',
+      `        source: ${UNKNOWN_SOURCE}`,
+      '        fix: Add aria-label',
+    ]);
   });
 
   it('prints no barrier header when there is no gating finding', () => {
@@ -355,12 +362,12 @@ describe('formatSummary', () => {
       expect(lines[blocking + 1]).toBe(
         '    [new] clusters · axe/button-name (serious): A button with no accessible name',
       );
-      expect(lines[blocking + 2]).toBe('        fix: Add aria-label');
+      expect(lines[blocking + 5]).toBe('        fix: Add aria-label');
       expect(lines[recorded + 1]).toBe(RECORDED_NOTE);
       expect(lines[recorded + 2]).toBe(
         '    [carried] clusters · axe/color-contrast (serious): Low contrast text',
       );
-      expect(lines[recorded + 3]).toBe('        fix when you choose to: Raise contrast to 4.5:1');
+      expect(lines[recorded + 6]).toBe('        fix when you choose to: Raise contrast to 4.5:1');
     });
 
     it('keeps carried debt out of the barrier list on a not-covered run', () => {

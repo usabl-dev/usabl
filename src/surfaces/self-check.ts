@@ -7,8 +7,7 @@ import type { Result, UsablConfig } from '../contracts/index.js';
 import { SELF_CHECK_MESSAGE_BUDGET, assembleBoundedMessage, boundField } from '../output/bounded-text.js';
 import { isBlockingBarrier } from '../output/disclosure.js';
 import { applyNoiseBudget, resolveNoiseBudgetDefault } from '../output/noise-budget.js';
-import { formatAppSourceLocation, formatDocsSourceLocation } from '../output/source-location.js';
-import { describeVerdict, formatVerdictWord } from '../output/verdict-line.js';
+import { describeVerdict, formatVerdictWord, LOADED_ONLY } from '../output/verdict-line.js';
 import {
   barrierLines,
   guardedFileLines,
@@ -18,26 +17,6 @@ import {
   unrecognizedRunLine,
 } from './model-pieces.js';
 import { frameUntrustedBlock, scrubResult } from './scrub.js';
-
-// The source location goes inside the untrusted frame with the other page-derived pieces. A
-// renderer-tier mapping reads the file and line from attributes on the rendered page, so a page
-// can choose that text, and anything a page can choose must never be printed as trusted
-// scaffold. It is bounded too: a candidate list has no upper bound of its own.
-function pushSourcePieces(
-  pieces: string[],
-  finding: Result['findings'][number],
-  label: string,
-): void {
-  if (finding.docsSource?.file) {
-    pieces.push(`source${label}: ${boundField(formatDocsSourceLocation(finding.docsSource), 'source')}`);
-  } else if (finding.appSource?.file) {
-    pieces.push(`source${label}: ${boundField(formatAppSourceLocation(finding.appSource), 'source')}`);
-  } else if (finding.appSource && finding.appSource.candidates.length > 0) {
-    pieces.push(
-      `candidates${label}: ${boundField(finding.appSource.candidates.join(', '), 'candidates')}`,
-    );
-  }
-}
 
 export function projectSelfCheck(
   result: Result,
@@ -62,8 +41,8 @@ export function projectSelfCheck(
   // their checked status, severity, and count. Every value the Result carried goes inside one
   // frame with a short inline label: the gate's summary first, because a summary can name a
   // route-derived screen id or carry a raw error message and so is not always engine-only, then
-  // the guarded file paths, then for each barrier a "barrier" line naming its rule, the source
-  // location, the experience, and the fix, and last the "Not evaluated:" label directly above the
+  // the guarded file paths, then for each barrier a "barrier" line naming its rule, the element
+  // and its file, the experience, and the fix, and last the "Not evaluated:" label directly above the
   // gap details, so a reader never meets that label and then reads about a button. The frame
   // label says untrusted text, not page text, so engine free text sits there correctly. The pieces
   // are bounded per field. The whole message is bounded by dropping whole barriers, headline and
@@ -76,6 +55,7 @@ export function projectSelfCheck(
     `usabl self-check: ${unrecognized?.word ?? formatVerdictWord(verdict)}`,
     'advisory: the stop hook is the gate.',
     unrecognized?.meaning ?? verdict.meaning,
+    ...(safe.verdict === 'verified' && unrecognized === null ? [LOADED_ONLY] : []),
   ];
   const pieces: string[] = [`engine summary: ${boundField(safe.summary, 'summary')}`];
   if (safe.verdict === 'approval_required') {
@@ -98,11 +78,7 @@ export function projectSelfCheck(
   // Each free-text field is bounded on its own before it is labelled and framed, so a huge page
   // string shortens with a visible note and the counts around it stay whole. See barrierLines for
   // what a barrier prints outside the frame and what inside it.
-  const barriers = barrierLines(view, (finding, label) => {
-    const extra: string[] = [];
-    pushSourcePieces(extra, finding, label);
-    return extra;
-  });
+  const barriers = barrierLines(view);
 
   const gapPieces = notEvaluatedPieces(safe);
   // The same floor notices the Stop hook gives, closing the frame as tail pieces, so a shortened
@@ -115,8 +91,7 @@ export function projectSelfCheck(
     ...notePieces(safe),
   ];
 
-  // This surface prints a source or candidates piece per group on top of what the stop hook
-  // prints, so it has its own budget. Nothing is dropped at the default noise budget.
+  // This surface has its own budget. No barrier is left out at the default noise budget.
   const message = assembleBoundedMessage({
     scaffold,
     keep,

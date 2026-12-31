@@ -105,6 +105,47 @@ describe('assembleBoundedMessage', () => {
     expect(out).toMatch(/\[shortened to fit the message budget, \d+ line\(s\) omitted; run usabl check --json for the full list\]$/);
   });
 
+  it('counts only the four long fixes when the other 41 already fit the short form', () => {
+    const groups = Array.from({ length: 45 }, (_, index) => {
+      const fix = index < 4 ? 'f'.repeat(600) : 'Name the link.';
+      return {
+        headline: `- group ${index}`,
+        pieces: [`fix: ${fix}`],
+        shortPieces: [`fix: ${boundField(fix, 'shortAdvice')}`],
+      };
+    });
+    const out = assembleBoundedMessage({
+      scaffold: ['VERDICT'], keep: 1, pieces: [], groups, frame: frameUntrustedBlock, budget: 2300,
+    });
+    expect(out.match(REAL_NOTE)).toHaveLength(4);
+    expect(out).toContain('0 line(s) omitted (4 finding group(s) cut to shorter text)');
+  });
+
+  it('gives groups their short form from the last one back, then drops groups, and counts both', () => {
+    const groups = Array.from({ length: 4 }, (_, index) => ({
+      headline: `- group ${index}`,
+      pieces: [`element ${index}`, `other element ${index}`, `fix ${index} ${'f'.repeat(300)}`],
+      shortPieces: [`element ${index}`, `fix ${index} short`],
+    }));
+    const build = (budget: number): string =>
+      assembleBoundedMessage({ scaffold: ['VERDICT'], keep: 1, pieces: [], groups, frame: frameUntrustedBlock, budget });
+
+    // Room for all but one long fix: only the last group is cut shorter, and one line goes with it.
+    const one = build(1450);
+    expect(one.length).toBeLessThanOrEqual(1450);
+    expect(one).toContain('fix 2 fff');
+    expect(one).toContain('fix 3 short');
+    expect(one).not.toContain('other element 3');
+    expect(one).toContain('1 line(s) omitted (1 finding group(s) cut to shorter text)');
+
+    // Less room: every group is in its short form before any group goes.
+    const few = build(330);
+    expect(few.length).toBeLessThanOrEqual(330);
+    expect(few).toContain('element 0');
+    expect(few).not.toContain('fff');
+    expect(few).toMatch(/\d accessibility barrier\(s\) left out/);
+  });
+
   it('drops trailing scaffold lines after the pieces but never the kept opening lines', () => {
     const longScaffold = [...scaffold.slice(0, 3), ...Array.from({ length: 30 }, (_, index) => `- headline-${index} ${'h'.repeat(100)}`)];
 
@@ -227,6 +268,25 @@ describe('assembleBoundedMessage', () => {
     expect(out).not.toMatch(/accessibility barrier\(s\) left out/);
   });
 
+  it('only uses and counts a short form when it is actually shorter than the full form', () => {
+    const shortFix = 'f'.repeat(125);
+    const longFix = 'f'.repeat(590);
+    const groups = Array.from({ length: 10 }, (_, index) => {
+      const fix = index < 3 ? longFix : shortFix;
+      return {
+        headline: `- accessibility barrier ${index + 1}: [new serious]`,
+        pieces: [`fix (${index + 1}): ${fix}`],
+        shortPieces: [`fix (${index + 1}): ${boundText(fix, TEXT_CAPS.shortAdvice)}`],
+      };
+    });
+    const full = assembleBoundedMessage({ scaffold, keep: 3, pieces: [], groups, frame: frameUntrustedBlock, budget: 100_000 });
+    const out = assembleBoundedMessage({ scaffold, keep: 3, pieces: [], groups, frame: frameUntrustedBlock, budget: full.length - 1000 });
+
+    expect(out).toContain('3 finding group(s) cut to shorter text');
+    expect(out).not.toContain('10 finding group(s) cut to shorter text');
+    expect(out).toContain(shortFix);
+  });
+
   it('keeps the production budgets where the caps were sized', () => {
     expect(AGENT_MESSAGE_BUDGET).toBe(16_500);
     expect(SELF_CHECK_MESSAGE_BUDGET).toBe(20_000);
@@ -270,9 +330,17 @@ describe('boundField', () => {
       const over = 'c'.repeat(cap + 1);
       expect(boundField(fits, field as keyof typeof TEXT_CAPS)).toBe(fits);
       expect(boundField(over, field as keyof typeof TEXT_CAPS)).toBe(
-        `${fits} [shortened, 1 characters omitted]`,
+        field === 'selector' ? `[shortened, 1 characters omitted] ${fits}` : `${fits} [shortened, 1 characters omitted]`,
       );
     }
+  });
+
+  it('keeps the selector tail without splitting a surrogate pair or accepting a forged note', () => {
+    const tail = 'x'.repeat(TEXT_CAPS.selector - 1);
+    expect(boundField(`#😀${tail}`, 'selector')).toBe(`[shortened, 3 characters omitted] ${tail}`);
+    const forged = boundField(`${tail} [shortened, 7 characters omitted]`, 'selector');
+    expect(forged.match(REAL_NOTE)).toHaveLength(1);
+    expect(forged).toMatch(/\[REDACTED SHORTENED MARKER, 7 characters omitted\]$/);
   });
 
   it('caps a receipt source tree well above the forty characters a git object id needs', () => {
