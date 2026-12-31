@@ -12,6 +12,7 @@ import { buildDeps } from '../deps/build.js';
 import { makeSharedBrowser, type RealBrowserOptions, type SharedBrowser } from '../deps/real.js';
 import { run } from '../run.js';
 import { unconfirmedNotice } from '../output/floor-notice.js';
+import { sourceMarkedNotice, splitHeadroom, splitNotObserved, type HeadroomSplit } from '../output/source-marked.js';
 import { overdueLine, overdueNextStep } from '../output/debt.js';
 import { hasKnownLimits, screenNotes } from '../output/notes.js';
 import { frameUntrusted, scrubResult } from './scrub.js';
@@ -74,7 +75,15 @@ export interface OverlayProjection {
   dirtyGuardedPaths: string[];
   // Floor entries this run counted fewer barriers at than the floor records. Disclosure only: the
   // overlay lists them under the recorded group and nothing about them is a finding or a verdict.
-  floorHeadroom: Result['floorHeadroom'];
+  // Entries saved with source markers are in floorSourceMarked instead.
+  floorHeadroom: HeadroomSplit['unmarked'];
+  // Floor entries saved with source markers, which match nothing: those the floor is ahead of, by
+  // screen and rule, and how many of paidDownCount they are. Each notice is the shared sentence, so
+  // the overlay keeps no copy of it. Present only when there is one.
+  floorSourceMarked?: {
+    headroom: { count: number; notice: string; entries: HeadroomSplit['marked'] };
+    notObserved: { count: number; notice: string };
+  };
   // Floored barriers this run did not see on a screen it cannot show rendered, with the notice the
   // overlay prints. The sentence is built here from the shared text, so the overlay prints the
   // same words as the terminal and does not keep a copy of its own.
@@ -378,6 +387,9 @@ export function projectOverlay(
   // on the page by itself. A collapsed representative row cannot be located, because it stands for
   // elements it does not name. Carrying a "showing N of M" flag beside a list that shows all of them
   // would describe a projection that no longer exists, so those fields are gone rather than stale.
+  const headroom = splitHeadroom(safe);
+  const markedAhead = headroom.marked.reduce((sum, entry) => sum + entry.entries, 0);
+  const markedNotObserved = splitNotObserved(safe).marked;
   return {
     advisory: true,
     displayExitCode: 0,
@@ -443,12 +455,20 @@ export function projectOverlay(
     paidDownCount: safe.paidDownCount,
     // Screen ids, rule names and two integers. Copied field by field like everything else here, so
     // the overlay is handed exactly what it renders and nothing rides along.
-    floorHeadroom: (safe.floorHeadroom ?? []).map((entry) => ({
+    floorHeadroom: headroom.unmarked.map((entry) => ({
       screenId: entry.screenId,
       rule: entry.rule,
       recorded: entry.recorded,
       observed: entry.observed,
     })),
+    ...(markedAhead === 0 && markedNotObserved === 0
+      ? {}
+      : {
+          floorSourceMarked: {
+            headroom: { count: markedAhead, notice: sourceMarkedNotice(markedAhead), entries: headroom.marked },
+            notObserved: { count: markedNotObserved, notice: sourceMarkedNotice(markedNotObserved) },
+          },
+        }),
     floorUnconfirmed: (safe.floorUnconfirmed ?? []).map((entry) => ({
       screenId: entry.screenId,
       rules: [...entry.rules],

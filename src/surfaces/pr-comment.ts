@@ -22,6 +22,7 @@ import { computeConformance } from '../output/conformance.js';
 import { fixOrAbsence, isBlockingBarrier, UNRECOGNIZED_GAP_STATE } from '../output/disclosure.js';
 import { additionalScreenNotice, ADVISORY_HEADING, ADVISORY_NOTE, isAdvisoryFinding } from '../output/disclosure.js';
 import { unconfirmedNotice } from '../output/floor-notice.js';
+import { sourceMarkedNotObservedLine, splitNotObserved } from '../output/source-marked.js';
 import { hasKnownLimits, screenNotes } from '../output/notes.js';
 import { debtSentence, overdueFacts, overdueLabels, overdueNextStep, overdueWarningSentence, trackingOffSentence } from '../output/debt.js';
 import {
@@ -433,14 +434,19 @@ function renderConformance(result: Result): string[] {
   // The count is carried by the Result, so it is printed only once it is really a whole number.
   // A count is the one kind of carried value a code span would make harder to read, and a whole
   // number cannot be a link, a mention, or markup of any kind.
-  if (Number.isInteger(result.paidDownCount) && result.paidDownCount > 0) {
+  const notObserved = splitNotObserved(result);
+  if (Number.isInteger(notObserved.unmarked) && notObserved.unmarked > 0) {
     lines.push(
       // An observation, not a conclusion: absence on a cleanly scanned screen is what a fixed
       // barrier looks like and also what a table rendering no rows looks like. The label carries
       // the noun, so the count needs no separate plural word.
-      `- floor entries not observed this run: ${wholeNumber(result.paidDownCount)}` +
+      `- floor entries not observed this run: ${wholeNumber(notObserved.unmarked)}` +
       ' (if they were fixed, run usabl floor prune to re-arm)',
     );
+  }
+  // Counted from the findings this surface already walked, so it is a whole number.
+  if (notObserved.marked > 0) {
+    lines.push(`- ${sourceMarkedNotObservedLine(notObserved.marked)}`);
   }
   return lines;
 }

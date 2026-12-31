@@ -230,7 +230,7 @@ src/
   init/               usabl init and usabl init --docs: draft policy from the working tree
   install/            usabl install: the workflows, hooks, skills, and overlay setup for each integration
   baseline/           usabl baseline: the first evidence floor draft
-  floor/              usabl floor prune, the floor entries a run cannot call fixed, and the link rule for the floor
+  floor/              usabl floor prune, the floor entries a run cannot call fixed or match, and the link rule for the floor
   drift/              usabl drift routes and usabl drift design
   session/            usabl session: sign in once and save the storage state
   measure/            measurement only, never in the run or gate path: fleet insights and identity stability (section 25)
@@ -361,6 +361,16 @@ added while axe ran, is a `not-covered` gap too, unless the accessibility tree i
 element, which is how axe skips a hidden frame. axe's own Playwright runner dropped all of these
 without a gap, and gave a child frame one second to load axe. A frame added after that comparison
 is not seen.
+
+axe builds its selectors as if the page had no `data-source-file` or `data-source-line` attribute,
+the two the overlay plugins add in development and a docs renderer can write (section 8). Before a
+run, axe counts the tags, classes, and
+attributes on the page, and it uses an attribute in a selector only when the counts hold it. usabl
+takes the two attributes out of those counts in its own world, so each selector is the one axe
+makes on a page served without them. The elements keep the attributes, the page sees no change, and
+the report still names the source line. If axe stops keeping its counts where usabl reads them, the
+frame is a `not-covered` gap, or the whole axe run fails when it is the top frame. The run also
+fails when a selector in axe's final result selects on either attribute.
 
 axe reads the semantics a custom element sets through `ElementInternals` from page-world properties
 such as `_internals`, which an isolated world cannot see. usabl gives axe what the browser's
@@ -3953,7 +3963,14 @@ Priority:
    every row has none. Only a version 3 floor is compared this way; see below.
 1. **name** - a stable accessible name from evidence (survives markup churn).
 2. **structural** - role plus the element path with nth-child indexes stripped.
-   Weaker than a name; stronger than a volatile CSS path.
+   Weaker than a name; stronger than a volatile CSS path. The path never holds a source file or
+   line. axe does not select on the `data-source-file` and `data-source-line` attributes (section
+   7), and a path from anywhere else that does, such as one from an optional engine, gets the
+   placeholder `[{source-marker}]` in their place. A floor entry saved with one of them in its key
+   matches no finding. `usabl baseline` leaves it out and records what the scan found, `usabl floor
+   prune` keeps it and names baseline, and the debt history records no observation for it and
+   follows none an older record holds. Two paths that differ only in one of these attributes get one
+   key, so an engine whose paths come from outside usabl's axe run must not gate until that is settled.
 3. **count** - identity-weak. No per-element key. Compare `{screenId, rule}` by
    count. The floor key omits layer so axe and PatternFly reports of the same
    defect can collapse.
@@ -4206,7 +4223,12 @@ The count comparison runs in both directions, and both are gate decisions:
 - **Below the recorded count** is not a regression. The findings present stay `carried` and the
   verdict does not move. The run discloses the difference on the summary line, which gains a
   `N floor entries ahead of this run` clause, and on the terminal and the overlay, which both
-  print the screen, the rule and both numbers under the recorded group. This is disclosure, not a coverage gap, because a gap
+  print the screen, the rule and both numbers under the recorded group. An entry saved with a source
+  file or line attribute in its key (see Identity) is listed apart, by screen and rule, with a
+  sentence that names `usabl baseline` and not prune, and the line that counts floor entries not
+  observed is split the same way there and on the pull request comment (`src/output/source-marked.ts`).
+  On a screen usabl cannot confirm rendered, the `floorUnconfirmed` notice does not tell such an entry
+  apart and still names `usabl floor prune --unconfirmed`. This is disclosure, not a coverage gap, because a gap
   makes a run `not_covered` by definition.
 
   The disclosure states the observation and never the cause. usabl counted two numbers and cannot
@@ -6070,7 +6092,9 @@ lines.
   entries whose identity is gone, and lowers the recorded count on entries whose identity is
   still present but now holds fewer barriers. An absent entry the run cannot confirm was fixed,
   because nothing shows its part of the page rendered (section 9), is kept and named;
-  `--unconfirmed` removes those too and says how many and why. The report says it kept entries on
+  `--unconfirmed` removes those too and says how many and why. An entry saved with a source file or
+  line attribute in its key matches no finding (section 9), so its absence shows no fix: prune always
+  keeps it and names `usabl baseline`. The report says it kept entries on
   screens the run did not scan cleanly only when it kept some. It scans every docs page source in
   the manifest as well as uiFileGlobs, the same way baseline does, so a docs entry can be confirmed
   or removed. It never raises a count and never adds an
@@ -7056,7 +7080,8 @@ when the tag has none, so an element such as `<PageWizard<Data>>` stays valid an
 `data-source-file` carried in a spread such as `{...rest}` cannot replace the element's own
 location. Legacy decorators are read, and a `.js` or `.jsx` file that does not parse is tried
 again with Flow types. Strings, comments, types, and generic arrow functions are not
-tags in the syntax tree and are never touched. A namespaced tag such as `<svg:rect>` is left as
+tags in the syntax tree and are never touched. The attributes are never part of a finding's key
+(section 9). A namespaced tag such as `<svg:rect>` is left as
 written. A file the parser cannot read is served unchanged, with one warning in the dev server log
 that names the file. Its elements carry no source line, and the application still runs.
 
@@ -8415,7 +8440,10 @@ history, fixed barriers and active waivers.
 
 A waiver records the rule, surface, scope, owner, reason, approver and creation
 and expiry dates. After expiry, the gate applies the current floor and any
-enforced deadlines again. A waiver never edits the floor.
+enforced deadlines again. A waiver never edits the floor. A waiver whose scope is
+an element key that holds a source file or line attribute, such as
+`p[data-source-line="15"]`, matches no finding, so the accessibility barrier
+blocks until the waiver names the key `usabl check --json` prints now.
 
 ### What adoption is NOT
 

@@ -1,5 +1,6 @@
 import type { Draft, EvidenceFloor, IdentityBasis } from '../contracts/index.js';
 import { slug } from './slug.js';
+import { replaceSourceMarkers, selectsSourceMarker } from './source-markers.js';
 
 /**
  * Finding identity is how the gate tells "this control, this rule" from markup churn.
@@ -34,9 +35,18 @@ const GENERATED_IDS: Array<[RegExp, string]> = [
  * Drop volatile positional selectors so the same control keeps the same structural key.
  * Generated ids become a placeholder rather than being deleted, because the segment
  * still separates siblings whose paths are otherwise identical.
+ *
+ * usabl's own axe run never selects on a source marker (see src/deps/axe-world.ts). A path from
+ * anywhere else, such as another engine or a library caller, can, and it gets a placeholder too, so
+ * no key follows a line number. Deleting the marker instead would make `p[data-source-line="15"]`
+ * the bare `p`, and a finding could then take the place of an entry saved for a different `p`.
+ *
+ * Two paths that differ only in a source marker get one key, and are told apart by count alone. So
+ * an engine whose paths come from outside usabl's axe run must not gate until its paths are made
+ * without source markers, or that is settled another way.
  */
 export function neutralizePath(path: string): string {
-  let out = path;
+  let out = replaceSourceMarkers(path, '[{source-marker}]');
   for (const [pattern, placeholder] of GENERATED_IDS) out = out.replace(pattern, placeholder);
   return out
     .replace(/:nth-of-type\(\d+\)/g, '')
@@ -171,6 +181,16 @@ export function identitySlot(value: {
   const roleAndPath = rest.slice('struct:'.length);
   const colon = roleAndPath.indexOf(':');
   return colon < 0 ? null : `path:${roleAndPath.slice(colon + 1)}`;
+}
+
+/**
+ * Whether a floor entry was saved with a source marker in its key, such as
+ * `p[data-source-line="15"]`. No finding is keyed that way, so the entry matches nothing, and its
+ * absence from a run says nothing about whether the accessibility barrier was fixed.
+ */
+export function isSourceMarked(entry: Parameters<typeof identitySlot>[0]): boolean {
+  const slot = identitySlot(entry);
+  return slot !== null && slot.startsWith('path:') && selectsSourceMarker(slot);
 }
 
 /**

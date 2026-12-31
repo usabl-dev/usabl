@@ -3046,6 +3046,34 @@ export const overlayClientSource = `(() => {
   }
 
   /**
+   * The floor entries saved with source markers, by screen and rule. They match nothing, so the
+   * floor is ahead by all of them on every run, and pruning is not the step. Text only, like the
+   * group above. The sentence comes in the payload. Absent in the payload renders nothing.
+   */
+  function renderFloorSourceMarked(payload) {
+    const marked = payload.floorSourceMarked && payload.floorSourceMarked.headroom;
+    if (!marked || !marked.count) {
+      return null;
+    }
+    const entriesWord = (count) => (count === 1 ? '1 entry' : count + ' entries');
+    const group = make('div', 'finding-group');
+    const heading = make('div', 'group-heading');
+    heading.appendChild(make('h4', '', 'Floor entries saved with source markers'));
+    heading.appendChild(make('span', 'section-count', entriesWord(marked.count)));
+    group.appendChild(heading);
+    group.appendChild(make('p', 'group-note', String(marked.notice)));
+    const list = make('ul', 'finding-list');
+    for (const entry of marked.entries) {
+      const item = make('li', 'headroom-item');
+      item.appendChild(make('span', '', String(entry.screenId) + ' - ' + String(entry.rule)));
+      item.appendChild(make('span', '', entriesWord(entry.entries)));
+      list.appendChild(item);
+    }
+    group.appendChild(list);
+    return group;
+  }
+
+  /**
    * The floored barriers this run did not see on a screen it cannot show rendered, one notice per
    * screen. Text only, like the floor headroom group, and for the same reasons: nothing here is a
    * finding, nothing blocks, and nothing changes the verdict. Every screen's notice is listed,
@@ -3065,6 +3093,15 @@ export const overlayClientSource = `(() => {
       group.appendChild(make('p', 'group-note', String(entry.notice)));
     }
     return group;
+  }
+
+  // The groups about the floor file, in one order wherever they are shown.
+  function appendFloorGroups(parent, payload) {
+    for (const group of [renderFloorHeadroom(payload), renderFloorSourceMarked(payload), renderFloorUnconfirmed(payload)]) {
+      if (group) {
+        parent.appendChild(group);
+      }
+    }
   }
 
   // The current-screen section: every finding on this screen, one row each. This is where the
@@ -3127,14 +3164,7 @@ export const overlayClientSource = `(() => {
     // disclosure depend on where the reader happened to be standing.
     if (!split.here.length) {
       section.appendChild(make('p', 'empty', 'No accessibility findings on this screen.'));
-      const onlyHeadroom = renderFloorHeadroom(payload);
-      if (onlyHeadroom) {
-        section.appendChild(onlyHeadroom);
-      }
-      const onlyUnconfirmed = renderFloorUnconfirmed(payload);
-      if (onlyUnconfirmed) {
-        section.appendChild(onlyUnconfirmed);
-      }
+      appendFloorGroups(section, payload);
       return section;
     }
 
@@ -3158,14 +3188,7 @@ export const overlayClientSource = `(() => {
       recordedList = built.list;
       scroll.appendChild(built.group);
     }
-    const headroom = renderFloorHeadroom(payload);
-    if (headroom) {
-      scroll.appendChild(headroom);
-    }
-    const unconfirmed = renderFloorUnconfirmed(payload);
-    if (unconfirmed) {
-      scroll.appendChild(unconfirmed);
-    }
+    appendFloorGroups(scroll, payload);
     // The advisory group comes last, after the floor groups, so those stay beside the recorded
     // findings they are about. Its rows are also last in the list, so the order a screen reader
     // counts them in is the order they are shown in.
@@ -3454,24 +3477,33 @@ export const overlayClientSource = `(() => {
     return section;
   }
 
-  function renderFloorPaidDown(count) {
-    if (!count) {
+  function renderFloorPaidDown(payload) {
+    if (!payload.paidDownCount) {
       return null;
     }
+    const marked = payload.floorSourceMarked && payload.floorSourceMarked.notObserved;
+    const markedCount = marked ? marked.count : 0;
+    const count = payload.paidDownCount - markedCount;
     const section = make('section', 'section');
     // Says what was counted, not why. Absence on a cleanly scanned screen is what a fixed barrier
     // looks like and equally what a table rendering no rows looks like, so the prune sentence is
     // offered as a condition. The terminal and the pull request comment carry the same wording.
     section.appendChild(make('h3', '', 'Floor entries not observed this run'));
-    section.appendChild(
-      make(
-        'p',
-        'notice',
-        count + ' floor ' + (count === 1 ? 'entry' : 'entries')
-          + ' recorded an accessibility barrier this run did not observe on a cleanly scanned screen.'
-          + ' If they were fixed, run usabl floor prune to re-arm the floor.',
-      ),
-    );
+    if (count > 0) {
+      section.appendChild(
+        make(
+          'p',
+          'notice',
+          count + ' floor ' + (count === 1 ? 'entry' : 'entries')
+            + ' recorded an accessibility barrier this run did not observe on a cleanly scanned screen.'
+            + ' If they were fixed, run usabl floor prune to re-arm the floor.',
+        ),
+      );
+    }
+    // Entries saved with source markers match nothing, so they get their own sentence.
+    if (markedCount > 0) {
+      section.appendChild(make('p', 'notice', String(marked.notice)));
+    }
     return section;
   }
 
@@ -3722,7 +3754,7 @@ export const overlayClientSource = `(() => {
     if (receipt) children.push(receipt);
     const guarded = renderGuardedPaths(payload.dirtyGuardedPaths);
     if (guarded) children.push(guarded);
-    const floorPaidDown = renderFloorPaidDown(payload.paidDownCount);
+    const floorPaidDown = renderFloorPaidDown(payload);
     if (floorPaidDown) children.push(floorPaidDown);
     children.push(renderCoverage(payload));
     body.replaceChildren(...children);
