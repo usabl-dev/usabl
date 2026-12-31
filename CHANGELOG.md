@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Changed
+
+- The browser `usabl session` opens follows `browserSandbox`, as the scan browser does. It starts with
+  Chromium's sandbox. When Chromium cannot start its sandbox on this system, `"auto"`, the default,
+  opens the browser without it, says so in the terminal before the app opens, and names
+  `usabl doctor`. `"require"` opens no page, saves nothing, and exits with code 4.
+- When `USABL_STORAGE_STATE` names a file the repository tracks, usabl uses it only when it is the same as
+  at the trusted ref, or with none as at the commit where the branch left the default branch git records
+  for origin. The same holds for a link the repository tracks on the path, and in every working tree of the
+  repository. usabl refuses a file it cannot compare: one with no such commit, one that a git filter such as
+  git-crypt changes on disk, and one tracked in a repository inside this one or in a repository this one is
+  a submodule of. On a refusal, `usabl check` and `usabl baseline` end with exit code 4, the Stop hook blocks
+  once, and `usabl doctor` gives the reason. A file git does not track, or one an unrelated repository
+  tracks, is used as it is.
+
 ### Fixed
 
 - A recorded entry has the same key with the overlay plugin on, with it off, and on a production build.

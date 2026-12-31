@@ -202,6 +202,8 @@ export interface DoctorDeps {
     mode(path: string): Promise<number | null>;
     // Why a run refuses what is in the place of the saved session, or null.
     placeProblem?(): Promise<string | null>;
+    // Why a run refuses the file at the path USABL_STORAGE_STATE names, or null.
+    sourceProblem?(path: string): Promise<string | null>;
   };
   // Finds an installed engine package the way the run's dynamic import would, without loading it.
   // Injected so tests never depend on what node_modules holds. Defaults to a read of node_modules.
@@ -379,6 +381,12 @@ async function collectSession(deps: DoctorDeps): Promise<SurfaceReport> {
       };
     }
     return judgeSessionFile(deps, raw, { path: SESSION_STATE_PATH, saved: true });
+  }
+  // Asked first, as a run asks it before it uses what it read. A run that refuses the file never gets to
+  // whether it is there, parses, or has expired, so the row gives the refusal alone.
+  const refused = (await deps.sessionFile?.sourceProblem?.(path)) ?? null;
+  if (refused !== null) {
+    return { id: 'session', label: SESSION_LABEL, state: 'drifted', nextStep: `${refused} "usabl check" stops with no verdict until then.` };
   }
   // A real read error (EACCES and the like) propagates to guardRead as unknown. This fs port
   // returns null for a missing file, which is the confident "the path names nothing" signal.

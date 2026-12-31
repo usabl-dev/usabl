@@ -28,7 +28,7 @@ import { buildDeps } from '../deps/build.js';
 import { makeGitReader, NO_HEAD_MESSAGE } from '../deps/git.js';
 import { gitProcess, trustedProcess } from '../deps/git-environment.js';
 import { isNotRegularFile, readRegularFile, readRegularText, type ReadRefusals } from '../deps/regular-file.js';
-import { SavedSessionRefused, SESSION_STATE_PATH } from '../deps/session.js';
+import { isVariableRefusal, SavedSessionRefused, SESSION_STATE_PATH, STORAGE_STATE_ENV_VAR } from '../deps/session.js';
 import { entryAt, realFolderOrNothingAt, symbolicLinkAt } from '../deps/symbolic-link.js';
 import { trackedFile, type TrackedFile } from '../deps/tracked-file.js';
 import { EMPTY_SUBMODULES_NAME, MissingObjectError, ObjectMismatchError, SPARSE_STATE_NAME } from '../deps/worktree.js';
@@ -959,19 +959,20 @@ function guardFailureMessage(error: string, continuation: boolean): string {
 }
 
 /**
- * The message for a stop where something is at the saved session's path, or in its folder's place, and
- * usabl will not use it. A check without the session proves nothing about a screen that needs a sign-in.
- * So the stop checks nothing and blocks once, as it does for a path that is not a regular file. The
- * refusal's message is usabl's own fixed text.
+ * The message for a stop where something is at the saved session's path, in its folder's place, or at the
+ * path USABL_STORAGE_STATE names, and usabl will not use it. A check without the session proves nothing
+ * about a screen that needs a sign-in. So the stop checks nothing and blocks once, as it does for a path
+ * that is not a regular file. The refusal's message is usabl's own fixed text.
  */
 function refusedSessionMessage(refused: SavedSessionRefused, continuation: boolean, canBypass: boolean): string {
+  const variable = isVariableRefusal(refused.refusal);
   const noFolder = refused.refusal === 'not-a-folder';
   const remove = noFolder || refused.refusal === 'dead-link';
   const lines = [
     `NOT verified - ${
       noFolder
         ? 'something other than a real folder is where usabl keeps the saved session, so usabl'
-        : `usabl did not use the saved session at ${SESSION_STATE_PATH}, so it`
+        : `usabl did not use ${variable ? `the session file ${STORAGE_STATE_ENV_VAR} names` : `the saved session at ${SESSION_STATE_PATH}`}, so it`
     } loaded no page, checked nothing on this stop, and saved no receipt. Signed out, a screen behind a sign-in shows ` +
       'another page, which proves nothing about this change.',
     `Why: ${refused.message}`,
@@ -984,7 +985,13 @@ function refusedSessionMessage(refused: SavedSessionRefused, continuation: boole
   if (continuation) {
     lines.push('usabl let this stop through without blocking again (continuation already active).');
   }
-  if (remove) {
+  if (variable) {
+    lines.push(
+      `Next: tell the user that the session file needs this fix. Do not unset ${STORAGE_STATE_ENV_VAR}, and do not change or untrack the file, to ` +
+        `${continuation ? 'make a later stop pass' : 'clear this block'}: a check signed out, or signed in as someone else, proves nothing about this change.`,
+      `This clears when usabl can use the file ${STORAGE_STATE_ENV_VAR} names, or when the user unsets it because no screen here needs a sign-in.`,
+    );
+  } else if (remove) {
     lines.push(
       'Next: tell the user what needs to be removed, and that a saved session may be gone. Until someone runs usabl session ' +
         'after that, usabl checks only what a signed-out visitor sees.',

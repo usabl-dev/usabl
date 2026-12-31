@@ -18,6 +18,9 @@
  *    one. Output says only where the file is and how many cookies and sites it holds.
  *  - A session usabl could not read in full is not saved. If the browser quits before usabl reads
  *    it, nothing is written, rather than an older or partial copy.
+ *  - The browser follows the sandbox rule of a scan, with browserSandbox from the config. When this
+ *    system cannot start Chromium's sandbox, "auto" says so before the app opens, so the person knows
+ *    before they sign in, and "require" opens no page and saves nothing.
  *
  * This command mints no verdict and never runs a check.
  */
@@ -25,7 +28,9 @@ import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import type { UsablConfig } from '../contracts/index.js';
+import type { Browser } from 'playwright';
+import type { BrowserSandboxPolicy, UsablConfig } from '../contracts/index.js';
+import { isBrowserSandboxRefusal, launchWithSandbox } from '../deps/sandbox.js';
 import {
   SESSION_STATE_PATH,
   sessionIgnoreProblem,
@@ -59,7 +64,9 @@ export interface SessionDeps {
   configPath: string;
   loadConfig(path: string): Promise<UsablConfig>;
   gitIgnoreState(cwd: string, path: string): Promise<GitIgnoreState>;
-  openBrowser(url: string): Promise<SessionBrowser>;
+  // Opens the app. It throws BrowserSandboxRequiredError when the policy is "require" and Chromium
+  // cannot start its sandbox, and gives any warning to `warn` before the app opens.
+  openBrowser(url: string, options: { browserSandbox: BrowserSandboxPolicy; warn: (line: string) => void }): Promise<SessionBrowser>;
   waitForConfirmation(browser: SessionBrowser): Promise<Confirmation>;
   out(line: string): void;
   err(line: string): void;
@@ -67,6 +74,14 @@ export interface SessionDeps {
 
 const NOTHING_SAVED =
   'The browser closed before usabl could read the session, so nothing was saved. Run usabl session again, sign in, and press Enter here, or close the tab rather than quitting the browser.';
+
+const SANDBOX_OFF =
+  'Chromium could not start its sandbox on this system, so this browser runs without it. The sandbox limits what a page can reach on this machine. ' +
+  'Sign in only to an app you trust. Run "usabl doctor" to see how to enable the sandbox.';
+
+const SANDBOX_REQUIRED =
+  'no browser was opened and no session was saved, because Chromium could not start its sandbox on this system and the usabl config sets browserSandbox to "require". ' +
+  'Run "usabl doctor" to see how to enable the sandbox, then run usabl session again.';
 
 function countOf(value: unknown): number {
   return Array.isArray(value) ? value.length : 0;
@@ -144,7 +159,19 @@ export async function runSession(deps: SessionDeps): Promise<number> {
   deps.out(`Opening a browser at ${origin}. Sign in to the app there.`);
   deps.out('When you are signed in, press Enter here, or close the browser tab.');
 
-  const browser = await deps.openBrowser(origin);
+  let browser: SessionBrowser;
+  try {
+    browser = await deps.openBrowser(origin, {
+      browserSandbox: config.browserSandbox ?? 'auto',
+      warn: (line) => deps.err(`usabl: warning: ${line}`),
+    });
+  } catch (error) {
+    // The scan's own message says that usabl did not scan, so signing in has its own text. The exit
+    // code is the one a scan gives for the same refusal.
+    if (!isBrowserSandboxRefusal(error)) throw error;
+    deps.err(`usabl: ${SANDBOX_REQUIRED}`);
+    return 4;
+  }
   let state: unknown;
   try {
     const confirmation = await deps.waitForConfirmation(browser);
@@ -198,21 +225,46 @@ export async function runSession(deps: SessionDeps): Promise<number> {
   return 0;
 }
 
+/** What one launch of the sign-in browser asks Chromium for. */
+export interface SessionLaunch {
+  headless: boolean;
+  chromiumSandbox: boolean;
+}
+
+async function launchChromium(launch: SessionLaunch): Promise<Browser> {
+  const { chromium } = await import('playwright');
+  return chromium.launch(launch);
+}
+
 /**
  * The real browser: Chromium with one page at the app's origin, headed for a person. The browser
  * stays open after the person closes the last tab, which is what lets usabl read the session at
- * that point. headless is for tests, which sign in through the page themselves.
+ * that point. It starts by the sandbox rule of a scan, and a browser without the sandbox is named to
+ * `warn` before any page opens. headless and launch are for tests, which sign in through the page
+ * themselves or stand in for Chromium.
  */
-export async function openSessionBrowser(url: string, options: { headless?: boolean } = {}): Promise<SessionBrowser> {
-  const { chromium } = await import('playwright');
-  let browser;
+export async function openSessionBrowser(
+  url: string,
+  options: {
+    browserSandbox: BrowserSandboxPolicy;
+    warn: (line: string) => void;
+    headless?: boolean;
+    launch?: (launch: SessionLaunch) => Promise<Browser>;
+  },
+): Promise<SessionBrowser> {
+  const launch = options.launch ?? launchChromium;
+  const headless = options.headless ?? false;
+  let started: { browser: Browser; sandboxed: boolean };
   try {
-    browser = await chromium.launch({ headless: options.headless ?? false });
-  } catch {
+    started = await launchWithSandbox(({ chromiumSandbox }) => launch({ headless, chromiumSandbox }), options.browserSandbox);
+  } catch (error) {
+    if (isBrowserSandboxRefusal(error)) throw error;
     throw new Error(
       'usabl session could not open a browser window. It needs a desktop session and the Chromium build installed by "npx usabl install --browser". On a machine with no display, save a Playwright storage state another way and point USABL_STORAGE_STATE at it.',
     );
   }
+  if (!started.sandboxed) options.warn(SANDBOX_OFF);
+  const { browser } = started;
   const context = await browser.newContext();
   const page = await context.newPage();
   const ended = new Promise<BrowserEnd>((resolve) => {

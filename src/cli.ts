@@ -21,7 +21,8 @@ import type { GitReader, Result, UsablConfig } from './contracts/index.js';
 import { buildDeps, readCoreVersions, readPackageVersion } from './deps/build.js';
 import { makeFsGlob } from './deps/fs.js';
 import { gitProcess, trustedProcess } from './deps/git-environment.js';
-import { gitIgnoreState, readStorageStateEnv, savedSessionPlaceProblem } from './deps/session.js';
+import { trustedSessionBase } from './deps/session-base.js';
+import { gitIgnoreState, readStorageStateEnv, savedSessionPlaceProblem, variableSourceProblem } from './deps/session.js';
 import { isLinkedGitWorktree } from './deps/linked-git-worktree.js';
 import { symbolicLinkAt } from './deps/symbolic-link.js';
 import { trackedFile } from './deps/tracked-file.js';
@@ -1007,7 +1008,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       configPath: opts.configPath,
       loadConfig: (path) => loadConfig(path),
       gitIgnoreState,
-      openBrowser: (url) => openSessionBrowser(url),
+      openBrowser: (url, options) => openSessionBrowser(url, options),
       waitForConfirmation: waitForPerson,
       out: (line) => {
         process.stdout.write(`${line}\n`);
@@ -1237,6 +1238,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       sessionFile: {
         ignoreState: (path) => gitIgnoreState(process.cwd(), path),
         placeProblem: async () => (await savedSessionPlaceProblem(process.cwd()))?.message ?? null,
+        // The same question a local run asks, with no trusted ref.
+        sourceProblem: async (path) => {
+          const cwd = process.cwd();
+          return (await variableSourceProblem(path, { cwd, trustedBase: trustedSessionBase(cwd) }))?.message ?? null;
+        },
         mode: async (path) => {
           try {
             return (await stat(path)).mode;

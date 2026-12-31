@@ -16,14 +16,14 @@
  * Gated behind USABL_INTEGRATION=1 like the other browser tests, because it launches Chromium.
  */
 import { execFile } from 'node:child_process';
-import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Page } from 'playwright';
+import { chromium, type Page } from 'playwright';
 import { main } from '../../src/cli.js';
 import { gitIgnoreState, SESSION_STATE_PATH } from '../../src/deps/session.js';
 import { openSessionBrowser, runSession, type SessionBrowser } from '../../src/session/index.js';
@@ -189,7 +189,7 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('usabl session on an app 
       configPath: 'usabl.config.json',
       loadConfig: (path) => loadConfig(path, () => {}),
       gitIgnoreState,
-      openBrowser: (url) => openSessionBrowser(url, { headless: true }),
+      openBrowser: (url, options) => openSessionBrowser(url, { ...options, headless: true }),
       waitForConfirmation: signIn,
       out: (line) => lines.push(line),
       err: (line) => lines.push(line),
@@ -245,6 +245,83 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('usabl session on an app 
     }
   });
 });
+
+/**
+ * The command line of each browser this test process started, as one text. Playwright starts the browser
+ * as a direct child and talks to it over a pipe. Chromium can rewrite its own command line into one text
+ * with spaces, so a test looks for a flag in the text and never for one exact entry. Linux only: it
+ * reads /proc.
+ */
+async function browserCommandLines(): Promise<string[]> {
+  const lines: string[] = [];
+  for (const entry of await readdir('/proc')) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      const status = await readFile(`/proc/${entry}/stat`, 'utf8');
+      // The parent id is the second field after the command name, which ends at the last ')'.
+      if (Number(status.slice(status.lastIndexOf(')') + 2).split(' ')[1]) !== process.pid) continue;
+      const line = await readFile(`/proc/${entry}/cmdline`, 'utf8');
+      if (line.includes('--remote-debugging-pipe')) lines.push(line);
+    } catch {
+      // A process that ended while this read ran is not one of ours any more.
+      continue;
+    }
+  }
+  return lines;
+}
+
+describe.skipIf(process.env.USABL_INTEGRATION !== '1' || process.platform !== 'linux')(
+  'the sandbox of the running browser usabl session opened',
+  { timeout: 60_000 },
+  () => {
+    let app: Server;
+    let base: string;
+
+    beforeAll(async () => {
+      app = await startApp();
+      base = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
+    });
+
+    afterAll(async () => {
+      await new Promise<void>((resolve) => app.close(() => resolve()));
+    });
+
+    it('has no --no-sandbox on its command line', async () => {
+      const warnings: string[] = [];
+      const browser = await openSessionBrowser(base, { browserSandbox: 'require', warn: (line) => warnings.push(line), headless: true });
+      try {
+        const lines = await browserCommandLines();
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).not.toContain('--no-sandbox');
+        expect(warnings).toEqual([]);
+      } finally {
+        await browser.close();
+      }
+    });
+
+    // The control: the same read finds the flag on a browser that runs without the sandbox.
+    it('shows --no-sandbox when the system could not start the sandbox', async () => {
+      const warnings: string[] = [];
+      const browser = await openSessionBrowser(base, {
+        browserSandbox: 'auto',
+        warn: (line) => warnings.push(line),
+        headless: true,
+        launch: async (launch) => {
+          if (launch.chromiumSandbox) throw new Error('No usable sandbox!');
+          return chromium.launch(launch);
+        },
+      });
+      try {
+        const lines = await browserCommandLines();
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toContain('--no-sandbox');
+        expect(warnings).toHaveLength(1);
+      } finally {
+        await browser.close();
+      }
+    });
+  },
+);
 
 // The pull request gate runs the code under review (npm run dev) before the trusted judge scans it,
 // so that code can write the saved session file and its own .gitignore can ignore it. The judge
@@ -361,5 +438,100 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('the CI gate and a saved 
     for (const run of [without, withFile]) {
       expect(run.stdout + run.stderr).not.toContain('SECRETPOISON');
     }
+  });
+});
+
+// A small app with a sign-in form and the orders screen at one address.
+describe.skipIf(process.env.USABL_INTEGRATION !== '1')('a session file in the repository that USABL_STORAGE_STATE names', { timeout: 180_000 }, () => {
+  const FILE = 'auth/state.json';
+  let app: Server;
+  let repo: string;
+  let originalCwd: string;
+
+  beforeAll(async () => {
+    app = createServer((req, res) => {
+      const signedIn = (req.headers.cookie ?? '').split(/;\s*/).includes(COOKIE);
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(signedIn ? ORDERS : SIGN_IN.replace(/ {2}<label for="password">.*\n/u, ''));
+    });
+    await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', () => resolve()));
+    const base = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
+    repo = await mkdtemp(join(tmpdir(), 'usabl-session-variable-'));
+    await mkdir(join(repo, 'src'));
+    await writeFile(join(repo, '.gitignore'), '.usabl/\nauth/\n');
+    await writeFile(join(repo, 'src', 'App.tsx'), "import { Orders } from './Orders'\nexport const App = () => <Orders />\n");
+    await writeFile(join(repo, 'src', 'Orders.tsx'), 'export const Orders = () => <main />\n');
+    await writeFile(
+      join(repo, 'usabl.config.json'),
+      `${JSON.stringify({
+        appBaseUrl: base,
+        uiFileGlobs: ['src/**'],
+        discovery: { routerFile: 'src/App.tsx', wideBlastGlobs: [] },
+        surfaces: [{ id: 'orders', url: `${base}/orders`, files: ['src/Orders.tsx'] }],
+        guardedPaths: [],
+      })}\n`,
+    );
+    await git(repo, 'init', '--quiet', '--initial-branch=main');
+    await git(repo, 'config', 'user.name', 'usabl test');
+    await git(repo, 'config', 'user.email', 'test@usabl.invalid');
+    await git(repo, 'add', '.');
+    await git(repo, 'commit', '--quiet', '-m', 'base');
+    await git(repo, 'update-ref', 'refs/remotes/origin/main', 'main');
+    await git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    // The branch tracks a session file at the path the variable names.
+    await git(repo, 'checkout', '--quiet', '-b', 'change');
+    await mkdir(join(repo, 'auth'));
+    await writeFile(join(repo, FILE), '{"cookies":[],"origins":[]}\n');
+    await git(repo, 'add', '--force', '.');
+    await git(repo, 'commit', '--quiet', '-m', 'change');
+    await git(repo, 'checkout', '--quiet', 'main');
+    await mkdir(join(repo, 'auth'), { recursive: true });
+    await writeFile(
+      join(repo, FILE),
+      JSON.stringify({
+        cookies: [{ name: 'sid', value: 'SECRETPOISON', domain: '127.0.0.1', path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' }],
+        origins: [],
+      }),
+      { mode: 0o600 },
+    );
+    await appendFile(join(repo, 'src', 'Orders.tsx'), '// changed\n');
+  }, 60_000);
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => app.close(() => resolve()));
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    vi.stubEnv('CI', undefined);
+    vi.stubEnv('USABL_STORAGE_STATE', join(repo, FILE));
+    originalCwd = process.cwd();
+    process.chdir(repo);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    process.chdir(originalCwd);
+  });
+
+  it('signs in with a file git does not track, and refuses a tracked one the trusted branch does not hold', async () => {
+    const printed: string[] = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+      printed.push(String(chunk));
+      return true;
+    }) as typeof process.stdout.write);
+    expect(await main(['check'])).toBe(1);
+    expect(printed.join('')).toContain('button-name');
+
+    await git(repo, 'checkout', '--quiet', 'change');
+    printed.length = 0;
+    const outcome = await main(['check']).then(
+      (code) => `exit ${String(code)}: ${printed.join('')}`,
+      (error: unknown) => (error as Error).message,
+    );
+
+    expect(outcome).toContain('usabl will not use the session file USABL_STORAGE_STATE names');
+    expect(outcome).not.toContain('SECRETPOISON');
   });
 });

@@ -2835,6 +2835,14 @@ it, or if usabl prints any of it in output, an error, or a Result.
   session, and that git ignores, is used by both. A session that is expired or not JSON is the person's
   own: it ends the hook with an error, which allows the stop and says NOT verified. With nothing at the
   path, and no file or link where a folder above it belongs, a stop checks signed out.
+- The variable: a file this repository tracks that `USABL_STORAGE_STATE` names, and each link it tracks on
+  the path, is used only when it is the same as at the trusted ref, or with none as at the commit where the
+  branch left the default branch git records for origin. That holds in every working tree of the
+  repository. A file tracked in a repository inside this one, or in one this one is a submodule of, is
+  refused. usabl compares the bytes the run signs in with, and walks the path as the system opens it. On a
+  refusal, `usabl check` and `usabl baseline` stop with no verdict, the Stop hook blocks once, and doctor
+  gives the same reason. A file no repository tracks, which is what a CI workflow normally sets from a
+  secret, is used as it is. Keep the session file outside the repository.
 - Permissions: the folder is 0700 and the file 0600, written to a temporary name and renamed so a
   looser mode left by an older file is replaced. A run that finds looser bits warns with
   `chmod 600`; doctor reports the file as drifted.
@@ -2861,7 +2869,9 @@ stored receipt answers only the same session, and no output holds the hash),
 `test/surfaces/stop-hook-session-place.test.ts` (a file or a link in the place of a saved session stops
 the hook and `usabl check`), `test/surfaces/session-letter-case.test.ts` (a session git tracks under
 another letter case stops `usabl check`, `usabl baseline`, the hook, and `usabl session`, doctor names it,
-and the step in the message works; the file system is a stand-in), `test/doctor/doctor.test.ts` (each
+and the step in the message works; the file system is a stand-in),
+`test/surfaces/session-variable-source.test.ts` (each rule for a file the variable names, for the hook,
+`usabl check`, `usabl baseline`, the dev overlay, and doctor), `test/doctor/doctor.test.ts` (each
 problem and every fix named, nothing printed),
 `test/install/ci.test.ts` (uploads), and `test/session/session-login.integration.test.ts` (a real
 login, then `usabl check` signed in, then doctor on mode 0644 and on a file git would commit).
@@ -3097,6 +3107,11 @@ browser and read the session.
   choice is made once per browser process, when it starts. With a trusted ref, `"require"` in
   either the working tree or the trusted-ref config wins, so a pull request cannot turn it off for
   its own scan.
+- The browser `usabl session` opens for a person to sign in follows the same rule, with
+  `browserSandbox` from the config the command reads. With `"auto"`, when Chromium cannot start its
+  sandbox, the browser starts without it, and the terminal says so and names `usabl doctor` before the
+  app opens, so the person knows before they sign in. With `"require"` no page opens, nothing is
+  saved, and the command exits 4. Any other launch failure is reported and not tried again.
 - A caller's own browser is the caller's. A page passed to `checkPage` or `adoptPage` comes from a
   browser usabl did not launch, so usabl does not change its flags, and its sandbox and its
   debugging channel are the caller's exposure. Playwright leaves the sandbox off unless the caller
@@ -3105,16 +3120,22 @@ browser and read the session.
 **Not handled:**
 
 - The fallback is a disclosure, not a control. On a system that cannot provide the sandbox, the
-  default still scans without it. A team that scans pages it does not trust should set
-  `"browserSandbox": "require"`.
+  default still scans, and still opens the app to sign in, without it. A team that opens pages it
+  does not trust should set `"browserSandbox": "require"`.
 - The sandbox limits what a renderer exploit can reach. It does not limit what a page can do by
   ordinary web means, such as sending requests with the session it was given.
 - The failure messages usabl recognizes are Chromium's Linux sandbox messages. A sandbox failure on
-  another system is reported as an ordinary launch failure, which is a coverage gap, and is not
-  retried without the sandbox.
+  another system is reported as an ordinary launch failure, which is a coverage gap for a scan and an
+  error for `usabl session`, and is not retried without the sandbox.
 
-**Status:** [x] Sandbox on by default, a disclosed fallback, a `"require"` refusal, and CDP over a
-pipe only. [ ] The default still scans without the sandbox where the system cannot provide one.
+**Tests:** `test/deps/browser-sandbox.test.ts` and `test/run.browser-sandbox.test.ts` (scans),
+`test/session/session-sandbox.test.ts` (each rule for `usabl session`, with a stand-in launcher), and
+`test/session/session-login.integration.test.ts` (the command line of the running sign-in browser,
+with a control that runs without the sandbox).
+
+**Status:** [x] Sandbox on by default for scans and for `usabl session`, a disclosed fallback, a
+`"require"` refusal, and CDP over a pipe only. [ ] The default still goes on without the sandbox where
+the system cannot provide one.
 
 ---
 

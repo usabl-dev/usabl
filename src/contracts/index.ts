@@ -1558,7 +1558,8 @@ export interface UsablConfig {
   noiseBudget?: NoiseBudgetConfig;
   // What to do when Chromium cannot start its sandbox on this system. auto, the default, scans
   // without it and says so in the run output and the Result. require refuses to scan: the run
-  // ends with no verdict and exit 4.
+  // ends with no verdict and exit 4. The browser `usabl session` opens follows the same setting:
+  // auto says that the sandbox is off before the app opens, and require opens nothing, exit 4.
   browserSandbox?: BrowserSandboxPolicy;
   // Settings for the CI judge. Read from the trusted ref only.
   judge?: JudgeConfig;

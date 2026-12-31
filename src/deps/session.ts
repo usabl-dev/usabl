@@ -10,18 +10,22 @@
  * in committed config invites someone to commit the file it points at. A path to a storage
  * state never enters committed config.
  *
- * This unit resolves the path and reads the file once. It reads session contents for three
+ * The variable can name a file git tracks, such as a test session a team commits. usabl uses it only when it
+ * is the same as at the trusted base. See session-source.ts.
+ *
+ * This unit resolves the path and reads the file once. It reads session contents for four
  * purposes and no others: confirming the file parses, reading cookie expiry times to tell a live
- * session from a dead one, and handing the parsed contents to the browser, which then never reads
- * the file by its path. It never puts the path, a cookie value, or any other content into a
- * message, because all of them can be private.
+ * session from a dead one, comparing a tracked file with the trusted branch, and handing the parsed
+ * contents to the browser, which then never reads the file by its path. It never puts the path, a cookie
+ * value, or any other content into a message, because all of them can be private.
  */
 import { execFile } from 'node:child_process';
 import type { BrowserContextOptions } from 'playwright';
 import { lstat, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { gitProcess } from './git-environment.js';
-import { readRegularText, type ReadRefusals } from './regular-file.js';
+import { readRegularFile, readRegularText, type ReadRefusals } from './regular-file.js';
+import { sessionSourceProblem, type FindTrustedBase, type SessionSourceProblem } from './session-source.js';
 import { heldInAnotherCase, trackedFile } from './tracked-file.js';
 import { promisify } from 'node:util';
 
@@ -398,18 +402,60 @@ interface StorageStateOptions {
   // without it, and what is in the place of the session, as every run does outside CI. See
   // savedSessionPlaceProblem. A stop never checks signed out while anything is at the path.
   strictSavedSession?: boolean;
+  // Finds what a session file git tracks is compared with, when the variable names one. See
+  // session-base.ts. Absent means there is nothing to compare with, and then usabl does not use the file.
+  trustedBase?: FindTrustedBase;
 }
 
 /**
- * Why usabl refuses a saved session: what git says about it, a read that failed, a run in CI, a file or
- * a link where its folder belongs, or a link at its path that leads nowhere.
+ * Why usabl refuses a session. For the saved one: what git says about it, a read that failed, a run in CI,
+ * a file or a link where its folder belongs, or a link at its path that leads nowhere. For the file the
+ * variable names: why usabl does not use it, as session-source.ts found.
  */
-export type SessionRefusal = GitIgnoreState | 'unreadable' | 'ci' | 'not-a-folder' | 'dead-link';
+export type SessionRefusal = GitIgnoreState | 'unreadable' | 'ci' | 'not-a-folder' | 'dead-link' | VariableRefusal;
+
+export type VariableRefusal = `variable-${SessionSourceProblem}`;
+
+/** Whether a refusal is about the file USABL_STORAGE_STATE names, and not about the saved session. */
+export function isVariableRefusal(refusal: SessionRefusal): refusal is VariableRefusal {
+  return refusal.startsWith('variable-');
+}
+
+const TRACKED_AND = 'git tracks it, or a link on its path, and ';
+const OWN_FILE = `Point ${STORAGE_STATE_ENV_VAR} at your own session file, outside the repository.`;
+const NO_COMMIT = `${TRACKED_AND}usabl found no commit on the trusted branch to compare it with. ${OWN_FILE} If the repository keeps a test session on purpose, name the trusted branch with usabl check --trusted-ref`;
+
+// Why usabl does not use the file the variable names, and what to do. The text is fixed. It holds no path,
+// because a path can name a private location.
+const SOURCE_TEXT: Record<SessionSourceProblem, string> = {
+  changed: `${TRACKED_AND}it is not the same as on the trusted branch. ${OWN_FILE} If the repository keeps a test session on purpose, get the new one onto the trusted branch first, then update this branch.`,
+  filtered: `git tracks it, and a git filter is set for it, so the bytes on disk are not the bytes git stores. usabl does not run git filters, so it cannot compare them. Keep the session file outside the repository, and point ${STORAGE_STATE_ENV_VAR} at it there.`,
+  'no-base': `${NO_COMMIT}. Or fetch all branches of origin with their full history, then run git remote set-head origin --auto, which records the default branch of origin.`,
+  'no-origin': `${NO_COMMIT}.`,
+  'inner-repository': `a repository inside this one tracks it, or a link on its path, and usabl compares only the files of this repository. ${OWN_FILE}`,
+  superproject: `it, or a link on its path, is tracked in the repository this one is a submodule of, and usabl compares only the files of this repository. Keep the session file outside both repositories, and point ${STORAGE_STATE_ENV_VAR} at it there.`,
+  'no-answer': `git gave no clear answer about it. Run git status to see whether git works, then run usabl again. Or point ${STORAGE_STATE_ENV_VAR} at a file outside the repository.`,
+};
+
+function variableRefusal(problem: SessionSourceProblem): SavedSessionRefused {
+  return new SavedSessionRefused(`variable-${problem}`, `usabl will not use the session file ${STORAGE_STATE_ENV_VAR} names: ${SOURCE_TEXT[problem]}`);
+}
+
+/** Why a run refuses the file at a path the variable names, or null when it may use it. For usabl doctor. */
+export async function variableSourceProblem(
+  path: string,
+  options: { cwd: string; trustedBase: FindTrustedBase },
+): Promise<SavedSessionRefused | null> {
+  const bytes = await readRegularFile(path).catch(() => null);
+  const problem = await sessionSourceProblem(path, bytes, options.cwd, options.trustedBase);
+  return problem === null ? null : variableRefusal(problem);
+}
 
 /**
- * Something is at the saved session's path, or where its folder belongs, and usabl will not use it,
- * because it may not be the person's own or because the run is in CI. A run that went on without it would
- * check what a signed-out visitor sees. The Stop hook blocks on this error, and lets a stop go on after
+ * Something is at the saved session's path, or where its folder belongs, or at the path the variable
+ * names, and usabl will not use it, because it may not be the person's own or because the run is in CI. A
+ * run that went on without it would check what a signed-out visitor sees. The Stop hook blocks on this
+ * error, and lets a stop go on after
  * most others. The message is fixed text: it names only paths usabl chose. A session that is expired or
  * not JSON raises a plain error, because git ignores that file, so it is the person's own.
  */
@@ -444,10 +490,14 @@ async function resolveFromEnvironment(options: StorageStateOptions): Promise<{ p
     }
     return resolveSavedSession({ ...options, cwd: options.cwd });
   }
-  let raw: string;
-  try {
-    raw = await readRegularText(path);
-  } catch {
+  const bytes = await readRegularFile(path).catch(() => null);
+  if (options.cwd !== undefined) {
+    // Asked about the very bytes the run signs in with, and before a failed read ends the run, so a tracked
+    // entry usabl cannot read gets the same answer as one it can.
+    const problem = await sessionSourceProblem(path, bytes, options.cwd, options.trustedBase ?? (async () => 'no-origin'));
+    if (problem !== null) throw variableRefusal(problem);
+  }
+  if (bytes === null) {
     // The path is deliberately absent from this message. It can name a private location, and
     // the operator who set the variable is the one person who can already read its value.
     throw new Error(
@@ -456,7 +506,7 @@ async function resolveFromEnvironment(options: StorageStateOptions): Promise<{ p
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(bytes.toString('utf8'));
   } catch {
     // Contents are never quoted back for the same reason: this file holds live session tokens.
     throw new Error(

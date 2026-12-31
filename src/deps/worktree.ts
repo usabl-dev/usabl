@@ -31,6 +31,7 @@ import { join, normalize, relative, isAbsolute } from 'node:path';
 import type { SparseRepository } from '../contracts/index.js';
 import { operatorText } from '../intake/config-error.js';
 import { foldName, nameFromBytes, nameToBytes } from '../primitives/tree-names.js';
+import { crlfToLf, lfsPointer } from './committed-content.js';
 import { GIT_ENVIRONMENT, gitProcess, type TrustedProcess } from './git-environment.js';
 import { PARTIAL_CLONE_KEYS, type PromisorDetails, REMOTE_DETAIL_KEYS, promisorDetails, promisorRemote } from './partial-clone.js';
 import { openRegularFile, readRegularFileSync } from './regular-file.js';
@@ -1676,28 +1677,6 @@ async function readBlobs(repo: Repository, ids: readonly string[]): Promise<Map<
   return blobs;
 }
 
-const CRLF = Buffer.from([0x0d, 0x0a]);
-
-function crlfToLf(bytes: Buffer): Buffer {
-  let at = bytes.indexOf(CRLF);
-  if (at < 0) {
-    return bytes;
-  }
-  const out = Buffer.allocUnsafe(bytes.length);
-  let length = 0;
-  let from = 0;
-  while (at >= 0) {
-    length += bytes.copy(out, length, from, at);
-    from = at + 1;
-    at = bytes.indexOf(CRLF, from);
-  }
-  length += bytes.copy(out, length, from);
-  return out.subarray(0, length);
-}
-
-// An LFS pointer, exactly: the version line, the sha256 of the content, its size, and nothing else.
-const LFS_POINTER = /^version https:\/\/git-lfs\.github\.com\/spec\/v1\noid sha256:([0-9a-f]{64})\nsize (0|[1-9][0-9]*)\n$/u;
-
 // The walk found a regular file here, but a pipe put in its place since then is refused without
 // waiting (see regular-file.ts), so the file reads as not the committed content.
 async function sha256OfFile(path: Buffer): Promise<{ hex: string; size: number }> {
@@ -1738,10 +1717,10 @@ async function sameContent(path: Buffer, id: string, blob: Buffer | undefined): 
   if (blob === undefined) {
     return false;
   }
-  const pointer = LFS_POINTER.exec(blob.toString('latin1'));
+  const pointer = lfsPointer(blob.toString('latin1'));
   if (pointer !== null) {
     const { hex, size } = await sha256OfFile(path);
-    return hex === pointer[1] && String(size) === pointer[2];
+    return hex === pointer.sha256 && String(size) === pointer.size;
   }
   if (!blob.includes('$Id')) {
     return false;
