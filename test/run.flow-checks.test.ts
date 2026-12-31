@@ -13,6 +13,8 @@ import type { Deps, Page, Provider, Step, UsablConfig } from '../src/contracts/i
 import { makeFakeDeps, makeFakePage } from '../src/deps/fakes.js';
 import { mapRequirementsToProviders } from '../src/intake/map-to-providers.js';
 import { makeCheckRunner } from '../src/providers/check-runner.js';
+import { formatSummary } from '../src/output/summary.js';
+import { LOADED_ONLY_LINES } from '../src/output/verdict-line.js';
 import { makeStepRunner } from '../src/providers/keyboard-walk/steps.js';
 
 const SCREEN_URL = 'http://app.test/accounts';
@@ -122,6 +124,18 @@ describe('a flow requirement and speech from before its first step', () => {
     expect(r.findings.filter((f) => f.rule === 'intake:save-announces')).toEqual([]);
     expect(r.coverage.gaps).toEqual([]);
     expect(r.verdict).toBe('verified');
+  });
+});
+
+describe('the words a pass prints about what it did not check', () => {
+  it('are the same with a passing flow and with none, because the Result does not say which ran', async () => {
+    const withFlow = await run(depsFor(savePage([], true), flowProviders([{ do: 'click', selector: '#save' }])), config);
+    const withNone = await run(depsFor(savePage([], true), []), config);
+    for (const r of [withFlow, withNone]) {
+      expect(r.verdict).toBe('verified');
+      expect(formatSummary(r)).toContain(LOADED_ONLY_LINES.map((line) => `  ${line}`).join('\n'));
+      expect(formatSummary(r)).toContain('  screens checked: 1 (accounts)');
+    }
   });
 });
 

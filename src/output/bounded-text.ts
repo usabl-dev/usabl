@@ -12,7 +12,7 @@
  * Only free text is bounded. A verdict word, an exit code, and a count are never shortened: the
  * surfaces print those from their own trusted scaffold and never pass them through here.
  *
- * Bounding a field cuts text and appends a note. Bounding a message removes whole lines. Neither
+ * Bounding a field marks the cut with a note. Bounding a message removes whole lines. Neither
  * ever cuts inside a frame marker, because the surfaces frame after bounding fields, and the
  * message bound removes whole framed pieces before the frame is built.
  */
@@ -20,7 +20,7 @@
 /**
  * Caps per field, in UTF-16 code units, with the reason for each.
  *
- * The caps are sized to the text that carries meaning at the start of each field. A cap that is
+ * The caps are sized to the text that carries meaning in each field. A cap that is
  * too small hides the cause; one that is too large defeats the bound.
  */
 export const TEXT_CAPS = {
@@ -38,6 +38,15 @@ export const TEXT_CAPS = {
   // An element key is a screen id, a rule, and a selector, a name, or a row. The overlay cuts a
   // selector it shows at the same length.
   elementKey: 400,
+  // An element's role and accessible name. The role comes first and is one word, and the start of a
+  // long name still tells one element from another.
+  element: 160,
+  // Keep the last steps of a deep CSS selector. They tell sibling elements apart.
+  selector: 300,
+  // What a user experiences, a fix, and a candidate list in a message that is over its budget, where
+  // the element and its file matter more than long advice.
+  shortAdvice: 120,
+  shortCandidates: 300,
   // A layer name is one word.
   layer: 40,
   // A gap ref is a file path or a URL. A URL carrying a long query string is still named by
@@ -72,27 +81,21 @@ export type TextCap = keyof typeof TEXT_CAPS;
 /**
  * The whole stop-hook message, in UTF-16 code units. A few thousand tokens for a model reader.
  *
- * Sized from the caps so that at the default noise budget the message fits with every field
- * oversized and nothing is dropped; the bound exists for an operator-raised budget and for
- * anything not foreseen. The default worst case is a guarded-file block that also found
+ * Sized from the caps so that at the default noise budget no barrier and no element is left out, even
+ * with every field oversized. The default worst case is a guarded-file block that also found
  * barriers: five rule groups and five gap entries (four states plus one unrecognized), every
  * free-text field over its cap and carrying a note of about forty characters, and a long list of
- * guarded paths. Opening lines: about 125 for the verdict, 170 for the next step, and about 950
- * for the guarded-file lines (the label, the path list at the candidates cap with its note, and
- * the two fixed sentences). Five headlines at about 225 each and the hint: about 1,200. Inside
- * the frame: the summary about 455; per group a barrier label about 130, screen about 250,
- * experience about 575, fix about 770, so about 8,600 for five; the Not evaluated label and five
- * gap entries at about 740: about 3,700. Frame markers 83. That sums to about 15,300; 16,500
- * leaves room for longer omission counts and labels. A regression block, which has no
- * guarded-file lines and a shorter step, comes to about 14,100.
+ * guarded paths. With whole advice that is over this budget, so each group takes its short form:
+ * what a user experiences and the fix at the shortAdvice cap, and the candidate list at the
+ * shortCandidates cap. The five groups and their files then fit. A test holds that worst case. The
+ * bound also covers an operator-raised noise budget, where whole groups can still be left out.
  */
 export const AGENT_MESSAGE_BUDGET = 16_500;
 
 /**
- * The whole self-check message. The self-check prints everything the stop hook prints, minus
- * the next step, plus an advisory line, a meaning line, and one source or candidates piece per
- * group, which is about 680 more per group at the candidates cap, so about 3,400 more at five
- * groups: about 18,500 in the same worst case. 20,000 keeps the same margin as the stop hook.
+ * The whole self-check message. The self-check prints what the stop hook prints, minus the next
+ * step, plus an advisory line and a meaning line. Its reader asked for the detail, so it has more
+ * room before a group takes its short form.
  */
 export const SELF_CHECK_MESSAGE_BUDGET = 20_000;
 
@@ -120,7 +123,7 @@ const FORGED_NOTE = new RegExp(
  * Replaces a page-supplied shortened note so it cannot pass for a real one.
  *
  * Runs on every field before it is bounded, so the only real note in the output is the one
- * appended here. Applied whether or not the field is over its cap: a forged note under the cap
+ * added here. Applied whether or not the field is over its cap: a forged note under the cap
  * is the case that matters. The whole matched span goes, invisible characters included, so the
  * replacement is one clean literal and nothing planted inside the word survives to rejoin it.
  *
@@ -133,14 +136,19 @@ export function removeForgedNotes(text: string): string {
 }
 
 /**
- * Returns `text`, with any forged note replaced, unchanged when it fits, or its first `max`
- * code units followed by a note that names how many were omitted. The cut never lands between
- * the two halves of a surrogate pair, so a shortened string is still valid text.
+ * Replaces forged notes and keeps up to `max` code units from the chosen end. A note at the
+ * cut says how many were omitted. The cut never splits a surrogate pair.
  */
-export function boundText(text: string, max: number): string {
+export function boundText(text: string, max: number, keepEnd = false): string {
   const clean = removeForgedNotes(text);
   if (clean.length <= max) {
     return clean;
+  }
+  if (keepEnd) {
+    let start = clean.length - max;
+    const first = clean.charCodeAt(start);
+    if (first >= 0xdc00 && first <= 0xdfff) start += 1;
+    return `[shortened, ${start} characters omitted] ${clean.slice(start)}`;
   }
   let keep = max;
   const last = clean.charCodeAt(keep - 1);
@@ -153,7 +161,7 @@ export function boundText(text: string, max: number): string {
 
 /** `boundText` with the cap for a named field. */
 export function boundField(text: string, field: TextCap): string {
-  return boundText(text, TEXT_CAPS[field]);
+  return boundText(text, TEXT_CAPS[field], field === 'selector');
 }
 
 export interface BoundedMessageInput {
@@ -195,10 +203,13 @@ export interface BoundedMessageInput {
 export interface BoundedGroup {
   headline: string;
   pieces: string[];
+  // The same pieces with long advice cut shorter and repeated elements left out. A message over its
+  // budget shows groups this way, from the last one back, before it leaves any group out.
+  shortPieces?: string[];
   undecided?: boolean;
 }
 
-function noteFor(omitted: number, dropped: readonly BoundedGroup[] = [], droppedAdvisory = 0): string {
+function noteFor(omitted: number, dropped: readonly BoundedGroup[] = [], droppedAdvisory = 0, cutShorter = 0): string {
   const checks = dropped.filter((group) => group.undecided === true).length;
   const barriers = dropped.length - checks;
   const parts = [
@@ -207,15 +218,18 @@ function noteFor(omitted: number, dropped: readonly BoundedGroup[] = [], dropped
     ...(droppedAdvisory > 0 ? [`${droppedAdvisory} advisory finding group(s)`] : []),
   ];
   const left = parts.length > 0 ? ` (${parts.join(' and ')} left out)` : '';
-  return `[shortened to fit the message budget, ${omitted} line(s) omitted${left}; run usabl check --json for the full list]`;
+  // When a group was left out, that is the news, and every group kept is in its short form.
+  const shorter = left === '' && cutShorter > 0 ? ` (${cutShorter} finding group(s) cut to shorter text)` : '';
+  return `[shortened to fit the message budget, ${omitted} line(s) omitted${left}${shorter}; run usabl check --json for the full list]`;
 }
 
 /**
  * Assembles scaffold, frame, and a closing note so the whole message fits the budget.
  *
- * A message that fits is returned as it is. Otherwise whole lines are dropped from the end,
- * framed pieces first and trailing scaffold lines after, until the message fits. The first
- * `keep` scaffold lines and the first `keepPieces` pieces are never dropped. The frame is
+ * A message that fits is returned as it is. Otherwise groups that have a short form take it, from
+ * the last one back, so the element and its file outlast long advice. Then whole lines are dropped
+ * from the end, framed pieces first and trailing scaffold lines after, until the message fits. The
+ * first `keep` scaffold lines and the first `keepPieces` pieces are never dropped. The frame is
  * rebuilt from the surviving pieces, so it always opens once and closes once and no piece is
  * ever cut. When anything is dropped, the last line says how many lines went and where to find
  * them. Advisory groups are added after that, only in the room left, so they never change which
@@ -240,6 +254,8 @@ export function assembleBoundedMessage(input: BoundedMessageInput): string {
   const tail = [...(input.tailPieces ?? [])];
   const allAdvisory = [...(input.advisoryGroups ?? [])];
   let omitted = 0;
+  // How many groups changed when they took their short form.
+  let cutShorter = 0;
 
   // Empty when no advisory group is shown, so a message with none renders as it always did.
   const advisoryLines = (advisory: readonly BoundedGroup[]): string[] => {
@@ -276,9 +292,9 @@ export function assembleBoundedMessage(input: BoundedMessageInput): string {
       lines.push(input.frame(pieces));
     }
     const advisoryOmitted = advisoryLeftOut.reduce((n, group) => n + 1 + group.pieces.length, 0);
-    if (omitted + advisoryOmitted > 0) {
+    if (omitted + advisoryOmitted + cutShorter > 0) {
       // Groups are dropped from the end, so the dropped ones are the tail of the original list.
-      lines.push(noteFor(omitted + advisoryOmitted, allGroups.slice(groups.length), advisoryLeftOut.length));
+      lines.push(noteFor(omitted + advisoryOmitted, allGroups.slice(groups.length), advisoryLeftOut.length, Math.min(cutShorter, groups.length)));
     }
     return lines.join('\n');
   };
@@ -293,7 +309,7 @@ export function assembleBoundedMessage(input: BoundedMessageInput): string {
   if (allAdvisory.length === 0) {
     return blocking;
   }
-  for (let shown = omitted > 0 ? 0 : allAdvisory.length; shown >= 0; shown -= 1) {
+  for (let shown = omitted + cutShorter > 0 ? 0 : allAdvisory.length; shown >= 0; shown -= 1) {
     const message = render(allAdvisory.slice(0, shown), allAdvisory.slice(shown));
     if (message.length <= budget) {
       return message;
@@ -304,22 +320,37 @@ export function assembleBoundedMessage(input: BoundedMessageInput): string {
   // The scaffold, the blocking groups, and the leading and tail pieces, fitted to the budget.
   function fitBlocking(): string {
     // A message that fits keeps every line. The note is reserved only once a drop is certain.
-    const whole = render();
-    if (whole.length <= budget) {
-      return whole;
+    const full = render();
+    if (full.length <= budget) {
+      return full;
     }
 
     // Barriers go first, whole and from the end, because each is one of many and the note names
     // how many went. Coverage lines go after them, because there are at most a handful and each
     // one limits what the whole run can claim. Then leading pieces past the kept ones, then
     // scaffold lines past the kept ones.
+    // Before any barrier goes, each one takes its short form, from the last one back.
+    let inFullForm = groups.length;
     const canDrop = (): boolean =>
       groups.length > 0 || tail.length > 0 || lead.length > keepPieces || scaffold.length > input.keep;
+    const lengthOf = (lines: string[]): number => lines.reduce((total, line) => total + line.length + 1, 0);
     const drop = (): number => {
+      if (inFullForm > 0) {
+        inFullForm -= 1;
+        const group = groups[inFullForm]!;
+        const { pieces, shortPieces } = group;
+        if (shortPieces === undefined) return 0;
+        const saved = lengthOf(pieces) - lengthOf(shortPieces);
+        if (saved <= 0) return 0;
+        groups[inFullForm] = { ...group, pieces: shortPieces };
+        omitted += pieces.length - shortPieces.length;
+        cutShorter += 1;
+        return saved;
+      }
       const group = groups.pop();
       if (group !== undefined) {
         omitted += 1 + group.pieces.length;
-        return group.headline.length + 1 + group.pieces.reduce((total, piece) => total + piece.length + 1, 0);
+        return group.headline.length + 1 + lengthOf(group.pieces);
       }
       omitted += 1;
       if (tail.length > 0) return tail.pop()!.length + 1;
@@ -330,7 +361,6 @@ export function assembleBoundedMessage(input: BoundedMessageInput): string {
     // First pass on line lengths alone, so the frame is not rebuilt once per dropped line. Each
     // line costs its length plus a newline, the frame costs its two markers, and the note costs
     // its longest form. This over-counts by a few characters, so it never stops short.
-    const lengthOf = (lines: string[]): number => lines.reduce((total, line) => total + line.length + 1, 0);
     const frameCost = input.frame([]).length + 1;
     const lineCount = scaffold.length + lead.length + tail.length + groups.reduce((n, g) => n + 1 + g.pieces.length, 0);
     const footerCost = (input.groupFooter?.(totalGroups)?.length ?? 0) + 1;

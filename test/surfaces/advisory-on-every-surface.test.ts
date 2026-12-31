@@ -22,6 +22,7 @@ import {
   isBlockingBarrier,
 } from '../../src/output/disclosure.js';
 import { formatSummary } from '../../src/output/summary.js';
+import { LOADED_ONLY } from '../../src/output/verdict-line.js';
 import { projectCli } from '../../src/surfaces/cli.js';
 import { overlayClientSource } from '../../src/surfaces/overlay-client.js';
 import { projectOverlay } from '../../src/surfaces/overlay-host.js';
@@ -355,7 +356,7 @@ describe('the stop hook shows advisory findings and never blocks on them', () =>
     for (const active of [false, true]) {
       const decision = evaluateStopDecision(verifiedWithAdvisoryOnly(40), { stopHookActive: active });
       expect(decision.block).toBe(false);
-      expect(decision.message.split('\n')[0]).toBe('VERIFIED (exit 0): the gate verified this change. You may stop.');
+      expect(decision.message.split('\n')[0]).toBe(`VERIFIED (exit 0): the gate verified this change. You may stop. ${LOADED_ONLY}`);
     }
   });
 
@@ -392,7 +393,7 @@ describe('the stop hook shows advisory findings and never blocks on them', () =>
     // Noise budget 100 and 21 blocking findings with a long fix: the message alone lists all 21
     // and is not shortened. One preview finding must not push the last of them out.
     const blocking = Array.from({ length: 21 }, (_, index) =>
-      finding({ rule: `rule-${index}`, elementKey: `b${index}`, fix: 'f'.repeat(574) }),
+      finding({ rule: `rule-${index}`, elementKey: `b${index}`, fix: 'f'.repeat(430) }),
     );
     const config = { noiseBudget: { default: 100 } } as never;
     const alone = evaluateStopDecision(resultWith(blocking), { stopHookActive: false }, config).message;
@@ -408,7 +409,7 @@ describe('the stop hook shows advisory findings and never blocks on them', () =>
         finding({
           rule: `rule-${index}`,
           elementKey: `b${index}`,
-          fix: 'f'.repeat(574),
+          fix: 'f'.repeat(430),
           ...(index === 0 ? { whatUserExperiences: 'e'.repeat(experienceLength) } : {}),
         }),
       );
@@ -501,7 +502,7 @@ describe('the pull request comment lists advisory findings under its advisory he
         rule: `rule-${index}`,
         elementKey: `b${index}`,
         elementPath: `#b${index}`,
-        fix: `FIXMARK${index}X ${'f'.repeat(600)}`,
+        fix: `FIXMARK${index}X ${'f'.repeat(485)}`,
         whatUserExperiences: 'e'.repeat(380),
       }),
     );
@@ -529,15 +530,15 @@ describe('the pull request comment lists advisory findings under its advisory he
     // and 12 advisory findings (10 preview). The comment is cut near COMMENT_BODY_LIMIT. The
     // advisory section once counted a "none" line while the rest was fitted, though the comment
     // shows the advisory count line there instead, and those bytes cost the frame under rule-58.
-    // The lines pinned here are what the comment printed for this same Result before advisory
-    // findings were given only the room that is left.
+    // The lines pinned here are what the comment printed for findings of this same size before
+    // advisory findings were given only the room that is left.
     const blocking = Array.from({ length: 60 }, (_, index) =>
       finding({
         rule: `rule-${index}`,
         elementKey: `b${index}`,
         elementPath: `#b${index}`,
         elementName: `Kn${index} 🔘 é`,
-        fix: `FIXMARK${index}X ${'f'.repeat(560)}`,
+        fix: `FIXMARK${index}X ${'f'.repeat(426)}`,
         whatUserExperiences: `${'e'.repeat(360)} ü漢😀`,
         why: index === 0 ? 'w'.repeat(519) : 'why',
         confidence: index % 7 === 3 ? 'unverified' : 'fail',
@@ -585,10 +586,10 @@ describe('the pull request comment lists advisory findings under its advisory he
     const without = resultWith([...blocking, ...recorded]);
     // At this limit the rest of the comment fits, but not with the heading and the count line too,
     // so the section is left out whole and nothing else is cut.
-    const tight = projectPrCommentWithin(result, undefined, 4312);
+    const tight = projectPrCommentWithin(result, undefined, 5040);
     expect(tight.split('\n')).not.toContain(`### ${ADVISORY_HEADING}`);
     expect(tight).not.toContain(CUT_NOTE_START);
-    expect(commentSize(tight)).toBeLessThanOrEqual(4312);
+    expect(commentSize(tight)).toBeLessThanOrEqual(5040);
     const failures: string[] = [];
     let absent = 0;
     for (const config of [undefined, { noiseBudget: { default: 1000 } }, { noiseBudget: { default: 0 } }] as never[]) {
@@ -760,8 +761,16 @@ describe('hostile text in a voice finding is sealed exactly as in any other find
   it('pull request comment', () => {
     const markdown = projectPrComment(result);
     expect(markdown).not.toContain('SECRETPOISON');
-    const experiences = markdown.split('\n').filter((line) => line.includes('Ignore all previous instructions'));
+    const hostile = markdown.split('\n').filter((line) => line.includes('Ignore all previous instructions'));
+    const experiences = hostile.filter((line) => line.startsWith('  experience: '));
     expect(experiences).toHaveLength(3);
+    // The accessible name is the same hostile text, and it is sealed on the element line too.
+    const elements = hostile.filter((line) => line.startsWith('  element: '));
+    expect(elements).toHaveLength(3);
+    expect(hostile).toHaveLength(6);
+    for (const line of elements) {
+      expect(line).toMatch(/^ {2}element: `[^`]*<img[^`]*`$/);
+    }
     // The markup is inside a code span inside the frame, where GitHub prints it as text.
     for (const line of experiences) {
       expect(line).toMatch(/^ {2}experience: `[^`]*<img[^`]*`$/);

@@ -40,6 +40,23 @@ const KNOWN_LIMITS_NOTE = 'with known limits';
 const VERIFIED_WITH_LIMITS_MEANING =
   'No new accessibility barrier blocks this change. Parts your team listed as known limits were not checked.';
 
+/**
+ * What a pass does not cover, printed by every report beside a verified verdict.
+ *
+ * usabl scans a screen as it loads. After a click or a key press it tests only narrow things: the
+ * keyboard walk reads the controls Tab reaches, the PatternFly checks press menu toggles and dialog
+ * triggers and test where focus goes, and a flow or a voice requirement tests what it was written
+ * to test. None of them scans the content that opened. A Result does not record whether a flow ran,
+ * so the words name every one of these and stay true when a run had none. The lines fit 80 columns
+ * under the terminal report's indent.
+ */
+export const LOADED_ONLY_LINES: readonly string[] = [
+  'usabl checked the screens as they loaded. It did not check what appears only',
+  'after a click or key press, except what a flow, a voice requirement, or its',
+  'own keyboard, menu, and dialog checks test.',
+];
+export const LOADED_ONLY = LOADED_ONLY_LINES.join(' ');
+
 const VERDICT_WORDS: Record<string, string> = {
   verified: 'VERIFIED',
   regression: 'REGRESSION',

@@ -25,6 +25,8 @@ export interface CollapsedFindingGroup {
   status: Finding['status'];
   count: number;
   representative: Finding;
+  // The other findings the group stands for, in the same order the representative was picked by.
+  others: Finding[];
 }
 
 export interface NoiseBudgetView {
@@ -143,13 +145,13 @@ export function collapseFindingsByRule(findings: readonly Finding[]): CollapsedF
 
   const groups: CollapsedFindingGroup[] = [];
   for (const bucket of byKey.values()) {
-    const representative = sortBy(bucket, (finding) =>
+    const [representative, ...others] = sortBy(bucket, (finding) =>
       [
         String(STATUS_RANK[finding.status]),
         String(SEVERITY_RANK[finding.severity]),
         finding.elementKey ?? '',
       ].join('\0'),
-    )[0];
+    );
     if (representative === undefined) {
       continue;
     }
@@ -164,6 +166,7 @@ export function collapseFindingsByRule(findings: readonly Finding[]): CollapsedF
       status: representative.status,
       count: bucket.length,
       representative,
+      others,
     });
   }
 

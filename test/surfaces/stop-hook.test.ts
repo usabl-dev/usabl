@@ -498,10 +498,10 @@ describe('evaluateStopDecision', () => {
         { stopHookActive: false },
       );
 
-      expect(decision.message.startsWith('VERIFIED (exit 0): the gate verified this change. You may stop.\n')).toBe(true);
+      expect(decision.message.startsWith('VERIFIED (exit 0): the gate verified this change. You may stop. ')).toBe(true);
       expect(decision.message).toContain('receipt sourceTree: tree');
       expect(decision.message).toContain('characters omitted]');
-      expect(decision.message.length).toBeLessThan(500);
+      expect(decision.message.length).toBeLessThan(700);
     });
 
     it('bounds the summary on the no-verdict fallback', () => {
@@ -884,6 +884,9 @@ describe('evaluateStopDecision', () => {
       'engine summary: regression: 1 gating finding(s), 1 gap(s)',
       'accessibility barrier: axe/button-name',
       'screen: clusters',
+      'element: button "Save"',
+      'selector: button',
+      'source: not known. usabl could not tell which file this element comes from.',
       'experience: A button with no accessible name',
       'fix: Add an accessible name',
       'Not evaluated:',

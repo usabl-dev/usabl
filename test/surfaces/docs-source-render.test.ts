@@ -93,13 +93,13 @@ describe('formatSummary source mapping', () => {
     expect(out).toContain('candidates: modules/a.adoc, modules/b.adoc');
   });
 
-  it('prints no source line for an app finding with no source mapping', () => {
+  it('says that the file is not known for an app finding with no source mapping', () => {
     // An app finding never carries docsSource. Omitting the key (rather than setting it to
     // undefined) is the honest app-finding shape and satisfies exactOptionalPropertyTypes.
     const out = formatSummary(
       resultWith([finding({ layer: 'axe', screenId: 'home' })]),
     );
-    expect(out).not.toContain('source:');
+    expect(out).toContain('source: not known. usabl could not tell which file this element comes from.');
     // App findings keep their own fix text.
     expect(out).toContain('fix: generic finding fix');
   });
