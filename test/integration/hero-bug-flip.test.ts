@@ -66,8 +66,6 @@ const BROKEN_ORACLE: string[] = [
   'deployments:pf-icon-button-name',
   'deployments:pf-kebab-expanded-state',
   'deployments:pf-row-action-name-unique',
-  'deployments:pf-row-action-name-unique',
-  'deployments:pf-row-action-name-unique',
   'deployments:pf-toolbar-labeled-when-repeated',
   'deployments:pf-toolbar-labeled-when-repeated',
 ];
@@ -243,6 +241,10 @@ describe('hero-bug flip integration', () => {
           `broken findings changed; expected ${JSON.stringify(BROKEN_ORACLE)}`,
         ).toEqual(BROKEN_ORACLE);
 
+        expect(normalizeFindings(broken.findings.filter(finding => finding.evidenceClass === 'preview')))
+          .toEqual(BROKEN_ORACLE.filter(rule => rule.includes('pf-row-action') || rule.includes('pf-toolbar')));
+        // The gate groups preview actions by name. Check the size of the group too.
+        expect(broken.findings.find(finding => finding.rule === 'pf-row-action-name-unique')?.evidence.extra?.['duplicateCount']).toBe(3);
         const brokenHero = broken.findings.filter((finding) => finding.rule === HERO_RULE);
         expect(brokenHero.map((finding) => finding.screenId)).toEqual(['clusters']);
         expect(brokenHero[0]?.elementName).toBe('View cluster details');

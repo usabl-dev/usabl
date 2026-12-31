@@ -394,16 +394,20 @@ export async function checkPfToastLiveRegion(ctx: ProviderContext): Promise<Toas
     }
 
     const node = await ctx.page.axAt(alertRef.selector);
+    // A static alert alone does not prove a status change under WCAG 4.1.3.
+    const inline = !hidden && !read.chain.some(isToastGroup);
     const failed: Draft = {
       rule: 'pf-toast-live-region',
       layer: 'pf',
       severity: 'serious',
-      evidenceClass: 'deterministic',
+      evidenceClass: inline ? 'preview' : 'deterministic',
       screenId: ctx.screen.id,
       elementPath: alertRef.selector,
       elementName: node?.name ?? null,
       role: node?.role ?? null,
-      whatUserExperiences: 'A toast appears but assistive technology may not announce it.',
+      whatUserExperiences: inline
+        ? 'If this alert appears after an action, a screen reader may miss the update.'
+        : 'A toast appears but assistive technology may not announce it.',
       why: hidden
         ? 'The alert, or an element above it, is hidden from assistive technology by aria-hidden, inert, or hidden, so no live region announces it.'
         : 'No polite or assertive live region reaches the alert.',

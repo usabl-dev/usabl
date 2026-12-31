@@ -2000,6 +2000,17 @@ blocking CI merge forever or holding the assistant in an infinite check loop.
 
 **Controls:**
 
+- The PatternFly menu probe stops sending opening actions after 20 keys or clicks on a
+  screen fail to expose a new menu or listbox. Each toggle that still needs an opening
+  action is unverified. Each action gets one second, or 2.5 seconds in total if the
+  toggle reports that it is expanded or busy. An expanded or busy toggle with no popup
+  after that wait is unverified. Successful openings, focus checks and Escape do not
+  count toward the limit. A page with many working menus can take longer to scan,
+  especially when items take time to receive focus. A toggle can
+  receive Enter, Space, Arrow Down and a click. Enter, Space and the click can each run a
+  button handler. Escape cannot undo a submitted form or restore changed data. Use a test
+  account and data you can replace. This limit applies to each scan, including each load
+  during sensitivity measurement. Dialog probes and configured flows act separately.
 - The keyboard-walk provider ships a 15s wall-clock cap and the check runner caps transcript
   tabs at 50, so a single provider cannot spin forever. A screen can raise its walk to at most
   five minutes and 2000 tab stops, only in the guarded config, so a pull request cannot raise its
@@ -3274,8 +3285,8 @@ mutation hook, run() never reads the file and returns the same Result with it th
 **What stays open:** the edits run in the page's own world, so page script on the measured page can
 see them and could undo one. That changes a measurement, never a verdict. Level 2 loads the team's
 app in the scan browser with the team's session, as `usabl check` does, but many more times: two
-loads per catalog entry per screen. On each load the dialog and menu probes click every dialog
-trigger and menu toggle. For the flow and voice entries, the screen's flow and voice steps run on
+loads per catalog entry per screen. On each load the probes can click dialog triggers and try keys
+and clicks on menu toggles. For the flow and voice entries, the screen's flow and voice steps run on
 each of their loads, so a step that saves or deletes data runs that many times against the team's
 backend. Every other entry scans without the requirements, so their steps do not run. The command
 prints the real counts for the screens chosen before it starts.

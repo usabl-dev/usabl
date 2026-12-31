@@ -11,7 +11,7 @@
  */
 import { canonicalHash } from '../../primitives/canonical.js';
 
-export const SENSITIVITY_CATALOG_VERSION = 1;
+export const SENSITIVITY_CATALOG_VERSION = 2;
 
 /** The Level 1 fixture screens. Each catalog entry names the one it runs on there. */
 export type Level1ScreenId =
@@ -32,7 +32,7 @@ export type Level1ScreenId =
  * - set-style: sets inline style properties, marked important.
  * - remove-element: removes the element.
  * - replace-role: sets the role attribute.
- * - swallow-key: cancels one key on the element before the page sees it.
+ * - swallow-key: cancels the listed keys on the element before the page sees it.
  * - ignore-focus-calls: makes script calls to focus() do nothing on the element and everything
  *   inside it. Focus by the keyboard still works.
  */
@@ -43,7 +43,7 @@ export type Edit =
   | { kind: 'set-style'; styles: Readonly<Record<string, string>> }
   | { kind: 'remove-element' }
   | { kind: 'replace-role'; role: string }
-  | { kind: 'swallow-key'; key: string }
+  | { kind: 'swallow-key'; key: string; also?: string[] }
   | { kind: 'ignore-focus-calls' };
 
 export type EditKind = Edit['kind'];
@@ -276,16 +276,14 @@ export const SENSITIVITY_CATALOG: readonly CatalogEntry[] = [
     },
   },
   {
-    id: 'menu-does-not-open-on-enter',
-    description: 'A menu toggle opens its menu on a click but not on Enter.',
+    id: 'menu-opens-only-on-click',
+    description: 'A menu opens on a click but ignores Enter, Space and Arrow Down.',
     criterion: { id: '2.1.1', name: 'Keyboard' },
-    expectedRules: [],
-    noShippedRule:
-      'No shipped check presses Enter on a menu toggle. The PatternFly menu probe opens a menu with a click. The WCAG coverage map in docs/ground-truth.md section 28 says under 2.1.1 that the PatternFly rules cover kebabs.',
+    expectedRules: ['pf-kebab-expanded-state'],
     expectedClass: 'deterministic',
     reportedOn: 'target',
     level1Screen: 'sensitivity-pf',
-    mutation: { target: { selector: MENU_TOGGLE }, edit: { kind: 'swallow-key', key: 'Enter' } },
+    mutation: { target: { selector: MENU_TOGGLE }, edit: { kind: 'swallow-key', key: 'Enter', also: [' ', 'ArrowDown'] } },
   },
   {
     id: 'dialog-focus-not-moved-in',
@@ -316,26 +314,26 @@ export const SENSITIVITY_CATALOG: readonly CatalogEntry[] = [
     reportedOn: 'inside-target',
     level1Screen: 'sensitivity-pf',
     mutation: {
-      target: { selector: '[aria-live]:has([class~="pf-v6-c-alert"])', every: true },
+      target: { selector: '[aria-live][class~="pf-m-toast"]:has([class~="pf-v6-c-alert"])', every: true },
       edit: { kind: 'remove-attribute', names: ['aria-live', 'role'] },
     },
   },
   {
-    id: 'table-header-scope-removed',
-    description: 'A table header cell loses its scope, so cells are no longer tied to it.',
+    id: 'table-header-direction-removed',
+    description: 'A header over several columns loses its column group scope.',
     criterion: { id: '1.3.1', name: 'Info and Relationships' },
     expectedRules: ['pf-table-header-assoc'],
     expectedClass: 'deterministic',
     reportedOn: 'target',
     level1Screen: 'sensitivity-pf',
-    mutation: { target: { selector: 'table th[scope]:not([id])' }, edit: { kind: 'remove-attribute', names: ['scope'] } },
+    mutation: { target: { selector: 'table th[scope="colgroup"][colspan]:not([colspan="1"]):not([id])' }, edit: { kind: 'remove-attribute', names: ['scope'] } },
   },
   {
     id: 'row-actions-share-a-name',
-    description: 'Every row action button in a table is named "Delete", so a user cannot tell the rows apart.',
+    description: 'Every row action is named "Delete", which can make a list of buttons hard to use.',
     criterion: { id: '2.4.6', name: 'Headings and Labels' },
     expectedRules: ['pf-row-action-name-unique'],
-    expectedClass: 'deterministic',
+    expectedClass: 'preview',
     reportedOn: 'target',
     level1Screen: 'sensitivity-pf',
     mutation: {
@@ -352,7 +350,7 @@ export const SENSITIVITY_CATALOG: readonly CatalogEntry[] = [
     reportedOn: 'target',
     level1Screen: 'sensitivity-pf',
     mutation: {
-      target: { selector: '[class~="pf-v6-c-toolbar"][aria-label]', atLeast: 2 },
+      target: { selector: '[class~="pf-v6-c-toolbar"][role="toolbar"][aria-label]', atLeast: 2 },
       edit: { kind: 'remove-attribute', names: ['aria-label'] },
     },
   },

@@ -65,10 +65,14 @@ const PF = page(
     <h2 id="dialog-title">Edit cluster</h2>
     <button type="button" id="dialog-close" class="pf-v6-c-button">Close dialog</button>
   </div>
-  <ul class="pf-v6-c-alert-group" aria-live="polite"><li><div class="pf-v6-c-alert pf-m-success"><p>Cluster saved</p></div></li></ul>
+  <ul class="pf-v6-c-alert-group pf-m-toast" aria-live="polite"><li><div class="pf-v6-c-alert pf-m-success"><p>Cluster saved</p></div></li></ul>
   <table class="pf-v6-c-table">
     <caption>Clusters</caption>
-    <thead><tr><th scope="col">Name</th><th scope="col">Action</th></tr></thead>
+    <colgroup span="2"></colgroup>
+    <thead>
+      <tr><th scope="colgroup" colspan="2">Deployment</th></tr>
+      <tr><th scope="col">Cluster name</th><th scope="col">Action</th></tr>
+    </thead>
     <tbody>
       <tr><td>alpha</td><td><button type="button" class="pf-v6-c-button" aria-label="Delete alpha">Delete</button></td></tr>
       <tr><td>beta</td><td><button type="button" class="pf-v6-c-button" aria-label="Delete beta">Delete</button></td></tr>

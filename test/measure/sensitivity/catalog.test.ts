@@ -27,6 +27,12 @@ async function ruleIdsWritten(path: string): Promise<string[]> {
 }
 
 describe('the sensitivity catalog', () => {
+  it('removes column group scope from a spanning table header', () => {
+    const entry = SENSITIVITY_CATALOG.find(item => item.id === 'table-header-direction-removed');
+    expect(entry?.mutation.target.selector).toContain('[colspan]');
+    expect(entry?.mutation.edit).toEqual({ kind: 'remove-attribute', names: ['scope'] });
+  });
+
   it('has entries, each with a unique id', () => {
     const ids = SENSITIVITY_CATALOG.map((entry) => entry.id);
     expect(ids.length).toBeGreaterThan(0);

@@ -1076,6 +1076,10 @@ export interface Page {
   // is invisible to queryAll. This makes no claim about where the matches are, only how many.
   countEverywhere(selector: string): Promise<number>;
   focusBody(): Promise<void>;
+  // Focus a control and confirm it took focus before sending a key.
+  focus(selector: string): Promise<boolean>;
+  menuItemState(menu: string, toggle: string): Promise<'reached' | 'missed' | 'unknown'>;
+  headerConflict(selector: string, role: string): Promise<boolean | 'unknown'>;
   tab(): Promise<void>;
   press(key: string): Promise<void>;
   click(selector: string): Promise<void>;

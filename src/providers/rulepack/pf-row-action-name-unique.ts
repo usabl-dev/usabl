@@ -1,6 +1,6 @@
 /**
  * Static duplicate row-action name check for PatternFly tables.
- * This unit must never pass duplicated names as unique because row context is then hidden from speech output.
+ * A repeated name can make sense in row context. WCAG 2.4.6 asks for descriptive labels.
  */
 import type { Draft, ProviderContext } from '../../contracts/index.js';
 import { SEL } from './selectors.js';
@@ -33,7 +33,6 @@ export async function checkPfRowActionNameUnique(ctx: ProviderContext): Promise<
   }
 
   const drafts: Draft[] = [];
-  // Per-name count comparison is the signal: repeated names across rows lose row identity.
   for (const [name, group] of byName) {
     if (group.length < 2) {
       continue;
@@ -44,13 +43,13 @@ export async function checkPfRowActionNameUnique(ctx: ProviderContext): Promise<
         rule: 'pf-row-action-name-unique',
         layer: 'pf',
         severity: 'serious',
-        evidenceClass: 'deterministic',
+        evidenceClass: 'preview',
         screenId: ctx.screen.id,
         elementPath: action.selector,
         elementName: action.name,
         role: action.role,
-        whatUserExperiences: 'Multiple row actions announce the same name, so destination row is unclear.',
-        why: `The accessible action name "${name}" is reused in more than one table row.`,
+        whatUserExperiences: 'People browsing a list of buttons may have trouble telling these actions apart.',
+        why: 'Several table actions share an accessible name. Check whether the row gives enough context.',
         fix: 'Include row context in each action name, such as the row item name.',
         evidence: {
           name: { value: action.name, source: 'ax-tree', fromTree: true },

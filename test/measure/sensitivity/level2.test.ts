@@ -201,7 +201,7 @@ describe('the Level 2 warning', () => {
     const warning = formatLevel2Warning(costs);
     expect(warning).toContain('with your saved session if there is one');
     expect(warning).toContain(`Up to ${(plain * 2 + 1) * 2} page loads on 2 screens.`);
-    expect(warning).toContain('the dialog and menu probes click each dialog trigger and menu toggle on the screen');
+    expect(warning).toContain('the probes click dialog triggers and try keyboard keys and clicks on menu toggles');
     expect(warning).toContain('    profile: 2 loads, 2 steps each time, 4 steps in all.');
     expect(warning).toContain('A step that saves or deletes data runs that many times.');
     expect(warning).not.toContain('settings:');

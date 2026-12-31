@@ -188,6 +188,18 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('sensitivity edits in Chr
     });
   });
 
+  it('can cancel both keyboard activations while a click still works', async () => {
+    await withEdit({ selector: '#first' }, { kind: 'swallow-key', key: 'Enter', also: [' '] }, async (page) => {
+      await page.focusBody();
+      await page.tab();
+      await page.press('Enter');
+      await page.press('Space');
+      expect(await page.getAttribute('body', 'data-clicked')).toBeNull();
+      await page.click('#first');
+      expect(await page.getAttribute('body', 'data-clicked')).toBe('yes');
+    });
+  });
+
   it('makes a focus() call do nothing on the element and inside it, while Tab still reaches it', async () => {
     await withEdit({ selector: '[role="dialog"]' }, { kind: 'ignore-focus-calls' }, async (page, applied) => {
       expect(await applied.locate(['#inside', '#dialog', '#first'])).toEqual(['inside', 'target', 'elsewhere']);

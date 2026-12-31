@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Page, ProviderContext } from '../../src/contracts/index.js'
+import type { ProviderContext } from '../../src/contracts/index.js'
 import { makeFakePage } from '../../src/deps/fakes.js'
 import { makeRulepackProvider } from '../../src/providers/rulepack/index.js'
 import { SEL } from '../../src/providers/rulepack/selectors.js'
@@ -23,19 +23,18 @@ describe('menu toggle state attributes', () => {
               ? [{ selector: '#menu' }]
               : [],
       axAt: async () => ({ name: 'Actions for policy-worker', role: 'button', states: {} }),
-      click: async () => {
-        open = true
+      focus: async query => query === selector,
+      press: async key => {
+        if (key === 'Enter') open = true
+        if (key === 'Escape') open = false
       },
-      press: async () => {
-        open = false
+      menuItemState: async query => query === '#menu' && open ? 'reached' : 'unknown',
+      getAttribute: async (_selector, name) => {
+        if (name === 'aria-expanded') return String(open)
+        if (name === 'aria-haspopup') return 'menu'
+        return null
       },
-      activeElementWithin: async (query) => query === '#menu' && open,
-    }) as Page & { getAttribute(selector: string, name: string): Promise<string | null> }
-    page.getAttribute = async (_selector, name) => {
-      if (name === 'aria-expanded') return 'false'
-      if (name === 'aria-haspopup') return 'menu'
-      return null
-    }
+    })
     const context: ProviderContext = {
       page,
       screen: { id: 'deployments', url: 'http://127.0.0.1:5173/deployments' },

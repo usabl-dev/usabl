@@ -78,6 +78,9 @@ export function makeFakePage(overrides: Partial<Page> = {}): Page {
     // A fake page has no DOM to search, so nothing matches anywhere.
     countEverywhere: async () => 0,
     focusBody: async () => {},
+    focus: async () => false,
+    menuItemState: async () => 'unknown',
+    headerConflict: async () => false,
     tab: async () => {},
     press: async () => {},
     click: async () => {},

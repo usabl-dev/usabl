@@ -19,6 +19,16 @@
   JSON keeps its verdict values and adds optional screen counts.
 - The CLI now handles `init`, `baseline`, `install`, `session`, and `check` in separate
   internal modules. Terminal output and exit codes stay the same.
+- PatternFly checks report accessibility barriers when a menu opens only with a mouse or the
+  keyboard cannot reach an item. The probe waits up to 2.5 seconds for an expanded or busy
+  toggle. After 20 actions on a screen that open no menu, each toggle that still needs an
+  action is unverified. Successful openings do not count toward the limit. Enter, Space and a
+  click can each activate the same toggle. Use test data when these actions can change records.
+- Simple tables can use plain headers. The PatternFly check reports ambiguous header levels and
+  directions. A row header that points to the right cells can get advice when a total or a
+  row span makes the association unclear. Repeated row action names, repeated toolbar layouts
+  without labels and inline alerts without a live container give advice. A toast still needs a
+  live container.
 - The terminal report, the pull request comment, the Stop hook, and the self-check name the element
   of each finding: its role, its accessible name or `no accessible name`, its selector, and its file.
   When usabl has only candidate files, the report lists them, and when it knows no file it says so. A

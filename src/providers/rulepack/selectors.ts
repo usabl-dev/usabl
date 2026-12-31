@@ -1,13 +1,7 @@
 /**
  * PatternFly 6 selector constants for static rulepack checks.
  *
- * Matching the project fixture is not evidence. A fixture gets written to satisfy whatever
- * the selectors already say, so a selector can pass every unit test and still match nothing
- * on a real page. That is what happened here: menuToggle and dialogTrigger keyed on
- * aria-haspopup, which PatternFly 6's MenuToggle does not emit, and the rules built on them
- * were silent on every real screen while the suite stayed green.
- *
- * So the standard for this file is different. Every selector below is checked against markup
+ * Every selector below is checked against markup
  * that PatternFly rendered, in fixtures/pf6/rendered-markup.html, by
  * test/providers/pf6-real-markup.test.ts. Change a selector here and change that test too.
  *
@@ -42,8 +36,8 @@ export const SEL = {
   /**
    * Menu toggles: dropdown triggers, select triggers and kebabs.
    *
-   * MenuToggle is the component behind all of them in PatternFly 6, and it emits no
-   * aria-haspopup at all. What it does emit, on the interactive element, is
+   * MenuToggle omits aria-haspopup in 6.6.1 and defaults to "menu" in 6.7.0.
+   * Both versions mark the interactive element with
    * data-ouia-component-type="PF6/MenuToggle". That holds for the plain button variant and
    * for the typeahead and split-button variants, where the toggle is an inner button and the
    * outer pf-v6-c-menu-toggle element is a div with no toggle semantics. Keying on the OUIA

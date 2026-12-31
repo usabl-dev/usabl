@@ -265,9 +265,11 @@ describe('PatternFly 6 selectors against rendered PatternFly markup', () => {
     }
   });
 
-  it('pf-kebab-expanded-state: the static check reports a real PatternFly kebab', async () => {
+  it('pf-kebab-expanded-state: plain PatternFly toggles expose state without aria-haspopup', async () => {
     const page = await openFixture();
     try {
+      expect(await checkPfKebabExpandedState(liveContext(page))).toEqual([]);
+      await page.locator(SEL.menuToggle).evaluateAll(nodes => nodes.forEach(node => node.removeAttribute('aria-expanded')));
       const drafts = await checkPfKebabExpandedState(liveContext(page));
       expect(drafts.length).toBeGreaterThanOrEqual(PF6_MENU_TOGGLES.length);
       expect(drafts.every((draft) => draft.rule === 'pf-kebab-expanded-state')).toBe(true);
