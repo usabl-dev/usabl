@@ -12,10 +12,11 @@
 import type { CoverageGap, Deps, EvidenceFloor, FloorEntry, Finding, Result, UsablConfig } from '../contracts/index.js';
 import { buildFindings, TRUNCATED_WALK_RULE } from '../gate/index.js';
 import { coverageIncomplete, notEvaluatedCounts } from '../coverage/completeness.js';
+import { progressReporter, type ScanProgress } from '../coverage/scan-progress.js';
 import { credentialKeyWords, ELEMENT_KEY_RULE, SCREEN_ID_KEY_RULE } from '../primitives/credential-query.js';
 import { computeIdentity, FLOOR_VERSION, identityKey, identitySchemeFor, isSourceMarked } from '../primitives/identity.js';
 import { sortBy } from '../primitives/sortKey.js';
-import { runWithFloorGaps } from '../run.js';
+import { runWithFloorGaps, type RunOptions } from '../run.js';
 import { EVIDENCE_FLOOR_PATH } from '../evidence/floor.js';
 import { heldFloor, linkedFloorRefusal, type HeldFloor, type LinkedFloorFs } from '../floor/linked.js';
 import { groupByScreen, isUnconfirmedAbsence, keptUnconfirmedLines, observeFloor } from '../floor/unconfirmed.js';
@@ -49,6 +50,9 @@ export interface BaselineOutcome {
   message: string;
   entryCount: number;
 }
+
+/** A run's progress, and which of the two scans of a baseline it is from. */
+export type BaselineProgress = ScanProgress & { scan: 1 | 2 };
 
 function findingKey(entry: FloorEntry): string {
   return `${entry.screenId}|${entry.layer}|${entry.rule}|${entry.elementKey ?? 'count'}`;
@@ -734,7 +738,8 @@ export async function runBaseline(
   config: UsablConfig,
   floorFs: BaselineFs,
   // due: when the debt this baseline accepts must be fixed, as ISO-8601 UTC. See withDueDates.
-  opts: { trustedRef?: string; partial?: boolean; due?: string } = {},
+  // onScreen: RunOptions.onScreen for both scans.
+  opts: { trustedRef?: string; partial?: boolean; due?: string; onScreen?: (progress: BaselineProgress) => void } = {},
 ): Promise<BaselineOutcome> {
   const trustedRef = opts.trustedRef ?? 'HEAD';
   const dirtyGuardedPaths = await checkGuard(deps, trustedRef);
@@ -757,18 +762,20 @@ export async function runBaseline(
   const linkRefusal = await refusedLink(floorFs);
   if (linkRefusal !== null) return linkRefusal;
 
-  const runOptions = {
+  const onScreen = opts.onScreen === undefined ? undefined : progressReporter(opts.onScreen);
+  const runOptions = (scan: 1 | 2): RunOptions => ({
     ...(opts.trustedRef === undefined ? {} : { trustedRef: opts.trustedRef }),
     fullScan: true,
-  };
+    ...(onScreen === undefined ? {} : { onScreen: (progress) => onScreen({ ...progress, scan }) }),
+  });
   // Two full scans, one after the other, on the same tree. Only what both found is recorded.
-  const firstRun = await runWithFloorGaps(deps, config, runOptions);
+  const firstRun = await runWithFloorGaps(deps, config, runOptions(1));
   const first = firstRun.result;
   const firstRefusal = refusedRun(first);
   if (firstRefusal !== null) {
     return firstRefusal;
   }
-  const secondRun = await runWithFloorGaps(deps, config, runOptions);
+  const secondRun = await runWithFloorGaps(deps, config, runOptions(2));
   const second = secondRun.result;
   const secondRefusal = refusedRun(second);
   if (secondRefusal !== null) {

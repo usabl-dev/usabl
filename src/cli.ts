@@ -36,7 +36,7 @@ import {
   writeDocsInitDraft,
   type DocsInitFs,
 } from './init/docs/index.js';
-import { runBaseline, type BaselineFs } from './baseline/index.js';
+import { runBaseline, type BaselineFs, type BaselineProgress } from './baseline/index.js';
 import { runFloorPrune, type FloorPruneFs } from './floor/prune.js';
 import { makeGitReader } from './deps/git.js';
 import { depsAtCommit, gitReaderAtCommit } from './deps/pinned-ref.js';
@@ -73,7 +73,9 @@ import {
 } from './surfaces/stop-hook-scope.js';
 import { UnboundLinkError } from './deps/worktree.js';
 import { frameUntrustedBlock, scrubString } from './surfaces/scrub.js';
+import type { ScanProgress } from './coverage/scan-progress.js';
 import { boundField } from './output/bounded-text.js';
+import { scanProgressLine } from './output/scan-progress.js';
 import { checkGuard } from './trust/guard.js';
 import { formatInstallReport, type InstallFs, type InstallResult } from './install/index.js';
 import {
@@ -161,6 +163,23 @@ async function readTextOrNull(path: string, name: string = path): Promise<string
     if (isErrnoException(error) && error.code === 'ENOENT') return null;
     throw error;
   }
+}
+
+// A progress line that could not be written, as when a terminal closes. There is nowhere
+// left to say so, and the report on stdout and the exit code still carry the result.
+const ignoreLostProgress = (): void => {};
+
+/**
+ * Only a terminal gets these lines. A redirected log can change the tree during a scan.
+ * Prints one line on stderr for each screen a scan finished. Node reports a failed write later, as
+ * an error event that ends the process when nothing listens, so this listens: a lost line must not
+ * end the check with exit 1, which reads as a regression.
+ */
+function printScanProgress(progress: ScanProgress | BaselineProgress): void {
+  const line = scanProgressLine(progress);
+  if (line === null) return;
+  if (!process.stderr.listeners('error').includes(ignoreLostProgress)) process.stderr.on('error', ignoreLostProgress);
+  process.stderr.write(`usabl: ${line}\n`);
 }
 
 // The config path a command uses when --config is not given.
@@ -1064,6 +1083,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         ...(opts.trustedRef === null ? {} : { trustedRef: opts.trustedRef }),
         partial: opts.partial,
         ...(due === undefined ? {} : { due }),
+        ...(process.stderr.isTTY === true ? { onScreen: printScanProgress } : {}),
       });
       if (outcome.exitCode === 0) {
         process.stdout.write(`${outcome.message}\n`);
@@ -1510,6 +1530,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       onEffectiveFloor: (used) => {
         acceptedDebt = acceptedDebtPin(used.floor, used.effectiveFloor);
       },
+      // Only for a person at a terminal: not beside JSON, and not in the check an assistant runs.
+      ...(process.stderr.isTTY === true && !opts.json && !opts.selfCheck ? { onScreen: printScanProgress } : {}),
     });
     if (unboundLink !== null) {
       process.stderr.write(unboundLinkCheckText(unboundLink) + '\n');
