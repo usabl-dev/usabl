@@ -186,6 +186,6 @@ describe('Stop hook blocks corrupt guarded policy', () => {
     const payload = JSON.parse(stdout.join('').trim()) as { decision: string; reason: string };
     expect(payload.decision).toBe('block');
     expect(payload.reason).toContain('approval required');
-    expect(stderr.join('')).not.toContain('NOT verified - error during run');
+    expect(stderr.join('')).not.toContain('NO PASS - error during run');
   });
 });

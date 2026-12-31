@@ -105,7 +105,7 @@ describe('verifyBranchRule', () => {
     expect(result.exitCode).toBe(2);
     expect(result.action).toBe('not-applied');
     expect(result.message).toContain('review from code owners');
-    expect(result.message).not.toContain('verified:');
+    expect(result.message).not.toContain('confirmed:');
   });
 
   it('does not verify when a ruleset requires the check and nothing requires code-owner review', async () => {
@@ -170,7 +170,7 @@ describe('verifyBranchRule', () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.action).toBe('verified');
-    expect(result.message.toLowerCase()).toContain('verified');
+    expect(result.message.toLowerCase()).toContain('confirmed:');
 
     // Read-only proof: exactly one getJson to the protection endpoint and one to the repository,
     // which says whether the gate's branch is the default branch. The port exposes no method or
@@ -191,7 +191,7 @@ describe('verifyBranchRule', () => {
     expect(result.exitCode).toBe(2);
     expect(result.action).toBe('not-applied');
     expect(result.message).toContain(REQUIRED_CHECK);
-    expect(result.message.toLowerCase()).not.toContain('verified:');
+    expect(result.message.toLowerCase()).not.toContain('confirmed:');
   });
 
   it('treats no classic protection and no ruleset as not applied', async () => {
@@ -264,7 +264,7 @@ describe('verifyBranchRule', () => {
     });
     const result = await verifyBranchRule(gh.reader);
     expect(result.action).toBe('cannot-verify');
-    expect(result.message.toLowerCase()).not.toContain('verified:');
+    expect(result.message.toLowerCase()).not.toContain('confirmed:');
   });
 
   it('does not verify when a ruleset covers all branches but excludes one it cannot evaluate', async () => {
@@ -278,7 +278,7 @@ describe('verifyBranchRule', () => {
     });
     const result = await verifyBranchRule(gh.reader);
     expect(result.action).toBe('cannot-verify');
-    expect(result.message.toLowerCase()).not.toContain('verified:');
+    expect(result.message.toLowerCase()).not.toContain('confirmed:');
   });
 
   it('ignores a disabled ruleset and one scoped to another branch', async () => {
@@ -349,7 +349,7 @@ describe('verifyBranchRule', () => {
     });
     const result = await verifyBranchRule(gh.reader);
     expect(result.action).toBe('cannot-verify');
-    expect(result.message.toLowerCase()).not.toContain('verified:');
+    expect(result.message.toLowerCase()).not.toContain('confirmed:');
   });
 
   it('does not verify when an exclusion list has a non-string entry', async () => {
@@ -364,7 +364,7 @@ describe('verifyBranchRule', () => {
     });
     const result = await verifyBranchRule(gh.reader);
     expect(result.action).toBe('cannot-verify');
-    expect(result.message.toLowerCase()).not.toContain('verified:');
+    expect(result.message.toLowerCase()).not.toContain('confirmed:');
   });
 
   it('does not conclude not-applied when a ruleset that requires the check has no conditions', async () => {
@@ -390,7 +390,7 @@ describe('verifyBranchRule', () => {
     expect(result.exitCode).toBe(2);
     expect(result.action).toBe('not-applied');
     expect(result.message).toContain('dismissal of stale approvals');
-    expect(result.message).not.toContain('verified:');
+    expect(result.message).not.toContain('confirmed:');
   });
 
   it('cannot verify when classic protection does not say whether stale approvals are dismissed', async () => {
@@ -480,7 +480,7 @@ describe('verifyBranchRule', () => {
     expect(result.exitCode).toBe(2);
     expect(result.action).toBe('not-applied');
     expect(result.message).toContain('at least one approving review');
-    expect(result.message).not.toContain('verified:');
+    expect(result.message).not.toContain('confirmed:');
   });
 
   it('cannot verify when a ruleset does not say how many approvals it requires', async () => {
@@ -577,7 +577,7 @@ describe('verifyBranchRule', () => {
     expect(nf.action).toBe('cannot-verify');
     expect(nf.exitCode).toBe(2);
     expect(nf.message.toLowerCase()).toContain('verify by hand');
-    expect(nf.message.toLowerCase()).not.toContain('verified:');
+    expect(nf.message.toLowerCase()).not.toContain('confirmed:');
 
     const denied = recordingGh(() => ({
       code: 1,
@@ -595,7 +595,7 @@ describe('verifyBranchRule', () => {
 
     expect(result.exitCode).toBe(2);
     expect(result.action).toBe('cannot-verify');
-    expect(result.message.toLowerCase()).not.toContain('verified:');
+    expect(result.message.toLowerCase()).not.toContain('confirmed:');
     expect(result.message).toContain(REQUIRED_CHECK);
   });
 

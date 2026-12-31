@@ -47,9 +47,9 @@ npm run demo:repair
 npm exec --no -- usabl check
 ```
 
-Expect `VERIFIED`, exit code 0 and a receipt for the checked source. The
+Expect exit code 0 and a run record. The report says "No new accessibility barriers found by automated checks." The
 repair keeps a change to the demo label so usabl still has a change to check.
-A verified result applies only to the checks and screens in that run.
+Follow [Check by hand](../manual-checks.html) on the screens in the report.
 
 If you get a coverage gap, check the server address and browser installation.
 Use the [test and report guide](test-and-report.md) to record what happened.

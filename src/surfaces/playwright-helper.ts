@@ -3,6 +3,8 @@
  * This unit gives tests a convenient verdict check surface.
  * It must never mint a new verdict or reinterpret gate ownership.
  */
+import { describeVerdict, manualLines, pageReport } from '../output/verdict-line.js';
+import { manualMessage } from './model-pieces.js';
 import { resolve } from 'node:path';
 import type { Page as PwPage } from 'playwright';
 import type {
@@ -27,6 +29,7 @@ import { decideAccessibilityVerdict } from '../coverage/completeness.js';
 import { markUnseenScreens, walkStayedOnBody } from '../coverage/unseen.js';
 import { makeFsGlob } from '../deps/fs.js';
 import { adoptPage } from '../deps/real.js';
+import { readDependencyVersion } from '../deps/scanner-versions.js';
 import { readStorageStateEnv } from '../deps/session.js';
 import { parseSelector, parseUsablConfig } from '../intake/config.js';
 import { assertIdField } from '../intake/input-refusal.js';
@@ -126,7 +129,11 @@ export interface PageCheckProject {
  * preview, is listed as advisory and decides nothing, as in the gate. usabl never upgrades
  * unverified or a gap into verified.
  */
-export function summarizePageCheck(drafts: Draft[], gaps: CoverageGap[]): PageCheckResult {
+export function summarizePageCheck(
+  drafts: Draft[],
+  gaps: CoverageGap[],
+  viewport: ReturnType<PwPage['viewportSize']> = null,
+): PageCheckResult {
   // Only deterministic evidence decides, as in the gate. A preview draft that counted here would
   // turn a page not covered, or a regression, on evidence the gate ignores.
   const deterministic = drafts.filter((d) => d.evidenceClass === 'deterministic');
@@ -139,15 +146,18 @@ export function summarizePageCheck(drafts: Draft[], gaps: CoverageGap[]): PageCh
     hasUnverified: needsReview.length > 0 || gaps.length > 0,
   });
 
-  const counts = `${verdict}: ${failures.length} blocking, ${needsReview.length} needs review, ${gaps.length} gap(s)`;
+  const report = pageReport(verdict, viewport, readDependencyVersion('axe-core'));
+  const manual = '\n' + manualLines(report).join('\n');
+  const lead = verdict === 'verified' ? [report.headline, ...report.details, 'Automated checks'].join('\n') : report.headline;
+  const counts = `${lead}: ${failures.length} blocking, ${needsReview.length} needs review, ${gaps.length} gap(s)`;
   if (advisory.length === 0) {
-    return { verdict, failures, needsReview, gaps, drafts, summary: counts };
+    return { verdict, failures, needsReview, gaps, drafts, summary: counts + manual };
   }
   // A preview draft usabl could not judge is not a finding, so the line counts the two apart.
   const findings = advisory.filter((d) => d.confidence === 'fail').length;
   const unjudged = advisory.length - findings;
   const listed = unjudged === 0 ? `${findings} preview finding(s)` : `${findings} preview finding(s) and ${unjudged} preview check(s) usabl could not judge`;
-  const summary = `${counts}\nadvisory: ${listed}, shown for review and never counted in the verdict`;
+  const summary = `${counts}\nadvisory: ${listed}, shown for review and never counted in the verdict` + manual;
   return { verdict, failures, needsReview, gaps, drafts, summary, advisory };
 }
 
@@ -173,10 +183,8 @@ function withKnownLimits(result: PageCheckResult, notes: readonly ProviderNote[]
   if (!notes.some((note) => note.ref === UNREAD_REGION_NOTE_REF)) {
     return result;
   }
-  const lead = `${result.verdict}:`;
-  const summary = result.summary.startsWith(lead)
-    ? `${result.verdict}, with known limits:${result.summary.slice(lead.length)}`
-    : result.summary;
+  const lead = result.verdict === 'verified' ? 'Automated checks' : result.verdict;
+  const summary = result.summary.replace(lead + ':', lead + ', with known limits:');
   return { ...result, summary, knownLimits: true };
 }
 
@@ -572,7 +580,7 @@ async function checkPageWith(
       scrubOutboundData(
         withObserved(
           {
-            ...withKnownLimits(summarizePageCheck(drafts, [...intake.gaps, ...requirementGaps, ...gaps]), notes),
+            ...withKnownLimits(summarizePageCheck(drafts, [...intake.gaps, ...requirementGaps, ...gaps], pwPage.viewportSize()), notes),
             notes,
             project: intake.project,
           },
@@ -1047,9 +1055,10 @@ export function assertUsablVerdict(
   const passed = result.verdict !== null && allowedVerdicts.includes(result.verdict);
   const safeResult = scrubResult(result);
   // Tests choose which verdicts are acceptable; this helper only reports what the gate already decided.
-  const summary = passed
-    ? `Allowed verdict: ${result.verdict}`
-    : `Disallowed verdict: ${result.verdict === null ? 'IDLE' : result.verdict}`;
+  const { report } = describeVerdict(safeResult);
+  const state = report?.headline || (result.verdict === null ? 'IDLE' : result.verdict);
+  const summary = (passed ? 'Allowed verdict: ' : 'Disallowed verdict: ') + state +
+    (report?.details.length ? '\n' + report.details.join('\n') : '') + manualMessage(report, 'reader');
   return {
     passed,
     verdict: result.verdict,

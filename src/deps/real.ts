@@ -6,7 +6,7 @@
  */
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page as PwPage } from 'playwright';
 import { readDesignAxTree, readFullAxTree } from './ax-tree.js';
-import type { ActionSettle, AncestorAttributesRead, AnnouncementDrain, AnnouncementSource, AnnouncementSourcesDrain, AnnouncementUndecidable, ApiResponse, AxNode, AxTreeRead, BoxLimit, DesignAxTreeRead, BrowserDriver, ElementBox, ElementTarget, FocusUnreadable, HostMarkup, Page, ReadinessOutcome, ReadinessProbe, RowContextRead, RowUnreadable, StopElementFacts, StopFacts, TargetAxRead, UnreadRegionName } from '../contracts/index.js';
+import type { ActionSettle, AncestorAttributesRead, AnnouncementDrain, AnnouncementSource, AnnouncementSourcesDrain, AnnouncementUndecidable, ApiResponse, AxNode, AxTreeRead, BoxLimit, DesignAxTreeRead, BrowserDriver, ElementBox, ElementTarget, FocusUnreadable, HostMarkup, Page, ReadinessOutcome, ReadinessProbe, SeenOnScreen, RowContextRead, RowUnreadable, StopElementFacts, StopFacts, TargetAxRead, UnreadRegionName } from '../contracts/index.js';
 import { BOX_LIMITS } from '../primitives/box-limits.js';
 import { firstLine } from '../primitives/first-line.js';
 import { neutralize } from '../primitives/neutralize.js';
@@ -3271,6 +3271,22 @@ function wrapPage(
     async getComputedStyle(selector: string, property: string): Promise<string> {
       const value = await callInWorld(cdp, READ_WORLD, 'read a computed style', COMPUTED_STYLE_FUNCTION, [selector, property]);
       return typeof value === 'string' ? value : '';
+    },
+    async observeScreen() {
+      // One isolated read. Never run a page's own selector functions or read labels into the report.
+      return await callInWorld(cdp, READ_WORLD, 'count elements for manual review', `function () {
+        const count = selector => document.querySelectorAll(selector).length;
+        return {
+          forms: count('form, [role="form"]'),
+          dialogs: count('dialog, [role="dialog"], [role="alertdialog"]'),
+          expandables: count('details, [aria-expanded]'),
+          pictures: count('img[alt]:not([alt=""]), [role="img"][aria-label], [role="img"][aria-labelledby]'),
+          media: count('audio, video'),
+          tables: count('table, [role="table"], [role="grid"]'),
+          width: innerWidth,
+          height: innerHeight
+        };
+      }`) as Omit<SeenOnScreen, 'tabStops'>;
     },
     async boundingBox(selector: string): Promise<ElementBox | null> {
       return readBoundingBox(await callInWorld(cdp, READ_WORLD, 'read an element size', BOUNDING_BOX_FUNCTION, [selector]));

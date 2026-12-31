@@ -51,7 +51,7 @@ On the Clusters screen, listen for:
 - The **Close** button
 - The control announced after the dialog closes
 
-Do not convert a personal judgment into a verified claim. Report what you heard and
+Do not convert a personal judgment into an automated result. Report what you heard and
 whether it matched the visible behavior.
 
 ## Result clarity test
@@ -68,7 +68,7 @@ If one answer is unclear, quote the exact label or sentence that caused the prob
 
 ## File a useful report
 
-If usabl returns `verified` after skipping a required screen, checking the wrong
+If usabl reports a pass after skipping a required screen, checking the wrong
 page or crashing, [report it privately](../../SECURITY.md). Use the same private
 form for leaked data or if you are unsure.
 

@@ -347,7 +347,7 @@ export function formatHelp(): string {
     ...CLI_COMMANDS.map((command) => `  ${pad(command.name, width)}${command.summary}`),
     '',
     'With no command, usabl runs check.',
-    'Exit codes: 0 verified or nothing to check, 1 regression,',
+    'Exit codes: 0 no block or nothing to check, 1 regression,',
     '  2 approval required or refused, 3 not covered, 4 run failed.',
     `Docs: ${DOCS_URL}`,
     '',

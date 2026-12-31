@@ -15,7 +15,7 @@ import { evaluateStopDecision, formatStoredReceiptAllow } from '../../src/surfac
 const LOADED_ONLY =
   'usabl checked the screens as they loaded. It did not check what appears only after a click or key press, ' +
   'except what a flow, a voice requirement, or its own keyboard, menu, and dialog checks test.';
-const NOT_KNOWN = 'source: not known. usabl could not tell which file this element comes from.';
+const NOT_KNOWN = 'source: not known. usabl could not find the file for this element.';
 
 function finding(over: Partial<Finding> = {}): Finding {
   return {
@@ -385,20 +385,23 @@ describe('a pass says what it did not check', () => {
     for (const [name, render] of Object.entries(REPORTS)) {
       expect(flat(render(verified())), name).toContain(LOADED_ONLY);
     }
-    expect(formatSummary(verified()).split('\n').slice(0, 5)).toEqual([
-      'usabl: ✔ VERIFIED (exit 0)',
-      '  No new accessibility barrier blocks this change. It can proceed.',
+    expect(formatSummary(verified()).split('\n').slice(0, 8)).toEqual([
+      'usabl: ✔ No new accessibility barriers found by automated checks. (exit 0)',
+      '  0 screens as loaded, size not recorded, axe-core version not recorded.',
+      '  Check by hand',
+      '  Tab to every control. Look for visible focus. Try Enter and Space on buttons.',
+      '  Zoom to 400%. Check text reflow and reach. Test target size and spacing.',
       '  usabl checked the screens as they loaded. It did not check what appears only',
       '  after a click or key press, except what a flow, a voice requirement, or its',
       '  own keyboard, menu, and dialog checks test.',
     ]);
     expect(evaluateStopDecision(verified(), { stopHookActive: false }).message).toBe(
-      `VERIFIED (exit 0): the gate verified this change. You may stop. ${LOADED_ONLY}`,
+      `No new accessibility barriers found by automated checks. (exit 0)\n0 screens as loaded, size not recorded, axe-core version not recorded. You may stop.\nCheck by hand\nThese checks are for a person. Pass them on. Do not report them as done.\nTab to every control. Look for visible focus. Try Enter and Space on buttons.\nZoom to 400%. Check text reflow and reach. Test target size and spacing.\n${LOADED_ONLY} Open the rest and check it.\nCheck headings, link purpose and alt text. Match names to visible labels.\nhttps://usabl-dev.github.io/usabl/manual-checks.html`,
     );
   });
 
-  it('on a stop answered from a stored receipt', () => {
-    expect(formatStoredReceiptAllow('tree')).toContain(`You may stop. On the scan behind the receipt, ${LOADED_ONLY}`);
+  it('on a stop answered from a stored run record', () => {
+    expect(formatStoredReceiptAllow('tree')).toContain(`You may stop.\nCheck by hand`);
   });
 
   it('and no other verdict says it, because nothing there reads as a pass', () => {

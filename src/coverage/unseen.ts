@@ -137,7 +137,7 @@ export function markUnseenScreens(screens: ScreenScan[]): UnseenPass {
     // application, and keeping it would put the dropped claim back in a quieter form. Images read
     // for the docs generator go too: they describe a page that is not the screen. Notes go for the
     // same reason: what a provider did not read on a blank page says nothing about the screen.
-    const { images: _images, imagesNotListed: _imagesNotListed, ...kept } = scan;
+    const { images: _images, imagesNotListed: _imagesNotListed, seenOnScreen: _seen, ...kept } = scan;
     return { ...kept, drafts: [], applicability: [], notes: [], gaps: [...scan.gaps, unseenGap(scan, sentences)] };
   });
 

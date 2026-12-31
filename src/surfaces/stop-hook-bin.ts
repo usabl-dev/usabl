@@ -17,6 +17,6 @@ main()
   })
   .catch((err) => {
     const message = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`NOT verified - stop hook error: ${message}\n`);
+    process.stderr.write(`NO PASS - stop hook error: ${message}\n`);
     process.exit(0);
   });

@@ -787,12 +787,12 @@ function branchFacts(target: BranchTarget, defaultBranch: string | null): string
     const why = `usabl assumed ${target.name} because it could not read the branch your gate runs on: ${target.reason}.`;
     if (defaultBranch === null) {
       return [
-        `${why} It could not read the default branch from GitHub either, so ${target.name} is not confirmed and this result is not verified.`,
+        `${why} It could not read the default branch from GitHub either, so ${target.name} is not confirmed and this result is unconfirmed.`,
         target.step,
       ];
     }
     const present = target.gatePresent
-      ? ` A gate workflow is present, so usabl cannot confirm the gate runs on ${target.name} (assumed), and this result is not verified.`
+      ? ` A gate workflow is present, so usabl cannot confirm the gate runs on ${target.name} (assumed), and this result is unconfirmed.`
       : '';
     return [`${why} GitHub reports ${target.name} as the default branch.${present}`, target.step];
   }
@@ -911,7 +911,7 @@ export async function verifyBranchRule(gh: GhReader, target: BranchTarget = ASSU
     // usabl guessed main, and GitHub says the default branch is another one. The protection that
     // matters is on that branch, which usabl did not check, so nothing here is verified.
     const lines = [
-      `cannot verify: GitHub reports ${otherDefault} as the default branch, but usabl assumed ${name} because it could not read the branch your gate runs on: ${target.reason}. usabl did not check the protection on ${otherDefault}, so this result is not verified.`,
+      `cannot verify: GitHub reports ${otherDefault} as the default branch, but usabl assumed ${name} because it could not read the branch your gate runs on: ${target.reason}. usabl did not check the protection on ${otherDefault}, so this result is unconfirmed.`,
       target.step,
     ];
     return { exitCode: 2, action: 'cannot-verify', message: lines.join('\n'), branchNote: target.step, otherDefault, gateBranch: null };
@@ -961,7 +961,7 @@ export async function verifyBranchRule(gh: GhReader, target: BranchTarget = ASSU
     if (!isBranchConfirmed(target, defaultBranch)) {
       return outcome(2, 'cannot-verify', requires, `cannot verify: ${requires}, but usabl could not confirm that ${name} is the branch your gate runs on.`, []);
     }
-    return outcome(0, 'verified', requires, `verified: ${requires}.`, []);
+    return outcome(0, 'verified', requires, `confirmed: ${requires}.`, []);
   }
 
   // A part that is confidently absent is reported as not applied, because the operator has a step

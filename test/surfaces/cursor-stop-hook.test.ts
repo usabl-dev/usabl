@@ -109,7 +109,9 @@ describe('Cursor stop-hook protocol (--cursor)', () => {
     const output = stdout.join('').trim();
     // Cursor mode always emits something on stdout so the hook protocol is satisfied.
     expect(output).toBe('{}');
-    expect(stderr.join('')).toContain('verified');
+    expect(stderr.join('')).toContain('No new accessibility barriers found by automated checks.');
+    expect(stderr.join('')).toContain('Check by hand');
+    expect(stderr.join('')).not.toMatch(/\bverified\b/i);
   });
 
   it('emits followup_message on regression instead of decision: block', async () => {
@@ -167,7 +169,7 @@ describe('Cursor stop-hook protocol (--cursor)', () => {
     expect(exitCode).toBe(0);
     const output = stdout.join('').trim();
     expect(output).toBe('{}');
-    expect(stderr.join('')).toContain('NOT verified');
+    expect(stderr.join('')).toContain('NO PASS');
     expect(stderr.join('')).toContain('browser crashed');
   });
 

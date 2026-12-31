@@ -126,7 +126,7 @@ function makePorts(overrides: {
 }
 
 describe('stop-hook-runner protocol', () => {
-  it('allows invalid stdin json and discloses NOT verified', async () => {
+  it('allows invalid stdin json and discloses NO PASS', async () => {
     const { ports, stdout, stderr } = makePorts({
       loadConfig: async () => {
         throw new Error('invalid json should fail open before config load');
@@ -137,7 +137,7 @@ describe('stop-hook-runner protocol', () => {
 
     expect(exitCode).toBe(0);
     expect(stdout.join('')).not.toContain('"decision":"block"');
-    expect(stderr.join('')).toContain('NOT verified');
+    expect(stderr.join('')).toContain('NO PASS');
   });
 
   it('consumes one-shot bypass file and allows', async () => {
@@ -150,7 +150,7 @@ describe('stop-hook-runner protocol', () => {
     expect(fs.deleted).toContain(BYPASS_ONCE_PATH);
     expect(stdout.join('')).not.toContain('"decision":"block"');
     expect(stderr.join('')).toContain('BYPASS');
-    expect(stderr.join('')).toContain('NOT verified');
+    expect(stderr.join('')).toContain('NO PASS');
   });
 
   it('lets only the stop that removed the override skip the checks', async () => {
@@ -237,7 +237,7 @@ describe('stop-hook-runner protocol', () => {
     expect(payload.decision).toBe('block');
     expect(typeof payload.reason).toBe('string');
     expect(payload.reason.length).toBeGreaterThan(0);
-    expect(stderr.join('')).not.toContain('NOT verified - BYPASS');
+    expect(stderr.join('')).not.toContain('NO PASS - BYPASS');
   });
 
   it('allows when decision is not block and emits no block json', async () => {
@@ -272,7 +272,7 @@ describe('stop-hook-runner protocol', () => {
     expect(exitCode).toBe(0);
     const payload = JSON.parse(stdout.join('').trim()) as { decision: string; reason: string };
     expect(payload.decision).toBe('block');
-    expect(payload.reason).toContain('NOT verified');
+    expect(payload.reason).toContain('NO PASS');
     expect(payload.reason).toContain('guarded policy drift');
     expect(pins.files.get(pinName)).toBe(JSON.stringify(previousPins, null, 2));
   });
@@ -297,7 +297,7 @@ describe('stop-hook-runner protocol', () => {
 
     expect(exitCode).toBe(0);
     expect(stdout.join('')).not.toContain('"decision":"block"');
-    expect(stderr.join('')).toContain('NOT verified');
+    expect(stderr.join('')).toContain('NO PASS');
     expect(stderr.join('')).toContain('continuation already active');
     expect(pins.files.get(pinName)).toBe(JSON.stringify(previousPins, null, 2));
   });
@@ -371,7 +371,7 @@ describe('stop-hook-runner protocol', () => {
     const text = stderr.join('');
     const open = text.indexOf('[BEGIN UNTRUSTED TEXT');
     const close = text.indexOf('[END UNTRUSTED TEXT]');
-    expect(text.startsWith('VERIFIED (exit 0, stored receipt, not re-scanned)')).toBe(true);
+    expect(text.startsWith('Stored run record (exit 0, not re-scanned)')).toBe(true);
     expect(text.indexOf(tree)).toBeGreaterThan(open);
     expect(text.lastIndexOf(tree)).toBeLessThan(close);
     expect(open).toBeGreaterThan(-1);
@@ -422,7 +422,7 @@ describe('stop-hook-runner protocol', () => {
 
     expect(exitCode).toBe(0);
     expect(runEngineCalled).toBe(true);
-    expect(stderr.join('')).not.toContain('from a stored receipt');
+    expect(stderr.join('')).not.toContain('Stored run record');
   });
 
   it('does not compare pins across repositories in the same session', async () => {
@@ -507,7 +507,7 @@ describe('stop-hook-runner protocol', () => {
     );
 
     expect(exitCode).toBe(0);
-    expect(stderr.join('')).toContain('NOT verified');
+    expect(stderr.join('')).toContain('NO PASS');
     expect(stderr.join('')).toContain('session_id');
     expect(fs.writes.every((path) => !path.includes('..'))).toBe(true);
     expect(fs.writes.every((path) => !path.includes('/etc/passwd'))).toBe(true);
@@ -602,11 +602,11 @@ describe('stop-hook-runner fast path and session pins', () => {
     expect(await runStopHookFromStdin(sessionStop('session-weaken'), h.ports)).toBe(0);
     const stdout = h.stdout.join('');
     const stderr = h.stderr.join('');
-    expect(stderr).not.toContain('from a stored receipt');
-    expect(stderr).not.toContain('VERIFIED');
+    expect(stderr).not.toContain('Stored run record');
+    expect(stderr).not.toContain('No new accessibility barriers found by automated checks.');
     const payload = JSON.parse(stdout.trim()) as { decision: string; reason: string };
     expect(payload.decision).toBe('block');
-    expect(payload.reason.startsWith('NOT verified - guarded policy drift during this session')).toBe(true);
+    expect(payload.reason.startsWith('NO PASS - guarded policy drift during this session')).toBe(true);
     expect(payload.reason).toContain('drifted files: usabl.config.json');
     // The pins are kept, so retrying the stop cannot clear the evidence.
     expect(h.pins.files.get(pinName)).toBe(firstPins);
@@ -627,9 +627,9 @@ describe('stop-hook-runner fast path and session pins', () => {
 
     const stderr = h.stderr.join('');
     expect(h.stdout.join('')).not.toContain('"decision":"block"');
-    expect(stderr.startsWith('NOT verified - guarded policy drift during this session')).toBe(true);
+    expect(stderr.startsWith('NO PASS - guarded policy drift during this session')).toBe(true);
     expect(stderr).toContain('continuation already active');
-    expect(stderr).not.toContain('VERIFIED');
+    expect(stderr).not.toContain('No new accessibility barriers found by automated checks.');
     expect(h.pins.files.get(pinName)).toBe(firstPins);
   });
 
@@ -649,7 +649,7 @@ describe('stop-hook-runner fast path and session pins', () => {
     const stderr = h.stderr.join('');
     expect(h.engineRuns()).toBe(1);
     expect(h.stdout.join('')).not.toContain('"decision":"block"');
-    expect(stderr.startsWith('VERIFIED (exit 0, stored receipt, not re-scanned): this result comes from a stored receipt')).toBe(true);
+    expect(stderr.startsWith('Stored run record (exit 0, not re-scanned)')).toBe(true);
     expect(stderr).toContain('Guarded policy files match the session pins.');
     expect(stderr).toContain('usabl did not scan this change again on this stop.');
     expect(stderr).not.toContain('session drift not checked');
@@ -671,7 +671,7 @@ describe('stop-hook-runner fast path and session pins', () => {
     const stderr = h.stderr.join('');
     expect(h.engineRuns()).toBe(0);
     expect(stderr).toContain(
-      'A stored receipt does not record known limits, so any the scan had are not shown here; run usabl check to see them. You may stop.',
+      'A stored run record does not record known limits, so any the scan had are not shown here; run usabl check to see them. You may stop.',
     );
   });
 
@@ -685,7 +685,7 @@ describe('stop-hook-runner fast path and session pins', () => {
 
     const stderr = h.stderr.join('');
     expect(h.engineRuns()).toBe(0);
-    expect(stderr.startsWith('VERIFIED (exit 0, stored receipt, not re-scanned): this result comes from a stored receipt')).toBe(true);
+    expect(stderr.startsWith('Stored run record (exit 0, not re-scanned)')).toBe(true);
     // A verified fast allow with no notice writes nothing to stdout.
     expect(h.stdout.join('')).toBe('');
     expect(h.pins.files.get(pinName)).toBeDefined();
@@ -719,9 +719,9 @@ describe('stop-hook-runner fast path and session pins', () => {
     const stderr = h.stderr.join('');
     expect(h.engineRuns()).toBe(0);
     expect(h.stdout.join('')).not.toContain('"decision":"block"');
-    expect(stderr.startsWith('VERIFIED (exit 0, stored receipt, not re-scanned, session drift not checked): this result comes from a stored receipt')).toBe(true);
+    expect(stderr.startsWith('Stored run record (exit 0, not re-scanned, session drift not checked)')).toBe(true);
     expect(stderr).not.toContain('match the session pins');
-    const notice = stderr.indexOf('NOT verified - usabl did not use session pins for this stop because');
+    const notice = stderr.indexOf('NO PASS - usabl did not use session pins for this stop because');
     expect(notice).toBeGreaterThan(stderr.indexOf('[END UNTRUSTED TEXT]'));
     expect(stderr).toContain('pin fix: remove the directory.');
     expect(stderr.trimEnd().endsWith('[END UNTRUSTED TEXT]')).toBe(true);
@@ -741,7 +741,7 @@ describe('stop-hook-runner fast path and session pins', () => {
     expect(await runStopHookFromStdin(sessionStop('session-garbled'), h.ports)).toBe(0);
 
     const stderr = h.stderr.join('');
-    expect(stderr.startsWith('VERIFIED (exit 0, stored receipt, not re-scanned, session drift not checked): this result comes from a stored receipt')).toBe(true);
+    expect(stderr.startsWith('Stored run record (exit 0, not re-scanned, session drift not checked)')).toBe(true);
     expect(stderr).toContain('the session pin file does not hold pins usabl can read');
     expect(h.pins.files.get(pinName)).toBe('{not json');
     expect(h.pins.writes).toEqual([]);
@@ -759,8 +759,8 @@ describe('stop-hook-runner fast path and session pins', () => {
     expect(await runStopHookFromStdin(sessionStop('session-norecord'), h.ports)).toBe(0);
 
     const stderr = h.stderr.join('');
-    expect(stderr.startsWith('VERIFIED (exit 0, stored receipt, not re-scanned, session drift not checked): this result comes from a stored receipt')).toBe(true);
-    expect(stderr).toContain('NOT verified - usabl could not record session pins for this stop');
+    expect(stderr.startsWith('Stored run record (exit 0, not re-scanned, session drift not checked)')).toBe(true);
+    expect(stderr).toContain('NO PASS - usabl could not record session pins for this stop');
     expect(stderr).toContain('pin reason: the pin directory is full');
   });
 });
@@ -821,8 +821,8 @@ describe('stop-hook-runner session ids, carried values, and pin failures', () =>
 
     const stderr = h.stderr.join('');
     expect(h.engineRuns()).toBe(0);
-    expect(stderr.startsWith('VERIFIED (exit 0, stored receipt, not re-scanned, session drift not checked): this result comes from a stored receipt')).toBe(true);
-    expect(stderr).toContain('NOT verified - usabl did not use session pins for this stop');
+    expect(stderr.startsWith('Stored run record (exit 0, not re-scanned, session drift not checked)')).toBe(true);
+    expect(stderr).toContain('NO PASS - usabl did not use session pins for this stop');
     expect(stderr).toContain('no session id');
   });
 
@@ -832,8 +832,8 @@ describe('stop-hook-runner session ids, carried values, and pin failures', () =>
     expect(await runStopHookFromStdin(JSON.stringify({ session_id: '../../etc/passwd' }), h.ports)).toBe(0);
 
     const stderr = h.stderr.join('');
-    expect(stderr.startsWith('VERIFIED (exit 0, stored receipt, not re-scanned, session drift not checked): this result comes from a stored receipt')).toBe(true);
-    expect(stderr).toContain('NOT verified - usabl did not use session pins for this stop');
+    expect(stderr.startsWith('Stored run record (exit 0, not re-scanned, session drift not checked)')).toBe(true);
+    expect(stderr).toContain('NO PASS - usabl did not use session pins for this stop');
     expect(stderr).toContain('session id');
     expect(h.pins.writes).toEqual([]);
   });
@@ -843,7 +843,7 @@ describe('stop-hook-runner session ids, carried values, and pin failures', () =>
 
     await runStopHookFromStdin('{}', ports);
 
-    expect(stderr.join('').startsWith('VERIFIED (exit 0, session drift not checked): the gate verified')).toBe(true);
+    expect(stderr.join('').startsWith('No new accessibility barriers found by automated checks. (exit 0, session drift not checked)')).toBe(true);
   });
 
   it('prints a drifted guarded path that holds a line break and an instruction only inside the frame', async () => {
@@ -856,7 +856,7 @@ describe('stop-hook-runner session ids, carried values, and pin failures', () =>
 
     const payload = JSON.parse(stdout.join('').trim()) as { decision: string; reason: string };
     expect(payload.decision).toBe('block');
-    expect(payload.reason.startsWith('NOT verified - guarded policy drift during this session')).toBe(true);
+    expect(payload.reason.startsWith('NO PASS - guarded policy drift during this session')).toBe(true);
     expect(payload.reason).toContain(INJECTED);
     expect(onlyInsideFrames(payload.reason, INJECTED)).toBe(true);
     expect(onlyInsideFrames(payload.reason, 'policy/a.json')).toBe(true);
@@ -913,7 +913,7 @@ describe('stop-hook-runner session ids, carried values, and pin failures', () =>
     await runStopHookFromStdin(JSON.stringify({ session_id: 'session-error' }), ports);
 
     const text = stderr.join('');
-    expect(text.startsWith('NOT verified - stop hook error')).toBe(true);
+    expect(text.startsWith('NO PASS - stop hook error')).toBe(true);
     expect(text).toContain(INJECTED);
     expect(onlyInsideFrames(text, INJECTED)).toBe(true);
   });
@@ -928,7 +928,7 @@ describe('stop-hook-runner session ids, carried values, and pin failures', () =>
     await runStopHookFromStdin(JSON.stringify({ session_id: 'session-parse-error' }), ports);
 
     const reason = (JSON.parse(stdout.join('').trim()) as { reason: string }).reason;
-    expect(reason.startsWith('NOT verified - approval required')).toBe(true);
+    expect(reason.startsWith('NO PASS - approval required')).toBe(true);
     expect(reason).toContain(INJECTED);
     expect(onlyInsideFrames(reason, INJECTED)).toBe(true);
   });
@@ -948,9 +948,9 @@ describe('stop-hook-runner session ids, carried values, and pin failures', () =>
     await runStopHookFromStdin(stdin, h.ports);
 
     const text = h.stderr.join('');
-    expect(text.startsWith('VERIFIED (exit 0, stored receipt, not re-scanned): this result comes from a stored receipt')).toBe(true);
+    expect(text.startsWith('Stored run record (exit 0, not re-scanned)')).toBe(true);
     expect(text).toContain('Guarded policy files match the session pins.');
-    expect(text).toContain('NOT verified - usabl could not record session pins for this stop');
+    expect(text).toContain('NO PASS - usabl could not record session pins for this stop');
     expect(text).toContain('the next stop compares against the older pins');
     expect(h.pins.files.get(pinName)).toBe(firstPins);
   });
@@ -980,8 +980,8 @@ describe('stop-hook-runner session ids, carried values, and pin failures', () =>
       expect(await runStopHookFromStdin(stdin, h.ports)).toBe(0);
 
       const text = h.stderr.join('');
-      expect(text).not.toContain('VERIFIED (');
-      expect(text.startsWith('NOT verified - stop hook error')).toBe(true);
+      expect(text).not.toContain('No new accessibility barriers found by automated checks. (');
+      expect(text.startsWith('NO PASS - stop hook error')).toBe(true);
       expect(h.pins.files.get(pinName)).toBe(before);
     });
   }
@@ -1037,6 +1037,6 @@ describe('stop-hook-runner while the run has not finished', () => {
 
     finish(baseResult({ verdict: 'verified' }));
     expect(await stop).toBe(0);
-    expect(stderr.join('')).toContain('VERIFIED');
+    expect(stderr.join('')).toContain('No new accessibility barriers found by automated checks.');
   });
 });

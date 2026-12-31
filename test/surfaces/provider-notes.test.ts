@@ -54,7 +54,7 @@ const WITHOUT_NOTES = result([screen('settings', []), screen('home')]);
 describe('provider notes on the surfaces', () => {
   it('prints each note in the terminal summary as a disclosure that does not block, beside a verified verdict', () => {
     const text = formatSummary(WITH_NOTE);
-    expect(text).toContain('VERIFIED');
+    expect(text).toContain('No new accessibility barriers found by automated checks.');
     expect(text).toContain('  disclosed, does not block: 1 note(s)');
     expect(text).toContain(`    settings: ${NOTE.ref}: ${NOTE.reason}`);
     expect(text).not.toContain('not evaluated');
@@ -88,7 +88,8 @@ describe('provider notes on the surfaces', () => {
   it('lets a verified stop through with the note framed after the allow line, and leaves a stop with no notes as it was', () => {
     const decision = evaluateStopDecision(WITH_NOTE, { stopHookActive: false });
     expect(decision.block).toBe(false);
-    expect(decision.message).toContain('the gate verified this change. You may stop.');
+    expect(decision.message).toContain('No new accessibility barriers found by automated checks.');
+    expect(decision.message).toContain('You may stop.\nCheck by hand');
     expect(decision.message).toContain('disclosed, does not block: settings: provider:rhds-rulepack/out-of-document');
     const plain = evaluateStopDecision(WITHOUT_NOTES, { stopHookActive: false });
     expect(plain.message).not.toContain('disclosed');

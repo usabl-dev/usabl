@@ -188,7 +188,7 @@ describe('Codex mode stdout is empty or one JSON object with decision, reason, o
     const h = harness();
     expect(await runStopHookFromStdin(input(false), h.ports, CODEX)).toBe(0);
     expect(codexAnswer(h.stdout())).toBeNull();
-    expect(h.stderr()).toContain('VERIFIED (exit 0)');
+    expect(h.stderr()).toContain('No new accessibility barriers found by automated checks. (exit 0)');
   });
 
   it('an allow with a notice writes one systemMessage', async () => {
@@ -196,7 +196,7 @@ describe('Codex mode stdout is empty or one JSON object with decision, reason, o
     expect(await runStopHookFromStdin(input(false), h.ports, CODEX)).toBe(0);
     const answer = codexAnswer(h.stdout());
     expect(Object.keys(answer ?? {})).toEqual(['systemMessage']);
-    expect(String(answer?.['systemMessage'])).toContain('NOT verified - BYPASS consumed');
+    expect(String(answer?.['systemMessage'])).toContain('NO PASS - BYPASS consumed');
   });
 
   it('a failed run fails open with one systemMessage', async () => {
@@ -235,7 +235,7 @@ describe('Codex mode stdout is empty or one JSON object with decision, reason, o
     await settle();
     const answer = codexAnswer(h.stdout());
     expect(Object.keys(answer ?? {}).sort()).toEqual(['decision', 'reason']);
-    expect(String(answer?.['reason']).startsWith('NOT verified - usabl ran out of time')).toBe(true);
+    expect(String(answer?.['reason']).startsWith('NO PASS - usabl ran out of time')).toBe(true);
     expect(deadline.state.ended).toBe(1);
   });
 
@@ -292,8 +292,8 @@ describe('Codex mode plans to Codex limits', () => {
 
 // The parts of the Codex deadline message, typed out in full.
 const OUT_OF_TIME =
-  "NOT verified - usabl ran out of time: this stop took longer than usabl's own limit of 570 seconds, " +
-  'so usabl stopped the check before it could check the change. Nothing is proven about this change, and no receipt was saved.';
+  "NO PASS - usabl ran out of time: this stop took longer than usabl's own limit of 570 seconds, " +
+  'so usabl stopped the check before it could check the change. Nothing is proven about this change, and no run record was saved.';
 const NEXT = 'Next: narrow the change and stop again, or run usabl check by hand, or raise the limit in the hook settings. ';
 const TRUST_AGAIN = 'Codex treats a changed hook as a new one: it skips the hook until each developer trusts it again with /hooks in Codex.';
 // The step for a command that sets no limit. It names the missing variable, and it names no file,
@@ -433,7 +433,7 @@ describe('Codex mode names only Codex in what it prints', () => {
       const h = harness();
       expect(await runStopHookFromStdin(input(false, sessionId), h.ports, CODEX)).toBe(0);
       const text = h.stdout() + h.stderr();
-      expect(text).toContain('NOT verified - usabl did not use session pins for this stop');
+      expect(text).toContain('NO PASS - usabl did not use session pins for this stop');
       expectNoOtherHost(text);
       expect(text).toContain('Codex sends session_id');
     }
@@ -523,7 +523,7 @@ describe('Codex mode never reads CLAUDE_PROJECT_DIR', () => {
     expect(h.base.cwd()).toBe(other);
     expect(await runStopHookFromStdin(input(false), h.ports)).toBe(0);
     expect(h.stdout()).not.toContain('"decision":"block"');
-    expect(h.stderr()).toContain('VERIFIED');
+    expect(h.stderr()).toContain('No new accessibility barriers found by automated checks.');
   });
 
   it('says nothing about CLAUDE_PROJECT_DIR when it names a folder outside any repository', async () => {

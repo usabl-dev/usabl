@@ -88,7 +88,7 @@ async function readRootConfigBytes(): Promise<Buffer | null> {
 
 // What a check says when it saves no receipt because it planned with another config.
 const NO_RECEIPT_OTHER_CONFIG =
-  'saved no receipt for this run. It planned with a config other than usabl.config.json at the repository ' +
+  'saved no run record for this run. It planned with a config other than usabl.config.json at the repository ' +
   'root, the file the Stop hook plans from, so its result cannot answer a stop. The verdict of this run stands. ' +
   'The next stop runs its own check.';
 

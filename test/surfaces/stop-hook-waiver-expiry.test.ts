@@ -130,7 +130,7 @@ async function stopAt(fs: MemoryFs, now: string, tree = 'tree-a', changed = UI_E
 }
 
 // The fast path's first line on main. A full run never prints it.
-const FAST_PATH = 'VERIFIED (exit 0, stored receipt, not re-scanned';
+const FAST_PATH = 'Stored run record (exit 0, not re-scanned';
 
 function blockOf(stop: Stop): { decision?: string; reason?: string } {
   return JSON.parse(stop.stdout.trim().split('\n')[0] ?? '{}') as { decision?: string; reason?: string };
@@ -177,16 +177,16 @@ describe('stop hook fast path and waiver expiry', () => {
 });
 
 describe('the stop hook says why a stored receipt did not verify', () => {
-  const NOT_VERIFIED_NOTICE = 'The stored receipt for this tree did not verify, so this stop ran a full check';
+  const RECORD_NOTICE = 'The stored run record for this tree did not verify, so this stop ran a full check';
 
   it('names the waiver that ended when the receipt for the same tree stops standing', async () => {
     const fs = new MemoryFs();
     await stopAt(fs, MINTED);
     const after = await stopAt(fs, EXPIRES);
     expect(blockOf(after).decision).toBe('block');
-    expect(after.stderr).toContain(NOT_VERIFIED_NOTICE);
+    expect(after.stderr).toContain(RECORD_NOTICE);
     expect(after.stderr).toContain(
-      `a waiver this receipt relied on ended at ${EXPIRES}, so the accessibility barrier it waived counts again`,
+      `a waiver this run record relied on ended at ${EXPIRES}, so the accessibility barrier it waived counts again`,
     );
   });
 
@@ -202,9 +202,9 @@ describe('the stop hook says why a stored receipt did not verify', () => {
     const next = await stopAt(fs, '2026-04-01T00:00:00.000Z');
     expect(next.engineRuns).toBe(1);
     const message = (JSON.parse(next.stdout.trim()) as { systemMessage?: string }).systemMessage ?? '';
-    expect(message.startsWith('VERIFIED')).toBe(true);
-    expect(message).toContain(NOT_VERIFIED_NOTICE);
-    expect(message).toContain('a different usabl engine minted the receipt');
+    expect(message.startsWith('1 new accessibility barrier found, accepted until 2026-06-01. It does not block.')).toBe(true);
+    expect(message).toContain(RECORD_NOTICE);
+    expect(message).toContain('a different usabl engine minted the run record');
   });
 
   it('stays quiet when the receipt did not verify only because the files changed', async () => {
@@ -215,7 +215,7 @@ describe('the stop hook says why a stored receipt did not verify', () => {
     const next = await stopAt(fs, '2026-04-01T00:00:00.000Z', 'tree-b');
     expect(next.engineRuns).toBe(1);
     expect(next.stdout).toBe('');
-    expect(next.stderr).not.toContain(NOT_VERIFIED_NOTICE);
+    expect(next.stderr).not.toContain(RECORD_NOTICE);
   });
 
   it('adds no notice and stays quiet when the run after the receipt is idle', async () => {
@@ -228,7 +228,7 @@ describe('the stop hook says why a stored receipt did not verify', () => {
     const next = await stopAt(fs, EXPIRES, 'tree-a', []);
     expect(next.engineRuns).toBe(1);
     expect(next.stderr.startsWith('NO VERDICT: IDLE')).toBe(true);
-    expect(next.stderr).not.toContain(NOT_VERIFIED_NOTICE);
+    expect(next.stderr).not.toContain(RECORD_NOTICE);
     expect(next.stdout).toBe('');
   });
 });

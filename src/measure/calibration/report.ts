@@ -18,7 +18,7 @@ import type { Capture, CaptureBasis, CapturedStep, CaptureOutcome } from './sour
 
 export const CALIBRATION_REPORT_PATH = '.usabl/calibration.json';
 export const CALIBRATION_SCHEMA = 'usabl.calibration.v1';
-const NOTE = 'measurement only: no verdict minted, no receipt written, nothing gated';
+const NOTE = 'measurement only: no verdict minted, no run record written, nothing gated';
 
 /** Each source runs the corpus this many times, so the two-run bound is measured. More is refused. */
 export const CALIBRATION_RUNS = 2;

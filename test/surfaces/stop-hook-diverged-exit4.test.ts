@@ -44,7 +44,7 @@ describe('evaluateStopDecision on exit 4 with diverged guarded policy', () => {
       { stopHookActive: false },
     );
     expect(decision.block).toBe(true);
-    expect(decision.message.startsWith('NO VERDICT: RUN FAILED (exit 4): NOT verified.')).toBe(true);
+    expect(decision.message.startsWith('NO VERDICT: RUN FAILED (exit 4): NO PASS.')).toBe(true);
     expect(decision.message).toContain('approval');
     expect(decision.message).toContain('Do not edit those files to clear this block.');
     expect(decision.message).toContain('usabl bypass');
@@ -63,12 +63,12 @@ describe('evaluateStopDecision on exit 4 with diverged guarded policy', () => {
     expect(decision.message).toContain('usabl.routes.json');
   });
 
-  it('lets one continuation through, marked NOT verified, and still names the files', () => {
+  it('lets one continuation through, marked NO PASS, and still names the files', () => {
     const decision = evaluateStopDecision(baseResult({ dirtyGuardedPaths: ['.usabl-waivers.json'] }), {
       stopHookActive: true,
     });
     expect(decision.block).toBe(false);
-    expect(decision.message).toContain('NOT verified');
+    expect(decision.message).toContain('NO PASS');
     expect(decision.message).toContain('continuation already active');
     expect(decision.message).toContain('.usabl-waivers.json');
   });
@@ -85,7 +85,7 @@ describe('evaluateStopDecision on exit 4 with diverged guarded policy', () => {
       { stopHookActive: false },
     );
     expect(decision.block).toBe(true);
-    expect(decision.message.startsWith('UNRECOGNIZED VERDICT (exit 4): NOT verified. ')).toBe(true);
+    expect(decision.message.startsWith('UNRECOGNIZED VERDICT (exit 4): NO PASS. ')).toBe(true);
   });
 });
 

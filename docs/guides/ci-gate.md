@@ -230,7 +230,7 @@ With no gate workflow, a trigger usabl cannot read, or a gate file it cannot rea
 or a file it has no permission to read), they check `main` and say in each line that they
 assumed it. A check on an assumed `main` passes only when there is no gate file and GitHub
 reports `main` as the default branch. When GitHub reports another default branch, or cannot
-say which one it is, the check is not verified and exits 2: it names both branches when it
+say which one it is, the check is inconclusive and exits 2: it names both branches when it
 can, and the next step.
 
 A branch a gate names passes only when GitHub reports that branch as the default branch. When
@@ -259,10 +259,10 @@ does not use the protection on `main`, so both say what the row says.
 
 | What usabl reads                                                   | `usabl install --branch-rule`          | `usabl doctor` branch protection |
 | ------------------------------------------------------------------ | -------------------------------------- | -------------------------------- |
-| The gate names GitHub's default branch                             | exit 0, verified                       | wired                            |
+| The gate names GitHub's default branch                             | exit 0, confirmed                       | wired                            |
 | The gate names a branch that is not the default                    | exit 2, cannot verify                  | drifted                          |
 | The gate names a branch, and usabl cannot read the default branch  | exit 2, cannot verify                  | unknown                          |
-| No gate file, and GitHub reports `main` as the default             | exit 0, verified (`main` assumed)      | wired                            |
+| No gate file, and GitHub reports `main` as the default             | exit 0, confirmed (`main` assumed)      | wired                            |
 | No gate file, and GitHub reports another default branch            | exit 2, cannot verify (`main` assumed) | unknown                          |
 | No gate file, and usabl cannot read the default branch             | exit 2, cannot verify (`main` assumed) | unknown                          |
 | A folder, an unreadable file, or a trigger usabl cannot read       | exit 2, cannot verify (`main` assumed) | unknown                          |
@@ -549,8 +549,8 @@ list it for that screen, using the line the gap gives:
 ```
 
 A listed region is a known limit, not a gap. Every result of a scan says `with known limits` and
-lists the region. A stop that the stop hook allows from a stored receipt does not scan, and a
-receipt records no known limits, so that line says plain `VERIFIED (exit 0, stored receipt, not
+lists the region. A stop that the stop hook allows from a stored run record does not scan, and a
+run record lists no known limits, so that line says plain `Stored run record (exit 0, not
 re-scanned)` and says to run `usabl check` to see them. One listing line covers every region with
 that name on the screen. In CI the gate reads the listing from the trusted ref. `checkPage` reads
 it from the working tree, also in CI, so a pull request's own Playwright test sees a listing the
@@ -741,7 +741,7 @@ sandbox cannot start, the run is not a pass.
 
 | Exit | What it means                                                                                                                                                   | For the CI step                 |
 | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| 0    | Pass. The accessibility verdict is verified, or no UI file changed, and no guarded file changed.                                                                | Pass                            |
+| 0    | Pass. No accessibility barrier blocks, or no UI file changed, and no guarded file changed.                                                                | Pass                            |
 | 1    | Regression. The change adds accessibility barriers.                                                                                                             | Block: the step fails           |
 | 2    | Accessibility passes, but a guarded file changed. The script cannot see owner approvals. | Block the step pending approval |
 | 3    | Coverage was incomplete or the changed requirements do not load. | Block the step until fixed |
@@ -1827,7 +1827,7 @@ own image, with Chromium and expects exit 1; it has not run yet. Exit 2
 names each guarded path usabl decided from, including a requirements file that only the
 `requirements` key guards. The `SHELLOPTS` cases `onecmd` and `noexec` under bash, and tracing
 with a `PS4` that runs a command, are not closed, as the sections above say. A real-browser test
-runs it on the self-gate screen for exit 0 (verified) and on the same screen with a field's label
+runs it on the self-gate screen for exit 0 (pass) and on the same screen with a field's label
 taken away for exit 1 (a regression). The script passes
 shellcheck as POSIX sh, and a test checks that the copy in this guide is the file. It has not run
 on any hosted CI, GitHub's included, and not under dash, BusyBox ash, or macOS. In the example

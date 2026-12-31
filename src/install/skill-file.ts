@@ -4,7 +4,7 @@
  * paths and bytes, and this module holds the one contract they all follow, so a host cannot
  * drift from it.
  * Each skill is a whole-file draft, like the overlay generator: absent path, write the complete
- * file; identical file, no-op; a file that differs, refuse. The paths are usabl-owned, but a
+ * file; identical file, no-op; known earlier draft, update; any other file, refuse. The paths are usabl-owned, but a
  * differing file may be an operator edit or an older engine version, and proving a lossless
  * merge of an arbitrary skill file from text alone is not something this generator claims.
  * A refusal that names the file and the manual step is safer than clobbering operator work.
@@ -13,6 +13,16 @@
  */
 import type { InstallFs, InstallResult } from './index.js';
 import { LEGACY_USABL_RUN, USABL_RUN } from './usabl-command.js';
+
+export function previousFixText(draft: string): string {
+  return draft
+    .replace('If nothing blocks, quote the result and “Check by hand”, including known barriers and waivers.',
+      'If the verdict is verified, there is nothing to fix. Say so and stop.')
+    .replace('and read the result. Repeat until nothing blocks,',
+      'and confirm the verdict moved toward verified. Repeat until it is verified,')
+    .replace('Run the check again after a fix.',
+      'Applying a fix here does not mark the work verified; re-running the check does.');
+}
 
 // A skill descriptor names one whole-file skill: where it lives, its canonical bytes, and a
 // short human name used in report and refusal messages. The plan and write functions are
@@ -23,6 +33,8 @@ export interface SkillDescriptor {
   humanName: string;
   // Bytes an earlier release wrote that ran the old npx form. Such a file is rewritten.
   legacyContents: readonly string[];
+  // The 0.3.1 draft used the current command with earlier report wording.
+  previousContents: string;
   // The command that installs this skill. A refusal names it as the manual step, so each host
   // points the operator at its own install flag.
   installCommand: string;
@@ -30,7 +42,7 @@ export interface SkillDescriptor {
 
 export type SkillPlan =
   | { action: 'write'; path: string; draft: string; humanName: string }
-  | { action: 'rewrite'; path: string; draft: string; humanName: string }
+  | { action: 'rewrite' | 'report'; path: string; draft: string; humanName: string }
   | { action: 'already-wired'; path: string; humanName: string }
   | { action: 'refuse'; path: string; humanName: string };
 
@@ -44,8 +56,11 @@ export async function planSkill(fs: InstallFs, skill: SkillDescriptor): Promise<
     // Byte-identical to the canonical skill: nothing to do.
     return { action: 'already-wired', path: skill.path, humanName: skill.humanName };
   }
+  if (existing === skill.previousContents) {
+    return { action: 'report', path: skill.path, draft: skill.contents, humanName: skill.humanName };
+  }
   if (skill.legacyContents.includes(existing)) {
-    // The skill the previous release wrote, which ran the old npx form. It is usabl's own.
+    // This older skill ran the npx form.
     return { action: 'rewrite', path: skill.path, draft: skill.contents, humanName: skill.humanName };
   }
   // Present but different. It could be an operator edit or an older engine version; either
@@ -73,14 +88,15 @@ export async function writeSkill(fs: InstallFs, plan: SkillPlan, installCommand:
       message: `Wrote ${plan.path} with the ${plan.humanName} skill. Review this draft before you merge it.`,
     };
   }
-  if (plan.action === 'rewrite') {
+  if (plan.action === 'rewrite' || plan.action === 'report') {
     await fs.writeFile(plan.path, plan.draft);
     return {
       exitCode: 0,
       action: 'written',
       path: plan.path,
-      message:
-        `Rewrote ${plan.path}: the old ${plan.humanName} skill ran "${LEGACY_USABL_RUN}", which downloads a package when usabl is not installed. ` +
+      message: plan.action === 'report'
+        ? `Updated the 0.3.1 skill in ${plan.path} to include “Check by hand”. Review the diff before you merge it.`
+        : `Rewrote ${plan.path}: the old ${plan.humanName} skill ran "${LEGACY_USABL_RUN}", which downloads a package when usabl is not installed. ` +
         `It now runs "${USABL_RUN}", which never downloads. Review the diff before you merge it.`,
     };
   }
@@ -112,7 +128,7 @@ export async function installSkills(fs: InstallFs, skills: readonly SkillDescrip
     const plan = await planSkill(fs, skill);
     const result = await writeSkill(fs, plan, skill.installCommand);
     results.push(result);
-    if (plan.action === 'rewrite') {
+    if (plan.action === 'rewrite' || plan.action === 'report') {
       rewritten.push(result);
     }
   }

@@ -111,7 +111,7 @@ describe('saveReceipt through the real receipt file system', () => {
     if (saved.status !== 'refused') {
       throw new Error('expected a refusal');
     }
-    expect(saved.message).toContain('did not save the receipt');
+    expect(saved.message).toContain('did not save the run record');
     expect(saved.message).toContain('symbolic link');
     expect(saved.message).toContain('To fix:');
   });
@@ -179,8 +179,8 @@ describe('Stop hook with a symbolic link at the receipt path', () => {
     expect(await readFile(target, 'utf8')).toBe('keep me');
     expect(stdout.join('')).not.toContain('"decision":"block"');
     const text = stderr.join('');
-    expect(text).toContain('VERIFIED');
-    expect(text).toContain('did not save the receipt');
+    expect(text).toContain('No new accessibility barriers found by automated checks.');
+    expect(text).toContain('did not save the run record');
     expect(text).not.toContain('stop hook error');
   });
 });
@@ -207,7 +207,7 @@ describe('A receipt save that fails for another reason', () => {
     );
     expect(saved.status).toBe('refused');
     const message = saved.status === 'refused' ? saved.message : '';
-    expect(message.startsWith('NOT saved - usabl did not save the receipt for this run')).toBe(true);
+    expect(message.startsWith('NOT saved - usabl did not save the run record for this run')).toBe(true);
     expect(message).toContain('The verdict of this run stands');
     const frameStart = message.indexOf('[BEGIN UNTRUSTED TEXT');
     expect(frameStart).toBeGreaterThan(0);
@@ -262,9 +262,9 @@ describe('A receipt save that fails for another reason', () => {
 
     const text = stderr.join('');
     // The temporary repository records no trusted branch, so the line also carries that warning.
-    expect(text.startsWith(`VERIFIED (exit 0, ${NO_TRUSTED_BRANCH_WARNING}): `)).toBe(true);
+    expect(text.startsWith(`No new accessibility barriers found by automated checks. (exit 0, ${NO_TRUSTED_BRANCH_WARNING})\n`)).toBe(true);
     expect(text).not.toContain('stop hook error');
-    expect(text.indexOf('NOT saved - usabl did not save the receipt')).toBeGreaterThan(0);
+    expect(text.indexOf('NOT saved - usabl did not save the run record')).toBeGreaterThan(0);
     const payload = JSON.parse(stdout.join('').trim()) as { systemMessage?: string };
     expect(payload.systemMessage).toBe(text.trimEnd());
   });

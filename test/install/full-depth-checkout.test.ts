@@ -172,7 +172,12 @@ describe('the gate drafts that fetched the base commit with depth 1', () => {
         // The whole if block as the draft before this change wrote it: one line, with depth 1.
         const block = /( {10}if ! git cat-file -e "\$\{BASE_SHA\}\^\{commit\}" 2> \/dev\/null; then\n)[^]*?( {10}fi\n)/u;
         expect(current).toMatch(block);
-        const before = pinEngineRef(current.replace(block, `$1${DEPTH_ONE}$2`), OTHER_SHA);
+        // Changing only the fetch leaves the new log messages. No released draft had that mix.
+        const partial = current.replace(block, `$1${DEPTH_ONE}$2`);
+        expect(gate.classify(pinEngineRef(partial, OTHER_SHA))).toBe('drifted');
+        const previous = earlierForm(current, LATEST_GATE_TEXT);
+        expect(previous).toContain(DEPTH_ONE);
+        const before = pinEngineRef(previous, OTHER_SHA);
         expect(gate.classify(before)).toBe('wired');
         const fs = memoryFs({ ...APP, ...(submodules ? { '.gitmodules': '[submodule "x"]\n\tpath = x\n\turl = ../x.git\n' } : {}), [gate.path]: before });
         const result = await gate.install(fs, FILLED, NO_GIT);

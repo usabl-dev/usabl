@@ -138,7 +138,7 @@ describe('whole commands', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
     const stderr = vi.fn();
     const result = await runCheckCommand(parseCliArgs(['check']), { stderr });
     expect(result).toMatchObject({ exitCode: 4, result: null, written: ['.usabl/receipt.json'] });
-    expect(result.stdout).toContain('VERIFIED');
+    expect(result.stdout).toContain('No new accessibility barriers found by automated checks.');
     expect(result.stderr).toContain('close failed');
     expect(result.stderr).not.toContain('private');
     expect(stderr).toHaveBeenCalledWith(result.stderr);

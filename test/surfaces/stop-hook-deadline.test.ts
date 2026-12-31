@@ -240,10 +240,10 @@ describe('the Stop hook deadline', () => {
     expect(objects).toHaveLength(1);
     expect(objects[0]?.['decision']).toBe('block');
     const reason = String(objects[0]?.['reason']);
-    expect(reason.startsWith('NOT verified - usabl ran out of time')).toBe(true);
+    expect(reason.startsWith('NO PASS - usabl ran out of time')).toBe(true);
     expect(reason).toContain('570 seconds');
     expect(reason).toContain('600 seconds');
-    expect(reason).toContain('Nothing is proven about this change, and no receipt was saved.');
+    expect(reason).toContain('Nothing is proven about this change, and no run record was saved.');
     expect(reason).toContain('narrow the change');
     expect(reason).toContain('run usabl check by hand');
     expect(reason).toContain('raise the limit in the hook settings');
@@ -251,7 +251,7 @@ describe('the Stop hook deadline', () => {
     expect(reason).not.toContain('let this stop through');
     expect(h.fs.writes).not.toContain(RECEIPT_PATH);
     expect(await h.fs.readFile(RECEIPT_PATH)).toBeNull();
-    expect(h.stderr.join('')).not.toContain('VERIFIED');
+    expect(h.stderr.join('')).not.toContain('No new accessibility barriers found by automated checks.');
     // The scan is stopped and the process ends, so the assistant gets the answer in time.
     expect(h.browserClosed.count).toBeGreaterThanOrEqual(1);
     expect(deadline.state.ended).toBe(1);
@@ -273,10 +273,10 @@ describe('the Stop hook deadline', () => {
     expect(objects).toHaveLength(1);
     expect(objects[0]?.['decision']).toBeUndefined();
     const message = String(objects[0]?.['systemMessage']);
-    expect(message.startsWith('NOT verified - usabl ran out of time')).toBe(true);
+    expect(message.startsWith('NO PASS - usabl ran out of time')).toBe(true);
     expect(message).toContain('usabl let this stop through without blocking again (continuation already active).');
-    expect(message).toContain('Nothing is proven about this change, and no receipt was saved.');
-    expect(h.stderr.join('')).toContain('NOT verified - usabl ran out of time');
+    expect(message).toContain('Nothing is proven about this change, and no run record was saved.');
+    expect(h.stderr.join('')).toContain('NO PASS - usabl ran out of time');
     expect(await h.fs.readFile(RECEIPT_PATH)).toBeNull();
     expect(deadline.state.ended).toBe(1);
   });
@@ -316,7 +316,7 @@ describe('the Stop hook deadline', () => {
     const objects = stdoutObjects(h.stdout);
     expect(objects).toHaveLength(1);
     const followup = String(objects[0]?.['followup_message']);
-    expect(followup.startsWith('NOT verified - usabl ran out of time')).toBe(true);
+    expect(followup.startsWith('NO PASS - usabl ran out of time')).toBe(true);
     expect(followup).toContain('.cursor/hooks.json');
     // To raise the limit, the reinstall makes the adapter script pass the new timeout. The
     // environment Cursor runs in is never the place to set it.
@@ -358,7 +358,7 @@ describe('the Stop hook deadline', () => {
       await settle();
       const answer = stdoutObjects(h.stdout)[0] ?? {};
       const text = String(answer['reason'] ?? answer['followup_message']);
-      expect(text.startsWith('NOT verified - usabl ran out of time')).toBe(true);
+      expect(text.startsWith('NO PASS - usabl ran out of time')).toBe(true);
       expect(text).not.toContain('install --claude again');
     }
   });
@@ -411,7 +411,7 @@ describe('the Stop hook deadline and an answer already being written', () => {
     await settle();
 
     expect(await h.fs.readFile(RECEIPT_PATH)).not.toBeNull();
-    expect(h.stderr.join('')).toContain('VERIFIED');
+    expect(h.stderr.join('')).toContain('No new accessibility barriers found by automated checks.');
     expect(h.stderr.join('')).not.toContain('ran out of time');
     expect(h.stdout.join('')).not.toContain('ran out of time');
   });
@@ -419,7 +419,7 @@ describe('the Stop hook deadline and an answer already being written', () => {
   it('writes one answer when the deadline comes while the check is writing its own block', async () => {
     const deadline = fakeDeadline('600');
     const h = harness(deadline);
-    h.ports.evaluateDecision = () => ({ block: true, message: 'NOT verified - a check block.' });
+    h.ports.evaluateDecision = () => ({ block: true, message: 'NO PASS - a check block.' });
     const stdoutWrite = h.ports.stdoutWrite;
     h.ports.stdoutWrite = async (text: string) => {
       deadline.fire();
@@ -431,13 +431,13 @@ describe('the Stop hook deadline and an answer already being written', () => {
 
     const objects = stdoutObjects(h.stdout);
     expect(objects).toHaveLength(1);
-    expect(objects[0]).toEqual({ decision: 'block', reason: 'NOT verified - a check block.' });
+    expect(objects[0]).toEqual({ decision: 'block', reason: 'NO PASS - a check block.' });
   });
 
   it('ends the process in time when the check started its answer and never finished it', async () => {
     const deadline = fakeDeadline('600');
     const h = harness(deadline);
-    h.ports.evaluateDecision = () => ({ block: true, message: 'NOT verified - a check block.' });
+    h.ports.evaluateDecision = () => ({ block: true, message: 'NO PASS - a check block.' });
     const stdoutWrite = h.ports.stdoutWrite;
     h.ports.stdoutWrite = async (text: string) => {
       await stdoutWrite(text);
@@ -462,7 +462,7 @@ describe('the Stop hook deadline and an answer already being written', () => {
 
     const run = runStopHookFromStdin(JSON.stringify({ session_id: 'deadline-7' }), h.ports);
     await settle();
-    expect(h.stderr.join('')).toContain('VERIFIED');
+    expect(h.stderr.join('')).toContain('No new accessibility barriers found by automated checks.');
     expect(deadline.state.ended).toBe(0);
 
     // The deadline comes while the browser is still closing. The answer is written, so the
@@ -549,7 +549,7 @@ describe('the waits after the deadline fit the time left', () => {
   it('shrinks both waits when the check was already answering', async () => {
     const deadline = fakeDeadline('40');
     const h = harness(deadline);
-    h.ports.evaluateDecision = () => ({ block: true, message: 'NOT verified - a check block.' });
+    h.ports.evaluateDecision = () => ({ block: true, message: 'NO PASS - a check block.' });
     const stdoutWrite = h.ports.stdoutWrite;
     h.ports.stdoutWrite = async (text: string) => {
       await stdoutWrite(text);

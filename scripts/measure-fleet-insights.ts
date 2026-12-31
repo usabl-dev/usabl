@@ -14,7 +14,7 @@ import { runMeasurementOnly, type MeasurementInput, type MeasurementReport } fro
 import { neutralize } from '../src/primitives/neutralize.js';
 import { redactSecrets } from '../src/surfaces/scrub.js';
 
-const NOTE = 'measurement-only: no verdict minted, no receipt written, nothing gated';
+const NOTE = 'measurement-only: no verdict minted, no run record written, nothing gated';
 
 function sanitizeGapReason(reason: string): string {
   return neutralize(redactSecrets(reason));

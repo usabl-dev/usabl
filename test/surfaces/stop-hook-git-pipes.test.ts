@@ -93,8 +93,8 @@ describe.skipIf(!CAN_RUN)('a named pipe that git reads', () => {
       expect(run.exitMs!).toBeLessThan(HOST_LIMIT_SECONDS * 1000);
       const answer = answerOf(run);
       expect(answer?.['decision']).toBe('block');
-      expect(String(answer?.['reason'])).toMatch(/^NOT verified - usabl ran out of time/u);
-      expect(run.stdout + run.stderr).not.toContain('VERIFIED');
+      expect(String(answer?.['reason'])).toMatch(/^NO PASS - usabl ran out of time/u);
+      expect(run.stdout + run.stderr).not.toContain('No new accessibility barriers found by automated checks.');
       expect(left, 'processes the stop left running in the repository').toEqual([]);
     }, 60_000);
   }

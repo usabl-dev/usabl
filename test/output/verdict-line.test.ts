@@ -27,8 +27,14 @@ const baseResult = (over: Partial<Result>): Result => ({
   ...over,
 });
 
+it.each(['screens', 'findings'])('ignores a non-array %s list in a supplied result', field => {
+  const line = describeVerdict(baseResult({ [field]: { length: 1 } }));
+  expect(line.report?.heading).toBe('Check by hand');
+  expect(line.report?.screens).toEqual([]);
+});
+
 const STATES: Array<{ name: string; result: Result; word: string; exit: number }> = [
-  { name: 'verified', result: baseResult({}), word: 'VERIFIED', exit: 0 },
+  { name: 'verified', result: baseResult({}), word: 'No new accessibility barriers found by automated checks.', exit: 0 },
   { name: 'regression', result: baseResult({ verdict: 'regression', exitCode: 1 }), word: 'REGRESSION', exit: 1 },
   { name: 'not_covered', result: baseResult({ verdict: 'not_covered', exitCode: 3 }), word: 'NOT COVERED', exit: 3 },
   {
@@ -136,18 +142,18 @@ describe('describeVerdict', () => {
     it('says so in the verdict line and the meaning of a verified run', () => {
       const line = describeVerdict(baseResult({ screens: [screen([LIMIT])] }));
 
-      expect(line.word).toBe('VERIFIED');
-      expect(formatVerdictWord(line)).toBe('VERIFIED (exit 0, with known limits)');
-      expect(formatVerdictLine(line)).toBe('✔ VERIFIED (exit 0, with known limits)');
+      expect(line.word).toBe('No new accessibility barriers found by automated checks.');
+      expect(formatVerdictWord(line)).toBe('No new accessibility barriers found by automated checks. (exit 0, with known limits)');
+      expect(formatVerdictLine(line)).toBe('✔ No new accessibility barriers found by automated checks. (exit 0, with known limits)');
       // The owner's wording. It is longer than the 78 columns the other meanings fit, so it wraps
       // on a narrow terminal, and it says whose list the unchecked parts come from.
-      expect(line.meaning).toBe('No new accessibility barrier blocks this change. Parts your team listed as known limits were not checked.');
+      expect(line.meaning).toBe('Parts your team listed as known limits were not checked. 1 screen as loaded, size not recorded, axe-core version not recorded.');
     });
 
     it('keeps the note a caller passes after the known limits', () => {
       const line = describeVerdict(baseResult({ screens: [screen([LIMIT])] }));
 
-      expect(formatVerdictWord(line, 'advisory')).toBe('VERIFIED (exit 0, with known limits, advisory)');
+      expect(formatVerdictWord(line, 'advisory')).toBe('No new accessibility barriers found by automated checks. (exit 0, with known limits, advisory)');
     });
 
     it('does not mark a run whose notes are about something else, nor a stale listing', () => {
@@ -162,8 +168,8 @@ describe('describeVerdict', () => {
         }),
       );
 
-      expect(formatVerdictWord(other)).toBe('VERIFIED (exit 0)');
-      expect(other.meaning).toBe('No new accessibility barrier blocks this change. It can proceed.');
+      expect(formatVerdictWord(other)).toBe('No new accessibility barriers found by automated checks. (exit 0)');
+      expect(other.meaning).toBe('1 screen as loaded, size not recorded, axe-core version not recorded.');
     });
 
     it('marks a blocked run too, without changing what its meaning says', () => {

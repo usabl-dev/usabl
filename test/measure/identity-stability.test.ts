@@ -58,7 +58,7 @@ describe('analyzeIdentityStability', () => {
         gaps: [],
       },
     ]);
-    expect(report.note).toBe('measurement-only: no verdict minted, no receipt written, nothing gated');
+    expect(report.note).toBe('measurement-only: no verdict minted, no run record written, nothing gated');
   });
 
   it('reports a key seen in some rounds but not all as unstable, per screen', () => {

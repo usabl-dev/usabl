@@ -100,7 +100,7 @@ describe('receipt-store', () => {
     ['an unsafe integer applied count', '"applicability":[{"screenId":"clusters","applied":9007199254740993,"abstained":0}]'],
   ];
   for (const [name, field] of badCounts) {
-    it(`rejects a stored receipt with ${name}`, async () => {
+    it(`rejects a stored run record with ${name}`, async () => {
       const fs = new MemoryReceiptFs();
       const key = field.slice(1, field.indexOf('"', 1));
       const base = JSON.stringify({ ...receiptFixture, [key]: null });

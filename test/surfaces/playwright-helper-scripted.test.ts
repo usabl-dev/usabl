@@ -68,7 +68,7 @@ function scriptedPage(paths: string[], overrides: Partial<Page> = {}): Page {
 }
 
 function pwPage(): PwPage {
-  return { url: () => PAGE_URL } as unknown as PwPage;
+  return { url: () => PAGE_URL, viewportSize: () => ({ width: 1024, height: 768 }) } as unknown as PwPage;
 }
 
 const dirs: string[] = [];
@@ -107,6 +107,13 @@ function cliBlankPageReason(): string {
   };
   return markUnseenScreens([scan]).screens[0]?.gaps[0]?.reason ?? '';
 }
+
+const manual = `Check by hand
+Tab to every control. Look for visible focus. Try Enter and Space on buttons.
+Zoom to 400%. Check text reflow and reach. Test target size and spacing.
+usabl checked the screens as they loaded. It did not check what appears only after a click or key press, except what a flow, a voice requirement, or its own keyboard, menu, and dialog checks test. Open the rest and check it.
+Check headings, link purpose and alt text. Match names to visible labels.
+https://usabl-dev.github.io/usabl/manual-checks.html`.replaceAll('\n', ' ');
 
 describe('checkPage on a page with nothing rendered', () => {
   it('is not covered, with the gap the CLI gives a blank page, when no readiness signal is declared', async () => {
@@ -418,7 +425,7 @@ describe('checkPage and the keyboard walk budget', () => {
 
     expect(listed.verdict).toBe('verified');
     expect(listed.knownLimits).toBe(true);
-    expect(listed.summary).toBe('verified, with known limits: 0 blocking, 0 needs review, 0 gap(s)');
+    expect(listed.summary).toBe('No new accessibility barriers found by automated checks. 1 screen as loaded, 1024 × 768, axe-core 4.13.0. Automated checks, with known limits: 0 blocking, 0 needs review, 0 gap(s) ' + manual);
   });
 
   it('says nothing of known limits in the summary of a page with no listed region', async () => {
@@ -427,7 +434,7 @@ describe('checkPage and the keyboard walk budget', () => {
     const result = await checkPage(pwPage(), { projectRoot: await project(), tabCap: 10 });
 
     expect(result.knownLimits).toBeUndefined();
-    expect(result.summary).toBe('verified: 0 blocking, 0 needs review, 0 gap(s)');
+    expect(result.summary).toBe('No new accessibility barriers found by automated checks. 1 screen as loaded, 1024 × 768, axe-core 4.13.0. Automated checks: 0 blocking, 0 needs review, 0 gap(s) ' + manual);
   });
 
   // A page with a frame from another origin at the second stop and more controls than a cap of 10

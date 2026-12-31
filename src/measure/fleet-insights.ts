@@ -16,7 +16,7 @@ export interface MeasurementReport {
   totalDrafts: number;
   gaps: CoverageGap[];
   screens: Array<{ id: string; drafts: number; stops: number; gaps: number }>;
-  note: 'measurement-only: no verdict minted, no receipt written, nothing gated';
+  note: 'measurement-only: no verdict minted, no run record written, nothing gated';
 }
 
 export async function runMeasurementOnly(
@@ -39,6 +39,6 @@ export async function runMeasurementOnly(
       stops: scan.stops.length,
       gaps: scan.gaps.length,
     })),
-    note: 'measurement-only: no verdict minted, no receipt written, nothing gated',
+    note: 'measurement-only: no verdict minted, no run record written, nothing gated',
   };
 }

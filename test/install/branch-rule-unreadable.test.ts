@@ -43,7 +43,7 @@ describe('a gate workflow path usabl cannot read', () => {
     expect(result.action).toBe('cannot-verify');
     expect(result.exitCode).toBe(2);
     expect(result.message).toContain(`usabl assumed main because it could not read the branch your gate runs on: ${USABL_GATE_WORKFLOW_PATH} could not be read (it is a folder).`);
-    expect(result.message).toContain('this result is not verified');
+    expect(result.message).toContain('this result is unconfirmed');
     expect(result.message).toContain(`Make ${USABL_GATE_WORKFLOW_PATH} a file usabl can read, then run "usabl install --branch-rule" again.`);
     expect(result.message).not.toContain('is missing');
   });

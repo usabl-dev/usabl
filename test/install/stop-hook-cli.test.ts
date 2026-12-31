@@ -23,7 +23,7 @@ function withStdin(text: string): () => void {
 
 // What the hook says when its input is not JSON: what happened, what it means, and what to do.
 const INVALID_INPUT_LINE =
-  'NOT verified - the stop hook got input it could not read, so the stop went through and nothing was checked on this stop. ' +
+  'NO PASS - the stop hook got input it could not read, so the stop went through and nothing was checked on this stop. ' +
   'Next: check the hook command in .claude/settings.json or .cursor/hooks.json, run usabl doctor, ' +
   'and run usabl check before you call this change accessible.';
 

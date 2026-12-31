@@ -99,7 +99,7 @@ Report:
 4. Any missing coverage.
 
 This is an on-demand self-check the assistant runs during implementation. It is
-advisory. Do not call the work verified from this command alone. The usabl Stop hook
+advisory. Report what automated checks found and include “Check by hand”. The usabl Stop hook
 decides whether Claude can finish.
 `;
     expect(CLAUDE_SKILL_CONTENTS).toBe(expected);

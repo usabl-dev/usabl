@@ -22,7 +22,7 @@ import { SENSITIVITY_OUTCOMES, type EntryMeasurement, type SensitivityOutcome } 
 
 export const SENSITIVITY_ATTESTATION_PATH = '.usabl/sensitivity.json';
 export const SENSITIVITY_SCHEMA = 'usabl.sensitivity.v1';
-const NOTE = 'measurement only: no verdict minted, no receipt written, nothing gated';
+const NOTE = 'measurement only: no verdict minted, no run record written, nothing gated';
 
 export type SensitivityLevel = 'fixture' | 'app';
 
@@ -186,7 +186,7 @@ function levelLines(level: SensitivityLevel, data: AttestationLevel): string[] {
 
 /** The terminal summary. Counts with their totals, every miss by name, and nothing more. */
 export function formatAttestationSummary(attestation: SensitivityAttestation, writtenTo: string): string {
-  const lines = ['usabl verify sensitivity: measurement only. It decides no verdict and writes no receipt.'];
+  const lines = ['usabl verify sensitivity: measurement only. It decides no verdict and writes no run record.'];
   for (const level of ['fixture', 'app'] as const) {
     const data = attestation.levels[level];
     if (data !== null) {

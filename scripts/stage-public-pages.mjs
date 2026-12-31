@@ -14,6 +14,7 @@ const PUBLIC_FILES = [
   'code-walkthrough.html',
   'how-usabl-works.html',
   'index.html',
+  'manual-checks.html',
   'usabl-walkthrough.html',
 ];
 

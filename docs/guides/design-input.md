@@ -114,7 +114,7 @@ Once approved, each check gives one of these:
   character, for example: a button on this screen is named "Refresh" followed by a no-break space.
   The rest of the check still runs, so such a heading at the wrong level fails, and so does a focus
   order with a name missing or out of order elsewhere. usabl never guesses. A run with a needs
-  review finding is not verified.
+  review finding needs a person.
 
 One case usabl cannot see: an element inside a closed shadow root that is itself inside a child
 frame. Neither of its counts reaches there, so on a page with child frames, a second element with

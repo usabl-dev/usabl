@@ -28,7 +28,7 @@ hook), `usabl install --claude-skill` (the on-demand `/usabl-check` skill), `usa
 | 3. Stop | On the Stop event the hook runs `npm exec --no -- usabl stop-hook`; a blocking verdict (regression, approval_required, or not_covered) makes it emit a block decision | Surprise, then curiosity | "Why blocked?" if the message is unclear |
 | 4. Findings | Findings print one line each, with a what, why, and fix | Clarity | Finding fatigue if noisy |
 | 5. Fix and re-check | Assistant fixes; the hook runs `check` again and reports whether the barrier is still observed | Relief | A false positive costs trust |
-| 6. Done allowed | `verified` verdict; a receipt is minted and stored so the next stop can re-check fast without a browser | Confidence | None |
+| 6. Done allowed | The report lists what to check by hand. The next stop can reuse the run record | Confidence | None |
 
 **Friction audit:**
 
@@ -36,7 +36,7 @@ hook), `usabl install --claude-skill` (the on-demand `/usabl-check` skill), `usa
   numbers in the README once they are measured, not before.
 - **Finding fatigue:** Dedupe, order by severity, and hold to a noise budget
   ([ux-policy.md](./ux-policy.md)).
-- **Gate trust:** The receipt binds the working tree, committed policy, runner version,
+- **Gate trust:** The run record binds the working tree, committed policy, runner version,
   and scanner versions, so a green result is re-checkable rather than asserted.
 
 **Rip-out moment:** The assistant hook is disabled after one false block.
@@ -59,7 +59,7 @@ command line is refused, such as for an unknown flag.
 | 1. Save | Hot reload; the overlay projects the gate Result for the mapped surface | Habitual | An unmapped surface gives no feedback |
 | 2. Overlay finding | A finding appears beside the build errors | Mild annoyance | Overlay clutter |
 | 3. Fix | Edits code from the fix text on the finding | Engaged | Vague fix text |
-| 4. Clear | The overlay clears when the surface reaches `verified` | Satisfaction | Flapping on partial saves |
+| 4. Clear | The panel lists what to check by hand when the scan passes | Satisfaction | Flapping on partial saves |
 
 The overlay is advisory. Its display exit code is always 0, and it never changes what
 the gate decides.
@@ -73,13 +73,13 @@ save. Fixing a barrier should remove the corresponding finding on the next scan.
 
 **Persona:** Peer reviewer or Morgan (lead).
 **usabl installed:** Yes. `usabl install --ci` wrote the gate workflow, and branch
-protection requires the `usabl-required` check (verified with `usabl install --branch-rule`).
+protection requires the `usabl-required` check (check with `usabl install --branch-rule`).
 
 | Stage | What happens | Emotion | Friction risk |
 |---|---|---|---|
 | 1. Open PR | Visual diff as usual | Routine | None |
 | 2. Evidence comment | The `gate-comment` job posts a sticky comment with the findings and the gated verdict | Insight | Comment noise on large PRs |
-| 3. Read the verdict | The comment shows verified, regression, not_covered, or approval_required, with the findings behind it | Understanding | Reading a raw finding without context |
+| 3. Read the verdict | The comment shows pass, regression, not_covered, or approval_required, with the findings behind it | Understanding | Reading a raw finding without context |
 | 4. Approve | Merge when the `usabl-required` check is green | Confidence | A block with no waiver path |
 
 The comment is a projection of the same gated Result; it invents no verdict. The head is
@@ -92,7 +92,7 @@ reviewed.
 
 **Rip-out moment:** The team ignores the bot comment.
 **Prevention:** High-signal comments (regressions and the screens the change mapped to); a link to the
-receipt; the gate blocks a merge only once the team makes `usabl-required` a required
+run record; the gate blocks a merge only once the team makes `usabl-required` a required
 check.
 
 ---
@@ -130,12 +130,12 @@ and `usabl floor prune` show progress rather than shame.
 |---|---|---|---|
 | 1. Barrier | Hits a broken flow in the build or in dogfooding | Frustration | None |
 | 2. Report | Files an issue with a repro | Hopeful | No repro attached |
-| 3. Fix re-checked | The team runs the loop; the deterministic providers (axe, the PatternFly rulepack, the keyboard walk) no longer observe the barrier, and a `verified` receipt records that run. usabl does not witness the repair | Relief | "Fixed" with no proof |
+| 3. Fix re-checked | The team runs the loop; the deterministic providers (axe, the PatternFly rulepack, the keyboard walk) no longer observe the barrier, and a `verified` run record lists that run. usabl does not witness the repair | Relief | "Fixed" with no proof |
 | 4. Shipped | Same release or the next | Validated | A regression in a following release |
 
 **Rip-out moment:** James stops reporting and works around barriers in private.
-**Prevention:** A `verified` verdict on the re-checked change, backed by a re-checkable
-receipt: the barrier is no longer observed above the floor.
+**Prevention:** A pass on the re-checked change, backed by a re-checkable
+run record: the barrier is no longer observed above the floor.
 Deterministic evidence is what gates; human assistive-technology review by Alex (SME) is
 still required, and usabl states that plainly rather than claiming to speak for James. A
 spoken-output preview module runs only the voice requirements a team writes, and its
@@ -150,11 +150,11 @@ obligation class in the trusted config.
 
 | Journey | Disable trigger | Prevention |
 |---|---|---|
-| Assistant loop | False block, slow check | Accurate fixture set; latency budget; re-checkable receipt |
+| Assistant loop | False block, slow check | Accurate fixture set; latency budget; re-checkable run record |
 | Overlay | Clutter, flapping | Dedupe; single-flight; severity cap |
 | PR reviewer | Bot fatigue | Comment only on mapped screens and regressions |
 | Onboarding | Debt wall | Evidence floor; new-only gating; waivers with expiry |
-| James | Empty "fixed" | Verified verdict plus a receipt; human AT review still required |
+| James | Empty "fixed" | Pass plus a run record; human AT review still required |
 
 ---
 

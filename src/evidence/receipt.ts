@@ -135,9 +135,9 @@ export function scannerVersionGaps(versions: ScannerVersions): CoverageGap[] {
       ref: "scanner versions",
       state: "not-covered",
       reason:
-        `usabl could not read the version of ${joinNames(names)}. A receipt records every scanner version so ` +
+        `usabl could not read the version of ${joinNames(names)}. A run record lists every scanner version so ` +
         "that a changed scanner cannot reuse an old result, and a version usabl cannot read could change " +
-        `without anyone seeing it. So this run cannot verify accessibility and mints no receipt. ${scannerVersionFix(names)} ` +
+        `without anyone seeing it. So this run cannot verify accessibility and mints no run record. ${scannerVersionFix(names)} ` +
         'Then run "usabl doctor" to confirm the version reads, and run usabl again.',
     },
   ];
@@ -409,7 +409,7 @@ export function treeChangedDuringCheckGap(): CoverageGap {
     state: "not-covered",
     reason:
       "The files in this repository changed while usabl was checking them, so the screens it scanned " +
-      "may not show the code as it is now. This run cannot verify accessibility and mints no receipt. " +
+      "may not show the code as it is now. This run cannot verify accessibility and mints no run record. " +
       "Wait until no editor, build, or agent is writing files, then run usabl again.",
   };
 }
@@ -425,9 +425,9 @@ export function localFilesChangedDuringCheckGap(): CoverageGap {
     ref: "local files",
     state: "not-covered",
     reason:
-      "While usabl was checking, a local file the receipt binds changed. It is a file the app reads that git " +
+      "While usabl was checking, a local file the run record binds changed. It is a file the app reads that git " +
       "does not see, so the result may not match what the app now does. This run cannot verify accessibility " +
-      "and mints no receipt. Wait until no editor, build, or agent is writing files, then run usabl again.",
+      "and mints no run record. Wait until no editor, build, or agent is writing files, then run usabl again.",
   };
 }
 
@@ -480,17 +480,17 @@ function waiverExpiryProblem(receipt: Receipt, now: string): string | null {
   const counted = receipt.activeWaivers !== 0;
   if (expiry === undefined || expiry === null) {
     return counted
-      ? "the receipt counts a waived accessibility barrier but does not record when that waiver ends, so it cannot show the waiver is still live"
+      ? "the run record counts a waived accessibility barrier but does not record when that waiver ends, so it cannot show the waiver is still live"
       : null;
   }
   if (!isIso8601Utc(expiry)) {
-    return "the receipt's waiver end is not an ISO-8601 UTC time, so it cannot be compared with the clock";
+    return "the run record's waiver end is not an ISO-8601 UTC time, so it cannot be compared with the clock";
   }
   if (!isIso8601Utc(now)) {
-    return "the clock did not give an ISO-8601 UTC time, so usabl cannot tell whether the waiver the receipt used is still live";
+    return "the clock did not give an ISO-8601 UTC time, so usabl cannot tell whether the waiver the run record used is still live";
   }
   if (now >= expiry) {
-    return `a waiver this receipt relied on ended at ${expiry}, so the accessibility barrier it waived counts again`;
+    return `a waiver this run record relied on ended at ${expiry}, so the accessibility barrier it waived counts again`;
   }
   return null;
 }
@@ -509,32 +509,32 @@ function debtDueProblem(receipt: Receipt, config: UsablConfig, now: string): str
   if (config.debtPolicy?.enforce !== true) return null;
   const due: unknown = (receipt as { debtDueAt?: unknown }).debtDueAt;
   if (due === undefined) {
-    return "the overdue debt policy is on and the receipt was minted without it, so it cannot show that no debt on the screens it checked is overdue";
+    return "the overdue debt policy is on and the run record was minted without it, so it cannot show that no debt on the screens it checked is overdue";
   }
   if (due === null) return null;
   if (!isIso8601Utc(due)) {
-    return "the receipt's overdue debt date is not an ISO-8601 UTC time, so it cannot be compared with the clock";
+    return "the run record's overdue debt date is not an ISO-8601 UTC time, so it cannot be compared with the clock";
   }
   if (!isIso8601Utc(now)) {
-    return "the clock did not give an ISO-8601 UTC time, so usabl cannot tell whether debt on the screens the receipt checked is overdue";
+    return "the clock did not give an ISO-8601 UTC time, so usabl cannot tell whether debt on the screens the run record checked is overdue";
   }
   if (now >= due) {
-    return `accessibility debt on a screen this receipt checked became overdue at ${due}, so a run now would block on it`;
+    return `accessibility debt on a screen this run record checked became overdue at ${due}, so a run now would block on it`;
   }
   return null;
 }
 
 const FIELD_REASONS: Record<string, string> = {
-  schemaVersion: "the receipt was written in a format this usabl does not verify",
-  sourceTree: "the files changed since the receipt was minted",
-  policyHash: "the committed policy changed since the receipt was minted",
+  schemaVersion: "the run record was written in a format this usabl does not verify",
+  sourceTree: "the files changed since the run record was minted",
+  policyHash: "the committed policy changed since the run record was minted",
   localFiles:
-    "a file the app reads that git does not see (a .env file, a path in localFiles, or usabl.config.json) changed or appeared since the receipt was minted, could not be read as a file, or the receipt was minted before usabl bound these files",
-  runnerVersion: "a different usabl engine minted the receipt",
-  historyHead: "the debt history moved since the receipt was minted",
+    "a file the app reads that git does not see (a .env file, a path in localFiles, or usabl.config.json) changed or appeared since the run record was minted, could not be read as a file, or the run record was minted before usabl bound these files",
+  runnerVersion: "a different usabl engine minted the run record",
+  historyHead: "the debt history moved since the run record was minted",
   baseRevision:
-    "the receipt was minted for changes since a different commit on the trusted branch, so it does not stand for the changes this stop checks",
-  scannerVersions: "the scanners differ from the ones that minted the receipt, or a version could not be read",
+    "the run record was minted for changes since a different commit on the trusted branch, so it does not stand for the changes this stop checks",
+  scannerVersions: "the scanners differ from the ones that minted the run record, or a version could not be read",
 };
 
 /**
@@ -549,11 +549,11 @@ export function receiptFailureReasons(
 ): string[] {
   return failedFields.map((field) =>
     field === "waiverExpiresAt"
-      ? (waiverExpiryProblem(receipt, now) ?? "the waiver end the receipt records does not stand")
+      ? (waiverExpiryProblem(receipt, now) ?? "the waiver end the run record records does not stand")
       : field === "debtDueAt"
         ? ((config === undefined ? null : debtDueProblem(receipt, config, now)) ??
-          "the overdue debt date the receipt records does not stand")
-        : (FIELD_REASONS[field] ?? `the receipt field ${field} does not match`),
+          "the overdue debt date the run record records does not stand")
+        : (FIELD_REASONS[field] ?? `the run record field ${field} does not match`),
   );
 }
 

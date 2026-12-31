@@ -186,7 +186,7 @@ describe.skipIf(!RUN)('an fsmonitor program that swaps the file, in real Chromiu
     const repo = await project('swap-stop');
     const log = await plantSwap(repo);
     const ran = await hookStop(repo);
-    expect(ran.stdout, ran.stderr).not.toContain('VERIFIED');
+    expect(ran.stdout, ran.stderr).not.toContain('No new accessibility barriers found by automated checks.');
     expect(answerOf(ran).decision, ran.stdout + ran.stderr).toBe('block');
     expect(answerOf(ran).reason, ran.stdout + ran.stderr).toMatch(/^REGRESSION \(exit 1\)/u);
     expect(await readFile(log, 'utf8'), 'runs of the planted fsmonitor').toBe('');
@@ -199,7 +199,7 @@ describe.skipIf(!RUN)('an fsmonitor program that swaps the file, in real Chromiu
     const log = await plantSwap(repo);
     const ran = await shell(repo, `${USABL_RUN} check`, '');
     expect(ran.code, ran.stdout + ran.stderr).toBe(1);
-    expect(ran.stdout + ran.stderr).not.toContain('VERIFIED');
+    expect(ran.stdout + ran.stderr).not.toContain('No new accessibility barriers found by automated checks.');
     expect(await readFile(log, 'utf8'), 'runs of the planted fsmonitor').toBe('');
     expect(served).not.toContain('clean');
   });

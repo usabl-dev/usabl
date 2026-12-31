@@ -88,9 +88,9 @@ describe('a stop that refused to read a path that is not a regular file', () => 
 
     const answer = JSON.parse(out.stdout.trim()) as { decision: string; reason: string };
     expect(answer.decision).toBe('block');
-    expect(answer.reason).toMatch(/^NOT verified - usabl did not read 1 path\(s\) in this repository/u);
+    expect(answer.reason).toMatch(/^NO PASS - usabl did not read 1 path\(s\) in this repository/u);
     expect(answer.reason).toContain('not regular files: .usabl/bypass-once');
-    expect(out.stdout + out.stderr).not.toContain('VERIFIED');
+    expect(out.stdout + out.stderr).not.toContain('No new accessibility barriers found by automated checks.');
     expect(out.written).toEqual([]);
   });
 
@@ -98,10 +98,10 @@ describe('a stop that refused to read a path that is not a regular file', () => 
     const out = await stop({ continuation: true, withRefusals: true });
 
     expect(out.stdout).not.toContain('"decision":"block"');
-    expect(out.stderr).toMatch(/^NOT verified - usabl did not read 1 path\(s\)/u);
+    expect(out.stderr).toMatch(/^NO PASS - usabl did not read 1 path\(s\)/u);
     expect(out.stderr).toContain('continuation already active');
     expect(out.stderr).toContain('not regular files: .usabl/bypass-once');
-    expect(out.stdout + out.stderr).not.toContain('VERIFIED');
+    expect(out.stdout + out.stderr).not.toContain('No new accessibility barriers found by automated checks.');
     expect(out.written).toEqual([]);
   });
 
@@ -109,7 +109,7 @@ describe('a stop that refused to read a path that is not a regular file', () => 
     const out = await stop({ continuation: false, withRefusals: false });
 
     expect(out.stdout).not.toContain('"decision":"block"');
-    expect(out.stderr).toContain('VERIFIED');
+    expect(out.stderr).toContain('No new accessibility barriers found by automated checks.');
     // The same run saves its receipt, so the cases above show the refusal is what saved none.
     expect(out.written).toEqual(['.usabl/receipt.json']);
   });

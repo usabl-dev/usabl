@@ -102,7 +102,7 @@ describe('evaluateStopDecision', () => {
         { stopHookActive: false },
       );
       expect(decision.block, String(nothingToCheck)).toBe(true);
-      expect(decision.message).toContain('NOT verified');
+      expect(decision.message).toContain('NO PASS');
       expect(decision.message).not.toContain('You may stop');
     }
   });
@@ -126,7 +126,7 @@ describe('evaluateStopDecision', () => {
     const decision = evaluateStopDecision(baseResult({ verdict: 'regression' }), { stopHookActive: true });
 
     expect(decision.block).toBe(false);
-    expect(decision.message).toContain('NOT verified');
+    expect(decision.message).toContain('NO PASS');
   });
 
   it('allows exitCode 4 with explicit disclosure', () => {
@@ -176,7 +176,7 @@ describe('evaluateStopDecision', () => {
       it(`opens a ${word} block with the word, the exit code, the meaning, the next step, then the framed summary`, () => {
         const lines = evaluateStopDecision(result, { stopHookActive: false }).message.split('\n');
 
-        expect(lines[0]!.startsWith(`${word}: NOT verified. `)).toBe(true);
+        expect(lines[0]!.startsWith(`${word}: NO PASS. `)).toBe(true);
         expect(lines[0]!.endsWith('.')).toBe(true);
         expect(lines[1]!.startsWith('Next: ')).toBe(true);
         // The gate's summary is free text, so it opens the frame rather than sitting in the
@@ -191,14 +191,14 @@ describe('evaluateStopDecision', () => {
     it('opens a verified allow with the word and the exit code', () => {
       const message = evaluateStopDecision(baseResult({}), { stopHookActive: false }).message;
 
-      expect(message.startsWith('VERIFIED (exit 0): ')).toBe(true);
+      expect(message.startsWith('No new accessibility barriers found by automated checks. (exit 0)\n')).toBe(true);
       expect(message).toContain('You may stop.');
     });
 
     it('opens a continuation allow with the word, the exit code, and the reason it did not block', () => {
       const lines = evaluateStopDecision(blocking[0]!.result, { stopHookActive: true }).message.split('\n');
 
-      expect(lines[0]!.startsWith('REGRESSION (exit 1): NOT verified. ')).toBe(true);
+      expect(lines[0]!.startsWith('REGRESSION (exit 1): NO PASS. ')).toBe(true);
       expect(lines[0]).toContain('continuation already active');
       expect(lines[1]!.startsWith('Next: ')).toBe(true);
       expect(lines[2]!.startsWith('[BEGIN UNTRUSTED TEXT')).toBe(true);
@@ -278,7 +278,7 @@ describe('evaluateStopDecision', () => {
       // The frame still opens once and closes once, after every shortened piece.
       expect(decision.message.split('[BEGIN UNTRUSTED TEXT').length).toBe(2);
       expect(decision.message.split('[END UNTRUSTED TEXT]').length).toBe(2);
-      expect(decision.message.trim().endsWith('[END UNTRUSTED TEXT]')).toBe(true);
+      expect(decision.message).toContain('[END UNTRUSTED TEXT]\nCheck by hand');
       expect(decision.message.length).toBeLessThan(3_000);
     });
 
@@ -463,14 +463,14 @@ describe('evaluateStopDecision', () => {
         const opens = decision.message.split('[BEGIN UNTRUSTED TEXT').length - 1;
         const closes = decision.message.split('[END UNTRUSTED TEXT]').length - 1;
         expect(decision.message.length).toBeLessThanOrEqual(AGENT_MESSAGE_BUDGET);
-        expect(lines[0]!.startsWith('REGRESSION (exit 1): NOT verified. ')).toBe(true);
+        expect(lines[0]!.startsWith('REGRESSION (exit 1): NO PASS. ')).toBe(true);
         expect(lines[1]!.startsWith('Next: ')).toBe(true);
         // The summary piece opens the frame and is never dropped, so the frame always survives.
         expect(decision.message).toContain('engine summary: regression: 200 gating finding(s)');
         expect(opens).toBe(1);
         expect(closes).toBe(1);
         // The drop is visible and points at the full list.
-        expect(lines.at(-1)).toMatch(/^\[shortened to fit the message budget, \d+ line\(s\) omitted \([1-9]\d* accessibility barrier\(s\) left out\); run usabl check --json for the full list\]$/);
+        expect(lines[lines.indexOf('Check by hand') - 1]).toMatch(/^\[shortened to fit the message budget, \d+ line\(s\) omitted \([1-9]\d* accessibility barrier\(s\) left out\); run usabl check --json for the full list\]$/);
       }
     });
 
@@ -498,10 +498,13 @@ describe('evaluateStopDecision', () => {
         { stopHookActive: false },
       );
 
-      expect(decision.message.startsWith('VERIFIED (exit 0): the gate verified this change. You may stop. ')).toBe(true);
-      expect(decision.message).toContain('receipt sourceTree: tree');
+      expect(decision.message.startsWith('No new accessibility barriers found by automated checks. (exit 0)')).toBe(true);
+      expect(decision.message).toContain('run record sourceTree: tree');
       expect(decision.message).toContain('characters omitted]');
-      expect(decision.message.length).toBeLessThan(700);
+      expect(decision.message.split('\n').find(line => line.startsWith('run record sourceTree:'))!.length).toBeLessThan(150);
+      const withoutManual = decision.message.replace(/Check by hand[\s\S]*?(?=\[BEGIN UNTRUSTED TEXT)/u, '');
+      expect(withoutManual.length).toBeLessThan(700);
+      expect(decision.message.length).toBeLessThan(900);
     });
 
     it('bounds the summary on the no-verdict fallback', () => {
@@ -886,7 +889,7 @@ describe('evaluateStopDecision', () => {
       'screen: clusters',
       'element: button "Save"',
       'selector: button',
-      'source: not known. usabl could not tell which file this element comes from.',
+      'source: not known. usabl could not find the file for this element.',
       'experience: A button with no accessible name',
       'fix: Add an accessible name',
       'Not evaluated:',
@@ -995,7 +998,7 @@ describe('evaluateStopDecision on a verdict it does not recognize', () => {
     expect(decision.block).toBe(true);
     const lines = decision.message.split('\n');
     expect(lines[0]).toBe(
-      'UNRECOGNIZED VERDICT (exit 1): NOT verified. usabl does not recognize the verdict this run reported, so the run proved nothing about this change.',
+      'UNRECOGNIZED VERDICT (exit 1): NO PASS. usabl does not recognize the verdict this run reported, so the run proved nothing about this change.',
     );
     expect(lines[1]!.startsWith('Next: ')).toBe(true);
     expect(decision.message).not.toContain('You may stop.');
@@ -1005,7 +1008,7 @@ describe('evaluateStopDecision on a verdict it does not recognize', () => {
     const decision = evaluateStopDecision(nullNotIdle, { stopHookActive: false });
 
     expect(decision.block).toBe(true);
-    expect(decision.message.startsWith('NO VERDICT (exit 0): NOT verified. ')).toBe(true);
+    expect(decision.message.startsWith('NO VERDICT (exit 0): NO PASS. ')).toBe(true);
     expect(decision.message).not.toContain('IDLE');
     expect(decision.message).not.toContain('You may stop.');
   });
@@ -1019,13 +1022,13 @@ describe('evaluateStopDecision on a verdict it does not recognize', () => {
     }
   });
 
-  it('lets the stop through once, marked NOT verified, when continuation is already active', () => {
+  it('lets the stop through once, marked NO PASS, when continuation is already active', () => {
     // A second block while continuation is active can loop the model, as for every other
     // blocking verdict.
     const decision = evaluateStopDecision(unknown, { stopHookActive: true });
 
     expect(decision.block).toBe(false);
-    expect(decision.message.startsWith('UNRECOGNIZED VERDICT (exit 1): NOT verified. ')).toBe(true);
+    expect(decision.message.startsWith('UNRECOGNIZED VERDICT (exit 1): NO PASS. ')).toBe(true);
     expect(decision.message).toContain('continuation already active');
     expect(outsideFrame(decision.message)).not.toContain(PAYLOAD);
   });
@@ -1038,7 +1041,7 @@ describe('evaluateStopDecision on a verdict it does not recognize', () => {
       { stopHookActive: false },
     );
     expect(decision.block).toBe(true);
-    expect(decision.message.startsWith('UNRECOGNIZED VERDICT (exit 4): NOT verified. ')).toBe(true);
+    expect(decision.message.startsWith('UNRECOGNIZED VERDICT (exit 4): NO PASS. ')).toBe(true);
     expect(outsideFrame(decision.message)).not.toContain('mystery');
   });
 
@@ -1369,7 +1372,7 @@ describe('the notes in an allow line come in a fixed order and none is dropped',
 
   it('a VERIFIED line and an idle line carry every note in order', () => {
     const verified = evaluateStopDecision(baseResult({}), { stopHookActive: false, ...allNotes });
-    expect(verified.message.startsWith(`VERIFIED (exit 0, ${ordered}): the gate verified this change.`)).toBe(true);
+    expect(verified.message.startsWith(`No new accessibility barriers found by automated checks. (exit 0, ${ordered})`)).toBe(true);
     const idle = evaluateStopDecision(
       baseResult({
         verdict: null,
@@ -1380,15 +1383,15 @@ describe('the notes in an allow line come in a fixed order and none is dropped',
     expect(idle.message.startsWith(`NO VERDICT: IDLE (exit 0, ${ordered}):`)).toBe(true);
   });
 
-  it('a stored receipt line carries every note in order after "not re-scanned"', () => {
+  it('a stored run record line carries every note in order after "not re-scanned"', () => {
     const line = formatStoredReceiptAllow('tree-a', { pinsCompared: false, ...allNotes });
-    expect(line.startsWith(`VERIFIED (exit 0, stored receipt, not re-scanned, ${ordered}): `)).toBe(true);
+    expect(line.startsWith(`Stored run record (exit 0, not re-scanned, ${ordered}). `)).toBe(true);
   });
 
   it('keeps the no trusted branch warning when only it and one other note hold', () => {
     for (const other of [{ policyFromBranch: true }, { repositoryFromOwnFolder: true }]) {
       const decision = evaluateStopDecision(baseResult({}), { stopHookActive: false, noTrustedBranch: true, ...other });
-      expect(decision.message.split('\n')[0], JSON.stringify(other)).toContain(`, ${NO_TRUSTED_BRANCH_WARNING}): `);
+      expect(decision.message.split('\n')[0], JSON.stringify(other)).toContain(`, ${NO_TRUSTED_BRANCH_WARNING})`);
     }
   });
 });

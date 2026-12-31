@@ -7,9 +7,10 @@
 usabl checks the screens affected by a code change for accessibility barriers.
 It compares what it finds with the barriers your team has already recorded.
 
-A `verified` result means the checks found no blocking issues on the screens they
-tested. The result applies only to those screens and checks. Review the coverage
-report to see which screens usabl checked and which it could not check.
+A pass means no accessibility barrier blocked this change. Known barriers and
+waivers can remain. Read **Check by hand** for each screen. Try the keyboard,
+zoom to 400%, open menus and check that names make sense.
+[How to check by hand](docs/manual-checks.html)
 
 [Compare a broken button with its fix](https://usabl-dev.github.io/usabl/#example)
 or [try the sample app](docs/guides/proof-loop.md).
@@ -21,7 +22,7 @@ or [try the sample app](docs/guides/proof-loop.md).
 - **Repeatable checks.** usabl runs checks in Chromium. They include axe-core,
   rules for PatternFly components and a keyboard test. An AI assistant can help
   fix a barrier. usabl runs these checks without calling an AI model.
-- **One verdict.** A completed check returns `verified`, `regression`,
+- **One verdict.** A completed check reports a pass, `regression`,
   `approval_required` or `not_covered`. A run that checks nothing or cannot finish
   returns no verdict. It gives you no evidence of a pass.
 - **Existing barriers.** usabl records accepted barriers in a baseline called the
@@ -160,7 +161,7 @@ from `usabl.config.json`. See the [CI gate guide](docs/guides/ci-gate.md).
 
 Version 0.3.1 is intended for team pilots. CI runs unit tests and integration
 tests in Chromium. On the [usabl-app](https://github.com/usabl-dev/usabl-app)
-sample, the checks blocked a change that introduced a barrier and verified the repair.
+sample, the checks blocked a change that introduced a barrier and found no new accessibility barriers after the repair.
 
 ### Known limits
 

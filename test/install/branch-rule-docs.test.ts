@@ -55,7 +55,7 @@ describe('the branch rule check in a repository with only the docs gate', () => 
     const gh = ghProtecting('trunk', 'trunk');
     const result = await verifyBranchRule(gh.reader, target);
     expect(result.action).toBe('verified');
-    expect(result.message).toContain('verified: trunk requires');
+    expect(result.message).toContain('confirmed: trunk requires');
     expect(result.message).not.toContain('assumed');
     expect(result.message).not.toContain('install --ci');
     expect(gh.calls.some((call) => call.includes('/branches/main/'))).toBe(false);

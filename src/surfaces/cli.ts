@@ -627,7 +627,7 @@ export function branchScopeRefusal(
       exitCode: 2,
       message:
         `--branch-scope cannot be combined with --config naming another file. The Stop hook reads ${ROOT_CONFIG} ` +
-        'at the project root, and a receipt from this check answers the next stop, so the check must read the same ' +
+        'at the project root, and a run record from this check answers the next stop, so the check must read the same ' +
         `file. Drop --config to check the branch with ${ROOT_CONFIG}, or drop --branch-scope.`,
     };
   }

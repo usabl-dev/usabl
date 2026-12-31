@@ -71,7 +71,7 @@ const config: UsablConfig = {
 };
 
 const allScreens = ['home', 'lib', 'nested', 'other'];
-const FAST_PATH = 'stored receipt, not re-scanned';
+const FAST_PATH = 'Stored run record (exit 0, not re-scanned';
 const SESSION = '{"session_id":"s1"}';
 const NOT_COVERED = /NOT COVERED \(exit 3\)/u;
 const APP = 'export const App = () => <label htmlFor="n">Name</label>;\n';
@@ -183,7 +183,7 @@ async function expectVerified(pins: PinStore, screens: string[]): Promise<void> 
   expect(next.scanned).toEqual(allScreens);
   expect(next.stdout + next.stderr).not.toMatch(/drift/u);
   expect(blockOf(next.stdout)).toEqual({});
-  expect(next.stderr).toMatch(/^VERIFIED \(exit 0\)/mu);
+  expect(next.stderr).toMatch(/^No new accessibility barriers found by automated checks. \(exit 0\)/mu);
 }
 
 /** What `usabl check --branch-scope` exits with, and the screens it scanned. */
@@ -276,7 +276,7 @@ describe('a commit that removes or moves a submodule', { timeout: REAL_PROCESS_B
     await mkdir(join(repo, 'src/lib'));
     const next = await stop(pins);
     expect(blockOf(next.stdout).reason).toMatch(NOT_COVERED);
-    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
     expect(next.affected).toEqual(['lib', 'other']);
     expect(next.scanned).toEqual(allScreens);
     expect(blockOf(next.stdout).decision).toBe('block');
@@ -295,7 +295,7 @@ describe('a commit that removes or moves a submodule', { timeout: REAL_PROCESS_B
     git('commit', '-q', '-m', 'drop the vendored library');
     const next = await stop(pins);
     expect(blockOf(next.stdout).reason).toMatch(NOT_COVERED);
-    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
     expect(blockOf(next.stdout).reason).toContain('lib/');
     expect(blockOf(next.stdout).reason).toMatch(/submodule/u);
     expect(blockOf(next.stdout).decision).toBe('block');
@@ -540,7 +540,7 @@ describe('a commit that moves a submodule to another commit', { timeout: REAL_PR
     expect(blockOf(next.stdout).decision).toBe('block');
     expect(blockOf(next.stdout).reason).toMatch(NOT_COVERED);
     expect(blockOf(next.stdout).reason).toContain('lib/');
-    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
     expect(next.affected).toEqual(['lib', 'other']);
     expect(next.scanned).toEqual(allScreens);
     expect(await branchCheck()).toEqual({ code: 3, affected: ['lib', 'other'], scanned: allScreens });
@@ -568,7 +568,7 @@ describe('a commit that moves a submodule to another commit', { timeout: REAL_PR
     const next = await stop(pins);
     expect(blockOf(next.stdout).decision).toBe('block');
     expect(blockOf(next.stdout).reason).toMatch(NOT_COVERED);
-    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
     expect(next.affected).toEqual(['lib', 'other']);
     expect(next.scanned).toEqual(allScreens);
     expect(await branchCheck()).toEqual({ code: 3, affected: ['lib', 'other'], scanned: allScreens });
@@ -646,7 +646,7 @@ describe('a submodule folder that no longer holds the recorded commit', { timeou
     const next = await stop(pins);
     expect(blockOf(next.stdout).decision).toBe('block');
     expect(blockOf(next.stdout).reason).toMatch(NOT_COVERED);
-    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
   });
 });
 
@@ -703,7 +703,7 @@ describe('a change that adds a submodule', { timeout: REAL_PROCESS_BUDGET_MS }, 
     expect(blockOf(next.stdout).decision).toBe('block');
     expect(blockOf(next.stdout).reason).toMatch(NOT_COVERED);
     expect(blockOf(next.stdout).reason).toContain('lib/');
-    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
     expect(next.affected).toEqual(['other']);
     expect(next.scanned).toEqual(allScreens);
     expect(await branchCheck()).toEqual({ code: 3, affected: ['other'], scanned: allScreens });

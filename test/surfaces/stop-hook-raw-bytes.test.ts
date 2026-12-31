@@ -64,7 +64,7 @@ const config: UsablConfig = {
   guardedPaths: [],
 };
 
-const FAST_PATH = 'stored receipt, not re-scanned';
+const FAST_PATH = 'Stored run record (exit 0, not re-scanned';
 const NOTHING_TO_CHECK = 'nothing to check';
 const LABEL = '<label htmlFor="n">Name</label>';
 const APP = `export const App = () => ${LABEL};\n`;
@@ -319,7 +319,7 @@ describe('an edit a local git setting hides, after a verified stop', { timeout: 
     const next = await stop();
     expect(next.stderr).not.toContain(FAST_PATH);
     expect(next.stderr).not.toContain(NOTHING_TO_CHECK);
-    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
     // The stop blocks once, and says the working tree could not be read.
     const block = JSON.parse(next.stdout) as { decision?: string; reason?: string };
     expect(block.decision).toBe('block');
@@ -342,7 +342,7 @@ describe('a change git would leave out of the tree, after a verified stop', { ti
     expect(next.stderr).not.toContain(NOTHING_TO_CHECK);
   });
 
-  posixOnly('is never answered from the stored receipt when a screen folder is swapped for a link', async () => {
+  posixOnly('is never answered from the stored run record when a screen folder is swapped for a link', async () => {
     await setUp(async () => {
       await write('src/pages/Home.tsx', 'export const Home = 1;\n');
     });
@@ -389,7 +389,7 @@ describe('a forged tree in .git/objects, after a verified stop', { timeout: REAL
     await writeFile(object, deflateSync(Buffer.concat([Buffer.from(`tree ${String(raw.length)}\0`), raw])));
     const next = await stop();
     expect(next.stderr).not.toContain(FAST_PATH);
-    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
     const block = blockOf(next.stdout);
     expect(block.decision).toBe('block');
     expect(block.reason).toMatch(/git fsck/u);
@@ -416,7 +416,7 @@ describe('core.worktree naming a parent repository that ignores this one', { tim
 
       const next = await stop();
       expect(next.stderr).not.toContain(FAST_PATH);
-      expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+      expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
       const block = blockOf(next.stdout);
       expect(block.decision).toBe('block');
       expect(block.reason).toMatch(/core\.worktree/u);
@@ -516,17 +516,17 @@ describe('a screen file that is a link out of the hashed files', { timeout: REAL
     for (const input of ['{"session_id":"s1"}', '{"session_id":"s1","stop_hook_active":true}']) {
       const next = await stop(input);
       expect(next.scanned).toEqual([]);
-      expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+      expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
       expect(next.stderr + next.stdout).not.toContain(WAIT);
       const text = input.includes('stop_hook_active') ? next.stderr : blockOf(next.stdout).reason ?? '';
       if (!input.includes('stop_hook_active')) expect(blockOf(next.stdout).decision).toBe('block');
-      expect(text).toMatch(/^NOT verified - not covered: a link in this repository/mu);
+      expect(text).toMatch(/^NO PASS - not covered: a link in this repository/mu);
       expect(text).toMatch(/link: src\/pages/u);
       expect(text).toMatch(/replace the link with/u);
     }
     const checked = await checkOutput();
     expect(checked.code).toBe(4);
-    expect(checked.printed).toMatch(/NOT verified - not covered: a link in this repository/u);
+    expect(checked.printed).toMatch(/NO PASS - not covered: a link in this repository/u);
     expect(checked.printed).toMatch(/link: src\/pages/u);
     expect(checked.printed).not.toContain(WAIT);
   });
@@ -544,7 +544,7 @@ describe('a link to a folder outside, with no trusted branch', { timeout: REAL_P
     expect(next.stderr).not.toContain('is not blocking this stop');
     const block = blockOf(next.stdout);
     expect(block.decision).toBe('block');
-    expect(block.reason).toMatch(/^NOT verified - not covered: a link in this repository/mu);
+    expect(block.reason).toMatch(/^NO PASS - not covered: a link in this repository/mu);
     expect(block.reason).toMatch(/link: src\/assets/u);
   });
 });
@@ -560,7 +560,7 @@ describe('a HEAD commit object overwritten with other bytes, after a verified st
     await chmod(object, 0o644);
     await writeFile(object, deflateSync(Buffer.concat([Buffer.from(`commit ${String(text.length + 1)}\0`), text, Buffer.from('\n')])));
     const next = await stop();
-    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
     expect(next.stderr).not.toContain('is not blocking this stop');
     const block = blockOf(next.stdout);
     expect(block.decision).toBe('block');
@@ -598,7 +598,7 @@ describe('a committed edit hidden by a forged object on the trusted side', { tim
     // git diff reads the forged tree as stored, so it lists the other screen only.
     expect(git('diff', '--name-only', 'origin/main...HEAD').trim()).toBe('src/Other.tsx');
     const next = await stop();
-    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
     expect(next.stderr).not.toContain(NOTHING_TO_CHECK);
     expect(next.scanned).toEqual([]);
     const block = blockOf(next.stdout);
@@ -632,7 +632,7 @@ describe('a committed edit hidden by a forged object on the trusted side', { tim
       (done) => done.printed,
       (err: unknown) => `failed: ${err instanceof Error ? err.message : String(err)}`,
     );
-    expect(result).not.toMatch(/VERIFIED \(exit 0\)/u);
+    expect(result).not.toMatch(/No new accessibility barriers found by automated checks. \(exit 0\)/u);
     expect(result).toMatch(/^failed: .*git fsck/u);
     expect(state.scanned).toEqual([]);
   });
@@ -646,7 +646,7 @@ describe('a committed edit hidden by a forged object on the trusted side', { tim
     const text = git('cat-file', 'commit', start);
     await forgeObject(start, 'commit', Buffer.from(text.replace(/^tree [0-9a-f]+\n/u, `tree ${git('rev-parse', 'HEAD^{tree}').trim()}\n`)));
     const next = await stop();
-    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
     expect(next.stderr).not.toContain(NOTHING_TO_CHECK);
     expect(next.scanned).toEqual([]);
     expect(blockOf(next.stdout).decision).toBe('block');
@@ -668,7 +668,7 @@ async function firstSessionStop(pins: PinStore): Promise<void> {
 /** A later stop of the session blocks as session drift, names the state, and checks nothing. */
 async function expectDrift(pins: PinStore, name: string): Promise<void> {
   const next = await stop(SESSION, pins);
-  expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+  expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
   expect(next.stderr).not.toContain(NOTHING_TO_CHECK);
   expect(next.scanned).toEqual([]);
   const block = blockOf(next.stdout);

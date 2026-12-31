@@ -53,7 +53,7 @@ describe.runIf(process.env['USABL_INTEGRATION'] === '1' && process.platform === 
       const floor = JSON.parse(await readFile(join(repo, '.usabl-evidence.json'), 'utf8'));
       expect(floor.entries).toContainEqual(expect.objectContaining({ rule: 'button-name' }));
     } else {
-      expect(output).toContain('VERIFIED');
+      expect(output).toContain('No new accessibility barriers found by automated checks.');
       const receipt = JSON.parse(await readFile(join(repo, '.usabl', 'receipt.json'), 'utf8'));
       expect(receipt).toMatchObject({
         verdict: 'verified', surfaces: ['cli'], coverage: { checked: ['home'], notCovered: [] },

@@ -108,7 +108,7 @@ describe('runMeasurementOnly', () => {
       { id: 'clusters-screen', drafts: 2, stops: 4, gaps: 1 },
       { id: 'settings-screen', drafts: 0, stops: 1, gaps: 0 },
     ]);
-    expect(report.note).toBe('measurement-only: no verdict minted, no receipt written, nothing gated');
+    expect(report.note).toBe('measurement-only: no verdict minted, no run record written, nothing gated');
   });
 
   it('reports gaps from scans without turning them into a pass signal', async () => {

@@ -89,7 +89,7 @@ const TWO_DIALOGS = [DIALOG, dialogAt(2, { screenId: 'other' })];
 const HISTORY_REF = 'refs/remotes/origin/usabl/history';
 const HISTORY_PIN = '.git/usabl/history-head';
 const DEBT_PIN = '.git/usabl/accepted-debt';
-const FAST_PATH = 'stored receipt, not re-scanned';
+const FAST_PATH = 'Stored run record (exit 0, not re-scanned';
 const RUN_FAILED = 'RUN FAILED';
 // The month file of the debt history the records are appended to.
 const MONTH = '2026-11.jsonl';
@@ -247,7 +247,7 @@ async function firstStopRegression(pins: PinStore): Promise<void> {
 async function expectDebtDrift(pins: PinStore): Promise<{ reason: string }> {
   const before = storedPins(pins)[DEBT_PIN];
   const next = await stop(pins);
-  expect(next.stdout + next.stderr).not.toMatch(/^VERIFIED/mu);
+  expect(next.stdout + next.stderr).not.toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
   expect(before).toMatch(/^v4:/u);
   expect(next.stderr).not.toContain(FAST_PATH);
   const block = blockOf(next.stdout);
@@ -258,7 +258,7 @@ async function expectDebtDrift(pins: PinStore): Promise<{ reason: string }> {
   // The debt pin is kept, so the next stop blocks the same way.
   expect(storedPins(pins)[DEBT_PIN]).toBe(before);
   const again = await stop(pins);
-  expect(again.stdout + again.stderr).not.toMatch(/^VERIFIED/mu);
+  expect(again.stdout + again.stderr).not.toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
   expect(blockOf(again.stdout).reason).toMatch(/accepted debt/u);
   return { reason: block.reason ?? '' };
 }
@@ -374,18 +374,18 @@ describe('the accepted debt rose during a session', { timeout: REAL_PROCESS_BUDG
     // The recovery step: the user deletes the pin file, and the next stop records new pins. The
     // record gave the slot back on main too, so the two dialogs are carried, as CI reads them.
     pins.files.clear();
-    expect((await stop(pins)).stderr).toMatch(/^VERIFIED/mu);
+    expect((await stop(pins)).stderr).toMatch(/^No new accessibility barriers found by automated checks\./mu);
   });
 
-  it('lets one continuation through marked NOT verified, keeps the pin, and saves no receipt', async () => {
+  it('lets one continuation through marked NO PASS, keeps the pin, and saves no receipt', async () => {
     const pins = memoryPinStore();
     const main = await setUp();
     await firstStopRegression(pins);
     await shallowAtM(main);
     const before = storedPins(pins)[DEBT_PIN];
     const active = await stop(pins, 's1', true);
-    expect(active.stdout + active.stderr).not.toMatch(/^VERIFIED/mu);
-    expect(active.stdout + active.stderr).toMatch(/NOT verified - accepted debt drift/u);
+    expect(active.stdout + active.stderr).not.toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
+    expect(active.stdout + active.stderr).toMatch(/NO PASS - accepted debt drift/u);
     expect(storedPins(pins)[DEBT_PIN]).toBe(before);
     await expectDebtDrift(pins);
   });
@@ -401,7 +401,7 @@ describe('the accepted debt rose during a session', { timeout: REAL_PROCESS_BUDG
       dialogAt(3, { screenId: 'other', rule: 'intake:dialog-announces/missing-announcement', evidenceClass: 'preview' }),
     ];
     const active = await stop(pins, 's1', true);
-    expect(active.stdout + active.stderr).toMatch(/NOT verified - accepted debt drift/u);
+    expect(active.stdout + active.stderr).toMatch(/NO PASS - accepted debt drift/u);
     expect(active.stdout + active.stderr).toContain(
       'Advisory (non-gating): usabl also reported 1 finding from checks that are not approved to block a run.',
     );
@@ -463,7 +463,7 @@ describe('the accepted debt rose during a session', { timeout: REAL_PROCESS_BUDG
     expect(first.stderr).not.toContain(FAST_PATH);
     expect(first.affected).toEqual(['other']);
     expect(first.scanned).toEqual(['other', 'home']);
-    expect(first.stderr).toMatch(/^VERIFIED/mu);
+    expect(first.stderr).toMatch(/^No new accessibility barriers found by automated checks\./mu);
     expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:/u);
     await shallowAtM(main);
     state.drafts = TWO_DIALOGS;
@@ -493,7 +493,7 @@ async function expectRunFailed(pins: PinStore): Promise<void> {
   const failed = await stop(pins);
   expect(blockOf(failed.stdout).decision).toBeUndefined();
   expect(failed.stdout + failed.stderr).toContain(RUN_FAILED);
-  expect(failed.stdout + failed.stderr).not.toMatch(/^VERIFIED/mu);
+  expect(failed.stdout + failed.stderr).not.toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
 }
 
 /** A later stop blocks because the first stop could not read the accepted debt, and keeps the marker. */
@@ -503,7 +503,7 @@ async function expectNotReadAtStart(pins: PinStore): Promise<void> {
   expect(before).not.toMatch(/^v4:[0-9a-f]{64}:/u);
   for (let n = 0; n < 2; n += 1) {
     const next = await stop(pins);
-    expect(next.stdout + next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.stdout + next.stderr).not.toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
     const block = blockOf(next.stdout);
     expect(block.decision).toBe('block');
     expect(block.reason).toMatch(/the first stop of this session could not read the accepted debt/u);
@@ -555,7 +555,7 @@ async function firstStopPastDeadline(pins: PinStore): Promise<void> {
   const first = await stop(pins, 's1', false, deadline.port);
   state.onScan = null;
   expect(first.stdout + first.stderr).toMatch(/usabl ran out of time/u);
-  expect(first.stdout + first.stderr).not.toMatch(/^VERIFIED/mu);
+  expect(first.stdout + first.stderr).not.toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
 }
 
 describe('a first stop whose run fails', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
@@ -580,7 +580,7 @@ describe('a first stop whose run fails', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     state.scanThrows = false;
     const next = await stop(pins);
     expect(next.stdout + next.stderr).not.toMatch(/drift|could not read the accepted debt/u);
-    expect(next.stderr).toMatch(/^VERIFIED/mu);
+    expect(next.stderr).toMatch(/^No new accessibility barriers found by automated checks\./mu);
     expect(Object.keys(storedPins(pins)).filter((name) => name.startsWith('.git/usabl/'))).toEqual([
       DEBT_PIN,
       '.git/usabl/checkout-start',
@@ -614,7 +614,7 @@ describe('a first stop whose run fails', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     pins.files.clear();
     const next = await stop(pins);
     expect(next.stdout + next.stderr).not.toMatch(/drift|could not read the accepted debt/u);
-    expect(next.stderr).toMatch(/^VERIFIED/mu);
+    expect(next.stderr).toMatch(/^No new accessibility barriers found by automated checks\./mu);
     expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:[0-9a-f]{64}:/u);
   });
 
@@ -646,7 +646,7 @@ describe('a first stop whose run fails', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     const pins = memoryPinStore();
     await setUp();
     state.drafts = ONE_DIALOG;
-    expect((await stop(pins)).stderr).toMatch(/^VERIFIED/mu);
+    expect((await stop(pins)).stderr).toMatch(/^No new accessibility barriers found by automated checks\./mu);
     // Pins an older usabl wrote hold no accepted debt pin.
     const [name, text] = [...pins.files.entries()][0] ?? ['', '{}'];
     const older = JSON.parse(text) as Record<string, string>;
@@ -663,7 +663,7 @@ describe('a first stop whose run fails', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     expect(next.affected).toEqual(['other']);
     expect(next.scanned).toEqual(['other', 'home']);
     expect(next.stdout + next.stderr).not.toMatch(/drift|could not read the accepted debt/u);
-    expect(next.stderr).toMatch(/^VERIFIED/mu);
+    expect(next.stderr).toMatch(/^No new accessibility barriers found by automated checks\./mu);
     expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:[0-9a-f]{64}:/u);
   });
 });
@@ -690,7 +690,7 @@ describe('honest debt during a session', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     // One scan of main saw one dialog, so no fix is confirmed yet and two dialogs are carried.
     const main = await setUp({ scans: [1] });
     state.drafts = TWO_DIALOGS;
-    expect((await stop(pins)).stderr).toMatch(/^VERIFIED/mu);
+    expect((await stop(pins)).stderr).toMatch(/^No new accessibility barriers found by automated checks\./mu);
     const before = storedPins(pins)[DEBT_PIN];
     // CI scans B and sees one dialog again: the fix is confirmed and the count lowers.
     await pushRecord(1, '2026-11-03T00:00:00.000Z', main.b);
@@ -706,10 +706,10 @@ describe('honest debt during a session', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     const pins = memoryPinStore();
     await setUp({ history: false });
     state.drafts = TWO_DIALOGS;
-    expect((await stop(pins)).stderr).toMatch(/^VERIFIED/mu);
+    expect((await stop(pins)).stderr).toMatch(/^No new accessibility barriers found by automated checks\./mu);
     const next = await stop(pins);
     expect(next.stdout + next.stderr).not.toMatch(/drift/u);
-    expect(next.stderr).toMatch(/^VERIFIED/mu);
+    expect(next.stderr).toContain(FAST_PATH);
     expect(storedPins(pins)[DEBT_PIN]).toMatch(/^v4:/u);
   });
 
@@ -718,10 +718,10 @@ describe('honest debt during a session', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     // The records name another floor, so none of them counts toward a release.
     await setUp({ floor: floorOf([entryFor(DIALOG, 3)]) });
     state.drafts = TWO_DIALOGS;
-    expect((await stop(pins)).stderr).toMatch(/^VERIFIED/mu);
+    expect((await stop(pins)).stderr).toMatch(/^No new accessibility barriers found by automated checks\./mu);
     const next = await stop(pins);
     expect(next.stdout + next.stderr).not.toMatch(/drift/u);
-    expect(next.stderr).toMatch(/^VERIFIED/mu);
+    expect(next.stderr).toContain(FAST_PATH);
   });
 
   // A floor entry with count 0 accepts no accessibility barrier. Without debt tracking, the floor
@@ -733,7 +733,7 @@ describe('honest debt during a session', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     for (let n = 0; n < 2; n += 1) {
       const next = await stop(pins);
       expect(next.stdout + next.stderr).not.toMatch(/drift/u);
-      expect(next.stderr).toMatch(/^VERIFIED/mu);
+      expect(next.stderr).toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
     }
     await write('src/Other.tsx', `export const Other = ${String(edit)};\n`);
     git('commit', '-q', '-am', 'change the other screen again');
@@ -741,10 +741,10 @@ describe('honest debt during a session', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     expect(ran.affected).toEqual(['other']);
     expect(ran.scanned).toEqual(['other', 'home']);
     expect(ran.stdout + ran.stderr).not.toMatch(/drift/u);
-    expect(ran.stderr).toMatch(/^VERIFIED/mu);
+    expect(ran.stderr).toMatch(/^No new accessibility barriers found by automated checks\./mu);
     const after = await stop(pins);
     expect(after.stdout + after.stderr).not.toMatch(/drift/u);
-    expect(after.stderr).toMatch(/^VERIFIED/mu);
+    expect(after.stderr).toContain(FAST_PATH);
   }
 
   it('does not block with a floor entry of count 0 and no history', async () => {
@@ -758,7 +758,7 @@ describe('honest debt during a session', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     const pins = memoryPinStore();
     await setUp({ history: false, committed: floorOf([ENTRY, ZERO]) });
     state.drafts = TWO_DIALOGS;
-    expect((await stop(pins)).stderr).toMatch(/^VERIFIED/mu);
+    expect((await stop(pins)).stderr).toMatch(/^No new accessibility barriers found by automated checks\./mu);
     pins.files.clear();
     await expectHonestStops(pins, 4);
   });
@@ -778,7 +778,7 @@ describe('pin names that a guarded path takes', { timeout: REAL_PROCESS_BUDGET_M
     state.drafts = ONE_DIALOG;
     await stop(pins);
     const next = await stop(pins);
-    expect(next.stdout + next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.stdout + next.stderr).not.toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
     const block = blockOf(next.stdout);
     expect(block.decision).toBe('block');
     expect(block.reason).toMatch(/guardedPaths/u);
@@ -791,7 +791,7 @@ describe('pin names that a guarded path takes', { timeout: REAL_PROCESS_BUDGET_M
     state.drafts = ONE_DIALOG;
     await stop(pins);
     const next = await stop(pins);
-    expect(next.stdout + next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.stdout + next.stderr).not.toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
     const block = blockOf(next.stdout);
     expect(block.decision).toBe('block');
     expect(block.reason).toMatch(/guardedPaths/u);

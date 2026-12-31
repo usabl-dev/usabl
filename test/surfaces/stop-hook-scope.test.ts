@@ -161,7 +161,7 @@ describe('the Stop hook checks what CI will check', { timeout: REAL_PROCESS_BUDG
     expect(h.affected).toEqual(['home']);
     expect(h.scanned).toEqual(['home', 'other']);
     expect(h.stderr()).not.toContain('IDLE');
-    expect(h.stderr()).toContain('VERIFIED');
+    expect(h.stderr()).toContain('No new accessibility barriers found by automated checks.');
   });
 
   it('still scans an uncommitted UI change on top of the committed ones', async () => {
@@ -199,7 +199,7 @@ describe('the receipt binds the starting commit', { timeout: REAL_PROCESS_BUDGET
 
     const h = hook();
     await runStopHookFromStdin('{}', h.ports);
-    expect(h.stderr()).toContain('VERIFIED');
+    expect(h.stderr()).toContain('No new accessibility barriers found by automated checks.');
     expect((await storedReceipt()).baseRevision).toBe(commitOf('main'));
   });
 
@@ -218,7 +218,7 @@ describe('the receipt binds the starting commit', { timeout: REAL_PROCESS_BUDGET
     await runStopHookFromStdin('{}', first.ports);
     expect(first.affected).toEqual(['home']);
     expect(first.scanned).toEqual(['home', 'other']);
-    expect(first.stderr()).toContain('VERIFIED');
+    expect(first.stderr()).toContain('No new accessibility barriers found by automated checks.');
     expect((await storedReceipt()).baseRevision).toBeNull();
 
     recordTrustedBranch();
@@ -227,8 +227,8 @@ describe('the receipt binds the starting commit', { timeout: REAL_PROCESS_BUDGET
     expect(second.stderr()).not.toContain('not re-scanned');
     expect([...second.scanned].sort()).toEqual(['home', 'other']);
     expect(second.stderr()).toContain(
-      'The stored receipt for this tree did not verify, so this stop ran a full check instead of using it. ' +
-        'Why: the receipt was minted for changes since a different commit on the trusted branch',
+      'The stored run record for this tree did not verify, so this stop ran a full check instead of using it. ' +
+        'Why: the run record was minted for changes since a different commit on the trusted branch',
     );
     expect((await storedReceipt()).baseRevision).toBe(commitOf('main'));
   });
@@ -248,13 +248,13 @@ describe('the fast path stays', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
     const first = hook();
     await runStopHookFromStdin('{}', first.ports);
     expect([...first.scanned].sort()).toEqual(['home', 'other']);
-    expect(first.stderr().startsWith('VERIFIED (exit 0')).toBe(true);
+    expect(first.stderr().startsWith('No new accessibility barriers found by automated checks. (exit 0')).toBe(true);
     expect(first.stderr()).not.toContain('not re-scanned');
 
     const second = hook();
     await runStopHookFromStdin('{}', second.ports);
     expect(second.scanned).toEqual([]);
-    expect(second.stderr().startsWith('VERIFIED (exit 0, stored receipt, not re-scanned')).toBe(true);
+    expect(second.stderr().startsWith('Stored run record (exit 0, not re-scanned')).toBe(true);
     expect(second.stdout()).not.toContain('"decision":"block"');
   });
 
@@ -302,7 +302,7 @@ describe('no trusted branch at all', { timeout: REAL_PROCESS_BUDGET_MS }, () => 
     await runStopHookFromStdin('{}', h.ports);
     expect(h.affected).toEqual(['home']);
     expect(h.scanned).toEqual(['home', 'other']);
-    expect(h.stderr()).toContain('VERIFIED');
+    expect(h.stderr()).toContain('No new accessibility barriers found by automated checks.');
     expect(h.stderr()).toContain(NOTE);
     expect(h.stderr()).toContain('git remote set-head origin --auto');
     expect((await storedReceipt()).baseRevision).toBeNull();
@@ -314,15 +314,15 @@ describe('no trusted branch at all', { timeout: REAL_PROCESS_BUDGET_MS }, () => 
     const h = hook();
     await runStopHookFromStdin('{}', h.ports);
     expect(h.scanned).toEqual([]);
-    expect(h.stderr()).toContain('stored receipt, not re-scanned');
+    expect(h.stderr()).toContain('Stored run record (exit 0, not re-scanned');
     expect(h.stderr()).toContain(NOTE);
   });
 
   // A reader can miss a note that comes after the decision, so the VERIFIED line itself says that
   // policy was not compared with a trusted branch. The note still follows with its next step.
   const WARNING = 'no trusted branch found to compare policy with; see the note below';
-  // The verdict word and what its parentheses hold, up to the colon that ends them.
-  const verdictParentheses = (line: string): string => line.slice(0, line.indexOf('): ') + 1);
+  // The verdict word and what its parentheses hold, through the closing parenthesis.
+  const verdictParentheses = (line: string): string => line.slice(0, line.lastIndexOf(')') + 1);
 
   it('puts the warning inside the VERIFIED line of a fresh check', async () => {
     await write('src/App.tsx', 'export const App = 2;\n');
@@ -331,7 +331,7 @@ describe('no trusted branch at all', { timeout: REAL_PROCESS_BUDGET_MS }, () => 
     expect(h.affected).toEqual(['home']);
     expect(h.scanned).toEqual(['home', 'other']);
     const first = h.stderr().split('\n')[0] ?? '';
-    expect(verdictParentheses(first)).toMatch(/^VERIFIED \(exit 0, /);
+    expect(verdictParentheses(first)).toMatch(/^No new accessibility barriers found by automated checks. \(exit 0, /);
     expect(verdictParentheses(first)).toContain(WARNING);
     expect(h.stderr()).toContain(NOTE);
     expect(h.stderr()).toContain('git remote set-head origin --auto');
@@ -344,7 +344,7 @@ describe('no trusted branch at all', { timeout: REAL_PROCESS_BUDGET_MS }, () => 
     await runStopHookFromStdin('{}', h.ports);
     expect(h.scanned).toEqual([]);
     const first = h.stderr().split('\n')[0] ?? '';
-    expect(verdictParentheses(first)).toMatch(/^VERIFIED \(exit 0, stored receipt, not re-scanned, /);
+    expect(verdictParentheses(first)).toMatch(/^Stored run record \(exit 0, not re-scanned, /);
     expect(verdictParentheses(first)).toContain(WARNING);
     expect(h.stderr()).toContain(NOTE);
   });
@@ -370,7 +370,7 @@ describe('no trusted branch at all', { timeout: REAL_PROCESS_BUDGET_MS }, () => 
     await write('src/App.tsx', 'export const App = 2;\n');
     const h = hook();
     await runStopHookFromStdin('{}', h.ports);
-    expect(h.stderr()).toMatch(/^VERIFIED \(exit 0/);
+    expect(h.stderr()).toMatch(/^No new accessibility barriers found by automated checks. \(exit 0/);
     expect(h.stderr()).not.toContain(WARNING);
     expect(h.stderr()).not.toContain(NOTE);
   });
@@ -379,13 +379,13 @@ describe('no trusted branch at all', { timeout: REAL_PROCESS_BUDGET_MS }, () => 
 describe('no starting commit, no guess', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
   function expectScopeGap(h: ReturnType<typeof hook>, reason: string, next = 'Next: fetch the trusted branch'): string {
     const text = blockReason(h.stdout());
-    expect(text.startsWith('NOT verified - not covered: usabl could not find where this branch left the trusted branch')).toBe(true);
+    expect(text.startsWith('NO PASS - not covered: usabl could not find where this branch left the trusted branch')).toBe(true);
     expect(text).toContain(reason);
     expect(text).toContain('checked nothing on this stop');
     expect(text).toContain('It did not fall back to the uncommitted changes alone or to the whole history.');
     expect(text).toContain(next);
     expect(text).not.toContain('IDLE');
-    expect(text).not.toContain('VERIFIED');
+    expect(text).not.toContain('No new accessibility barriers found by automated checks.');
     expect(h.scanned).toEqual([]);
     return text;
   }
@@ -527,14 +527,14 @@ describe('no starting commit, no guess', { timeout: REAL_PROCESS_BUDGET_MS }, ()
     expect(insideFrame(text, 'error: git diff printed more than usabl reads')).toBe(true);
   });
 
-  it('lets one continuation through, marked NOT verified, and names changed guarded files', async () => {
+  it('lets one continuation through, marked NO PASS, and names changed guarded files', async () => {
     git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/gone');
     await write('.usabl-waivers.json', '{"version":1,"waivers":[]}\n');
     const h = hook();
     await runStopHookFromStdin(JSON.stringify({ stop_hook_active: true }), h.ports);
     expect(h.stdout()).not.toContain('"decision":"block"');
     const text = h.stderr();
-    expect(text.startsWith('NOT verified - not covered')).toBe(true);
+    expect(text.startsWith('NO PASS - not covered')).toBe(true);
     expect(text).toContain('continuation already active');
     expect(text).toContain('Guarded file changed: 1');
     expect(insideFrame(text, 'guarded files: .usabl-waivers.json')).toBe(true);
@@ -610,10 +610,10 @@ describe('a stale origin/HEAD after the default branch moves', { timeout: REAL_P
     const h = hook();
     expect(await runStopHookFromStdin('{}', h.ports)).toBe(0);
     const text = blockReason(h.stdout());
-    expect(text.startsWith('NOT verified - not covered: usabl could not find where this branch left the trusted branch')).toBe(true);
+    expect(text.startsWith('NO PASS - not covered: usabl could not find where this branch left the trusted branch')).toBe(true);
     expect(text).toContain(STALE_REASON);
     expect(text).toContain(SET_HEAD_NEXT);
-    expect(text).not.toContain('VERIFIED');
+    expect(text).not.toContain('No new accessibility barriers found by automated checks.');
     expect(text).not.toContain('this branch sets usabl up');
     expect(insideFrame(text, 'trusted branch: origin/master')).toBe(true);
     expect(insideFrame(text, 'branch with usabl.config.json: origin/main')).toBe(true);
@@ -1654,7 +1654,7 @@ describe('the advice names the check that answers the next stop', { timeout: REA
       const h = hook();
       await runStopHookFromStdin('{}', h.ports);
       expect(h.stdout()).not.toContain('"decision":"block"');
-      expect(h.stderr()).toContain('NOT saved - usabl did not save the receipt for this run');
+      expect(h.stderr()).toContain('NOT saved - usabl did not save the run record for this run');
       expect(h.stderr()).toContain(`then run ${check} or stop again.`);
       if (!withStart) {
         expect(h.stderr()).not.toContain('--branch-scope');

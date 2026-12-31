@@ -90,7 +90,7 @@ describe('a local file that changed during the scan', () => {
     expect(result.receipt).toBeNull();
     const gap = result.coverage.gaps.find((g) => g.ref === 'local files');
     expect(gap?.state).toBe('not-covered');
-    expect(gap?.reason).toContain('a local file the receipt binds');
+    expect(gap?.reason).toContain('a local file the run record binds');
     expect(gap?.reason).toContain('While usabl was checking');
     expect(gap?.reason).toContain('may not match what the app now does');
     expect(gap?.reason).toContain('run usabl again');

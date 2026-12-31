@@ -645,7 +645,7 @@ export function olderThanSetupLines(checked: string, then: string): { head: stri
 export function olderThanSetupText(scope: Extract<BranchScope, { kind: 'older-than-setup' }>): string {
   const lines = olderThanSetupLines('nothing', 'run usabl check --branch-scope again');
   return [
-    `usabl: NOT verified - ${lines.head}`,
+    `usabl: NO PASS - ${lines.head}`,
     lines.next,
     frameUntrustedBlock([boundField(`trusted branch: ${scope.branch}`, 'gapReason')]),
   ].join('\n');
@@ -696,14 +696,14 @@ export function scopeGapHeadline(problem: ScopeProblem, what: string): string {
     // The dev server serves the target's files through the link, but a receipt cannot bind them,
     // so no wait and no fetch clears it.
     return (
-      'NOT verified - not covered: a link in this repository (named under "link" in the untrusted text below) ' +
+      'NO PASS - not covered: a link in this repository (named under "link" in the untrusted text below) ' +
       'points at a folder, or at something else that is not a file, outside the files usabl hashes. The dev server ' +
-      'serves what it points to, but usabl cannot bind that to a receipt or tell whether it changed, so it checked ' +
+      'serves what it points to, but usabl cannot bind that to a run record or tell whether it changed, so it checked ' +
       `nothing${what}.`
     );
   }
   return (
-    'NOT verified - not covered: usabl could not find where this branch left the trusted branch ' +
+    'NO PASS - not covered: usabl could not find where this branch left the trusted branch ' +
     `(named under "trusted branch" in the untrusted text below), because ${SCOPE_PROBLEM_REASONS[problem]}. ` +
     `So it could not tell which committed changes CI will check, and it checked nothing${what}. ` +
     'It did not fall back to the uncommitted changes alone or to the whole history.'
@@ -921,7 +921,7 @@ export const BEHIND_TRUSTED_BRANCH_LINE =
 export function mainChangedPolicyLines(count: number, checked: string, then: string): { head: string; why: string; next: string } {
   return {
     head:
-      `NOT verified - the trusted branch changed ${String(count)} guarded policy file${count === 1 ? '' : 's'} after this branch left it, ` +
+      `NO PASS - the trusted branch changed ${String(count)} guarded policy file${count === 1 ? '' : 's'} after this branch left it, ` +
       `named under "${MAIN_CHANGED_PIECE}" in the untrusted text below, and usabl checked ${checked}.`,
     why:
       'CI compares guarded policy with the tip of the trusted branch, so it reads these files as changed by this pull request, ' +
@@ -944,7 +944,7 @@ export const MAIN_TIP_NOT_JUDGED_VERDICT_NOTE = 'tip of the trusted branch not j
  */
 export function mainTipNotJudgedLines(then: string): string[] {
   return [
-    'NOT verified against the tip of the trusted branch - usabl could not judge this check against the tip of the trusted branch, ' +
+    'NOT CHECKED against the tip of the trusted branch - usabl could not judge this check against the tip of the trusted branch, ' +
       'which CI judges a pull request against (the reason is under "reason" in the untrusted text below). usabl judged it against ' +
       'the commit where this branch left the trusted branch, as before, so CI can find accessibility barriers or guarded policy ' +
       'changes that this check did not.',

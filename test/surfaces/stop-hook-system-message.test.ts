@@ -125,9 +125,27 @@ async function stop(h: ReturnType<typeof harness>, stdin: string): Promise<strin
 }
 
 describe('Claude Stop hook allows that carry a notice write a systemMessage the person sees', () => {
+  const withNote = (ref: string) => result({
+    screens: [{
+      screenId: 'settings', url: '/', drafts: [], gaps: [], stops: [], applicability: [],
+      reachedSelectorPresent: null, notes: [{ ref, reason: 'Check the region' }],
+    }],
+  });
+
+  it.each([
+    ['excluded file', result({ coverage: { ...result().coverage, excludedFiles: [{ ref: 'view.test.ts', reason: 'Test only' }] } }), 'view.test.ts'],
+    ['unconfirmed floor', result({ floorUnconfirmed: [{ screenId: 'orders', rules: ['button-name'], barriers: 2 }] }), 'not claimed fixed'],
+    ['provider note', withNote('provider:example'), 'Check the region'],
+    ['known limit', withNote('provider:keyboard-walk/unread-region'), 'with known limits'],
+  ] as const)('a verified run shows the notice for each %s', async (_, engine, notice) => {
+    const message = await stop(harness({ engine }), input(false));
+    expect(message).toContain(notice);
+    expect(message).toContain('Check by hand');
+  });
+
   it('the bypass notice', async () => {
     const h = harness({ files: { [BYPASS_ONCE_PATH]: 'now' } });
-    expect(await stop(h, input(false))).toContain('NOT verified - BYPASS consumed');
+    expect(await stop(h, input(false))).toContain('NO PASS - BYPASS consumed');
   });
 
   it('the not-configured note', async () => {
@@ -208,7 +226,7 @@ describe('Claude Stop hook allows that carry a notice write a systemMessage the 
   it('a stop hook error, with the error inside the frame', async () => {
     const h = harness({ bytes: { working: { status: 'found', text: CONFIG }, head: { status: 'unreadable', reason: 'git exploded' } } });
     const message = await stop(h, input(false));
-    expect(message).toContain('NOT verified - stop hook error');
+    expect(message).toContain('NO PASS - stop hook error');
     expect(message.indexOf('git exploded')).toBeGreaterThan(message.indexOf('[BEGIN UNTRUSTED TEXT'));
   });
 
@@ -221,27 +239,27 @@ describe('Claude Stop hook allows that carry a notice write a systemMessage the 
     const h = harness({ engine: idle() });
     const message = await stop(h, input(false, null));
     expect(message.startsWith('NO VERDICT: IDLE')).toBe(true);
-    expect(message).toContain('NOT verified - usabl did not use session pins for this stop');
+    expect(message).toContain('NO PASS - usabl did not use session pins for this stop');
   });
 
   it('an idle run with diverged guarded policy let through because continuation is active', async () => {
     const h = harness({ engine: { ...idle(), dirtyGuardedPaths: ['usabl.config.json'] } });
     const message = await stop(h, input(true));
-    expect(message.startsWith('NO VERDICT: IDLE (exit 0): NOT verified.')).toBe(true);
+    expect(message.startsWith('NO VERDICT: IDLE (exit 0): NO PASS.')).toBe(true);
     expect(message).toContain('continuation already active');
   });
 
   it('a blocking verdict let through because continuation is active', async () => {
     const h = harness({ engine: result({ verdict: 'regression', exitCode: 1, summary: 'regression: 1 gating finding(s)' }) });
     const message = await stop(h, input(true));
-    expect(message).toContain('NOT verified. usabl let this stop through without blocking again');
+    expect(message).toContain('NO PASS. usabl let this stop through without blocking again');
   });
 
   it('the pin notice when the hook input carried no session id, after the verified line', async () => {
     const h = harness();
     const message = await stop(h, input(false, null));
-    expect(message).toContain('VERIFIED (exit 0, session drift not checked)');
-    expect(message).toContain('NOT verified - usabl did not use session pins for this stop');
+    expect(message).toContain('No new accessibility barriers found by automated checks. (exit 0, session drift not checked)');
+    expect(message).toContain('NO PASS - usabl did not use session pins for this stop');
   });
 
   it('the pin notice when the pin store refused, with its reason inside the frame', async () => {
@@ -261,13 +279,13 @@ describe('Claude Stop hook allows that carry a notice write a systemMessage the 
       },
     });
     const message = await stop(h, input(false));
-    expect(message.startsWith('VERIFIED (exit 0)')).toBe(true);
-    expect(message).toContain('NOT saved - usabl did not save the receipt');
+    expect(message.startsWith('No new accessibility barriers found by automated checks. (exit 0)')).toBe(true);
+    expect(message).toContain('NOT saved - usabl did not save the run record');
   });
 
   it('the invalid input message', async () => {
     const h = harness();
-    expect(await stop(h, '{not json')).toContain('NOT verified');
+    expect(await stop(h, '{not json')).toContain('NO PASS');
   });
 });
 
@@ -303,7 +321,8 @@ describe('advisory findings on an allow', () => {
   it('a verified run with advisory findings is not blocked, and the person sees the count', async () => {
     const h = harness({ engine: result({ findings: advisory(2) }) });
     const message = await stop(h, input(false));
-    expect(message.startsWith('VERIFIED (exit 0): the gate verified this change. You may stop.')).toBe(true);
+    expect(message.startsWith('No new accessibility barriers found by automated checks. (exit 0)')).toBe(true);
+    expect(message).toContain('You may stop.\nCheck by hand');
     expect(message.split('\n')).toContain(NOTICE);
   });
 
@@ -312,7 +331,7 @@ describe('advisory findings on an allow', () => {
       engine: result({ verdict: 'regression', exitCode: 1, summary: 'regression: 1 gating finding(s)', findings: advisory(2) }),
     });
     const message = await stop(h, input(true));
-    expect(message).toContain('NOT verified. usabl let this stop through without blocking again');
+    expect(message).toContain('NO PASS. usabl let this stop through without blocking again');
     expect(message.split('\n')).toContain(NOTICE);
   });
 
@@ -335,7 +354,7 @@ describe('Claude Stop hook output that does not change', () => {
     const h = harness();
     expect(await runStopHookFromStdin(input(false), h.ports)).toBe(0);
     expect(h.stdout()).toBe('');
-    expect(h.stderr()).toContain('VERIFIED (exit 0)');
+    expect(h.stderr()).toContain('No new accessibility barriers found by automated checks. (exit 0)');
   });
 
   // No UI file changed, so there was nothing to check. That is not a failure to look, and a
@@ -356,7 +375,7 @@ describe('Claude Stop hook output that does not change', () => {
     expect(Object.keys(payload).sort()).toEqual(['decision', 'reason']);
     expect(payload['decision']).toBe('block');
     // The pin notice still follows the block on stderr.
-    expect(h.stderr()).toContain('NOT verified - usabl did not use session pins for this stop');
+    expect(h.stderr()).toContain('NO PASS - usabl did not use session pins for this stop');
   });
 
   it('Cursor still gets {} on an allow that carries a notice', async () => {

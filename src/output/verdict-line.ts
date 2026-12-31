@@ -12,7 +12,8 @@
  * see the symbol, or a screen reader that names it oddly, loses nothing. No colour is used, so
  * no state depends on colour to be understood.
  */
-import type { Finding, Result } from '../contracts/index.js';
+import type { AccessibilityVerdict, Finding, Result, ScreenScan, SeenOnScreen } from '../contracts/index.js';
+import { printedScreen, scrubString } from '../surfaces/scrub.js';
 import { ownEntry, wholeNumberText } from './carried.js';
 import { isBlockingBarrier } from './disclosure.js';
 import { listFileNotes } from './file-notes.js';
@@ -31,14 +32,10 @@ export interface VerdictLine {
   // as a known limit. The line then says "with known limits" after the exit code, so a reader
   // never takes the verdict for a check of the whole screen.
   knownLimits?: boolean;
+  report?: ReportText;
 }
 
 const KNOWN_LIMITS_NOTE = 'with known limits';
-
-// Longer than the 78 columns the other meanings fit, so it wraps on a narrow terminal. It says
-// whose list the unchecked parts come from, so a reader knows a person chose to leave them out.
-const VERIFIED_WITH_LIMITS_MEANING =
-  'No new accessibility barrier blocks this change. Parts your team listed as known limits were not checked.';
 
 /**
  * What a pass does not cover, printed by every report beside a verified verdict.
@@ -57,8 +54,137 @@ export const LOADED_ONLY_LINES: readonly string[] = [
 ];
 export const LOADED_ONLY = LOADED_ONLY_LINES.join(' ');
 
+const GUIDE = 'https://usabl-dev.github.io/usabl/manual-checks.html';
+const RUN_CHECKS = [
+  'Tab to every control. Look for visible focus. Try Enter and Space on buttons.',
+  'Zoom to 400%. Check text reflow and reach. Test target size and spacing.',
+  LOADED_ONLY + ' Open the rest and check it.',
+  'Check headings, link purpose and alt text. Match names to visible labels.',
+];
+
+function count(n: number, noun: string): string {
+  return n + ' ' + noun + (n === 1 ? '' : 's');
+}
+
+type ObservedScreen = ScreenScan & { seenOnScreen: SeenOnScreen };
+
+// A caller can also supply a Result directly, without going through the document reader.
+function observedScreen(screen: ScreenScan): screen is ObservedScreen {
+  const seen = screen?.seenOnScreen;
+  return !!seen && Array.isArray(screen.gaps) && screen.gaps.length === 0 && [
+    seen.forms, seen.dialogs, seen.expandables, seen.pictures, seen.media,
+    seen.tables, seen.tabStops, seen.width, seen.height,
+  ].every(value => Number.isSafeInteger(value) && value >= 0);
+}
+
+function screenHint(screen: ObservedScreen): string {
+  const seen = screen.seenOnScreen;
+  const hints = [count(seen.tabStops, 'Tab stop') + '.'];
+  if (seen.forms) hints.push(count(seen.forms, 'form') + '. Submit the form empty and read the errors. Check that labels stay visible.');
+  if (seen.dialogs) hints.push(count(seen.dialogs, 'dialog') + '. Open and close each. Check where focus goes.');
+  if (seen.expandables) hints.push(count(seen.expandables, 'expandable control') + '. Check that expanded states match what opens.');
+  if (seen.pictures) hints.push(count(seen.pictures, 'picture') + ' with text. Check picture descriptions.');
+  if (seen.media) hints.push(count(seen.media, 'audio or video player') + '. Check captions and transcripts.');
+  if (seen.tables) hints.push(count(seen.tables, 'table') + '. Check table headers.');
+  return printedScreen(scrubString(screen.screenId)) + ': ' + hints.join(' ');
+}
+
+// Screen ids are data. Keep them apart so each surface can frame or escape them.
+export function manualChecks(screens: ScreenScan[], short: boolean) {
+  const observed = screens.filter(observedScreen);
+  const extra = observed.length - 10;
+  const checks = short
+    ? ['Check focus, reflow at 400% zoom, content after clicks, names and alt text.']
+    : RUN_CHECKS;
+  return {
+    heading: 'Check by hand',
+    screens: short ? [] : observed.slice(0, 10).map(screenHint),
+    checks: !short && extra > 0 ? [extra + ' more screens. See usabl check --json.', ...checks] : checks,
+    guide: GUIDE,
+  };
+}
+
+type ManualChecks = ReturnType<typeof manualChecks>;
+export interface ReportText extends ManualChecks {
+  headline: string;
+  details: string[];
+}
+
+type Viewport = { width: number; height: number };
+
+function scope(viewports: (Viewport | undefined)[], version: unknown): string {
+  const sizes = new Set(viewports.map(seen => {
+    return seen && Number.isSafeInteger(seen.width) && seen.width >= 0 && Number.isSafeInteger(seen.height) && seen.height >= 0
+      ? seen.width + ' × ' + seen.height : 'size not recorded';
+  }));
+  const size = sizes.size > 1 ? 'sizes vary or are missing' : [...sizes][0] ?? 'size not recorded';
+  const axe = typeof version === 'string' && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/u.test(version) ? version : 'version not recorded';
+  return count(viewports.length, 'screen') + ' as loaded, ' + size + ', axe-core ' + axe + '.';
+}
+
+// The separate accessibility status on a run that still needs policy approval.
+export const ACCESSIBILITY_CLEAR = 'NO BLOCKING ACCESSIBILITY BARRIERS';
+const CLEAN = 'No new accessibility barriers found by automated checks.';
+
+// A stored record lacks the individual findings. Do not infer a clean scan from it.
+function passText(result: Result | null, screens: ScreenScan[], manual: ManualChecks): ReportText {
+  if (!result) return { ...manual, headline: 'Stored run record', details: [] };
+  const findings = (Array.isArray(result.findings) ? result.findings : []).filter(f => f?.evidenceClass === 'deterministic');
+  const waived = findings.filter(f => f.status === 'waived' && f.confidence === 'fail').length;
+  const carried = findings.filter(f => f.status === 'carried' && f.confidence === 'fail');
+  const prior = findings.filter(f => f.status === 'carried' && f.confidence === 'unverified').length;
+  const undecided = findings.filter(f => f.status === 'waived' && f.confidence === 'unverified').length;
+  const critical = carried.filter(f => f.severity === 'critical').length;
+  let headline = CLEAN;
+  if (waived) {
+    // The gate replaces both new and carried status with waived. Only an empty
+    // accepted floor rules out carried debt. The record gives the first expiry.
+    const noun = result.debt?.acceptedBarriers === 0 ? 'new accessibility barrier' : 'accessibility barrier';
+    const expiry = result.receipt?.waiverExpiresAt;
+    const date = typeof expiry === 'string' && /^\d{4}-\d\d-\d\dT/u.test(expiry) ? expiry.slice(0, 10) : null;
+    const until = date ? (waived === 1 && result.receipt?.activeWaivers === 1
+      ? ', accepted until ' : ', first waiver ends ') + date : ', accepted by waiver';
+    headline = count(waived, noun) + ' found' + until + (waived === 1 ? '. It does not block.' : '. They do not block.');
+  }
+  const details: string[] = [];
+  if (carried.length) details.push(count(carried.length, 'known accessibility barrier') +
+    (carried.length === 1 ? ' remains' : ' remain') + (critical ? ', ' + critical + ' critical.' : '.'));
+  if (prior) details.push(count(prior, 'check') + ' from before still ' + (prior === 1 ? 'needs' : 'need') + ' a person.');
+  if (undecided) details.push(count(undecided, 'waived check') + ' still ' + (undecided === 1 ? 'needs' : 'need') + ' a person.');
+  if (hasKnownLimits(result)) details.push('Parts your team listed as known limits were not checked.');
+  details.push(scope(screens.map(screen => screen?.seenOnScreen), result.receipt?.scannerVersions?.axeCore));
+  return { headline, details, ...manual };
+}
+
+// A page check has no stored record, floor or waivers.
+export function pageReport(verdict: AccessibilityVerdict, viewport: Viewport | null, axeVersion: string): ReportText {
+  if (verdict === 'verified') {
+    return { ...manualChecks([], false), headline: CLEAN, details: [scope([viewport ?? undefined], axeVersion)] };
+  }
+  return { ...manualChecks([], true), headline: verdict, details: [] };
+}
+
+export function reportText(result: Result | null): ReportText {
+  const pass = result === null || result.verdict === 'verified';
+  const screens = Array.isArray(result?.screens) ? result.screens : [];
+  const manual = manualChecks(screens, !pass);
+  return pass ? passText(result, screens, manual) : { ...manual, headline: '', details: [] };
+}
+
+// The JSON summary retains the gate's vocabulary, including the accessibility
+// outcome of a run that also needs approval.
+export function displayedSummary(result: Result): string {
+  return result.summary
+    .replace(/^verified: /iu, '')
+    .replace(/; accessibility verified\b/giu, '; accessibility checks')
+    .replace(/^verified\b/iu, ACCESSIBILITY_CLEAR.toLowerCase());
+}
+
+export function manualLines(report: ReportText, screens = report.screens): string[] {
+  return [report.heading, ...screens, ...report.checks, report.guide];
+}
+
 const VERDICT_WORDS: Record<string, string> = {
-  verified: 'VERIFIED',
   regression: 'REGRESSION',
   not_covered: 'NOT COVERED',
   approval_required: 'APPROVAL REQUIRED',
@@ -72,11 +198,6 @@ const VERDICT_SYMBOLS: Record<string, string> = {
 };
 
 const VERDICT_MEANINGS: Record<string, string> = {
-  // Not "passed every check". A verified run routinely carries recorded debt, and on the
-  // application this was measured against it carried twenty definite failures the floor had
-  // accepted. Verified means no NEW barrier blocks the change, which is what the gate decided and
-  // what the overlay's own lead sentence already said.
-  verified: 'No new accessibility barrier blocks this change. It can proceed.',
   regression: 'This change adds an accessibility barrier. It is blocked until fixed.',
   not_covered: 'usabl could not check all of this change, so it is blocked as unproven.',
   // Approval happens on the pull request and nowhere else. The surfaces that face a model say
@@ -225,6 +346,8 @@ export function describeVerdict(result: Result): VerdictLine {
   // A listed region is a known limit. Only the verified meaning changes, because it is the one a
   // reader could take for a check of everything. A blocked verdict already says it is blocked.
   const knownLimits = hasKnownLimits(result);
+  const report = result.verdict === 'verified' || result.verdict === 'regression' || result.verdict === 'not_covered'
+    ? reportText(result) : undefined;
   const meaning =
     (result.verdict === 'not_covered' ? notCoveredMeaning(result) : undefined) ??
     (result.verdict === 'regression' ? overdueRegressionMeaning(result) : undefined) ??
@@ -232,9 +355,10 @@ export function describeVerdict(result: Result): VerdictLine {
     'usabl reached a verdict it has no words for.';
   return {
     symbol: ownEntry(VERDICT_SYMBOLS, result.verdict) ?? '',
-    word: ownEntry(VERDICT_WORDS, result.verdict) ?? UNRECOGNIZED_VERDICT_WORD,
+    word: report?.headline || (ownEntry(VERDICT_WORDS, result.verdict) ?? UNRECOGNIZED_VERDICT_WORD),
+    ...(report ? { report } : {}),
     exitCode: result.exitCode,
-    meaning: knownLimits && result.verdict === 'verified' ? VERIFIED_WITH_LIMITS_MEANING : meaning,
+    meaning: report?.details.join(' ') || meaning,
     noVerdict: false,
     ...(knownLimits ? { knownLimits: true } : {}),
   };

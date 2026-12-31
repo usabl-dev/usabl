@@ -99,7 +99,7 @@ describe('formatSummary source mapping', () => {
     const out = formatSummary(
       resultWith([finding({ layer: 'axe', screenId: 'home' })]),
     );
-    expect(out).toContain('source: not known. usabl could not tell which file this element comes from.');
+    expect(out).toContain('source: not known. usabl could not find the file for this element.');
     // App findings keep their own fix text.
     expect(out).toContain('fix: generic finding fix');
   });

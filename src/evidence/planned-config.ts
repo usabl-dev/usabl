@@ -89,9 +89,9 @@ const NO_RECEIPT_TAIL = 'The verdict of this run stands. The next stop runs its 
 
 export function noReceiptMessage(check: Exclude<ReceiptConfigCheck, 'bound'>): string {
   return check === 'config-changed'
-    ? 'saved no receipt for this run. usabl.config.json at the repository root changed while usabl was checking, ' +
-        `so the receipt would bind other bytes than the ones this run planned with. ${NO_RECEIPT_TAIL}`
-    : 'saved no receipt for this run. The files its receipt binds, usabl.config.json at the repository root and ' +
-        'the local files, changed while usabl was checking, so the receipt would not stand for the config this run ' +
+    ? 'saved no run record for this run. usabl.config.json at the repository root changed while usabl was checking, ' +
+        `so the run record would bind other bytes than the ones this run planned with. ${NO_RECEIPT_TAIL}`
+    : 'saved no run record for this run. The files its run record binds, usabl.config.json at the repository root and ' +
+        'the local files, changed while usabl was checking, so the run record would not stand for the config this run ' +
         `planned with. ${NO_RECEIPT_TAIL}`;
 }

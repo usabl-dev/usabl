@@ -163,7 +163,7 @@ describe('a saved session git tracks under another letter case', { timeout: REAL
   // No page was loaded, nothing says verified, and nothing prints the name git holds or the session.
   function expectNothingChecked(text: string): void {
     expect(state.scannedAs, text).toEqual([]);
-    expect(text).not.toMatch(/(?<!NOT )VERIFIED/u);
+    expect(text).not.toMatch(/\bverified\b|No new accessibility barriers found by automated checks\./iu);
     expect(text).not.toContain('.USABL');
     expect(text).not.toContain('fake-account');
     expect(existsSync(join(tree, '.usabl/receipt.json'))).toBe(false);

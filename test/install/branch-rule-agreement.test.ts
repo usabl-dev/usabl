@@ -169,7 +169,7 @@ describe('install --branch-rule and doctor agree on the branch rule', () => {
       const answer = await answers();
 
       expect(answer.installCode).toBe(0);
-      expect(answer.installText).toContain('verified: main (assumed) requires');
+      expect(answer.installText).toContain('confirmed: main (assumed) requires');
       expect(answer.installText).toContain(`${USABL_GATE_WORKFLOW_PATH} is missing`);
       expect(answer.doctorState).toBe('wired');
       expect(answer.doctorLabel).toBe(`branch protection (main, assumed, requires ${REQUIRED_CHECK})`);
@@ -235,7 +235,7 @@ describe('install --branch-rule and doctor agree on the branch rule', () => {
       const answer = await answers();
 
       expect(answer.installCode).toBe(0);
-      expect(answer.installText).toContain('verified: trunk requires');
+      expect(answer.installText).toContain('confirmed: trunk requires');
       expect(answer.installText).not.toContain('default branch');
       expect(answer.doctorState).toBe('wired');
       expect(answer.doctorLabel).toBe(`branch protection (trunk requires ${REQUIRED_CHECK})`);

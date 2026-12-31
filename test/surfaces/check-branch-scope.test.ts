@@ -209,7 +209,7 @@ describe('usabl check --branch-scope', { timeout: REAL_PROCESS_BUDGET_MS }, () =
 
     const next = await stop();
     expect(next.scanned).toEqual([]);
-    expect(next.stderr.startsWith('VERIFIED (exit 0, stored receipt, not re-scanned')).toBe(true);
+    expect(next.stderr.startsWith('Stored run record (exit 0, not re-scanned')).toBe(true);
   });
 
   // A commit that only records changes already checked leaves the tree and the starting commit as
@@ -227,7 +227,7 @@ describe('usabl check --branch-scope', { timeout: REAL_PROCESS_BUDGET_MS }, () =
     git('commit', '-q', '-am', 'record the other screen');
     const next = await stop();
     expect(next.scanned).toEqual([]);
-    expect(next.stderr.startsWith('VERIFIED (exit 0, stored receipt, not re-scanned')).toBe(true);
+    expect(next.stderr.startsWith('Stored run record (exit 0, not re-scanned')).toBe(true);
   });
 
   it('leaves a receipt that a stop does not use after a commit of new content or one more UI edit', async () => {
@@ -450,12 +450,12 @@ describe('policy changed on the branch since the starting commit', { timeout: RE
   function expectApprovalBlock(stopped: { stdout: string; stderr: string }, file: string): void {
     const reason = blockReason(stopped);
     expect(reason).not.toBeNull();
-    expect(reason).toContain('NOT verified');
+    expect(reason).toContain('NO PASS');
     expect(reason).toContain('APPROVAL REQUIRED');
     expect(reason).toContain(`guarded files: ${file}`);
     expect(reason).toContain('code owner');
     expect(reason).toContain('A guarded file committed on this branch still counts as changed');
-    expect(stopped.stderr).not.toContain('VERIFIED (exit 0');
+    expect(stopped.stderr).not.toContain('No new accessibility barriers found by automated checks. (exit 0');
   }
 
   async function expectApprovalCheck(file: string): Promise<void> {
@@ -551,7 +551,7 @@ describe('policy changed on the branch since the starting commit', { timeout: RE
     expect(stopped.affected).toEqual(['home']);
     expect(stopped.scanned).toEqual(['home', 'other']);
     expect(blockReason(stopped)).toBeNull();
-    expect(stopped.stderr.startsWith('VERIFIED')).toBe(true);
+    expect(stopped.stderr.startsWith('1 new accessibility barrier found, accepted until 2026-06-01. It does not block.')).toBe(true);
     const ran = await check('--branch-scope');
     expect(ran.code).toBe(0);
     expect(await storedBase()).toBe(git('rev-parse', 'main').trim());
@@ -573,7 +573,7 @@ describe('policy changed on the branch since the starting commit', { timeout: RE
     expect(blockReason(stopped)).toBeNull();
     expect(stopped.affected).toEqual(['home']);
     expect(stopped.scanned).toEqual(['home', 'other']);
-    expect(stopped.stderr.startsWith('VERIFIED (exit 0, policy from this branch, not approved yet)')).toBe(true);
+    expect(stopped.stderr.startsWith('No new accessibility barriers found by automated checks. (exit 0, policy from this branch, not approved yet)')).toBe(true);
     expect(stopped.stderr).toContain('Note: this branch sets usabl up.');
   });
 
@@ -604,7 +604,7 @@ describe('policy changed on the branch since the starting commit', { timeout: RE
     expect(stopped.affected).toEqual(['home']);
     expect(stopped.scanned).toEqual(['home', 'other']);
     expect(blockReason(stopped)).toBeNull();
-    expect(stopped.stderr.startsWith('VERIFIED')).toBe(true);
+    expect(stopped.stderr.startsWith('1 new accessibility barrier found, accepted until 2026-06-01. It does not block.')).toBe(true);
     expect(stopped.stderr).toContain('Note: usabl found no trusted branch to compare this branch with');
   });
 });
@@ -680,7 +680,7 @@ describe('a check planned with another config leaves no receipt a stop can use',
       expect(ran.code).toBe(0);
       expect(ran.affected).toEqual(['other']);
       expect(ran.scanned).toEqual(['other', 'home']);
-      expect(ran.stderr).toContain('usabl: saved no receipt for this run');
+      expect(ran.stderr).toContain('usabl: saved no run record for this run');
       await expect(readFile(join(repo, '.usabl', 'receipt.json'), 'utf8')).rejects.toThrow();
       await expectStopChecksHome();
     });
@@ -714,7 +714,7 @@ describe('a check planned with another config leaves no receipt a stop can use',
     // The check lists the changes once, inside the run.
     expect(state.listings).toBe(1);
     expect(text).not.toContain('RUN FAILED');
-    expect(text).toContain('NOT verified - not covered: a link in this repository');
+    expect(text).toContain('NO PASS - not covered: a link in this repository');
     expect(text).toContain('then run usabl check again.');
     const frameStart = text.indexOf('[BEGIN UNTRUSTED TEXT');
     expect(frameStart).toBeGreaterThan(0);
@@ -744,7 +744,7 @@ describe('a check planned with another config leaves no receipt a stop can use',
     const text = ran.stdout + ran.stderr;
     expect(ran.code).toBe(4);
     expect(ran.scanned).toEqual([]);
-    expect(text).toContain('NOT verified - not covered: a link in this repository');
+    expect(text).toContain('NO PASS - not covered: a link in this repository');
     const frameStart = text.indexOf('[BEGIN UNTRUSTED TEXT');
     expect(frameStart).toBeGreaterThan(0);
     expect(text.indexOf('link: x', frameStart)).toBeGreaterThan(frameStart);
@@ -777,7 +777,7 @@ describe('a check planned with another config leaves no receipt a stop can use',
       expect(ran.code, args.join(' ')).toBe(0);
       expect(ran.affected).toEqual(['home']);
       expect(ran.scanned).toEqual(['home', 'other']);
-      expect(ran.stderr).not.toContain('saved no receipt');
+      expect(ran.stderr).not.toContain('saved no run record');
       const next = await stop();
       expect(next.scanned, args.join(' ')).toEqual([]);
       expect(next.stderr).toContain('not re-scanned');
@@ -814,7 +814,7 @@ describe('a config swapped while usabl checks leaves no receipt', { timeout: REA
     const ran = await check(...args);
     expect(ran.affected).toEqual(['other']);
     expect(ran.scanned).toEqual(['other', 'home']);
-    expect(ran.stderr).toContain('usabl: saved no receipt for this run');
+    expect(ran.stderr).toContain('usabl: saved no run record for this run');
     expect(ran.stderr).toContain('usabl.config.json at the repository root changed while usabl was checking');
     await expect(readFile(join(repo, '.usabl', 'receipt.json'), 'utf8')).rejects.toThrow();
     expect(git('status', '--porcelain', '--', 'usabl.config.json')).toBe('');
@@ -847,7 +847,7 @@ describe('a config swapped while usabl checks leaves no receipt', { timeout: REA
     };
     const ran = await check();
     expect(ran.code).toBe(0);
-    expect(ran.stderr).not.toContain('saved no receipt');
+    expect(ran.stderr).not.toContain('saved no run record');
     const next = await stop();
     expect(next.scanned).toEqual([]);
     expect(next.stderr).toContain('not re-scanned');
@@ -873,7 +873,7 @@ describe('a config swapped while usabl checks leaves no receipt', { timeout: REA
     expect(ran.code).toBe(0);
     expect(ran.affected).toEqual(['home']);
     expect(ran.scanned).toEqual(['home', 'other']);
-    expect(ran.stderr).not.toContain('saved no receipt');
+    expect(ran.stderr).not.toContain('saved no run record');
     await expect(readFile(join(repo, '.usabl', 'receipt.json'), 'utf8')).resolves.toContain('localFilesHash');
     const next = await stop();
     expect(next.scanned).toEqual([]);
@@ -890,7 +890,7 @@ describe('a config swapped while usabl checks leaves no receipt', { timeout: REA
     const first = await stop();
     expect(first.affected).toEqual(['home']);
     expect(first.scanned).toEqual(['home', 'other']);
-    expect(first.stderr).not.toContain('saved no receipt');
+    expect(first.stderr).not.toContain('saved no run record');
     const next = await stop();
     expect(next.scanned).toEqual([]);
     expect(next.stderr).toContain('not re-scanned');
@@ -912,7 +912,7 @@ describe('a config swapped while usabl checks leaves no receipt', { timeout: REA
     expect(reads).toBe(2);
     expect(first.affected).toEqual(['home']);
     expect(first.scanned).toEqual(['home', 'other']);
-    expect(first.stderr).toContain('saved no receipt for this run');
+    expect(first.stderr).toContain('saved no run record for this run');
     expect(first.stderr).toContain('usabl.config.json at the repository root changed while usabl was checking');
     await expect(readFile(join(repo, '.usabl', 'receipt.json'), 'utf8')).rejects.toThrow();
 
@@ -998,7 +998,7 @@ describe('a branch that sets usabl up', { timeout: REAL_PROCESS_BUDGET_MS }, () 
     expect(blockReason(stopped)).toBeNull();
     expect(stopped.affected).toEqual(['home']);
     expect(stopped.scanned).toEqual(['home', 'other']);
-    expect(stopped.stderr.startsWith(`VERIFIED (exit 0, ${SETUP_VERDICT}): the gate verified this change.`)).toBe(true);
+    expect(stopped.stderr.startsWith(`No new accessibility barriers found by automated checks. (exit 0, ${SETUP_VERDICT})`)).toBe(true);
     expect(stopped.stderr).toContain(SETUP_NOTE);
     expect(stopped.stderr).toContain('a code owner must approve it');
     expect(stopped.stderr).not.toContain('APPROVAL REQUIRED');
@@ -1009,7 +1009,7 @@ describe('a branch that sets usabl up', { timeout: REAL_PROCESS_BUDGET_MS }, () 
     // The next stop answers from the stored receipt, and its line carries the same words.
     const next = await stop();
     expect(next.scanned).toEqual([]);
-    expect(next.stderr.startsWith(`VERIFIED (exit 0, stored receipt, not re-scanned, ${SETUP_VERDICT})`)).toBe(true);
+    expect(next.stderr.startsWith(`Stored run record (exit 0, not re-scanned, ${SETUP_VERDICT})`)).toBe(true);
     expect(next.stderr).toContain(SETUP_NOTE);
   });
 
@@ -1032,7 +1032,7 @@ describe('a branch that sets usabl up', { timeout: REAL_PROCESS_BUDGET_MS }, () 
     expect(ran.code).toBe(0);
     expect(ran.affected).toEqual(['home']);
     expect(ran.scanned).toEqual(['home', 'other']);
-    expect(ran.stdout.split('\n')[0]).toContain(`VERIFIED (exit 0, ${SETUP_VERDICT})`);
+    expect(ran.stdout.split('\n')[0]).toContain(`No new accessibility barriers found by automated checks. (exit 0, ${SETUP_VERDICT})`);
     expect(ran.stderr).toContain(SETUP_NOTE);
     expect(await storedBase()).toBe(git('rev-parse', 'main').trim());
   });
@@ -1061,7 +1061,7 @@ describe('a branch that sets usabl up', { timeout: REAL_PROCESS_BUDGET_MS }, () 
     git('commit', '-q', '-am', 'change the app');
 
     const stopped = await stop();
-    expect(stopped.stderr.startsWith('VERIFIED (exit 0): the gate verified this change.')).toBe(true);
+    expect(stopped.stderr.startsWith('No new accessibility barriers found by automated checks. (exit 0)')).toBe(true);
     expect(stopped.stderr).not.toContain(SETUP_VERDICT);
     expect(stopped.stderr).not.toContain(SETUP_NOTE);
     const ran = await check('--branch-scope');
@@ -1082,7 +1082,7 @@ describe('a branch made before usabl was set up on the trusted branch', { timeou
       const stopped = await stop();
       const reason = blockReason(stopped);
       expect(reason).not.toBeNull();
-      expect(reason?.startsWith('NOT verified')).toBe(true);
+      expect(reason?.startsWith('NO PASS')).toBe(true);
       expect(reason).toContain(OLD_BRANCH);
       expect(reason).toContain(`${OLD_BRANCH_NEXT} stop again.`);
       expect(stopped.scanned).toEqual([]);
@@ -1090,7 +1090,7 @@ describe('a branch made before usabl was set up on the trusted branch', { timeou
 
       const again = await stop(stopInput({ active: true }));
       expect(blockReason(again)).toBeNull();
-      expect(again.stderr.startsWith('NOT verified')).toBe(true);
+      expect(again.stderr.startsWith('NO PASS')).toBe(true);
       expect(again.stderr).toContain(OLD_BRANCH);
       expect(again.stderr).toContain('continuation already active');
       expect(again.scanned).toEqual([]);
@@ -1117,7 +1117,7 @@ describe('a branch made before usabl was set up on the trusted branch', { timeou
     expect(blockReason(stopped)).toBeNull();
     expect(stopped.affected).toEqual(['home']);
     expect(stopped.scanned).toEqual(['home', 'other']);
-    expect(stopped.stderr.startsWith('VERIFIED (exit 0): the gate verified this change.')).toBe(true);
+    expect(stopped.stderr.startsWith('No new accessibility barriers found by automated checks. (exit 0)')).toBe(true);
   });
 
   // A receipt from a stop on a setup branch binds the starting commit, which has no config. When
@@ -1125,7 +1125,7 @@ describe('a branch made before usabl was set up on the trusted branch', { timeou
   // the setup.
   it('a receipt from before the trusted branch was set up does not answer the stop', async () => {
     await setUpOnBranch();
-    expect((await stop()).stderr.startsWith(`VERIFIED (exit 0, ${SETUP_VERDICT})`)).toBe(true);
+    expect((await stop()).stderr.startsWith(`No new accessibility barriers found by automated checks. (exit 0, ${SETUP_VERDICT})`)).toBe(true);
     git('switch', '-q', 'main');
     await write('usabl.config.json', JSON.stringify(config, null, 2) + '\n');
     git('add', '-A');
@@ -1135,7 +1135,7 @@ describe('a branch made before usabl was set up on the trusted branch', { timeou
 
     const stopped = await stop();
     expect(blockReason(stopped)).toContain(OLD_BRANCH);
-    expect(stopped.stderr).not.toContain('stored receipt');
+    expect(stopped.stderr).not.toContain('stored run record');
   });
 });
 
@@ -1159,7 +1159,7 @@ describe('a config removed on the branch', { timeout: REAL_PROCESS_BUDGET_MS }, 
     const stopped = await stop(stopInput({ session: 'session-one' }));
     const reason = blockReason(stopped);
     expect(reason).not.toBeNull();
-    expect(reason?.startsWith('NOT verified - approval required')).toBe(true);
+    expect(reason?.startsWith('NO PASS - approval required')).toBe(true);
     expect(reason).toContain(REMOVED);
     expect(reason).toContain('restore usabl.config.json as it is at that commit');
     expect(reason).toContain('code owner');
@@ -1198,7 +1198,7 @@ describe('a config removed on the branch', { timeout: REAL_PROCESS_BUDGET_MS }, 
     git('switch', '-q', 'feature');
 
     const reason = blockReason(await stop());
-    expect(reason?.startsWith('NOT verified - approval required')).toBe(true);
+    expect(reason?.startsWith('NO PASS - approval required')).toBe(true);
     expect(reason).toContain(REMOVED);
     expect(reason).toContain(UPDATE_AFTER_DROP);
   });
@@ -1314,12 +1314,12 @@ describe('a project folder outside any repository', { timeout: REAL_PROCESS_BUDG
 
     state.drafts = {};
     const verified = await stopIn(app, parent);
-    expect(verified.stderr.startsWith(`VERIFIED (exit 0, ${OWN_REPOSITORY_PASS})`)).toBe(true);
+    expect(verified.stderr.startsWith(`No new accessibility barriers found by automated checks. (exit 0, ${OWN_REPOSITORY_PASS})`)).toBe(true);
     expectNamed(verified.stderr, 'app');
 
     const stored = await stopIn(app, parent);
     expect(stored.scanned).toEqual([]);
-    expect(stored.stderr.startsWith(`VERIFIED (exit 0, stored receipt, not re-scanned, ${OWN_REPOSITORY_PASS})`)).toBe(
+    expect(stored.stderr.startsWith(`Stored run record (exit 0, not re-scanned, ${OWN_REPOSITORY_PASS})`)).toBe(
       true,
     );
     expectNamed(stored.stderr, 'app');
@@ -1398,7 +1398,7 @@ describe('a session cannot make a configured branch read as a setup branch', { t
 
     const stopped = await stop();
     expect(blockReason(stopped)).toBeNull();
-    expect(stopped.stderr.startsWith(`VERIFIED (exit 0, ${SETUP_VERDICT})`)).toBe(true);
+    expect(stopped.stderr.startsWith(`1 new accessibility barrier found, accepted until 2026-06-01. It does not block. (exit 0, ${SETUP_VERDICT})`)).toBe(true);
     expect(stopped.stderr).toContain(SETUP_NOTE);
   });
 
@@ -1408,7 +1408,7 @@ describe('a session cannot make a configured branch read as a setup branch', { t
 
     const stopped = await stop();
     expect(blockReason(stopped)).toBeNull();
-    expect(stopped.stderr.startsWith(`VERIFIED (exit 0, ${SETUP_VERDICT})`)).toBe(true);
+    expect(stopped.stderr.startsWith(`1 new accessibility barrier found, accepted until 2026-06-01. It does not block. (exit 0, ${SETUP_VERDICT})`)).toBe(true);
     expect(stopped.stderr).toContain(SETUP_NOTE);
   });
 
@@ -1456,8 +1456,8 @@ describe('a session cannot make a configured branch read as a setup branch', { t
     git('symbolic-ref', '-d', 'refs/remotes/origin/HEAD');
 
     const stopped = await stop();
-    expect(stopped.stderr.startsWith('NOT verified')).toBe(true);
-    expect(stopped.stderr).not.toContain('VERIFIED (exit 0');
+    expect(stopped.stderr.startsWith('NO PASS')).toBe(true);
+    expect(stopped.stderr).not.toContain('No new accessibility barriers found by automated checks. (exit 0');
     expect(stopped.scanned).toEqual([]);
   });
 

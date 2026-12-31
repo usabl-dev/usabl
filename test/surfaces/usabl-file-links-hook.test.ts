@@ -108,7 +108,7 @@ describe('the Stop hook with a file link at the bypass file or the receipt', { t
     expect(result.scans).toBeGreaterThan(0);
     expect(result.said).not.toContain('BYPASS');
     expect(result.said).toContain('"decision":"block"');
-    expect(result.said).not.toMatch(/VERIFIED/);
+    expect(result.said).not.toMatch(/No new accessibility barriers found by automated checks\./);
   }
 
   // A repository where git ignores .usabl and the screen's file has a change, so a stop checks it.

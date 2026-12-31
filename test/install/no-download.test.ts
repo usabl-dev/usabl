@@ -156,6 +156,13 @@ describe('every generated command runs usabl with npm exec --no', () => {
     ['Cursor rule', buildCursorRuleContents(DEFAULT_CURSOR_UI_FILE_GLOBS)],
   ];
 
+  it.each(generated.filter(([name]) => /skill|Cursor command|Cursor rule/.test(name)))(
+    '%s tells the assistant to include the manual checks', (_name, text) => {
+      expect(text).toContain('Check by hand');
+      expect(text).not.toMatch(/\bverified\b|It can proceed|passed every check|\breceipt\b/i);
+    },
+  );
+
   it.each(generated)('%s never runs npx usabl', (_name, text) => {
     expect(USABL_RUN).toBe('npm exec --no -- usabl');
     expect(text).not.toContain('npx usabl');
@@ -191,7 +198,7 @@ describe('every generated command runs usabl with npm exec --no', () => {
 
   it('the not-installed line is one plain line that says what happened and how to install usabl', () => {
     expect(USABL_NOT_INSTALLED_LINE).not.toContain('\n');
-    expect(USABL_NOT_INSTALLED_LINE.startsWith('NOT verified - ')).toBe(true);
+    expect(USABL_NOT_INSTALLED_LINE.startsWith('NO PASS - ')).toBe(true);
     expect(USABL_NOT_INSTALLED_LINE).toContain('usabl is not installed in this project');
     expect(USABL_NOT_INSTALLED_LINE).toContain('npm install --save-dev');
     // It sits inside double quotes in a shell command, so it carries nothing the shell expands.

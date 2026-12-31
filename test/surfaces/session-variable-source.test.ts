@@ -193,7 +193,7 @@ describe('the session file USABL_STORAGE_STATE names', { timeout: REAL_PROCESS_B
   // No page was loaded, no receipt was saved, nothing says verified, and nothing names the path or what is
   // in the file.
   function expectNothingChecked(text: string): void {
-    expect(text).not.toMatch(/(?<!NOT )VERIFIED/u);
+    expect(text).not.toMatch(/\bverified\b|No new accessibility barriers found by automated checks\./iu);
     expect(state.scannedAs, text).toEqual([]);
     expect(text).not.toContain('stop hook error');
     expect(text).not.toContain('private-auth');
@@ -203,7 +203,7 @@ describe('the session file USABL_STORAGE_STATE names', { timeout: REAL_PROCESS_B
   }
 
   function expectStopReason(reason: string, why: string): void {
-    expect(reason).toMatch(/^NOT verified - usabl did not use the session file USABL_STORAGE_STATE names, so it loaded no page, checked nothing on this stop, and saved no receipt\./u);
+    expect(reason).toMatch(/^NO PASS - usabl did not use the session file USABL_STORAGE_STATE names, so it loaded no page, checked nothing on this stop, and saved no run record\./u);
     expect(reason).toContain(`Why: ${why}`);
     expect(reason).toContain(NEXT);
     expect(reason).toContain('Next: tell the user');

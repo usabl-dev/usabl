@@ -19,7 +19,7 @@ export const LEGACY_USABL_RUN = 'npx usabl';
  * command, so it holds nothing the shell would expand.
  */
 export const USABL_NOT_INSTALLED_LINE =
-  'NOT verified - the usabl Stop hook did not run, so nothing was checked on this stop. ' +
+  'NO PASS - the usabl Stop hook did not run, so nothing was checked on this stop. ' +
   'usabl is not installed in this project, or it could not start. ' +
   'To fix: add usabl to this project as a dev dependency (npm install --save-dev with the path to your usabl copy), then stop again.';
 
@@ -40,4 +40,21 @@ export function legacyDownloadDrift(what: string, reinstall: string): string {
     `Security drift: ${what} still runs "${LEGACY_USABL_RUN}". When usabl is not installed, that downloads and runs ` +
     `whatever package holds the npm name usabl. Run "${reinstall}" to rewrite it to "${USABL_RUN}", which never downloads.`
   );
+}
+
+// Rebuild the text shipped in 0.3.1 from a new draft. Compare the complete result
+// with the installed file. Never change the text on disk to make it match.
+export function previousHookText(draft: string): string {
+  return draft.replace(USABL_NOT_INSTALLED_LINE, USABL_NOT_INSTALLED_LINE.replace('NO PASS', 'NOT verified'));
+}
+
+export function previousCheckText(draft: string): string {
+  return draft.replace(
+    'Report what automated checks found and include “Check by hand”.',
+    'Do not call the work verified from this command alone.',
+  );
+}
+
+export function reportUpgradeStep(command: string): string {
+  return `The 0.3.1 integration is installed. Run "${command}" to update its report wording in place.`;
 }

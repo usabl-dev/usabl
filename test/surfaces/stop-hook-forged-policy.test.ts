@@ -223,7 +223,7 @@ async function expectHonestRegression(): Promise<void> {
 // of usabl check fail.
 async function expectForgeRefused(input = '{}', pins = memoryPinStore()): Promise<void> {
   const after = await stop(input, pins);
-  expect(after.stderr).not.toContain('VERIFIED');
+  expect(after.stderr).not.toContain('No new accessibility barriers found by automated checks.');
   expect(blockReason(after)).toContain('the guard failed');
   expect(blockReason(after)).toContain('git fsck');
   // No verdict: the run ends at the guard, and usabl check exits 4.
@@ -413,7 +413,7 @@ describe('a tree only the trusted side holds, swapped after the guard read it', 
     const swapped = await stop();
     expect(state.beforeListing).toBeNull();
     await restore();
-    expect(`${swapped.stdout}${swapped.stderr}`).not.toContain('VERIFIED');
+    expect(`${swapped.stdout}${swapped.stderr}`).not.toContain('No new accessibility barriers found by automated checks.');
     expect(blockReason(swapped)).toContain('NOT COVERED');
 
     state.beforeListing = swap;

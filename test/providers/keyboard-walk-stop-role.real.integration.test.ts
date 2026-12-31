@@ -533,8 +533,9 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('voicing/stop-no-role on 
         expect(result.verdict).toBe(withoutRule.verdict);
         expect(result.failures.map((draft) => draft.rule)).toEqual(withoutRule.failures.map((draft) => draft.rule));
         // checkPage scrubs the result on the way out, which puts the summary on one line.
-        expect(result.summary.startsWith(withoutRule.summary)).toBe(true);
-        expect(result.summary).toContain('advisory: 1 preview finding(s), shown for review and never counted in the verdict');
+        const advisory = 'advisory: 1 preview finding(s), shown for review and never counted in the verdict';
+        expect(result.summary).toContain(advisory + ' Check by hand');
+        expect(result.summary.replace(advisory + ' ', '')).toBe(withoutRule.summary.replaceAll('\n', ' '));
       } finally {
         await context.close();
       }

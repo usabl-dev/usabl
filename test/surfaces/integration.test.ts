@@ -186,7 +186,7 @@ describe('surface integration projections', () => {
 
     const continuation = evaluateStopDecision(regression, { stopHookActive: true });
     expect(continuation.block).toBe(false);
-    expect(continuation.message).toContain('NOT verified');
+    expect(continuation.message).toContain('NO PASS');
   });
 
   it('propagates schemaVersion through all projected payloads', () => {

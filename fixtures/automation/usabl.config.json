@@ -1,0 +1,61 @@
+{
+  "appBaseUrl": "http://127.0.0.1:5880",
+  "uiFileGlobs": [
+    "src/**/*.tsx"
+  ],
+  "discovery": {
+    "routerFile": "src/App.tsx",
+    "wideBlastGlobs": [
+      "src/main.tsx",
+      "src/App.tsx",
+      "index.html",
+      "vite.config.ts",
+      "src/index.css",
+      "src/components/Layout.tsx"
+    ]
+  },
+  "surfaces": [
+    {
+      "id": "root",
+      "url": "http://127.0.0.1:5880/",
+      "reachedWhen": "main dl",
+      "files": [
+        "src/pages/Dashboard.tsx"
+      ],
+      "overridesDiscoveredRoute": true
+    },
+    {
+      "id": "parts",
+      "url": "http://127.0.0.1:5880/parts",
+      "reachedWhen": "main table",
+      "files": [
+        "src/pages/Parts.tsx"
+      ],
+      "overridesDiscoveredRoute": true
+    },
+    {
+      "id": "orders",
+      "url": "http://127.0.0.1:5880/orders",
+      "reachedWhen": "main ul",
+      "files": [
+        "src/pages/Orders.tsx"
+      ],
+      "overridesDiscoveredRoute": true
+    },
+    {
+      "id": "settings",
+      "url": "http://127.0.0.1:5880/settings",
+      "reachedWhen": "#site",
+      "files": [
+        "src/pages/Settings.tsx"
+      ],
+      "overridesDiscoveredRoute": true
+    }
+  ],
+  "guardedPaths": [
+    "usabl.config.json",
+    "usabl.routes.json",
+    ".usabl-evidence.json",
+    ".usabl-waivers.json"
+  ]
+}

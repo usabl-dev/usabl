@@ -54,7 +54,7 @@ const config: UsablConfig = {
   guardedPaths: [],
 };
 
-const FAST_PATH = 'VERIFIED (exit 0, stored receipt, not re-scanned';
+const FAST_PATH = 'Stored run record (exit 0, not re-scanned';
 const SECRET = 'SECRETPOISON';
 
 let repo = '';

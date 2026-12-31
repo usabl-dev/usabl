@@ -311,7 +311,7 @@ describe('the terminal summary lists advisory findings in their own group', () =
     expect(withAdvisory.text.split('\n').slice(0, 3)).toEqual(without.text.split('\n').slice(0, 3));
     const verifiedOnly = projectCli(verifiedWithAdvisoryOnly());
     expect(verifiedOnly.exitCode).toBe(0);
-    expect(verifiedOnly.text.split('\n')[0]).toBe('usabl: ✔ VERIFIED (exit 0)');
+    expect(verifiedOnly.text.split('\n')[0]).toBe('usabl: ✔ No new accessibility barriers found by automated checks. (exit 0)');
   });
 
   it('names at most twenty advisory findings and counts the rest', () => {
@@ -356,7 +356,8 @@ describe('the stop hook shows advisory findings and never blocks on them', () =>
     for (const active of [false, true]) {
       const decision = evaluateStopDecision(verifiedWithAdvisoryOnly(40), { stopHookActive: active });
       expect(decision.block).toBe(false);
-      expect(decision.message.split('\n')[0]).toBe(`VERIFIED (exit 0): the gate verified this change. You may stop. ${LOADED_ONLY}`);
+      expect(decision.message.split('\n')[0]).toBe(`No new accessibility barriers found by automated checks. (exit 0)`);
+      expect(decision.message).toContain(LOADED_ONLY);
     }
   });
 
@@ -586,10 +587,11 @@ describe('the pull request comment lists advisory findings under its advisory he
     const without = resultWith([...blocking, ...recorded]);
     // At this limit the rest of the comment fits, but not with the heading and the count line too,
     // so the section is left out whole and nothing else is cut.
-    const tight = projectPrCommentWithin(result, undefined, 5040);
+    const exactFit = commentSize(projectPrComment(without));
+    const tight = projectPrCommentWithin(result, undefined, exactFit);
     expect(tight.split('\n')).not.toContain(`### ${ADVISORY_HEADING}`);
     expect(tight).not.toContain(CUT_NOTE_START);
-    expect(commentSize(tight)).toBeLessThanOrEqual(5040);
+    expect(commentSize(tight)).toBeLessThanOrEqual(exactFit);
     const failures: string[] = [];
     let absent = 0;
     for (const config of [undefined, { noiseBudget: { default: 1000 } }, { noiseBudget: { default: 0 } }] as never[]) {

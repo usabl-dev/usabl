@@ -685,12 +685,12 @@ describe('the fix loop', { timeout: 30_000 }, () => {
     expect(await expandedRowTitles(page)).toEqual([]);
     expect(await page.locator(HIGHLIGHT).count()).toBe(0);
 
-    await expect.poll(async () => bannerWord(page)).toBe('✓Verified');
+    await expect.poll(async () => bannerWord(page)).toBe('✓Automated checks');
     expect(await panel.getByText('exit code 0').isVisible()).toBe(true);
     expect(await panel.getByText('0 here · 0 on other screens').isVisible()).toBe(true);
     // The badge names the global verdict as well as the local count, so a green tick is only ever
     // shown for a run that actually reached a clean verdict.
-    expect(await badgeLabel(page)).toBe('usabl: verified, no issues on this screen. Open inspector.');
+    expect(await badgeLabel(page)).toBe('usabl: automated checks, no issues on this screen. Open inspector.');
     expect(await panel.getByText('No accessibility findings on this screen.').isVisible()).toBe(true);
 
     await page.context().close();
@@ -736,7 +736,7 @@ describe('the fix loop', { timeout: 30_000 }, () => {
     expect(await panel.locator('.finding-button').count()).toBe(2);
 
     rescan.release();
-    await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('✓Verified');
+    await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('✓Automated checks');
 
     await page.context().close();
   });
@@ -1108,7 +1108,7 @@ describe('overlay states', { timeout: 30_000 }, () => {
     expect(await badgeLabel(page)).toBe('usabl: could not load a result. Open inspector.');
 
     const panel = await openPanel(page);
-    expect(await bannerWord(page)).toBe('!Not verified');
+    expect(await bannerWord(page)).toBe('!No result');
     expect(
       await panel
         .getByText('usabl could not load a result, so it can say nothing about this screen.', { exact: false })
@@ -1152,9 +1152,14 @@ describe('overlay states', { timeout: 30_000 }, () => {
 
     expect(
       await panel
-        .getByText('No findings on any screen usabl checked. The receipt below records what that covered.')
+        .getByText('No new accessibility barriers found by automated checks.')
         .isVisible(),
     ).toBe(true);
+    expect(await panel.innerText()).toContain('Check by hand');
+    const guide = panel.getByRole('link', { name: 'How to check by hand' });
+    expect(await guide.getAttribute('target')).toBe('_blank');
+    expect(await guide.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(await panel.innerText()).not.toMatch(/\bverified\b|\breceipt\b/i);
     expect(await panel.getByText('abcdef12', { exact: true }).isVisible()).toBe(true);
     expect(await panel.getByText('policy12', { exact: true }).isVisible()).toBe(true);
     expect(await panel.getByText('0.1.0', { exact: true }).isVisible()).toBe(true);
@@ -1687,10 +1692,12 @@ describe('the panel tells a developer what to do next', { timeout: 40_000 }, () 
     expect(lines).toEqual([
       'Guarded file changed: usabl.config.json.',
       'Where a code owner is assigned to that path, a code owner other than the author approves it on the pull request; the policy check on the pull request says exactly what it needs. Nothing in this panel or on your machine can approve it.',
-      'Accessibility for this run: VERIFIED (exit 0).',
+      'Accessibility for this run: NO BLOCKING ACCESSIBILITY BARRIERS (exit 0).',
       'If the change was unintended, revert the file and this state clears.',
     ]);
 
+    expect(await panel.innerText()).toContain('Check by hand');
+    expect(await panel.innerText()).toContain('Check focus, reflow at 400%');
     await page.context().close();
   });
 
@@ -2124,11 +2131,11 @@ describe('the overlay never shows green for a run that is not green', { timeout:
     // The count is still shown, because the finding is listed. Calling it an issue would contradict
     // the verified verdict printed beside it.
     expect(await badgeLabel(page)).toBe(
-      'usabl: verified, 1 recorded finding on this screen, none blocking. Open inspector.',
+      'usabl: automated checks, 1 recorded finding on this screen, none blocking. Open inspector.',
     );
     const panel = await openPanel(page);
-    expect(await bannerWord(page)).toBe('✓Verified');
-    expect(await panel.getByText('Nothing blocks this run.', { exact: true }).isVisible()).toBe(true);
+    expect(await bannerWord(page)).toBe('✓Automated checks');
+    expect(await panel.getByText('No new accessibility barriers found by automated checks.', { exact: true }).isVisible()).toBe(true);
     expect(
       await panel
         .getByText(
@@ -2147,12 +2154,12 @@ describe('the overlay never shows green for a run that is not green', { timeout:
     );
 
     expect(await badgeLabel(page)).toBe(
-      'usabl: verified, but this screen was not scanned. Open inspector.',
+      'usabl: automated checks, but this screen was not scanned. Open inspector.',
     );
     const panel = await openPanel(page);
     expect(
       await panel
-        .getByText('Verified, but this screen was not part of the last scan, so that verdict does not cover it.')
+        .getByText('This screen was not part of the last scan, so that verdict does not cover it.')
         .isVisible(),
     ).toBe(true);
     await page.context().close();
@@ -2245,7 +2252,7 @@ describe('the overlay never shows green for a run that is not green', { timeout:
     (inconsistent as { exitCode: number }).exitCode = 4;
     const page = await mount(inconsistent, { path: '/clusters' });
     // Verified is the verdict it was handed, so it is projected, but the exit code is shown as is.
-    expect(await bannerWord(page)).toBe('✓Verified');
+    expect(await bannerWord(page)).toBe('✓Automated checks');
     const panel = await openPanel(page);
     expect(await panel.locator('.banner-exit').textContent()).toBe('exit code 4');
     await page.context().close();
@@ -2396,7 +2403,7 @@ describe('the overlay never shows a stale result', { timeout: 40_000 }, () => {
     await expect.poll(() => served).toBe(3);
     await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('✕Regression');
     const seen = await page.evaluate(() => (window as unknown as { __bannerSeen: string[] }).__bannerSeen);
-    expect(seen.some((word) => word.includes('Verified'))).toBe(false);
+    expect(seen.some((word) => word.includes('Automated checks'))).toBe(false);
     expect(await panel.locator('.banner-exit').textContent()).toBe('exit code 1');
 
     await context.close();
@@ -2529,7 +2536,7 @@ describe('the overlay does not hand the page easy levers', { timeout: 40_000 }, 
     // had started would have been sent before this one, so once this one is answered the count
     // shows whether the events read anything. It must be exactly one more read.
     await panel.getByRole('button', { name: 'Check again' }).click();
-    await expect.poll(async () => bannerWord(page)).toBe('✓Verified');
+    await expect.poll(async () => bannerWord(page)).toBe('✓Automated checks');
     expect(reads.count).toBe(before + 1);
 
     await page.context().close();
@@ -2722,7 +2729,7 @@ describe('the overlay announces state changes and stays visible on any host', { 
       .toBe('usabl: Scanning. usabl is scanning the screens your change affects.');
     await expect
       .poll(async () => verdictStatus.textContent(), { timeout: 10_000 })
-      .toBe('usabl: Verified. No findings on any screen usabl checked.');
+      .toBe('usabl: Automated checks. No new accessibility barriers found by automated checks.');
     expect(await verdictStatus.textContent()).toBe(await announcementShown(page));
 
     // It is a live region, not a visible duplicate of the banner.
@@ -2806,7 +2813,7 @@ describe('the overlay announces state changes and stays visible on any host', { 
       .toBe('usabl: Scanning. usabl is scanning the screens your change affects.');
     await expect
       .poll(async () => verdictStatus.textContent(), { timeout: 10_000 })
-      .toBe(before.replace('NOT COVERED (exit 3)', 'VERIFIED (exit 0)'));
+      .toBe(before.replace('NOT COVERED (exit 3)', 'NO BLOCKING ACCESSIBILITY BARRIERS (exit 0)'));
     expect(await verdictStatus.textContent()).toBe(await announcementShown(page));
 
     await page.context().close();
@@ -3642,7 +3649,7 @@ describe('the panel tells work apart from recorded debt', { timeout: 40_000 }, (
     const panel = await openPanel(page);
 
     // The lead sentence reflects the verdict the gate reached, not the length of the list below it.
-    expect(await panel.getByText('Nothing blocks this run.', { exact: true }).isVisible()).toBe(true);
+    expect(await panel.getByText('No new accessibility barriers found by automated checks.', { exact: true }).isVisible()).toBe(true);
     expect(await panel.getByText('Fix this screen', { exact: false }).count()).toBe(0);
     expect(await panel.getByText('Fix them first', { exact: false }).count()).toBe(0);
     expect(await panel.getByText('Start with the screen', { exact: false }).count()).toBe(0);
@@ -3834,7 +3841,7 @@ describe('the panel tells work apart from recorded debt', { timeout: 40_000 }, (
     );
     const panel = await openPanel(page);
 
-    expect(await panel.getByText('Nothing blocks this run.', { exact: true }).isVisible()).toBe(true);
+    expect(await panel.getByText('1 accessibility barrier found, accepted by waiver. It does not block.', { exact: true }).isVisible()).toBe(true);
     expect(await panel.getByText('Fix this screen', { exact: false }).count()).toBe(0);
     expect(await groupHeadings(page)).toEqual(['Recorded, not blocking']);
     expect(await rowTitlesUnder(page, 'Recorded, not blocking')).toEqual(['Waived link name.']);
@@ -4238,7 +4245,7 @@ describe('known limits', { timeout: 60_000 }, () => {
     const page = await mount(projectOverlay(limited), { path: '/clusters' });
     const panel = await openPanel(page);
 
-    expect(await bannerWord(page)).toBe('✓Verified, with known limits');
+    expect(await bannerWord(page)).toBe('✓Automated checks, with known limits');
     expect(await panel.getByText('Disclosed, does not block', { exact: true }).isVisible()).toBe(true);
     expect(await panel.getByText('clusters: ' + reason, { exact: true }).isVisible()).toBe(true);
 
@@ -4254,7 +4261,7 @@ describe('known limits', { timeout: 60_000 }, () => {
     );
     await openPanel(page);
 
-    expect(await bannerWord(page)).toBe('✓Verified');
+    expect(await bannerWord(page)).toBe('✓Automated checks');
     await page.context().close();
   });
 });
@@ -4324,11 +4331,11 @@ describe('advisory findings in the overlay', { timeout: 60_000 }, () => {
 
   it('names a verified run with only advisory findings as advisory, never as recorded', async () => {
     const page = await mount(projectOverlay(resultWith([previewVoiceFinding()], verified)), { path: '/clusters' });
-    expect(await badgeLabel(page)).toBe('usabl: verified, 1 advisory finding on this screen, none blocking. Open inspector.');
+    expect(await badgeLabel(page)).toBe('usabl: automated checks, 1 advisory finding on this screen, none blocking. Open inspector.');
     const panel = await openPanel(page);
 
     expect(await headings(page)).toEqual([ADVISORY_HEADING]);
-    expect(await panel.getByText('Nothing blocks this run.', { exact: true }).isVisible()).toBe(true);
+    expect(await panel.getByText('No new accessibility barriers found by automated checks.', { exact: true }).isVisible()).toBe(true);
     expect(await panel.getByText('recorded already', { exact: false }).count()).toBe(0);
 
     // The row works from the keyboard like every other row, and its fix is offered, not asked for.
@@ -4953,7 +4960,7 @@ describe('a refresh keeps keyboard focus where the developer left it', { timeout
     // The read fails, so the panel shows no result and no rows at all. There is no new result that
     // lacks the finding, so the status must not say there is.
     await pushRefresh(page);
-    await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('!Not verified');
+    await expect.poll(async () => bannerWord(page), { timeout: 10_000 }).toBe('!No result');
     expect(await panel.locator('.finding-button').count()).toBe(0);
     expect(await panel.getByText('No result to show', { exact: true }).isVisible()).toBe(true);
     expect(await focusedElement(page)).toBe('inspector:panel');

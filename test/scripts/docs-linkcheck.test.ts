@@ -79,6 +79,7 @@ async function writePublicPages(source: string, pages: Record<string, string>): 
     'how-usabl-works.html': '<h1 id="intro">How it works</h1>\n',
     'code-walkthrough.html': '<h1 id="top">Code</h1>\n',
     'index.html': '<h1 id="top">Product page</h1>\n',
+    'manual-checks.html': '<h1>Check by hand</h1>',
     'usabl-walkthrough.html': '<h1 id="top">Walkthrough</h1>\n',
   };
   for (const [name, body] of Object.entries({ ...defaults, ...pages })) {

@@ -185,14 +185,14 @@ describe('something else where usabl keeps the saved session', { timeout: REAL_P
   // No page was loaded, no receipt was saved, and nothing says verified.
   function expectNothingChecked(text: string): void {
     expect(state.scannedAs, text).toEqual([]);
-    expect(text).not.toMatch(/(?<!NOT )VERIFIED/u);
+    expect(text).not.toMatch(/\bverified\b|No new accessibility barriers found by automated checks\./iu);
     expect(text).not.toContain('stop hook error');
     expect(text).not.toContain('fake-account');
     expect(existsSync(join(h.project, '.usabl/receipt.json'))).toBe(false);
   }
 
   function expectReason(reason: string, what: string, at: string): void {
-    expect(reason).toMatch(/^NOT verified - something other than a real folder is where usabl keeps the saved session, so usabl loaded no page, checked nothing on this stop, and saved no receipt\./u);
+    expect(reason).toMatch(/^NO PASS - something other than a real folder is where usabl keeps the saved session, so usabl loaded no page, checked nothing on this stop, and saved no run record\./u);
     expect(reason).toContain(`Why: ${why(what, at)}`);
     expect(reason).toContain('Next: tell the user');
     expect(reason).toContain('This clears when');
@@ -232,7 +232,7 @@ describe('something else where usabl keeps the saved session', { timeout: REAL_P
   async function expectSignedOut(): Promise<void> {
     const stopped = await stop();
     expect(state.scannedAs, stopped.text).toEqual(['nobody']);
-    expect(String(stopped.answer['systemMessage'])).toMatch(/^VERIFIED/u);
+    expect(String(stopped.answer['systemMessage'])).toMatch(/^No new accessibility barriers found by automated checks\./u);
     await expectCheckSignedOut();
   }
 
@@ -322,7 +322,7 @@ describe('something else where usabl keeps the saved session', { timeout: REAL_P
       await checkoutOver(async () => h.put(h.project, { [at]: 'x\n' }));
       state.env = { USABL_STORAGE_STATE: join(h.outside, 'b.json') };
 
-      expect(String((await stop()).answer['systemMessage'])).toMatch(/^VERIFIED/u);
+      expect(String((await stop()).answer['systemMessage'])).toMatch(/^No new accessibility barriers found by automated checks\./u);
       expect(state.scannedAs).toEqual(['fake-account-b']);
       expect((await check()).code).toBe(0);
       expect(state.scannedAs).toEqual(['fake-account-b']);
@@ -439,7 +439,7 @@ describe('something else where usabl keeps the saved session', { timeout: REAL_P
       await expectCheckSignedOut();
 
       state.env = { USABL_STORAGE_STATE: join(h.outside, 'b.json') };
-      expect(String((await stop()).answer['systemMessage'])).toMatch(/^VERIFIED/u);
+      expect(String((await stop()).answer['systemMessage'])).toMatch(/^No new accessibility barriers found by automated checks\./u);
       expect(state.scannedAs).toEqual(['fake-account-b']);
       expect((await check()).code).toBe(0);
       expect(state.scannedAs).toEqual(['fake-account-b']);
@@ -570,7 +570,7 @@ describe('something else where usabl keeps the saved session', { timeout: REAL_P
         const result = await stop({ active });
         expectNothingChecked(result.text);
         const reason = String(result.answer[active ? 'systemMessage' : 'reason']);
-        expect(reason, result.text).toContain(`NOT verified - usabl did not use the saved session at ${SESSION}, so it loaded no page`);
+        expect(reason, result.text).toContain(`NO PASS - usabl did not use the saved session at ${SESSION}, so it loaded no page`);
         expect(reason).toContain(`Why: ${WHY}`);
         expect(reason).toContain('Next: tell the user what needs to be removed');
         expect(reason).toContain('This clears when nothing is there, or a session file usabl can use.');
@@ -624,7 +624,7 @@ describe('something else where usabl keeps the saved session', { timeout: REAL_P
       await checkoutOver(async () => h.link(SESSION, 'gone.json'));
       state.env = { USABL_STORAGE_STATE: join(h.outside, 'b.json') };
 
-      expect(String((await stop()).answer['systemMessage'])).toMatch(/^VERIFIED/u);
+      expect(String((await stop()).answer['systemMessage'])).toMatch(/^No new accessibility barriers found by automated checks\./u);
       expect((await check()).code).toBe(0);
       expect(state.scannedAs).toEqual(['fake-account-b']);
     });

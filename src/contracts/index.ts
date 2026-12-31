@@ -159,7 +159,21 @@ export interface ProviderNote {
   reason: string;
 }
 
+// Counts for manual review only. No page text or selectors leave the browser.
+export interface SeenOnScreen {
+  forms: number;
+  dialogs: number;
+  expandables: number;
+  pictures: number;
+  media: number;
+  tables: number;
+  tabStops: number;
+  width: number;
+  height: number;
+}
+
 export interface ScreenScan {
+  seenOnScreen?: SeenOnScreen;
   screenId: string;
   url: string;
   stops: TranscriptStop[];
@@ -1079,6 +1093,7 @@ export interface Page {
   // reads it only when the keyboard walk stayed on the body, to tell a blank page from a page with
   // nothing to Tab to. Measurement only: no draft, finding, or verdict is made from it.
   pageShowsContent(): Promise<boolean>;
+  observeScreen?(): Promise<Omit<SeenOnScreen, 'tabStops'>>;
   activeElementWithin(selector: string): Promise<boolean>;
   armAnnouncementCapture(): Promise<void>;
   // Waits for the page to react to one action: the element count holds and the network is quiet,

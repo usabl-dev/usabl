@@ -31,10 +31,10 @@ export interface IdentityStabilityReport {
   rounds: number;
   screens: ScreenStability[];
   allScreensStable: boolean;
-  note: 'measurement-only: no verdict minted, no receipt written, nothing gated';
+  note: 'measurement-only: no verdict minted, no run record written, nothing gated';
 }
 
-const NOTE = 'measurement-only: no verdict minted, no receipt written, nothing gated';
+const NOTE = 'measurement-only: no verdict minted, no run record written, nothing gated';
 
 // Four decimals keeps a ratio like 1/3 readable in JSON without pretending to more precision.
 function driftRateOf(unstable: number, union: number): number {
