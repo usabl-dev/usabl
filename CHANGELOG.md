@@ -58,6 +58,12 @@
 
 ### Fixed
 
+- The keyboard walk and focus-order walk no longer report a blocking keyboard trap on native HTML
+  composite controls whose user-agent shadow root holds several internal Tab stops (`date`, `time`,
+  `month`, `week`, and `datetime-local` inputs, `<audio controls>`, and `<video controls>`).
+  Internal sub-stops advance without consuming the walk's `tabCap`, while real one-element and
+  multi-element traps (including traps on a date input or under a small `tabCap`) still report
+  `keyboard-walk-trap`.
 - Element text extracted from recorded HTML, and element text stored in `evidence.extra.html`,
   now removes inline tags before secret redaction runs across the terminal report, JSON output,
   the pull request comment, the Stop hook, the self-check, and the accessibility inspector.

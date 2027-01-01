@@ -36,6 +36,9 @@ interface ScriptedPageSpec {
   // body stop lands on. Left out, the page gives no node id, as the fake page does.
   keys?: Array<string | null>;
   afterBodyKey?: string;
+  // Optional user-agent shadow sub-element keys at each stop, and on the Tab after body.
+  subKeys?: Array<string | null>;
+  afterBodySubKey?: string | null;
   onTab?: () => void;
 }
 
@@ -151,6 +154,14 @@ async function makeScriptedPage(spec: ScriptedPageSpec): Promise<Page> {
       spec.afterBodyKey !== undefined && spec.bodyAt !== undefined && cursor > spec.bodyAt
         ? spec.afterBodyKey
         : readAt(spec.keys ?? [], currentIndex(cursor, spec.bodyAt), null),
+    ...(spec.subKeys === undefined
+      ? {}
+      : {
+          activeSubFocusKey: async () =>
+            spec.afterBodySubKey !== undefined && spec.bodyAt !== undefined && cursor > spec.bodyAt
+              ? spec.afterBodySubKey
+              : readAt(spec.subKeys ?? [], currentIndex(cursor, spec.bodyAt), null),
+        }),
     activeElementIs: async (selector: string) => selector === 'body' && spec.bodyAt !== undefined && cursor === spec.bodyAt,
   });
 }
@@ -786,6 +797,92 @@ describe('makeKeyboardWalkProvider', () => {
     expect(drafts[0]?.elementPath).toBe('#stuck');
     expect(drafts[0]?.evidence.extra?.['cycle']).toEqual(['#stuck']);
     expect(drafts[0]?.why).toContain('1 control(s)');
+  });
+
+  it('steps through distinct user-agent shadow sub-stops on the same host without reporting a trap or spending tabCap', async () => {
+    // tabCap: 3 is enough for #date, #after, and body only because internal sub-stops do not spend tabCap.
+    const provider = makeKeyboardWalkProvider({ tabCap: 3 });
+    const page = await makeScriptedPage({
+      ...namedButtonPage(['#date', '#date', '#date', '#date', '#after', BODY_PATH]),
+      keys: ['k-date', 'k-date', 'k-date', 'k-date', 'k-after', null],
+      subKeys: ['ua-0.0', 'ua-0.1', 'ua-0.2', 'ua-1', null, null],
+      bodyAt: 5,
+    });
+
+    const output = await provider.run(makeContext(page));
+
+    expect(draftsOf(output)).toEqual([]);
+    expect(gapsOf(output)).toEqual([]);
+  });
+
+  it('still reports a keyboard trap when focus stays on the same user-agent sub-stop, even with a small tabCap', async () => {
+    const provider = makeKeyboardWalkProvider({ tabCap: 2 });
+    const page = await makeScriptedPage({
+      ...namedButtonPage(['#date', '#date', '#date']),
+      keys: ['k-date', 'k-date', 'k-date'],
+      subKeys: ['ua-0.0', 'ua-0.0', 'ua-0.0'],
+    });
+
+    const output = await provider.run(makeContext(page));
+    const drafts = draftsOf(output);
+
+    expect(rules(drafts)).toEqual(['keyboard-walk-trap']);
+    expect(drafts[0]?.elementPath).toBe('#date');
+    expect(drafts[0]?.evidence.extra?.['cycle']).toEqual(['#date']);
+    expect(cutShort(output)).toHaveLength(1);
+  });
+
+  it('leaves the end unconfirmed when a mid-field blur lands past the furthest sub-stop reached on the host', async () => {
+    const provider = makeKeyboardWalkProvider({ tabCap: 10 });
+    const page = await makeScriptedPage({
+      ...namedButtonPage(['#date', '#date', BODY_PATH]),
+      keys: ['k-date', 'k-date', null],
+      subKeys: ['ua-0.0', 'ua-0.1', null],
+      bodyAt: 2,
+      afterBody: '#date',
+      afterBodyKey: 'k-date',
+      afterBodySubKey: 'ua-0.2',
+    });
+
+    const output = await provider.run(makeContext(page));
+
+    expect(draftsOf(output)).toEqual([]);
+    const reasons = cutShort(output);
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toContain('one more Tab did not go back');
+  });
+
+  it('stops with a dedicated sub-stop-bound gap rather than blaming tabCap if a host emits more than 30 distinct sub-stops', async () => {
+    const count = 35;
+    const provider = makeKeyboardWalkProvider({ tabCap: 10 });
+    const page = await makeScriptedPage({
+      ...namedButtonPage(Array.from({ length: count }, () => '#widget')),
+      keys: Array.from({ length: count }, () => 'k-widget'),
+      subKeys: Array.from({ length: count }, (_, idx) => `ua-0.${idx}`),
+    });
+
+    const output = await provider.run(makeContext(page));
+
+    expect(draftsOf(output)).toEqual([]);
+    const reasons = cutShort(output);
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toContain('pressed Tab 30 times inside one browser control');
+    expect(reasons[0]).not.toContain('tabCap');
+  });
+
+  it('does not treat a different element at the same path as a user-agent sub-stop of the previous host', async () => {
+    const provider = makeKeyboardWalkProvider({ tabCap: 10 });
+    const page = await makeScriptedPage({
+      ...namedButtonPage(['#slot', '#slot']),
+      keys: ['k-old', 'k-new'],
+      subKeys: ['ua-0.0', 'ua-0.1'],
+    });
+
+    const output = await provider.run(makeContext(page));
+    const drafts = draftsOf(output);
+
+    expect(rules(drafts)).toEqual(['keyboard-walk-trap']);
+    expect(cutShort(output)).toHaveLength(1);
   });
 
   // An open modal dialog keeps focus inside itself on purpose. That is the expected behavior, not

@@ -13,6 +13,31 @@ export interface WalkStopIdentity {
   // Set when the stop was a region the walk cannot read into, such as a closed shadow root or a
   // frame from another origin. Its path is the path of the host or the frame.
   unreadable?: true;
+  // Structural position of the first browser user-agent sub-control reached on this host, if any.
+  subKey?: string | null;
+  // Structural position of the furthest browser user-agent sub-control reached on this host.
+  lastSubKey?: string | null;
+}
+
+// Whether user-agent sub-control a comes after b in document order. Null represents the host
+// element itself, which precedes any sub-control inside its user-agent shadow root.
+function isPastSubStop(a: string | null, b: string | null): boolean {
+  if (a === null) return false;
+  if (b === null) return true;
+  const parse = (value: string): number[] | null => {
+    const raw = value.startsWith('ua-') ? value.slice(3) : value;
+    const parts = raw.split('.').map((part) => (/^\d+$/.test(part) ? Number(part) : Number.NaN));
+    return parts.every((n) => Number.isFinite(n)) ? parts : null;
+  };
+  const x = parse(a);
+  const y = parse(b);
+  if (x === null || y === null) return false;
+  for (let i = 0; i < Math.max(x.length, y.length); i += 1) {
+    const xi = x[i] ?? -1;
+    const yi = y[i] ?? -1;
+    if (xi !== yi) return xi > yi;
+  }
+  return false;
 }
 
 // The most presses of Tab a walk spends inside one region it cannot read before it stops. A region
@@ -94,7 +119,14 @@ async function landedOnWalkedStop(page: Page, walked: readonly WalkStopIdentity[
   }
   const path = await page.activePath();
   const key = await page.activeElementKey();
+  const subKey = (await page.activeSubFocusKey?.()) ?? null;
   const landed = walked.some((stop, index) => {
+    // If a script blurred a native composite control mid-field (for example Day in <input type="date">),
+    // the browser's next Tab from body continues to a later sub-control (Year) on the same host.
+    // Landing past the furthest sub-control reached on that host is mid-control continuation, not a wrap.
+    if (isPastSubStop(subKey, stop.lastSubKey ?? stop.subKey ?? null)) {
+      return false;
+    }
     if (key !== null && stop.key === key) {
       return true;
     }

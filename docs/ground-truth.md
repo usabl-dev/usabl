@@ -848,10 +848,12 @@ covered.`, says why and after how many tab stops, says that accessibility barrie
 point are unknown, and says what to do. For the stop cap and the time cap it names the setting
 in `usabl.config.json` (`keyboardWalk.perSurface.<id>.tabCap` or `.wallClockMs`) and the
 `checkPage` option of the same name. A page handed to `checkPage` with no `screenId` reads no
-config, so its gap names only the `checkPage` option. The stop cap counts presses of Tab. A press
-inside a region the walk cannot read is not a new stop, so the gap for the stop cap names both
-numbers, such as `its limit of 200 presses of Tab after 51 tab stop(s)`, and says why they
-differ. The reason holds counts and usabl's own words, never page text.
+config, so its gap names only the `checkPage` option. The stop cap counts presses of Tab, except presses that step through internal sub-controls inside a
+browser user-agent shadow root (such as the fields of `<input type="date">` or controls inside
+`<audio controls>`), which have a separate bound of 30 presses per control. A press inside a region
+the walk cannot read is not a new stop, so the gap for the stop cap names both numbers, such as
+`its limit of 200 presses of Tab after 51 tab stop(s)`, and says why they differ. The reason holds
+counts and usabl's own words, never page text.
 
 It is a gap, never a draft. A draft can be accepted onto the evidence floor. When the walk
 gave a `keyboard-walk-truncated` draft, a baseline taken while the walk was cut short floored it,
@@ -9962,7 +9964,9 @@ surface and for a screen from routes:
 
 - `tabCap` is the most presses of Tab the walk makes on the screen, a whole number from 1 to 2000.
   Each press that reaches a readable control is one tab stop, so on most screens it is the most
-  tab stops. A press inside a region the walk cannot read counts toward it and is not a new stop.
+  tab stops. Internal sub-stops inside one browser user-agent shadow root (such as date/time fields
+  or media controls) do not count toward `tabCap` and have a separate limit of 30 per control. A
+  press inside a region the walk cannot read counts toward `tabCap` and is not a new stop.
   The default is 200. A screen with more than 2000 tab stops is better split into several screens.
 - `wallClockMs` is the most time the walk takes on the screen, a whole number of milliseconds
   from 1 to 300000 (five minutes). The default is 15000.

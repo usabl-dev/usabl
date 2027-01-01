@@ -380,7 +380,7 @@ function tabbingPage(names: Array<string | null>, overrides: Partial<Page> = {})
 }
 
 // One place focus can be after a Tab: a control with a path, a node key, and a name, or the body.
-type Stop = { path: string; key: string | null; name: string } | 'body';
+type Stop = { path: string; key: string | null; name: string; subKey?: string | null } | 'body';
 
 // A page where each Tab moves focus to the next entry of a script, whatever the page holds. It
 // models pages whose scripts move focus: a handler that blurs a control, one that stops Tab, and a
@@ -408,10 +408,14 @@ function scriptedPage(script: readonly Stop[]): Page {
       const stop = at();
       return stop === 'body' ? null : stop.key;
     },
+    activeSubFocusKey: async () => {
+      const stop = at();
+      return stop === 'body' ? null : (stop.subKey ?? null);
+    },
   });
 }
 
-const stop = (path: string, name: string, key: string | null = null): Stop => ({ path, key, name });
+const stop = (path: string, name: string, key: string | null = null, subKey: string | null = null): Stop => ({ path, key, name, subKey });
 
 // Focus never returns to the body: it cycles through the same stops, like a focus trap.
 function cyclingPage(names: string[]): Page {
@@ -625,6 +629,65 @@ describe('focus order requirement', () => {
       stop('#row-0', 'Actions for alice', 'k2'),
       'body',
       stop('#row-0', 'Actions for alice', 'k2'),
+    ]);
+    expect(await run(r, page)).toEqual([]);
+  });
+
+  it('walks past distinct user-agent shadow sub-stops on a composite control without reporting a cycle', async () => {
+    const page = scriptedPage([
+      stop('#s0', 'Create user', 'k0', 'ua-0.0'),
+      stop('#s0', 'Create user', 'k0', 'ua-0.1'),
+      stop('#s0', 'Create user', 'k0', 'ua-0.2'),
+      stop('#s1', 'Refresh', 'k1'),
+      stop('#s2', 'Actions for alice', 'k2'),
+      'body',
+      stop('#s0', 'Create user', 'k0', 'ua-0.0'),
+    ]);
+    expect(await run(r, page)).toEqual([]);
+  });
+
+  it('still cuts the walk short when focus repeats the same user-agent shadow sub-stop', async () => {
+    const page = scriptedPage([
+      stop('#s0', 'Create user', 'k0', 'ua-0.0'),
+      stop('#s0', 'Create user', 'k0', 'ua-0.0'),
+      stop('#s0', 'Create user', 'k0', 'ua-0.0'),
+    ]);
+    const drafts = await run(r, page);
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0]?.confidence).toBe('unverified');
+    expect(drafts[0]?.why).toContain('focus went back to a control the walk had already reached');
+  });
+
+  it('returns unverified rather than a false failure when a composite control blurs mid-field before later stops', async () => {
+    const page = scriptedPage([
+      stop('#s0', 'Create user', 'k0', 'ua-0.0'),
+      stop('#s0', 'Create user', 'k0', 'ua-0.1'),
+      'body',
+      stop('#s0', 'Create user', 'k0', 'ua-0.2'),
+    ]);
+    const drafts = await run(r, page);
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0]?.confidence).toBe('unverified');
+    expect(drafts[0]?.why).toContain('one more Tab did not go back');
+  });
+
+  it('cuts the focus order walk short after 30 distinct sub-stops inside one browser control', async () => {
+    const page = scriptedPage(
+      Array.from({ length: 35 }, (_, idx) => stop('#s0', 'Create user', 'k0', `ua-0.${idx}`)),
+    );
+    const drafts = await run(r, page);
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0]?.confidence).toBe('unverified');
+    expect(drafts[0]?.why).toContain('pressed Tab 30 times inside one browser control');
+  });
+
+  it('records a new stop when a different element with a new key takes the same path as a composite control', async () => {
+    const page = scriptedPage([
+      stop('#row-0', 'Create user', 'k0', 'ua-0.0'),
+      stop('#row-0', 'Refresh', 'k1', 'ua-0.1'),
+      stop('#row-2', 'Actions for alice', 'k2'),
+      'body',
+      stop('#row-0', 'Create user', 'k0', 'ua-0.0'),
     ]);
     expect(await run(r, page)).toEqual([]);
   });

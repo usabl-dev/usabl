@@ -484,6 +484,7 @@ async function checkLandmark(
 // The most focus stops one walk reads. The walk ends sooner when focus reaches the body or comes
 // back to a stop it already reached.
 const FOCUS_STOP_CAP = 200;
+const UA_SUBSTOP_BOUND = 30;
 // How many stops a message lists. The evidence keeps all of them.
 const FOCUS_STOPS_SHOWN = 15;
 const NO_NAME = '(no name)';
@@ -499,7 +500,7 @@ type FocusWalk =
   // body itself, or the page could not say whether it did. `names` is what the walk read before that.
   | { kind: 'cut-short'; reason: CutShortReason; names: string[] };
 
-type CutShortReason = 'end-unconfirmed' | 'body-focused' | 'cycle';
+type CutShortReason = 'end-unconfirmed' | 'body-focused' | 'cycle' | 'sub-stop-bound';
 
 // Whether focus is on a control the walk already reached. The browser's key for the element decides
 // when both keys are known, so a list that renders again and puts a new element at a walked path is
@@ -516,7 +517,8 @@ async function walkFocus(page: Page): Promise<FocusWalk> {
   await page.focusBody();
   const names: string[] = [];
   const walked: WalkStopIdentity[] = [];
-  for (let index = 0; index < FOCUS_STOP_CAP; index += 1) {
+  let hostSubKeys: { path: string; key: string | null; seen: Set<string> } | null = null;
+  for (let index = 0; index < FOCUS_STOP_CAP; ) {
     await page.tab();
     const unreadable = await page.activeFocusUnreadable();
     if (unreadable !== null) {
@@ -534,14 +536,35 @@ async function walkFocus(page: Page): Promise<FocusWalk> {
       return { kind: 'unreadable', reason: 'no-path' };
     }
     const key = await page.activeElementKey();
+    const last = walked[walked.length - 1];
+    const onLastHost = last !== undefined && (key !== null && last.key !== null ? last.key === key : last.path === path);
+    if (onLastHost) {
+      const subKey = (await page.activeSubFocusKey?.()) ?? null;
+      if (subKey !== null) {
+        if (hostSubKeys === null || hostSubKeys.path !== last.path || hostSubKeys.key !== last.key) {
+          hostSubKeys = { path: last.path, key: last.key, seen: new Set(last.subKey ? [last.subKey] : []) };
+        }
+        if (!hostSubKeys.seen.has(subKey)) {
+          if (hostSubKeys.seen.size >= UA_SUBSTOP_BOUND) {
+            return { kind: 'cut-short', reason: 'sub-stop-bound', names };
+          }
+          hostSubKeys.seen.add(subKey);
+          last.lastSubKey = subKey;
+          continue;
+        }
+      }
+    }
+    hostSubKeys = null;
+    index += 1;
     if (alreadyWalked(walked, path, key)) {
       return { kind: 'cut-short', reason: 'cycle', names };
     }
     const node = await page.activeNode();
     if (node === null) {
-      return { kind: 'node-unreadable', stop: index + 1 };
+      return { kind: 'node-unreadable', stop: index };
     }
-    walked.push({ path, key });
+    const subKey = (await page.activeSubFocusKey?.()) ?? null;
+    walked.push({ path, key, subKey });
     names.push(collapseWhiteSpace(node.name ?? ''));
   }
   return { kind: 'cap' };
@@ -554,6 +577,8 @@ const CUT_SHORT_WHY: Readonly<Record<CutShortReason, (stops: number) => string>>
     `After ${stops} focus stop(s), a script moved focus to the document body itself, so the next Tab starts again from the top of the page and the walk cannot tell where the focus order ends. The rest of the order was not read.`,
   cycle: (stops) =>
     `After ${stops} focus stop(s), focus went back to a control the walk had already reached, without reaching the end of the page. Focus may be trapped, or part of the page may have rendered again, so the rest of the order was not read.`,
+  'sub-stop-bound': (stops) =>
+    `After ${stops} focus stop(s), the walk pressed Tab ${UA_SUBSTOP_BOUND} times inside one browser control, and focus did not come back out. The rest of the order was not read.`,
 };
 
 const CUT_SHORT_FIX: Readonly<Record<CutShortReason, string>> = {
@@ -562,6 +587,7 @@ const CUT_SHORT_FIX: Readonly<Record<CutShortReason, string>> = {
   'body-focused':
     'Find the script on this screen that moves focus to the document body, then check the screen again, or check this order by hand.',
   cycle: 'Check this order by hand. If focus is trapped, let Tab move out of the group to the rest of the page.',
+  'sub-stop-bound': 'Check this order by hand. Confirm that Tab can leave this control and reach the controls after it.',
 };
 
 function focusWent(names: readonly string[]): string {
