@@ -9,7 +9,7 @@
  * it to its cap, and frames it, the way it does with every other field.
  */
 import type { Finding } from '../contracts/index.js';
-import { scrubOutboundData, stripSelectorSecrets } from '../surfaces/scrub.js';
+import { extractSafeMarkupText, stripSelectorSecrets } from '../surfaces/scrub.js';
 import type { TextCap } from './bounded-text.js';
 import { formatAppSourceLocation, formatDocsSourceLocation } from './source-location.js';
 
@@ -82,46 +82,6 @@ function hasClosingTag(raw: string, tag: string): boolean {
   return tail.slice(0, -1).trimEnd().endsWith(`</${lower}`);
 }
 
-const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-
-function decodeEntity(entity: string, body: string): string {
-  if (!body.startsWith('#')) return ENTITIES[body] ?? entity;
-  const point = Number(body.slice(1).replace(/^x/iu, '0x'));
-  return point > 0 && point <= 0x10ffff && !(point >= 0xd800 && point <= 0xdfff)
-    ? String.fromCodePoint(point)
-    : '\ufffd';
-}
-
-/** A quoted attribute can contain >. Comments and incomplete tags are discarded cleanly. */
-function markupText(markup: string): string {
-  let inside = '';
-  let inTag = false;
-  let quote = '';
-  for (let i = 0; i < markup.length; i += 1) {
-    const char = markup[i]!;
-    if (!inTag) {
-      if (char === '<' && markup.startsWith('<!--', i)) {
-        const end = markup.indexOf('-->', i + 4);
-        inside += ' ';
-        if (end === -1) break;
-        i = end + 2;
-        continue;
-      }
-      inTag = char === '<';
-      inside += inTag ? ' ' : char;
-    } else if (quote !== '') {
-      if (char === quote) quote = '';
-    } else if (char === '"' || char === "'") {
-      quote = char;
-    } else if (char === '>') {
-      inTag = false;
-    }
-  }
-  // Decode once after removing tags. Decoding can reveal control characters, secrets or frame markers.
-  const decoded = inside.replace(/&(amp|lt|gt|quot|apos|nbsp|#\d+|#[xX][\da-fA-F]+);/gu, decodeEntity);
-  return scrubOutboundData(decoded).replace(/\s+/gu, ' ').trim();
-}
-
 /**
  * The element in words: its role and its accessible name, such as `button "Save"` or
  * `button, no accessible name`. When the check recorded no role, the tag from the markup stands in,
@@ -131,8 +91,7 @@ function markupText(markup: string): string {
 export function elementWords(finding: Finding): string {
   const role = text(finding.role) || text(finding.evidence?.role?.value);
   const rawMarkup = rawMarkupOf(finding);
-  const markup = rawMarkup.slice(0, MARKUP_READ_LIMIT);
-  const tag = /^\s*<([a-z][a-z0-9-]*)/iu.exec(markup)?.[1];
+  const tag = /^\s*<([a-z][a-z0-9-]*)/iu.exec(rawMarkup.slice(0, MARKUP_READ_LIMIT))?.[1];
   const what = role || (tag === undefined ? 'role not recorded' : `<${tag.toLowerCase()}>`);
 
   const nameFact = finding.evidence?.name;
@@ -146,7 +105,9 @@ export function elementWords(finding: Finding): string {
     return `${what}, ${NO_NAME}`;
   }
   // Only read text when the markup closes its own tag; axe drops children on rebuilt opening tags.
-  const inside = tag !== undefined && hasClosingTag(rawMarkup, tag) ? markupText(markup) : '';
+  const inside = tag !== undefined && hasClosingTag(rawMarkup, tag)
+    ? extractSafeMarkupText(rawMarkup, MARKUP_READ_LIMIT)
+    : '';
   return inside === '' ? `${what}, ${NAME_NOT_RECORDED}` : `${what} with the text "${inside}"`;
 }
 

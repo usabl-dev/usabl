@@ -1201,6 +1201,268 @@ function scrubSelector(text: string): string {
   return scrubString(stripQuotedAttributeQueries(text));
 }
 
+const HTML_SEPARATING_TAGS: ReadonlySet<string> = new Set([
+  'address', 'article', 'aside', 'blockquote', 'br', 'caption', 'dd', 'details', 'dialog', 'div',
+  'dl', 'dt', 'fieldset', 'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5',
+  'h6', 'header', 'hr', 'img', 'legend', 'li', 'main', 'nav', 'ol', 'option', 'p', 'pre',
+  'section', 'summary', 'svg', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'title', 'tr', 'ul',
+]);
+
+const HTML_ENTITIES: Record<string, string> = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', hellip: '…',
+};
+
+function decodeHtmlEntities(text: string): string {
+  return text.replace(/&(amp|lt|gt|quot|apos|nbsp|hellip|#\d+|#[xX][\da-fA-F]+);/gu, (_, body: string) => {
+    if (!body.startsWith('#')) return HTML_ENTITIES[body]!;
+    const point = Number(body.slice(1).replace(/^x/iu, '0x'));
+    return point > 0 && point <= 0x10ffff && !(point >= 0xd800 && point <= 0xdfff)
+      ? String.fromCodePoint(point)
+      : '\ufffd';
+  });
+}
+
+function collapseSpaces(text: string): string {
+  return text.replace(/\s+/gu, ' ').trim();
+}
+
+function asciiLower(text: string): string {
+  // Lowercase ASCII A-Z only so multi-code-unit Unicode mappings (such as U+0130) never shift
+  // string indices relative to the original source.
+  return text.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
+}
+
+function cutAtLastTextSpace(source: string): string {
+  // When markup is truncated at a read limit, drop everything from the last whitespace character
+  // outside any tag or comment onward. Cutting source once before scanning keeps spaced,
+  // all-spaced, and joined projections on one shared boundary so no partial credential or
+  // tag-split tail can straddle the cut.
+  let lastSpace = -1;
+  let inTag = false;
+  let quote = '';
+  const len = source.length;
+  for (let i = 0; i < len; i += 1) {
+    const ch = source[i]!;
+    if (!inTag) {
+      if (ch === '<') {
+        if (source.startsWith('<!--', i)) {
+          const close = source.indexOf('-->', i + 4);
+          if (close === -1) break;
+          i = close + 2;
+          continue;
+        }
+        inTag = true;
+      } else if (/\s/u.test(ch)) {
+        lastSpace = i;
+      }
+    } else if (quote !== '') {
+      if (ch === quote) quote = '';
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      inTag = false;
+    }
+  }
+  return lastSpace === -1 ? '' : source.slice(0, lastSpace);
+}
+
+function scanHtmlParts(source: string): { spacedRaw: string; allSpacedRaw: string; joinedRaw: string } {
+  let spacedRaw = '';
+  let allSpacedRaw = '';
+  let joinedRaw = '';
+  // Track the last three characters of spacedRaw in a small local string so closing-tag colon
+  // checks stay O(1) instead of flattening the growing string on every tag.
+  let tail3 = '';
+  const pushSpaced = (piece: string): void => {
+    if (piece === '') return;
+    spacedRaw += piece;
+    tail3 = piece.length >= 3 ? piece.slice(-3) : (tail3 + piece).slice(-3);
+  };
+  const lower = asciiLower(source);
+  const len = source.length;
+  let i = 0;
+
+  while (i < len) {
+    const open = source.indexOf('<', i);
+    if (open === -1) {
+      const rest = source.slice(i);
+      pushSpaced(rest);
+      allSpacedRaw += rest;
+      joinedRaw += rest;
+      break;
+    }
+    if (open > i) {
+      const chunk = source.slice(i, open);
+      pushSpaced(chunk);
+      allSpacedRaw += chunk;
+      joinedRaw += chunk;
+    }
+    if (source.startsWith('<!--', open)) {
+      const close = source.indexOf('-->', open + 4);
+      allSpacedRaw += ' ';
+      if (close === -1) break;
+      i = close + 3;
+      continue;
+    }
+    let cursor = open + 1;
+    const isClosing = cursor < len && source[cursor] === '/';
+    if (isClosing) cursor += 1;
+    const nameStart = cursor;
+    while (cursor < len) {
+      const code = lower.charCodeAt(cursor);
+      if ((code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code === 45) {
+        cursor += 1;
+      } else {
+        break;
+      }
+    }
+    const tagName = lower.slice(nameStart, cursor);
+    let quote = '';
+    while (cursor < len) {
+      const ch = source[cursor]!;
+      if (quote !== '') {
+        if (ch === quote) quote = '';
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '>') {
+        cursor += 1;
+        break;
+      }
+      cursor += 1;
+    }
+    if (!isClosing && (tagName === 'script' || tagName === 'style')) {
+      const closeNeedle = `</${tagName}`;
+      let closePos = lower.indexOf(closeNeedle, cursor);
+      while (closePos !== -1) {
+        let p = closePos + closeNeedle.length;
+        while (p < len && (source[p] === ' ' || source[p] === '\t' || source[p] === '\r' || source[p] === '\n' || source[p] === '\f')) {
+          p += 1;
+        }
+        if (p < len && source[p] === '>') {
+          cursor = p + 1;
+          break;
+        }
+        closePos = lower.indexOf(closeNeedle, closePos + closeNeedle.length);
+      }
+      if (closePos === -1) cursor = len;
+      pushSpaced(' ');
+      allSpacedRaw += ' ';
+      i = cursor;
+      continue;
+    }
+    allSpacedRaw += ' ';
+    if (HTML_SEPARATING_TAGS.has(tagName)) {
+      pushSpaced(' ');
+    } else if (isClosing && tail3.endsWith(':') && tail3 !== '://') {
+      pushSpaced(' ');
+    }
+    i = cursor;
+  }
+
+  return { spacedRaw, allSpacedRaw, joinedRaw };
+}
+
+function hasClosingHtmlTag(raw: string, tag: string): boolean {
+  let end = raw.length;
+  while (end > 0 && /\s/u.test(raw[end - 1]!)) end -= 1;
+  const tail = asciiLower(raw.slice(Math.max(0, end - 64), end));
+  const lower = asciiLower(tag);
+  if (tail.endsWith(`</${lower}>`)) return true;
+  if (!tail.endsWith('>')) return false;
+  return tail.slice(0, -1).trimEnd().endsWith(`</${lower}`);
+}
+
+function escapeHtmlText(text: string): string {
+  return text.replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;');
+}
+
+/**
+ * Extracts readable plain text from an HTML snippet and scrubs it in linear time.
+ *
+ * Tags are removed and entities decoded once before scrubbing. When the input exceeds `limit`,
+ * `source` is cut once at the last outside-tag whitespace before scanning so spaced and joined
+ * readings share one boundary and no partial credential straddles the cut. Frame markers are
+ * removed again after collapsing whitespace so invisible characters stripped between spaces
+ * cannot collapse into an exact marker.
+ */
+export function extractSafeMarkupText(
+  rawHtml: string,
+  limit = Infinity,
+  scrubText: (text: string) => string = (value) => scrubOutboundData(value),
+): string {
+  const truncated = Number.isFinite(limit) && rawHtml.length > limit;
+  const sliced = truncated ? rawHtml.slice(0, limit).replace(/[\ud800-\udbff]$/u, '') : rawHtml;
+  const source = truncated ? cutAtLastTextSpace(sliced) : sliced;
+  if (source === '') return '';
+  const { spacedRaw, allSpacedRaw, joinedRaw } = scanHtmlParts(source);
+  const prepare = (raw: string): string => collapseSpaces(decodeHtmlEntities(raw));
+  const spaced = prepare(spacedRaw);
+  const allSpaced = prepare(allSpacedRaw);
+  const joined = prepare(joinedRaw);
+  const scrubPlain = (text: string): string => removeFrameMarkers(collapseSpaces(scrubText(text)));
+
+  // Tags can split a password, a URL, a JWT, or a frame marker. If joining the words exposes
+  // anything the scrubber removes, omit the whole label so no tail survives in the spaced version.
+  if (joined !== allSpaced) {
+    if (scrubPlain(joined) !== joined) return REDACTED;
+    const separated = joined.replace(/(\w)(?=eyJ|https?:\/\/)/gu, '$1 ');
+    if (separated !== joined && scrubPlain(separated) !== separated) return REDACTED;
+  }
+  // If separating every tag reveals a URL or secret (such as a digit before `https://`), use the
+  // tag-separated scrubbed form so inline tags can never glue a prefix onto a URL scheme.
+  const scrubbedAllSpaced = scrubPlain(allSpaced);
+  if (scrubbedAllSpaced !== allSpaced) {
+    return scrubbedAllSpaced;
+  }
+  return scrubPlain(spaced);
+}
+
+/**
+ * Scrubs an HTML snippet recorded under `evidence.extra.html`. When plain-string scrubbing could
+ * miss a secret or frame marker separated from its anchor by an inline tag (such as
+ * `Password: <code>...`) or split across tags (such as `<wbr>`), rewrites the snippet to its
+ * outer tag around the scrubbed plain text (or the opening tag alone if unclosed) so JSON output,
+ * `usabl comment`, and direct surface projections stay clean. Clean snippets without tag-crossing
+ * secrets stay byte-identical to `scrubText(html)`.
+ */
+function scrubHtmlSnippet(html: string, scrubText: (text: string) => string): string {
+  const plainScrubbed = scrubText(html);
+  if (!html.includes('<')) {
+    return plainScrubbed;
+  }
+  const { allSpacedRaw, joinedRaw } = scanHtmlParts(html);
+  const allSpaced = collapseSpaces(decodeHtmlEntities(allSpacedRaw));
+  const joined = collapseSpaces(decodeHtmlEntities(joinedRaw));
+  const separated = joined.replace(/(\w)(?=eyJ|https?:\/\/)/gu, '$1 ');
+  const triggers = (value: string): boolean =>
+    value !== '' && removeFrameMarkers(collapseSpaces(scrubText(value))) !== value;
+  if (!triggers(joined) && !triggers(allSpaced) && (separated === joined || !triggers(separated))) {
+    return plainScrubbed;
+  }
+  const safeInner = extractSafeMarkupText(html, Infinity, scrubText);
+  // Keep plainScrubbed (with all attributes intact) whenever plain scrubbing already produced the
+  // exact same clean text without corrupting tags or leaving split secrets or markers behind.
+  const plainParts = scanHtmlParts(plainScrubbed);
+  const plainAllSpaced = collapseSpaces(decodeHtmlEntities(plainParts.allSpacedRaw));
+  const plainJoined = collapseSpaces(decodeHtmlEntities(plainParts.joinedRaw));
+  if (
+    plainJoined === safeInner
+    && plainAllSpaced === safeInner
+    && !triggers(plainJoined)
+    && !triggers(plainAllSpaced)
+  ) {
+    return plainScrubbed;
+  }
+  const tag = /^\s*<([a-z][a-z0-9-]*)/iu.exec(html)?.[1]?.toLowerCase();
+  if (tag === undefined) {
+    return REDACTED;
+  }
+  if (!hasClosingHtmlTag(html, tag)) {
+    return `<${tag}>`;
+  }
+  return `<${tag}>${escapeHtmlText(safeInner)}</${tag}>`;
+}
+
 function scrubUnknown(value: unknown, scrubText: (text: string) => string = scrubString, inEvidence = false): unknown {
   if (typeof value === 'string') {
     return scrubText(value);
@@ -1218,7 +1480,9 @@ function scrubUnknown(value: unknown, scrubText: (text: string) => string = scru
         ? '[REDACTED]'
         : !inEvidence && key === 'elementPath' && typeof nested === 'string' && scrubText === scrubString
           ? scrubSelector(nested)
-          : scrubUnknown(nested, scrubText, inEvidence || key === 'evidence'),
+          : inEvidence && key === 'html' && typeof nested === 'string'
+            ? scrubHtmlSnippet(nested, scrubText)
+            : scrubUnknown(nested, scrubText, inEvidence || key === 'evidence'),
     ]));
   }
 
@@ -1367,7 +1631,12 @@ function stripUrlsOutsideIdentity(value: unknown, inEvidence = false): unknown {
   if (isPlainObject(value)) {
     // A page can choose a key such as elementPath inside evidence. It is not a matching field.
     return Object.fromEntries(Object.entries(value).map(([key, nested]) => [
-      key, !inEvidence && IDENTITY_FIELDS.has(key) ? nested : stripUrlsOutsideIdentity(nested, inEvidence || key === 'evidence'),
+      key,
+      !inEvidence && IDENTITY_FIELDS.has(key)
+        ? nested
+        : inEvidence && key === 'html' && typeof nested === 'string'
+          ? scrubHtmlSnippet(nested, (text) => stripUrlSecrets(scrubString(text)))
+          : stripUrlsOutsideIdentity(nested, inEvidence || key === 'evidence'),
     ]));
   }
 
