@@ -568,7 +568,7 @@ export const STOP_HOOK_HOST_CONFLICT =
   'stop-hook got both --cursor and --codex, so it cannot tell which assistant\'s hook format to answer in, ' +
   'and nothing was checked on this stop. Keep only the flag for the assistant that runs this hook.';
 
-export function installRefusal(opts: CliOptions): { exitCode: 2; message: string } | null {
+export function installRefusal(opts: Pick<CliOptions, 'command' | 'installTarget'>): { exitCode: 2; message: string } | null {
   // Only the install command has a target to resolve. Everything else passes through.
   if (opts.command !== 'install') {
     return null;
@@ -598,7 +598,7 @@ export const ROOT_CONFIG = 'usabl.config.json';
  * of the repository, which matches on paper and opens a file outside, is refused as well.
  */
 export function branchScopeRefusal(
-  opts: CliOptions,
+  opts: Pick<CliOptions, 'branchScope' | 'configPath' | 'ci' | 'trustedRef' | 'isolatedBrowser'>,
   cwd: string,
   root: string = cwd,
   realOf?: (path: string) => string | null,
@@ -649,7 +649,7 @@ export function branchScopeRefusal(
   };
 }
 
-export function ciRefusal(opts: CliOptions): { exitCode: 2; message: string } | null {
+export function ciRefusal(opts: Pick<CliOptions, 'ci' | 'trustedRef'>): { exitCode: 2; message: string } | null {
   // CI must pin a trusted ref so a PR cannot edit policy and self-accept in one run.
   return opts.ci && opts.trustedRef === null
     ? { exitCode: 2, message: 'CI mode requires --trusted-ref <git-ref>, such as --trusted-ref origin/main' }

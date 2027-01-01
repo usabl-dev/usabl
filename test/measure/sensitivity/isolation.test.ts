@@ -97,6 +97,14 @@ describe('a normal run cannot reach the mutation step', () => {
     expect(files.has('src/surfaces/scrub.ts')).toBe(true);
   });
 
+  it('no command module loads sensitivity, even by dynamic import', async () => {
+    const commands = await sourceFiles('src/commands');
+    expect(commands).toContain('src/commands/check.ts');
+    for (const file of commands) {
+      expect(await readFile(join(ROOT, file), 'utf8'), file).not.toContain('measure/sensitivity/');
+    }
+  });
+
   it('the CLI loads the sensitivity modules only inside the verify command', async () => {
     const source = await readFile(join(ROOT, 'src/cli.ts'), 'utf8');
     const start = source.indexOf('async function runVerify(');

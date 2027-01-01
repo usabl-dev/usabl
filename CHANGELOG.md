@@ -12,6 +12,8 @@
 
 ### Changed
 
+- The CLI now handles `init`, `baseline`, `install`, `session`, and `check` in separate
+  internal modules. Terminal output and exit codes stay the same.
 - The terminal report, the pull request comment, the Stop hook, and the self-check name the element
   of each finding: its role, its accessible name or `no accessible name`, its selector, and its file.
   When usabl has only candidate files, the report lists them, and when it knows no file it says so. A
