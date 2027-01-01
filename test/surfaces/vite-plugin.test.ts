@@ -142,6 +142,9 @@ describe('projectOverlay', () => {
       }),
     ]);
     expect(overlay.findings[0]?.fix.startsWith('[BEGIN UNTRUSTED TEXT')).toBe(true);
+    // The title can hold page text too, so both of its parts arrive framed.
+    expect(overlay.findings[0]?.title.element).toMatch(/^\[BEGIN UNTRUSTED TEXT[^\]]*\]\s+Save button\s+\[END UNTRUSTED TEXT\]$/);
+    expect(overlay.findings[0]?.title.problem).toMatch(/^\[BEGIN UNTRUSTED TEXT[^\]]*\]\s+low contrast\s+\[END UNTRUSTED TEXT\]$/);
     expect(JSON.stringify(overlay.findings)).not.toContain('SECRETPOISON');
   });
 
