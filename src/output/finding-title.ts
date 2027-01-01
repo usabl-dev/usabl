@@ -10,7 +10,7 @@
  * This unit formats text only. It must never decide a verdict.
  */
 import type { Finding } from '../contracts/index.js';
-import { REDACTED, scrubOutboundData } from '../surfaces/scrub.js';
+import { extractSafeMarkupText, removeFrameMarkers, scrubOutboundData } from '../surfaces/scrub.js';
 
 export interface FindingTitle {
   /** The element in words, such as `Dashboard link`, or `button` when usabl read no text for it. */
@@ -240,56 +240,11 @@ function decoded(text: string): string {
 }
 
 function safeText(value: unknown): string {
-  return typeof value === 'string' ? plain(scrubOutboundData(value)) : '';
+  return typeof value === 'string' ? removeFrameMarkers(plain(scrubOutboundData(plain(value)))) : '';
 }
 
 function prefix(text: string, limit: number): string {
   return text.slice(0, limit).replace(/[\ud800-\udbff]$/u, '');
-}
-
-const SEPARATING_TAGS = new Set([
-  'address', 'article', 'aside', 'blockquote', 'br', 'caption', 'dd', 'details', 'dialog', 'div',
-  'dl', 'dt', 'fieldset', 'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5',
-  'h6', 'header', 'hr', 'img', 'legend', 'li', 'main', 'nav', 'ol', 'option', 'p', 'pre',
-  'section', 'summary', 'svg', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'title', 'tr', 'ul',
-]);
-
-function markupText(source: string, tags: RegExp): string {
-  // Only block, break, and media/title tags add a word boundary. Comments and inline phrasing tags
-  // such as `<u>` or `<mark>` do not split words like `Save`, `Dashboard`, `$12.50`, or `<!-- -->`.
-  let spacedRaw = '';
-  let last = 0;
-  for (const match of source.matchAll(tags)) {
-    const token = match[0];
-    const index = match.index!;
-    spacedRaw += source.slice(last, index);
-    last = index + token.length;
-    if (token.startsWith('<!--')) continue;
-    const tagName = /^<\/?([a-z][a-z0-9-]*)/iu.exec(token)?.[1]?.toLowerCase() ?? '';
-    if (SEPARATING_TAGS.has(tagName) || tagName === 'script' || tagName === 'style') {
-      spacedRaw += ' ';
-    } else if (token.startsWith('</') && spacedRaw.endsWith(':') && !spacedRaw.endsWith('://')) {
-      spacedRaw += ' ';
-    }
-  }
-  spacedRaw += source.slice(last);
-  const spaced = decoded(spacedRaw);
-  const allSpaced = plain(decoded(source.replace(tags, ' ')));
-  const joined = plain(decoded(source.replace(tags, '')));
-  // Tags can split a password, a URL or a token. If joining the words exposes a secret,
-  // omit the whole label so no part of it survives in the spaced version.
-  if (joined !== allSpaced) {
-    if (plain(scrubOutboundData(joined)) !== joined) return REDACTED;
-    // A preceding word can hide the start of a JWT or URL when its segments are joined.
-    const separated = joined.replace(/(\w)(?=eyJ|https?:\/\/)/gu, '$1 ');
-    if (separated !== joined && plain(scrubOutboundData(separated)) !== separated) return REDACTED;
-  }
-  // If separating every tag reveals a URL or secret (such as a digit before `https://`), use the
-  // tag-separated scrubbed form so inline tags can never glue a prefix onto a URL scheme.
-  if (plain(scrubOutboundData(allSpaced)) !== allSpaced) {
-    return safeText(allSpaced);
-  }
-  return safeText(spaced);
 }
 
 /** The text up to the last word that fits, with an ellipsis when some is left out. */
@@ -310,7 +265,8 @@ interface Markup {
 
 function markupOf(finding: Finding): Markup {
   const html: unknown = finding.evidence.extra?.['html'];
-  const source = typeof html === 'string' ? prefix(html, MARKUP_READ_LIMIT) : '';
+  const raw = typeof html === 'string' ? html : '';
+  const source = prefix(raw, MARKUP_READ_LIMIT);
   // Comments and raw text can contain quotes and angle brackets. Skip them through the
   // closing marker, or to the end when the recorded markup stops inside one.
   const tags = /<!--[\s\S]*?(?:-->|$)|<(script|style)(?=[\s/>])[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|<(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^'">])*>?/giu;
@@ -319,7 +275,7 @@ function markupOf(finding: Finding): Markup {
   return {
     tag: first?.[1]?.toLowerCase() ?? '',
     attribute: (name) => safeText(decoded(new RegExp(`\\s${name}="([^"]*)"`, 'iu').exec(opening)?.[1] ?? '')),
-    text: markupText(source, tags),
+    text: extractSafeMarkupText(raw, MARKUP_READ_LIMIT),
   };
 }
 

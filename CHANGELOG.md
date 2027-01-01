@@ -48,6 +48,12 @@
 
 ### Fixed
 
+- Element text extracted from recorded HTML, and element text stored in `evidence.extra.html`,
+  now removes inline tags before secret redaction runs across the terminal report, JSON output,
+  the pull request comment, the Stop hook, the self-check, and the accessibility inspector.
+  Inline tags around or inside a secret value no longer block redaction in element text, frame
+  markers are removed again after collapsing whitespace, and truncated snippets drop incomplete
+  trailing tokens before scrubbing.
 - A recorded entry has the same key with the overlay plugin on, with it off, and on a production build.
   usabl leaves the attributes `data-source-file` and `data-source-line` out of the key. The overlay
   plugins add them in development, and a docs renderer can write them too. Findings still name their
