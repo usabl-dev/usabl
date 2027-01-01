@@ -2,7 +2,7 @@
  * A branch usabl only assumed is never reported as fact, and a check on a branch usabl only
  * assumed never ends as verified. When no gate workflow names a branch, the check reads main and
  * says it assumed main in every line that names it. When GitHub reports another default branch, the
- * result is not verified: it names both branches and the next step. When GitHub reports main, main
+ * result is not confirmed: it names both branches and the next step. When GitHub reports main, main
  * is no longer only assumed, so full protection on main is verified, and the lines still say how
  * usabl chose it.
  */
@@ -59,10 +59,10 @@ describe('the branch rule check on an assumed main', () => {
     const result = await verifyBranchRule(gh.reader, await gateBranchTarget(noGate));
     expect(result.action).toBe('cannot-verify');
     expect(result.exitCode).toBe(2);
-    expect(result.message).not.toContain('verified:');
+    expect(result.message).not.toContain('confirmed:');
     expect(result.message).not.toContain('the gate runs on pull requests into main');
     expect(result.message).toContain(
-      `cannot verify: GitHub reports trunk as the default branch, but usabl assumed main because it could not read the branch your gate runs on: ${USABL_GATE_WORKFLOW_PATH} is missing. usabl did not check the protection on trunk, so this result is not verified.`,
+      `cannot verify: GitHub reports trunk as the default branch, but usabl assumed main because it could not read the branch your gate runs on: ${USABL_GATE_WORKFLOW_PATH} is missing. usabl did not check the protection on trunk, so this result is unconfirmed.`,
     );
     expect(result.message).toContain('Run "usabl install --ci" to write the gate for your default branch, then run "usabl install --branch-rule" again.');
     for (const line of linesNamingMain(result.message)) expect(line).toContain('assumed');
@@ -78,7 +78,7 @@ describe('the branch rule check on an assumed main', () => {
     expect(result.exitCode).toBe(0);
     expect(result.message).not.toContain('the gate runs on');
     expect(result.message.split('\n')).toEqual([
-      `verified: main (assumed) requires ${REQUIRED_CHECK} as a required status check, review from code owners, at least one approving review, and dismissal of stale approvals on push (classic branch protection).`,
+      `confirmed: main (assumed) requires ${REQUIRED_CHECK} as a required status check, review from code owners, at least one approving review, and dismissal of stale approvals on push (classic branch protection).`,
       `usabl assumed main because it could not read the branch your gate runs on: ${USABL_GATE_WORKFLOW_PATH} is missing. GitHub reports main as the default branch.`,
       'Run "usabl install --ci" to write the gate for your default branch, then run "usabl install --branch-rule" again.',
     ]);
@@ -98,8 +98,8 @@ describe('the branch rule check on an assumed main', () => {
     const result = await verifyBranchRule(gh.reader, await gateBranchTarget(noGate));
     expect(result.action).toBe('cannot-verify');
     expect(result.exitCode).toBe(2);
-    expect(result.message).not.toContain('verified:');
-    expect(result.message).toContain('could not read the default branch from GitHub either, so main is not confirmed and this result is not verified.');
+    expect(result.message).not.toContain('confirmed:');
+    expect(result.message).toContain('could not read the default branch from GitHub either, so main is not confirmed and this result is unconfirmed.');
     for (const line of linesNamingMain(result.message)) expect(line).toContain('assumed');
   });
 
@@ -109,7 +109,7 @@ describe('the branch rule check on an assumed main', () => {
     const result = await verifyBranchRule(ghProtecting('main', 'main').reader, target);
     expect(result.action).toBe('cannot-verify');
     expect(result.exitCode).toBe(2);
-    expect(result.message).toContain('A gate workflow is present, so usabl cannot confirm the gate runs on main (assumed), and this result is not verified.');
+    expect(result.message).toContain('A gate workflow is present, so usabl cannot confirm the gate runs on main (assumed), and this result is unconfirmed.');
     expect(result.message).toContain('Check the protection on each branch your gate runs on by hand');
     for (const line of linesNamingMain(result.message)) expect(line).toContain('assumed');
   });
@@ -130,12 +130,12 @@ describe('the branch rule check on a gate that names trunk', () => {
 
 describe('the default branch GitHub reports', () => {
   it('is never printed or trusted when it is not a plain branch name', async () => {
-    for (const name of ['main\u001b[31m', 'trunk\nverified: main', 'a b']) {
+    for (const name of ['main\u001b[31m', 'trunk\nconfirmed: main', 'a b']) {
       const result = await verifyBranchRule(ghProtecting('main', name).reader, await gateBranchTarget(noGate));
       expect(result.action, JSON.stringify(name)).toBe('cannot-verify');
       expect(result.message).not.toContain('\u001b');
       expect(result.message).not.toContain('a b');
-      expect(result.message.split('\n').filter((line) => line.startsWith('verified:'))).toEqual([]);
+      expect(result.message.split('\n').filter((line) => line.startsWith('confirmed:'))).toEqual([]);
     }
   });
 });

@@ -24,6 +24,7 @@ describe('stage-public-pages command', () => {
     await writeFile(join(source, 'how-usabl-works.html'), 'how\n', 'utf8');
     await writeFile(join(source, 'code-walkthrough.html'), 'code\n', 'utf8');
     await writeFile(join(source, 'index.html'), 'product page\n', 'utf8');
+    await writeFile(join(source, 'manual-checks.html'), 'manual', 'utf8');
     await writeFile(join(source, 'usabl-walkthrough.html'), 'walkthrough\n', 'utf8');
     await writeFile(join(source, 'archive', 'old-deck.html'), 'not public\n', 'utf8');
     await writeFile(join(source, 'threat-model.md'), 'not public\n', 'utf8');
@@ -32,7 +33,7 @@ describe('stage-public-pages command', () => {
       execFileAsync(process.execPath, [scriptPath, source, output], { encoding: 'utf8' }),
     ).resolves.toMatchObject({
       stdout:
-        'Staged public Pages files: code-walkthrough.html, how-usabl-works.html, index.html, usabl-walkthrough.html\n',
+        'Staged public Pages files: code-walkthrough.html, how-usabl-works.html, index.html, manual-checks.html, usabl-walkthrough.html\n',
     });
     await expect(readdir(output)).resolves.not.toContain('threat-model.md');
     // An HTML page that is not on the allowlist stays out, even in a subdirectory.

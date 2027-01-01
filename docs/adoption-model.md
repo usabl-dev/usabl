@@ -231,8 +231,8 @@ that, and what to do.
     findings live, the agent can self-check mid-task, and at stop time and PR time the
     same engine runs on just the affected screens and returns one of the four verdicts, or
     none when nothing was checked or the run could not decide.
-    `verified` mints a receipt bound to the exact code and to the commit the branch left
-    the default branch at, and the Stop hook accepts a valid receipt without rescanning. `usabl bypass` is a loud, one-time escape that
+    `verified` saves a run record bound to the exact code and to the commit the branch left
+    the default branch at, and the Stop hook accepts a valid run record without rescanning. `usabl bypass` is a loud, one-time escape that
     lets the next stop skip verification once.
 17. (automatic, with the history workflow) When a floor finding is fixed it shows as `fixed`,
     and the pull request comment counts it: "This PR fixes 2 accessibility barriers. 14
@@ -311,7 +311,7 @@ read as a useful open tool.
   positional runs it. It loads config, runs the deterministic providers, and prints
   the verdict, or the no-verdict outcome, with each finding as a what, why, and fix line rather than a JSON dump.
   `--json` is available for machine output.
-- Exit-code semantics so it works in scripts from run one: 0 for verified or idle,
+- Exit-code semantics so it works in scripts from run one: 0 for passing or idle,
   1 for a regression, 2 for approval required or a refusal, 3 for not covered, 4 for a
   crash. The finding output already carries the "what just happened" explanation, so no
   separate explain flag is needed.

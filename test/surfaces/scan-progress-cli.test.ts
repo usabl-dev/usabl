@@ -167,7 +167,7 @@ describe('scan progress in the terminal', { timeout: REAL_PROCESS_BUDGET_MS }, (
     process.stderr.isTTY = false;
     const { shown, silent } = await bothWays(args);
     expect(shown.code).toBe(0);
-    expect(shown.stdout).toContain('VERIFIED');
+    expect(shown.stdout).toContain('No new accessibility barriers found by automated checks.');
     expect(shown.receipt).toBeDefined();
     expect(shown.stderr).toBe('');
     expect(shown).toEqual(silent);

@@ -10,7 +10,7 @@
 import { parseUsablConfig } from '../intake/config.js';
 import { CURSOR_STOP_TIMEOUT_SECONDS, STOP_HOOK_TIMEOUT_ENV } from '../surfaces/stop-hook-deadline.js';
 import type { InstallFs, InstallResult } from './index.js';
-import { LEGACY_USABL_RUN, USABL_MISSING_GUIDANCE, USABL_NOT_INSTALLED_LINE, USABL_RUN } from './usabl-command.js';
+import { previousCheckText, previousHookText, LEGACY_USABL_RUN, USABL_MISSING_GUIDANCE, USABL_NOT_INSTALLED_LINE, USABL_RUN } from './usabl-command.js';
 
 export const CURSOR_HOOKS_JSON_PATH = '.cursor/hooks.json';
 export const CURSOR_STOP_SCRIPT_PATH = '.cursor/hooks/usabl-stop.sh';
@@ -85,7 +85,8 @@ export function cursorStopScriptLimit(script: string): number | null {
     return null;
   }
   const seconds = Number(found[1]);
-  return script === cursorStopScript(seconds) ? seconds : null;
+  const current = cursorStopScript(seconds);
+  return script === current || script === previousHookText(current) ? seconds : null;
 }
 
 // The hooks.json content. Written as a string so byte-identical comparison works for
@@ -122,7 +123,7 @@ Report:
 4. Any missing coverage.
 
 This is an on-demand self-check the assistant runs during implementation. It is
-advisory. Do not call the work verified from this command alone. The accessibility
+advisory. Report what automated checks found and include “Check by hand”. The accessibility
 gate (\`usabl check\` / CI) decides proof.
 `;
 
@@ -185,8 +186,8 @@ When changing user interface code:
 - After a meaningful UI change, run \`/usabl-check\` or \`${USABL_RUN} check --self-check\` from the repository root.
 - ${USABL_MISSING_GUIDANCE}
 - Treat usabl findings as the source of truth for machine-checkable accessibility barriers.
-- Explain verdicts honestly: \`verified\`, \`regression\`, \`not_covered\`, or \`approval_required\`.
-- Do not call work verified from the self-check alone. The gate (\`usabl check\` / CI) decides proof.
+- Report the result, known barriers and waivers. Include “Check by hand”.
+- The self-check is advisory. The gate (\`usabl check\` / CI) decides proof.
 - Prefer fixing source over query-parameter previews or disabling checks.
 `;
 }
@@ -259,9 +260,14 @@ function isUsablStopEntry(entry: unknown): boolean {
 
 // Simple whole-file drafts (command and rule).
 function simpleFiles(uiFileGlobs: string[]) {
+  const rule = buildCursorRuleContents(uiFileGlobs);
+  const previousRule = rule.replace(
+    '- Report the result, known barriers and waivers. Include “Check by hand”.\n- The self-check is advisory.',
+    '- Explain verdicts honestly: `verified`, `regression`, `not_covered`, or `approval_required`.\n- Do not call work verified from the self-check alone.',
+  );
   return [
-    { path: CURSOR_COMMAND_PATH, draft: CURSOR_COMMAND_CONTENTS, legacy: LEGACY_CURSOR_COMMAND_CONTENTS },
-    { path: CURSOR_RULE_PATH, draft: buildCursorRuleContents(uiFileGlobs), legacy: buildLegacyCursorRuleContents(uiFileGlobs) },
+    { path: CURSOR_COMMAND_PATH, draft: CURSOR_COMMAND_CONTENTS, previous: previousCheckText(CURSOR_COMMAND_CONTENTS), legacy: LEGACY_CURSOR_COMMAND_CONTENTS },
+    { path: CURSOR_RULE_PATH, draft: rule, previous: previousRule, legacy: buildLegacyCursorRuleContents(uiFileGlobs) },
   ] as const;
 }
 
@@ -298,6 +304,7 @@ export type CursorPlan =
       action: 'write';
       files: Array<{ path: string; draft: string }>;
       rewrites: string[];
+      reportUpdates: string[];
       timeoutProblem?: CursorTimeoutProblem;
     }
   | { action: 'already-wired'; paths: string[] }
@@ -404,7 +411,7 @@ export async function planCursor(fs: InstallFs, uiFileGlobs: string[]): Promise<
   const existingScript = await fs.readFile(CURSOR_STOP_SCRIPT_PATH);
   const scriptDraft = cursorStopScript(hooksPlan.scriptLimit);
   const scriptIsLegacy = existingScript === LEGACY_CURSOR_STOP_SCRIPT;
-  const scriptIsPrevious = existingScript === PREVIOUS_CURSOR_STOP_SCRIPT;
+  const scriptIsPrevious = existingScript === PREVIOUS_CURSOR_STOP_SCRIPT || existingScript === previousHookText(PREVIOUS_CURSOR_STOP_SCRIPT);
   const scriptLimit = existingScript === null ? null : cursorStopScriptLimit(existingScript);
   // A script of the current form whose limit differs from the stop entry's timeout is usabl's
   // own, so a reinstall makes it match.
@@ -427,13 +434,13 @@ export async function planCursor(fs: InstallFs, uiFileGlobs: string[]): Promise<
 
   // Plan the simple whole-file drafts (command and rule).
   const files = simpleFiles(uiFileGlobs);
-  const existing: Array<{ path: string; draft: string; legacy: string; contents: string | null }> = [];
+  const existing: Array<(typeof files)[number] & { contents: string | null }> = [];
   for (const file of files) {
     existing.push({ ...file, contents: await fs.readFile(file.path) });
   }
 
   for (const file of existing) {
-    if (file.contents !== null && file.contents !== file.draft && file.contents !== file.legacy) {
+    if (file.contents !== null && file.contents !== file.draft && file.contents !== file.previous && file.contents !== file.legacy) {
       return {
         action: 'refuse',
         path: file.path,
@@ -445,6 +452,7 @@ export async function planCursor(fs: InstallFs, uiFileGlobs: string[]): Promise<
   // Collect all files that need writing.
   const toWrite: Array<{ path: string; draft: string }> = [];
   const rewrites: string[] = [];
+  const reportUpdates: string[] = [];
   if (hooksPlan.action === 'write') {
     toWrite.push({ path: CURSOR_HOOKS_JSON_PATH, draft: hooksPlan.draft });
   }
@@ -452,13 +460,17 @@ export async function planCursor(fs: InstallFs, uiFileGlobs: string[]): Promise<
     toWrite.push({ path: CURSOR_STOP_SCRIPT_PATH, draft: scriptDraft });
     if (scriptIsLegacy) {
       rewrites.push(CURSOR_STOP_SCRIPT_PATH);
+    } else if (existingScript === previousHookText(scriptDraft)) {
+      reportUpdates.push(CURSOR_STOP_SCRIPT_PATH);
     }
   }
   for (const file of existing) {
-    if (file.contents === null || file.contents === file.legacy) {
+    if (file.contents !== file.draft) {
       toWrite.push({ path: file.path, draft: file.draft });
-      if (file.contents !== null) {
+      if (file.contents === file.legacy) {
         rewrites.push(file.path);
+      } else if (file.contents === file.previous) {
+        reportUpdates.push(file.path);
       }
     }
   }
@@ -469,7 +481,7 @@ export async function planCursor(fs: InstallFs, uiFileGlobs: string[]): Promise<
   }
 
   const timeoutProblem = (hooksPlan.action === 'write' ? hooksPlan.timeoutProblem : undefined) ?? scriptProblem;
-  return { action: 'write', files: toWrite, rewrites, ...(timeoutProblem === undefined ? {} : { timeoutProblem }) };
+  return { action: 'write', files: toWrite, rewrites, reportUpdates, ...(timeoutProblem === undefined ? {} : { timeoutProblem }) };
 }
 
 // What a reinstall changed to fix a limit, in the words its message ends with.
@@ -513,12 +525,15 @@ export async function writeCursor(fs: InstallFs, plan: CursorPlan): Promise<Inst
         ? ''
         : `\nRewrote ${plan.rewrites.join(', ')}: the old files ran "${LEGACY_USABL_RUN}", which downloads a package when usabl is not installed. ` +
           `They now run "${USABL_RUN}", which never downloads.`;
+    const reportNote = plan.reportUpdates.length
+      ? `\nUpdated the 0.3.1 report wording in ${plan.reportUpdates.join(', ')}.`
+      : '';
     const timeoutNote = plan.timeoutProblem === undefined ? '' : `\n${CURSOR_TIMEOUT_NOTES[plan.timeoutProblem]}`;
     return {
       exitCode: 0,
       action: 'written',
       path: plan.files[0]?.path ?? CURSOR_HOOKS_JSON_PATH,
-      message: `Wrote ${paths}. Review these drafts before you merge them.${rewriteNote}${timeoutNote}${chmodHint}`,
+      message: `Wrote ${paths}. Review these drafts before you merge them.${rewriteNote}${reportNote}${timeoutNote}${chmodHint}`,
     };
   }
   if (plan.action === 'already-wired') {

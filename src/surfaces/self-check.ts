@@ -7,9 +7,10 @@ import type { Result, UsablConfig } from '../contracts/index.js';
 import { SELF_CHECK_MESSAGE_BUDGET, assembleBoundedMessage, boundField } from '../output/bounded-text.js';
 import { isBlockingBarrier } from '../output/disclosure.js';
 import { applyNoiseBudget, resolveNoiseBudgetDefault } from '../output/noise-budget.js';
-import { describeVerdict, formatVerdictWord, LOADED_ONLY } from '../output/verdict-line.js';
+import { describeVerdict, formatVerdictWord, displayedSummary } from '../output/verdict-line.js';
 import {
   barrierLines,
+  manualMessage,
   guardedFileLines,
   notEvaluatedPieces,
   notePieces,
@@ -38,8 +39,8 @@ export function projectSelfCheck(
 
   // The trusted engine scaffold stays outside the frame: the verdict line, the advisory line,
   // the meaning, the guarded-file lines when policy files changed, and the Barrier lines with
-  // their checked status, severity, and count. Every value the Result carried goes inside one
-  // frame with a short inline label: the gate's summary first, because a summary can name a
+  // their checked status, severity, and count. The main frame holds the details with short
+  // labels: the gate's summary first, because a summary can name a
   // route-derived screen id or carry a raw error message and so is not always engine-only, then
   // the guarded file paths, then for each barrier a "barrier" line naming its rule, the element
   // and its file, the experience, and the fix, and last the "Not evaluated:" label directly above the
@@ -47,7 +48,8 @@ export function projectSelfCheck(
   // label says untrusted text, not page text, so engine free text sits there correctly. The pieces
   // are bounded per field. The whole message is bounded by dropping whole barriers, headline and
   // pieces together, then gap lines, never the summary, and the frame is rebuilt around what
-  // survives, so the single closing marker cannot be lost.
+  // survives. Manual checks frame screen lines separately. The fixed instructions and
+  // guide address stay outside both frames.
   //
   // No next step is printed here. This surface is advisory; the stop hook owns the decision and
   // the instruction that goes with it.
@@ -55,9 +57,8 @@ export function projectSelfCheck(
     `usabl self-check: ${unrecognized?.word ?? formatVerdictWord(verdict)}`,
     'advisory: the stop hook is the gate.',
     unrecognized?.meaning ?? verdict.meaning,
-    ...(safe.verdict === 'verified' && unrecognized === null ? [LOADED_ONLY] : []),
   ];
-  const pieces: string[] = [`engine summary: ${boundField(safe.summary, 'summary')}`];
+  const pieces: string[] = [`engine summary: ${boundField(displayedSummary(safe), 'summary')}`];
   if (safe.verdict === 'approval_required') {
     // Which files, how the state clears, and the one lever a person has: the same account the
     // stop hook gives, from the same unit, so the assistant reads one story on both surfaces.
@@ -92,6 +93,7 @@ export function projectSelfCheck(
   ];
 
   // This surface has its own budget. No barrier is left out at the default noise budget.
+  const manual = manualMessage(verdict.report);
   const message = assembleBoundedMessage({
     scaffold,
     keep,
@@ -100,8 +102,8 @@ export function projectSelfCheck(
     ...barriers,
     tailPieces,
     frame: frameUntrustedBlock,
-    budget: SELF_CHECK_MESSAGE_BUDGET,
-  });
+    budget: SELF_CHECK_MESSAGE_BUDGET - manual.length,
+  }) + manual;
 
   return {
     advisoryExitCode: 0,

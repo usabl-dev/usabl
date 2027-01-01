@@ -146,7 +146,7 @@ try {
     /^No UI files changed, so there was nothing to check\. No pass, no fail\.$/m,
   );
   assert.doesNotMatch(commented.stdout, /verified/i);
-  assert.doesNotMatch(commented.stdout, /No receipt/);
+  assert.doesNotMatch(commented.stdout, /No run record/);
 
   // The build record ships in the package, and the installed CLI pins the engine from it. With a
   // clean commit the workflows carry that commit; without one they keep the placeholder. Either
@@ -245,7 +245,7 @@ try {
     input: '{invalid-json}',
   });
   assert.equal(directHook.status, 0, failure('installed Stop hook', directHook));
-  assert.match(directHook.stderr, /NOT verified - the stop hook got input it could not read, so the stop went through and nothing was checked/);
+  assert.match(directHook.stderr, /NO PASS - the stop hook got input it could not read, so the stop went through and nothing was checked/);
   // Claude Code does not show that stderr on exit 0, so the same line goes out as a systemMessage.
   assert.equal(JSON.parse(directHook.stdout.trim()).systemMessage, directHook.stderr.trim());
 
@@ -256,7 +256,7 @@ try {
     input: '{invalid-json}',
   });
   assert.equal(linkedHook.status, 0, failure('linked Stop hook', linkedHook));
-  assert.match(linkedHook.stderr, /NOT verified - the stop hook got input it could not read, so the stop went through and nothing was checked/);
+  assert.match(linkedHook.stderr, /NO PASS - the stop hook got input it could not read, so the stop went through and nothing was checked/);
 
   // The stable command wired into .claude/settings.json is `usabl stop-hook`. Prove it
   // resolves through the installed CLI and stays always-exit-0 with the same disclosure as
@@ -266,7 +266,7 @@ try {
     input: '{invalid-json}',
   });
   assert.equal(stopHookCommand.status, 0, failure('installed usabl stop-hook', stopHookCommand));
-  assert.match(stopHookCommand.stderr, /NOT verified - the stop hook got input it could not read, so the stop went through and nothing was checked/);
+  assert.match(stopHookCommand.stderr, /NO PASS - the stop hook got input it could not read, so the stop went through and nothing was checked/);
 
   // The generated hooks run `npm exec --no -- usabl stop-hook`, which runs the local bin and never
   // downloads a package. Prove that form resolves the local bin and behaves identically.
@@ -275,7 +275,7 @@ try {
     input: '{invalid-json}',
   });
   assert.equal(stopHookNpmExec.status, 0, failure('installed npm exec --no -- usabl stop-hook', stopHookNpmExec));
-  assert.match(stopHookNpmExec.stderr, /NOT verified - the stop hook got input it could not read, so the stop went through and nothing was checked/);
+  assert.match(stopHookNpmExec.stderr, /NO PASS - the stop hook got input it could not read, so the stop went through and nothing was checked/);
 
   // A stop that reaches the checks runs them in a worker, from the file beside the runner. So the
   // package must hold that file, and the command and the linked runner must both start it.

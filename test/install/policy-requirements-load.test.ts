@@ -307,8 +307,8 @@ async function runGate(
   return { scan, verdict, policyStatus: policy.status, policy: policy.output, required };
 }
 
-const VERIFIED = 'usabl required gate: verified';
-const NOT_VERIFIED = 'usabl required gate: NOT verified';
+const VERIFIED = 'usabl required gate: no blocking checks';
+const NOT_VERIFIED = 'usabl required gate: NO PASS';
 
 describe('the gate on a pull request whose requirements do not load at its head', { timeout: REAL_PROCESS_BUDGET_MS }, () => {
   // Case I: the base requirements load. The head breaks the requirements file and changes prose.

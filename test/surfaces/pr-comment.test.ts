@@ -125,13 +125,13 @@ describe('projectPrComment', () => {
   it('prints honest no-receipt text when receipt is absent', () => {
     const markdown = projectPrComment(baseResult({ verdict: 'not_covered', receipt: null }));
 
-    expect(markdown).toContain('_No receipt: run was not verified._');
+    expect(markdown).toContain('_No run record for this result._');
   });
 
   it('renders conformance summary with explicit not evaluated bucket', () => {
     const markdown = projectPrComment(baseResult({}));
 
-    expect(markdown).toContain('### Conformance summary');
+    expect(markdown).toContain('### Result summary');
     expect(markdown).toContain('not evaluated');
   });
 
@@ -309,7 +309,7 @@ describe('projectPrComment', () => {
           'No UI files changed, so there was nothing to check. No pass, no fail.',
         ].join('\n'),
       );
-      expect(markdown).not.toContain('No receipt');
+      expect(markdown).not.toContain('No run record');
       expect(markdown).not.toContain('###');
       expect(markdown.toLowerCase()).not.toContain('verified');
     });
@@ -324,7 +324,7 @@ describe('projectPrComment', () => {
       expect(lines[6]).toBe('engine summary: `unhandled error: browserType.launch: Executable does not exist at /home/u/.cache/ms-playwright/chromium`');
       expect(lines[7]).toBe(UNTRUSTED_FRAME_END);
       expect(markdown).not.toContain('IDLE');
-      expect(markdown).not.toContain('No receipt');
+      expect(markdown).not.toContain('No run record');
       expect(markdown).not.toContain('###');
       expect(markdown.toLowerCase()).not.toContain('verified');
     });
@@ -352,7 +352,7 @@ describe('projectPrComment', () => {
         baseResult({ verdict: 'verified', summary: 'verified: 0 gating finding(s)', findings: [], screens: [], coverage: { ...baseResult({}).coverage, gaps: [] } }),
       );
 
-      for (const heading of ['### Receipt', '### Conformance summary', '### New accessibility barriers', '### Known (recorded debt)', '### Advisory (non-gating)', '### Coverage gaps', '### Keyboard stops (current run)']) {
+      for (const heading of ['### Run record', '### Result summary', '### New accessibility barriers', '### Known (recorded debt)', '### Advisory (non-gating)', '### Coverage gaps', '### Keyboard stops (current run)']) {
         expect(markdown).toContain(heading);
       }
       expect(markdown).toContain('- none');
@@ -365,6 +365,17 @@ describe('projectPrComment', () => {
     expect(markdown).toContain('### New accessibility barriers');
     expect(markdown).toContain('### Known (recorded debt)');
     expect(markdown).toContain('### Advisory (non-gating)');
+  });
+
+  it('names manual checks when accessibility passes but policy needs approval', () => {
+    const markdown = projectPrComment(baseResult({
+      verdict: 'approval_required', exitCode: 2, accessibilityVerdict: 'verified', accessibilityExitCode: 0,
+      dirtyGuardedPaths: ['usabl.config.json'], receipt: null, findings: [],
+    }));
+    expect(markdown).toContain('APPROVAL REQUIRED');
+    expect(markdown).toContain('NO BLOCKING ACCESSIBILITY BARRIERS');
+    expect(markdown).toContain('### Check by hand');
+    expect(markdown).toContain('Check focus, reflow at 400%');
   });
 
   it('keeps APPROVAL REQUIRED loud and names the accessibility outcome', () => {

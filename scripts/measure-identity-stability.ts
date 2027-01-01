@@ -50,7 +50,7 @@ import { runProviders } from '../src/providers/index.js';
 import { makeRulepackProvider } from '../src/providers/rulepack/index.js';
 import { redactSecrets } from '../src/surfaces/scrub.js';
 
-const NOTE = 'measurement-only: no verdict minted, no receipt written, nothing gated';
+const NOTE = 'measurement-only: no verdict minted, no run record written, nothing gated';
 const DEFAULT_ROUNDS = 3;
 // Ten seconds is the wait that produced a complete key set on the real client-rendered application
 // this harness was built against, where a shorter wait produced a near-empty one. The two mistakes

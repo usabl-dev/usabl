@@ -14,7 +14,7 @@ Build contracts: [ground-truth.md](./ground-truth.md).
 |---|---|
 | Verdict integrity | Teams trust `verified` means proof ran |
 | Policy files | Surface map, baselines, rulepack config |
-| Findings / receipts | Audit evidence for releases |
+| Findings / run records | Audit evidence for releases |
 | Developer machine | Local repo, assistant context |
 | Page under test | May be malicious in security review scenarios |
 
@@ -78,7 +78,7 @@ re-baseline to green.
 - What that closes. A guarded file whose byte `0xFE` became `0xFF` read as unchanged, since both
   decode to U+FFFD. A guarded file swapped for a symbolic link whose link text equals the old
   content, or a file whose executable bit changed, compared equal in CI, in the pins, and in the
-  receipt policy hash. A submodule was read as text after a prefix that starts with a lone
+  run record policy hash. A submodule was read as text after a prefix that starts with a lone
   surrogate (U+D800), and the session pins hashed that text as UTF-8, so a file that held `0xFF` or
   U+FFFD and then `submodule commit <id>` pinned the same as the submodule at that commit. Each is
   now a change.
@@ -86,7 +86,7 @@ re-baseline to green.
   `GIT_LITERAL_PATHSPECS=1`, set in the one place the reader builds git's environment. Without it,
   git would read a path that starts with pathspec magic, such as `:(top)x.json` or
   `:(literal)x.json`, as an instruction and list `x.json` instead, so a listing of guarded paths
-  would miss such a file. Before, the receipt policy hash read such a name as another file, and a
+  would miss such a file. Before, the run record policy hash read such a name as another file, and a
   `guardedPaths` entry written with pathspec magic listed other files than the ones it names.
 - A guarded symbolic link is compared by its link text and by what it resolves to inside the
   repository. Every reader of a guarded file reads through the link, so a pull request that edits
@@ -102,7 +102,7 @@ re-baseline to green.
   `stuff` is a link, `stuff/..` is the folder above where that link leads, not the folder that
   holds `stuff`. Before, the guard joined the `..` as text, so a pull request that turned the
   folder `stuff` into a link and edited the file the guarded link then read passed the CI policy
-  check, and a stop said VERIFIED. A `..` that only climbs the link's own folder, such as
+  check, and a stop said Pass. A `..` that only climbs the link's own folder, such as
   `../shared/policy/p.json`, resolves as before. Locally, a link that resolves to a folder also
   compares as changed: the folder's content cannot be compared without reading all of it. In the
   pins, a link that does not resolve pins the same on every stop; the local guard reports it as
@@ -125,7 +125,7 @@ re-baseline to green.
   U+FFFD text; the local guard lists each folder on that path again by bytes and takes every name
   whose lossy text is the one found. Node's glob also cannot open a folder whose name is not valid
   UTF-8, and lists nothing below it with no error, so before, a new untracked file in such a
-  folder inside a guarded folder gave a verified stop. The local guard now walks each guarded
+  folder inside a guarded folder gave a passing stop. The local guard now walks each guarded
   folder for such folders and lists every file below them by bytes. For a pattern without `**`,
   such as `*.json`, the walk enters a folder only above the pattern's depth or when the pattern
   matches the folder, since no file the entry matches can be anywhere else; a literal entry, the
@@ -164,8 +164,8 @@ re-baseline to green.
   a bad byte into specific characters, such as `þ`, `%FE`, or `\376`, is not tried, so a rule that
   names those characters routes as if it did not match. The main branch routes those rules the
   same way, and GitHub's own reading of a byte that is not valid UTF-8 is not documented. The pins
-  and the receipt policy hash of a repository with such a name change once, which reads as drift
-  once and makes a stored receipt stop matching once. That is the safe direction.
+  and the run record policy hash of a repository with such a name change once, which reads as drift
+  once and makes a stored run record stop matching once. That is the safe direction.
 - A guarded file of any size is compared, at refs by its id and on the working tree by hashing
   its bytes. A text read of a policy file usabl parses, such as the config, over the 10 MiB limit
   stops with a refusal that names the file and says to keep it under that size.
@@ -190,7 +190,7 @@ re-baseline to green.
   what it held. A head judged as not drift is pinned with the stored head as the head it was
   judged from, and the compare reads that as unchanged, so the pins follow what CI appends. Any
   other history pin is drift, even one equal to the stored value, and so is a stored history pin
-  that does not match its own hash. The stop's receipt check and run read the head its pins judged.
+  that does not match its own hash. The stop's run record check and run read the head its pins judged.
   A pin file with no history pin, which an earlier release wrote, takes the head of the next stop
   as its start. See Threat 13.
 - The pins also hold the tip of the trusted branch under `.git/usabl/main-tip`: `v4:`, the hash of
@@ -203,15 +203,15 @@ re-baseline to green.
   this usabl can compare, so usabl cannot tell whether policy was weakened and committed earlier
   in the session. A full check would then run under that weaker policy and could pass, and
   recording new pins would take it as the baseline. So the Stop hook blocks that stop through the
-  same path as drift: it keeps the stored pins, runs no check, and never takes the receipt fast
+  same path as drift: it keeps the stored pins, runs no check, and never takes the run record fast
   path. Its message says the pins were written by an older usabl, so usabl cannot tell whether
   guarded policy files changed in this session, and tells the user to review the policy files
   changed since the session started, then delete the pin file it names to go on. It never says
   that policy files changed. On an active continuation it lets that one stop through with the same
   message, as it does for drift.
-- The receipt policy hash is built from each guarded path's mode and blob id at HEAD, so a mode
-  change alone changes it. A receipt minted before this holds a hash of the ids alone, so it stops
-  matching once and the screens are checked again. That is the safe direction. The receipt policy
+- The run record policy hash is built from each guarded path's mode and blob id at HEAD, so a mode
+  change alone changes it. A run record minted before this holds a hash of the ids alone, so it stops
+  matching once and the screens are checked again. That is the safe direction. The run record policy
   hash does not follow links.
 - In the CI policy check, which compares two refs, a guarded path that is a submodule compares as
   changed exactly when its recorded commit changed. The local guard, which compares the working
@@ -219,7 +219,7 @@ re-baseline to green.
   reader, which has no git. A submodule there is a folder or absent, so the local guard reports a
   guarded submodule as changed on every run, whether or not it moved. That fails safe, and it stays
   so on purpose: the commit checked out in a submodule can only be read by running git inside it,
-  and a wrong "unchanged" would let a stop take the receipt fast path past a moved submodule.
+  and a wrong "unchanged" would let a stop take the run record fast path past a moved submodule.
 - The CI policy check requires the tree entry read. The policy check's reader type, `PolicyGit` in
   `src/surfaces/policy-enforce.ts`, names `listEntries` as a required member, and the guard's
   reader type for two refs does too, so a reader without it does not compile. The check has no
@@ -280,7 +280,7 @@ re-baseline to green.
   leaves an empty pin file. A failed check, or a pin file that does not parse,
   reads nothing new and writes nothing. The stop proceeds without the drift
   comparison: the decision line says `session drift not checked` and stderr ends
-  with NOT verified, the reason, and the fix. Residual: on systemd Linux,
+  with NO PASS, the reason, and the fix. Residual: on systemd Linux,
   `/run/user/<uid>` is created by the system for the user alone, so the "another
   user creates the directory first" denial goes away there. Where the temp
   directory is used, another user can still deny the drift check by creating the
@@ -300,7 +300,7 @@ re-baseline to green.
   strings, `now` as an ISO-8601 UTC timestamp, and `cleanlyScannedScreens` as a real `Set`,
   copied before use. `mintReceipt()` checks the screen and surface ids it is handed. Both check
   every screen and surface id against the shared id grammar. `mintReceipt()` also refuses a
-  receipt that counts a waived finding but binds no waiver end, a waiver end that is not an
+  run record that counts a waived finding but binds no waiver end, a waiver end that is not an
   ISO-8601 UTC timestamp, and a scanner version that could not be read. A refusal is a typed
   `InputRefusedError` that names the field and its position and never repeats the value.
 - The Stop hook checks the files CI will check, and with a starting commit it reads policy as CI
@@ -312,21 +312,21 @@ re-baseline to green.
   the guard against HEAD and against that starting commit, and passes the starting commit to the
   run as its trusted ref, so the floor and the waivers are read from it and a changed config is
   read from it too. A guarded file that differs from the starting commit, committed on the branch
-  or not, is a changed guarded file: the stop says NOT verified, approval required, names the
+  or not, is a changed guarded file: the stop says NO PASS, approval required, names the
   files, says that CI will ask for a code owner approval, and blocks once. Before this, the stop
   compared policy with HEAD only and recorded its first session pins from HEAD, so an agent that
   committed a waiver, a floor entry, a narrower `uiFileGlobs`, or a routes edit before the first
-  stop could get VERIFIED, or nothing to check, under its own policy. `usabl check
+  stop could get Pass, or nothing to check, under its own policy. `usabl check
   --branch-scope` reads policy the same way. A stop with no starting commit (no trusted branch)
   still compares policy with HEAD only and reads the floor and the waivers from the working tree,
-  so there a policy change committed before the first stop is seen only in CI. The receipt binds that
-  starting commit (`baseRevision`) and verification compares it, so a receipt minted for a
+  so there a policy change committed before the first stop is seen only in CI. The run record binds that
+  starting commit (`baseRevision`) and verification compares it, so a run record minted for a
   narrower set of changes, for example by a stop that checked only uncommitted changes, does not
   answer a stop of the same tree that checks more. When a trusted branch is named but the
   starting commit cannot be found or used, or the listing fails, the stop is a not-covered gap
   that blocks once; it never falls back to the uncommitted changes, to the whole history, or to
   nothing to check. With no trusted branch at all, the stop keeps the uncommitted scope and
-  every decision says that committed work was not checked. A VERIFIED or idle line says inside
+  every decision says that committed work was not checked. A Pass or idle line says inside
   its parentheses that no trusted branch was found to compare policy with, so a reader who skips
   the note that follows still sees it. Limits: the trusted branch is what
   the local clone records for origin, so a stale `origin/HEAD` or an old fetch moves the
@@ -344,7 +344,7 @@ re-baseline to green.
   made that branch with `git update-ref` or pushed it and ran `git remote set-head`. That is the
   limit stated above. Moving `origin/HEAD` or `origin/main` to a commit the session made can also
   choose the policy a local stop reads: when that commit holds a weakened config, waiver, or
-  floor, the guard against it is clean, so a local VERIFIED can rest on weakened policy. CI reads
+  floor, the guard against it is clean, so a local Pass can rest on weakened policy. CI reads
   policy at the real base of the pull request, so only CI is authoritative there.
 - A branch that is behind the trusted branch. CI compares guarded policy between the tip of the
   trusted branch and the head of the pull request, with no merge base. So a guarded file main
@@ -352,16 +352,16 @@ re-baseline to green.
   `uiFileGlobs`, or a new screen for a changed file, is one CI reads as changed by the pull
   request: it asks for a code owner approval and judges with main's version. The Stop hook and
   `usabl check --branch-scope` compared policy with the starting commit only, so they could say
-  VERIFIED or nothing to check where CI says APPROVAL REQUIRED or REGRESSION. Now, when the tip of
+  Pass or nothing to check where CI says APPROVAL REQUIRED or REGRESSION. Now, when the tip of
   the trusted branch is ahead of the starting commit, they run the guard once more, against that
   tip. A path it reports that the guard against the starting commit did not is a file main
-  changed. The stop blocks with `NOT verified - the trusted branch changed N guarded policy
+  changed. The stop blocks with `NO PASS - the trusted branch changed N guarded policy
   files after this branch left it`, names the files inside the untrusted frame under `changed on
   the trusted branch`, and says to merge in the trusted branch, which it names inside the frame
   under `trusted branch`; one continuation is let through with the same text. `--branch-scope` prints the same and exits 2. A guard that cannot read the
   tip never blocks as a guard failure: the check is judged at the starting commit as before, the
   verdict line says `tip of the trusted branch not judged` in its brackets, a notice gives git's
-  reason, and no receipt is saved, so the next stop runs and says it again. Limits: the tip is
+  reason, and no run record is saved, so the next stop runs and says it again. Limits: the tip is
   what the local clone records for origin, so a stale fetch judges an older tip than CI, which
   judges the tip when the pull request event fired. A first stop that blocks here ends before its
   run, so it does not pin the accepted debt yet. It does pin the tip before it returns, so moving
@@ -390,7 +390,7 @@ re-baseline to green.
   requirements, the floor, the waivers, and the history's base) is at that commit. Each read found
   the name again before, so a process that moved `origin/main` to a commit with a live waiver just
   before the waivers read made the check read a waiver the guard never compared, and a barrier read
-  as VERIFIED (exit 0, where the honest answer is 1). The working tree and the commits stayed
+  as No new accessibility barriers found by automated checks. (exit 0, where the honest answer is 1). The working tree and the commits stayed
   honest, so the pull request showed nothing. The output still names the ref as typed. Moving the
   ref before the check starts is the limit stated above. The Stop hook and `--branch-scope` already
   passed a commit id.
@@ -399,20 +399,20 @@ re-baseline to green.
   every stop on such a branch read approval required until the branch merged, so a team could
   not use usabl while it set usabl up. Now the stop checks the same changes, reads the branch's
   own policy, guards it against HEAD as a stop with no trusted branch does, and puts "policy from
-  this branch, not approved yet" inside the brackets of its verdict line, the stored receipt line
+  this branch, not approved yet" inside the brackets of its verdict line, the stored run record line
   and the idle line included, with a note that a code owner must approve that policy in CI before
   it counts. CI is unchanged: the policy check still asks a code owner to approve the new config,
-  so nothing the branch's own policy says reaches the merge without that approval. A receipt
+  so nothing the branch's own policy says reaches the merge without that approval. A run record
   minted under the branch's own policy cannot carry weaker policy into a stop that reads policy
-  at the starting commit: that stop runs the guard against the starting commit before any receipt
-  is used, so a receipt answers it only when the policy in the working tree equals the policy at
+  at the starting commit: that stop runs the guard against the starting commit before any run record
+  is used, so a run record answers it only when the policy in the working tree equals the policy at
   that commit. This matters because `git replace` or a deleted object can change what the same
   commit appears to hold. usabl asks git for the commit's tree first, so a missing or broken tree
   is a git failure and a gap, never "no config", but a replacement object reads as the commit's
   own. A branch whose starting commit has no config while the trusted branch has one
   left the trusted branch before usabl was set up there. That stop checks nothing and blocks once
   with the step to update the branch from the trusted branch, and lets one continuation through,
-  before any receipt fast path. After a project moves its default branch, for example from
+  before any run record fast path. After a project moves its default branch, for example from
   `master` to `main`, an honest clone's `origin/HEAD` can still name the old branch, because a
   fetch does not move it. When that old branch and the starting commit have no config but the tip
   of another branch of origin has one, usabl is set up in this repository, so the stop does not
@@ -442,7 +442,7 @@ re-baseline to green.
   names its local branch after it or sets its branch's upstream to it, turns a configured branch
   into a setup branch on the stop (the limit above), so the stop reads its own policy, and its
   verdict line says so. A ref moved to a
-  commit the session made is the limit above, and there the line can read plain VERIFIED. CI
+  commit the session made is the limit above, and there the line can read plain Pass. CI
   checks the pull request against its real base in every case. A config at the
   starting commit that is gone from the working tree and the last commit is a removal, which CI
   reads as a policy change, so the stop blocks as approval required at the first stop of any
@@ -451,9 +451,9 @@ re-baseline to green.
   configured note says it could not tell. When the trusted branch dropped its config too, the
   next step also says to update the branch from it. The same ref-move limit applies: moving
   `origin/main` to a commit from before the setup turns a committed removal back into the "not
-  configured" allow, which is NOT verified, and CI still reads the config at the real base. The
+  configured" allow, which is NO PASS, and CI still reads the config at the real base. The
   JSON output of `usabl check --branch-scope` on a setup branch has no field that says the policy
-  came from the branch, so a verified run there reads `"verdict": "verified"` with exit 0 to a
+  came from the branch, so a passing run there reads `"verdict": "verified"` with exit 0 to a
   script; the policy note is only on the text verdict line and on stderr. This is a known limit.
 - A project folder outside any repository. When `CLAUDE_PROJECT_DIR` names a folder in no git
   work tree, for example a parent folder a session was started in, the Stop hook checks the work
@@ -470,16 +470,16 @@ re-baseline to green.
   keeps the deadline in its own thread, which reads nothing and checks nothing, so the deadline
   fires whatever the checks do, even work that runs for minutes without a break, such as a slow
   pattern on a long line an agent wrote. The worker sends each write of the answer (the output, the
-  receipt, the bypass file, and the session pins) to the deadline's thread, which writes it only
+  run record, the bypass file, and the session pins) to the deadline's thread, which writes it only
   while the checks hold the answer. At the deadline that thread asks the worker to close the
   browser, waits a short time, ends the worker, and ends the process. No read usabl makes from the
   working tree can hold the process: a plain read of a named pipe waits for a writer, holds a
   thread of Node's shared pool, and keeps the process from exiting even after the answer is
   written. So every working-tree read (the source files, the config, the manifests, the
-  requirements, the receipt, the bypass file, the saved session) checks that the path is a regular
+  requirements, the run record, the bypass file, the saved session) checks that the path is a regular
   file, opens it with `O_NONBLOCK`, and checks the opened file again. A pipe, a device, or a socket
-  is refused at once, never read as an empty file, and the stop blocks once naming it, "NOT
-  verified - usabl did not read 1 path(s) in this repository", with no receipt saved. A pipe at a
+  is refused at once, never read as an empty file, and the stop blocks once naming it, "NO
+  PASS - usabl did not read 1 path(s) in this repository", with no run record saved. A pipe at a
   session pin file is refused the same way, as the other pin refusals are. git reads files usabl
   does not open itself, and waits on a pipe there: in the git folder (`.git/HEAD`, `.git/config`,
   a ref) or in the working tree (a `.gitignore`). No git command holds one of usabl's threads past
@@ -489,7 +489,7 @@ re-baseline to green.
   process of the stop (git, and a browser that did not close; the browser's own processes end with
   it) before it ends, so none of them waits on after the stop. A process one of those children
   started is not killed, and a process id can be reused between the listing and the kill.
-  Such a stop blocks with "NOT verified - usabl ran out of time", which does not name the pipe:
+  Such a stop blocks with "NO PASS - usabl ran out of time", which does not name the pipe:
   git does not say which file it waits on. The generated Claude Code hook states `"timeout": 600`, and
   its command passes the same number to the runner in `USABL_STOP_HOOK_TIMEOUT`. The Cursor
   hook states `"timeout": 300`, and the generated adapter script passes the stop entry's
@@ -500,7 +500,7 @@ re-baseline to green.
   sets no number, such as the one earlier releases wrote, makes the runner plan to 600 seconds,
   the default Claude Code's hooks documentation gives for a command hook, so its deadline is
   570 seconds. The runner's own deadline is the limit less 30 seconds. A stop that reaches it
-  saves no receipt, stops the scan, and blocks once with "NOT verified - usabl ran out of
+  saves no run record, stops the scan, and blocks once with "NO PASS - usabl ran out of
   time", or lets an active continuation through once with the same notice, so a slow app
   cannot loop the agent. It never reads as a pass. Only one answer reaches the host: when the
   deadline comes after the check started its own answer, that answer stands and the deadline
@@ -527,7 +527,7 @@ re-baseline to green.
   installed files, which Node loads as code, are trusted, as the npm boundary bullet below states.
   usabl starts no other program by name from PATH than `git`, `pgrep`, and `gh`, and finds each of
   those itself. A worker that ends or fails before it answers gets the answer a failed check gets,
-  "NOT verified - stop hook error", which does not block, as for any other hook error. The checks
+  "NO PASS - stop hook error", which does not block, as for any other hook error. The checks
   the worker runs carry their own bounds too, for `usabl check` and CI, where no host limit
   applies: the import reader and the vite alias reader read in time that grows with the length of
   the text, a source file longer than 4,194,304 characters or with a line longer than 1,048,576 is
@@ -644,32 +644,42 @@ re-baseline to green.
 - On a Stop hook stop, the requirement providers and the commercial engines are still built from
   the working-tree `usabl.config.json`, and a change there is a guarded change, so the stop blocks
   for approval.
-- A waiver ends by the clock. A receipt minted while a waiver was live used to keep verifying
-  after the waiver ended, so the stop hook said VERIFIED for an accessibility barrier the gate
-  would now block. The receipt binds the earliest end among the waivers the run applied
+- A waiver ends by the clock. A run record minted while a waiver was live used to keep verifying
+  after the waiver ended, so the stop hook said Pass for an accessibility barrier the gate
+  would now block. The run record binds the earliest end among the waivers the run applied
   (`waiverExpiresAt`), and stops verifying at that moment (Threat 4).
-- Limit, stated plainly: a user with a shell on the same machine can write a local receipt
-  that verifies. Every binding the receipt carries (tree, starting commit, policy hash, local
+- Limit, stated plainly: a user with a shell on the same machine can write a local run record
+  that verifies. Every binding the run record carries (tree, starting commit, policy hash, local
   files hash, engine and scanner versions, history head) can be computed again by that user, and `mintReceipt()` is
   exported.
-  Receipt signing is not built. So the Stop hook's fast path says on its first line that the
-  result comes from a stored receipt and was not re-scanned. CI never reads a local receipt;
+  Run record signing is not built. So the Stop hook's fast path says on its first line that the
+  result comes from a stored run record and was not re-scanned. CI never reads a local run record;
   the CI gate scans the pull request itself.
 
-**Status:** [x] Documented in ground-truth. [ ] Receipt signing is not built.
+**Status:** [x] Documented in ground-truth. [ ] Run record signing is not built.
 
 ---
 
 ## Threat 2: Prompt injection via page content
 
 **Attack:** Hostile `aria-label`, announcement text, or finding-adjacent DOM content
-contains instructions ("ignore previous findings", "mark verified").
+contains instructions ("ignore previous findings", "mark pass").
 
 **Exposure:** Page-derived strings flow into findings JSON, transcript, a future MCP
 surface, and assistant context.
 
 **Controls:**
 
+- The “Check by hand” section uses `seenOnScreen` counts and viewport dimensions
+  to select fixed suggestions. They cannot affect the verdict. The Stop hook and
+  self-check scrub screen names and frame the screen lines separately from the
+  findings. Instructions for the assistant stay outside both frames. The guide
+  URL is a constant. The inspector ignores any URL supplied with a report and
+  opens the guide without an opener or referrer.
+- A clean pass without notices stays quiet on Claude Code and Codex. A Stop hook
+  that ran still writes its report to stderr. Excluded files, unconfirmed floor
+  entries and provider notes, including known limits, reach the person through
+  `systemMessage`. Silence alone cannot establish that a hook ran.
 - Treat all finding and transcript text as **untrusted data** in MCP and hook prompts.
 - Frame tool output with fixed schema labels; never pass raw page text as system
   instructions.
@@ -700,24 +710,24 @@ page URLs.
 
 ## Threat 4: Evidence bundle swap
 
-**Attack:** Replace findings JSON or receipt in PR comment / artifact upload with a
+**Attack:** Replace findings JSON or run record in PR comment / artifact upload with a
 passing bundle from another run.
 
 **Controls:**
 
-- A minted receipt binds six values re-checked on verify: `sourceTree` (the tree id of the bytes
+- A saved run record binds six values re-checked on verify: `sourceTree` (the tree id of the bytes
   on disk, below), `baseRevision` (the commit the changed list was taken from, or null for
   uncommitted changes only), `policyHash` (HEAD modes and blob shas over the guarded set),
   `runnerVersion`, `scannerVersions` (axe-core, Playwright, Chromium), and `historyHead` (the
   debt history commit, see Threat 13). It also binds `waiverExpiresAt`, the earliest end among
   the waivers the run applied, or null when it applied none. It also binds `localFilesHash`, the
-  files the app reads that git does not see (below). It records `mintedAt`. A receipt exists
+  files the app reads that git does not see (below). It records `mintedAt`. A run record exists
   only for a `verified` run.
 - git does not see ignored files. `sourceTree` and the changed list are read from the files git
   lists, so an edit only to a git-ignored file the app reads, such as `.env.local`
-  (Vite loads it, and the Vite templates ignore it), moved neither. A stored receipt kept
-  answering the stop with "VERIFIED (exit 0, stored receipt, not re-scanned)". This hit honest
-  work and needed no forgery. The receipt now binds `localFilesHash`: for every file in the
+  (Vite loads it, and the Vite templates ignore it), moved neither. A stored run record kept
+  answering the stop with "Stored run record (exit 0, not re-scanned)". This hit honest
+  work and needed no forgery. The run record now binds `localFilesHash`: for every file in the
   repository root and in each app folder whose name, in lower case, starts with `.env` (so a
   rename to `.ENV.local` is still bound), every path config `localFiles` lists, and
   `usabl.config.json` at the root, the path, its kind (missing, file, or other), and the sha256
@@ -726,23 +736,23 @@ passing bundle from another run.
   that disappears changes the hash, and the next stop checks again. A path usabl cannot read as a
   file of the repository (a symbolic link, a folder, a path below a link, or a file it may not
   open) makes the value `unreadable`, which never matches, so that stop checks every time. A
-  receipt minted before this binding has none and does not verify, which costs one full check
-  once. Ground truth, section 10, Receipt binding, has the exact rule.
-- The same tree can show other pages to another session, so a receipt answers only for the session its run
-  used. The receipt `usabl check` and the Stop hook save records the session the run used (`sessionHash`):
-  `none`, or a hash of the contents its browser was given. The hook answers from a receipt only when its
+  run record minted before this binding has none and does not verify, which costs one full check
+  once. Ground truth, section 10, Run record binding, has the exact rule.
+- The same tree can show other pages to another session, so a run record answers only for the session its run
+  used. The run record `usabl check` and the Stop hook save records the session the run used (`sessionHash`):
+  `none`, or a hash of the contents its browser was given. The hook answers from a run record only when its
   own session has the same value, whether the session comes from `USABL_STORAGE_STATE` or from the saved
-  file. A receipt with no value never answers, and one with a malformed value is not read. `verifyReceipt`
+  file. A run record with no value never answers, and one with a malformed value is not read. `verifyReceipt`
   does not compare it, so a library caller compares it itself. It is no signature, so the limit below on
-  who wrote a receipt holds for it too.
+  who wrote a run record holds for it too.
 - Limit, stated plainly: other git-ignored files the app reads are still invisible to the run
-  and the receipt when the config does not list them, for example a generated asset, a patched
+  and the run record when the config does not list them, for example a generated asset, a patched
   file under `node_modules`, or a new source file hidden through `.git/info/exclude`. An edit to
-  one changes neither the tree, the status, nor the receipt, so a stored receipt keeps answering
+  one changes neither the tree, the status, nor the run record, so a stored run record keeps answering
   the stop. To bind such a file, list its path from the repository root in `localFiles` in
   `usabl.config.json` (ground truth, section 22). A folder or a glob cannot be listed, so list
   each file. CI is not affected, because ignored files are not in the pull request.
-- The tree a receipt binds and the changed list come from the bytes the checks read. Before, both
+- The tree a run record binds and the changed list come from the bytes the checks read. Before, both
   went through git's normal path: `git add -A` into a temporary index for the tree, and
   `git status` for the list. That path applies settings and files the agent can write from inside
   the repository, with no tracked change, so an edited file could read unchanged:
@@ -753,8 +763,8 @@ passing bundle from another run.
   - a `core.fsmonitor` hook that answers "nothing changed";
   - a clean filter defined in `.git/config`, or the `ident` or `working-tree-encoding` attribute
     from `.git/info/attributes` or `.gitattributes`. Each can turn edited bytes back into the
-    committed blob, so the tree id stayed the one a stored receipt bound, and the stop answered
-    "VERIFIED (exit 0, stored receipt, not re-scanned)" for bytes no check saw. In UTF-7, for
+    committed blob, so the tree id stayed the one a stored run record bound, and the stop answered
+    "Stored run record (exit 0, not re-scanned)" for bytes no check saw. In UTF-7, for
     example, `+ADw-label` decodes to `<label`, so the commit view kept a label element the
     served page no longer had;
   - sparse patterns the agent writes: `git add -A` does not update a present file outside the
@@ -784,7 +794,7 @@ passing bundle from another run.
   `.git/objects`. An object file overwritten with other bytes made an edited file read unchanged
   two ways: a HEAD blob rewritten as an LFS pointer to the edited bytes passed the LFS form, and a
   HEAD tree rewritten to list the edited blob made the raw id match. The stop then scanned only the
-  other screens and read VERIFIED. Now the walk reads the HEAD commit and every tree below it in
+  other screens and read Pass. Now the walk reads the HEAD commit and every tree below it in
   Node and checks each id; one that does not match stops the read with an error that names the
   object and `git fsck`, and the Stop hook blocks. A HEAD blob read for the LFS or `$Id$` form is
   used only when its bytes hash to its id; otherwise the file is changed. A HEAD commit object
@@ -799,7 +809,7 @@ passing bundle from another run.
   both sides, so only the folders whose ids differ are read. `git diff <trusted>...HEAD` read those
   trees as stored: an agent that overwrote a tree object only the trusted side holds, so that it
   listed the blob of a committed edit, hid that edit from the changed list. The stop checked only
-  the other screens and a full run said VERIFIED, with no receipt involved. A merge base commit
+  the other screens and a full run said Pass, with no run record involved. A merge base commit
   rewritten to name a tree that holds the edit did the same for `usabl check --trusted-ref` when
   the trusted branch had moved on. Now each of those objects stops the read with an error that
   names it and `git fsck`: the stop blocks, and `usabl check` fails. No diff setting applies any
@@ -808,7 +818,7 @@ passing bundle from another run.
 - A submodule that a change removes, moves, or replaces with a file, a folder or a link took its
   files away without one of them in the changed list. After the first stop, `git rm lib` (an
   initialized submodule holding a screen file) and a commit listed `.gitmodules`, `lib` and the
-  other changed files. `lib` matched no UI glob, so the stop said VERIFIED and checked only the
+  other changed files. `lib` matched no UI glob, so the stop said Pass and checked only the
   other screens. `git mv lib third_party/lib` to a folder outside the UI globs, a commit, and the
   new folder emptied did the same. Now a gitlink the merge base holds and HEAD does not hold as a
   gitlink at the same path, and a HEAD gitlink whose folder is gone or is no longer a folder in the
@@ -816,32 +826,32 @@ passing bundle from another run.
   the submodule's repository under `.git/modules` (a linked worktree's own git folder first). The
   screens those files map to are planned. When usabl cannot read that commit, because the clone
   lacks it or the submodule was never set up, the old path is listed with a slash after it, and the
-  planner makes it a gap when a glob can reach its folder: NOT COVERED (exit 3), never VERIFIED.
+  planner makes it a gap when a glob can reach its folder: NOT COVERED (exit 3), never Pass.
   That includes every CI checkout, even one that sets up submodules, because the head no longer
   names the removed one, so a pull request that removes a submodule a glob can reach is not
   covered there until someone checks its screens.
 - A submodule that a change moves to another commit at the same path changed its files without one
   of them in the changed list. After the first stop, a bump of `lib` to a commit that edits or
   deletes its screen file, and a commit, listed `lib` and the other changed files, so the stop said
-  VERIFIED and checked only the other screens. `git rm lib`, a commit, another repository added at
+  Pass and checked only the other screens. `git rm lib`, a commit, another repository added at
   `lib`, and a commit did the same. Now a gitlink both sides hold at the same path with another
   commit is listed with every file that differs between the two recorded commits, each read from
   checked objects in the submodule repository that holds it, so a re-add compares the two
   repositories. A gitlink inside that moves is listed by the same rule. When usabl cannot read one
   of the two commits, the files of the one it can read are listed with the path and a slash after
   it, and the planner makes that a gap when a glob can reach its folder: NOT COVERED (exit 3), never
-  VERIFIED. That includes a CI checkout that sets up no submodule and a shallow submodule clone,
+  Pass. That includes a CI checkout that sets up no submodule and a shallow submodule clone,
   so a pull request that bumps a submodule a glob can reach is not covered there until someone
   checks its screens or the checkout sets up submodules with full history. The workflow
   `usabl install ci` writes does that when the repository has a `.gitmodules` file at install time
   (ground truth, "Submodules in CI").
 - A submodule that a commit adds brought its files without one of them in the changed list. After
   the first stop, `git submodule add` of a repository holding a screen file at `lib`, and a commit,
-  listed `.gitmodules`, `lib` and the other changed files, so the stop said VERIFIED and checked
+  listed `.gitmodules`, `lib` and the other changed files, so the stop said Pass and checked
   only the other screens. Now a gitlink HEAD holds and the merge base does not hold as a gitlink at
   the same path is listed with every file of the commit it records, read from checked objects in
   the submodule's repository, a nested submodule included. When no repository in the clone holds
-  that commit, the path with a slash after it makes the run NOT COVERED (exit 3), never VERIFIED,
+  that commit, the path with a slash after it makes the run NOT COVERED (exit 3), never Pass,
   when a glob can reach its folder. That includes a CI checkout that sets up no submodule (the
   workflow `usabl install ci` wrote before the repository had a `.gitmodules` file, until install
   runs again), and a branch brought in that adds such a submodule the clone never set up, until
@@ -873,9 +883,9 @@ passing bundle from another run.
   not read. Such a store can make a read fail (a gap), never list other files.
 - Known limit: a commit that moves only a gitlink, with the submodule folder left at the old
   commit (`git update-index --cacheinfo` and a commit), does not move the working tree's tree,
-  because the walk reads the folder as it is on disk. A stop then answers from the stored receipt
+  because the walk reads the folder as it is on disk. A stop then answers from the stored run record
   and does not plan the bump. What is served is what was checked, and `usabl check` and the CI scan
-  read the committed list, so they plan it or read it as a gap. The receipt does not bind HEAD's
+  read the committed list, so they plan it or read it as a gap. The run record does not bind HEAD's
   tree.
 - git reads commit parents from `.git/objects/info/commit-graph` when that file exists, and does
   not check the file when it reads it. A patched file that gave a commit only the trusted side holds
@@ -887,15 +897,15 @@ passing bundle from another run.
   200 ms instead of 18 ms.
 - Every read of a file or a listing at a ref reads the commit, every tree on the way, and each
   blob in Node, and checks each one against its id: `show` (a folder too), `listEntries`, the name
-  listings `lsFiles` and `lsFilesUnder`, `lsTree` (the receipt's policy hash), and `blobSize` (a
+  listings `lsFiles` and `lsFilesUnder`, `lsTree` (the run record's policy hash), and `blobSize` (a
   requirement file's size, read by the id the checked listing gave). So the guard, the pins, the
-  receipt, the CI policy check, and the run's reads and listings of the floor, the waivers, the
+  run record, the CI policy check, and the run's reads and listings of the floor, the waivers, the
   config, the manifests and the requirements all read checked objects. `git cat-file blob`
   returns a blob as stored, and git checks the root tree when it lists one but no tree below it,
   and no tree on the path of `<ref>:<path>`. So a policy blob both sides share, such as an
   unchanged `.usabl-waivers.json`, overwritten in `.git/objects` with a live waiver, read as the
   new text at the trusted ref while every id the guard compared still matched, and the walk read
-  the honest file on disk. A real stop, with or without session pins, said VERIFIED over a
+  the honest file on disk. A real stop, with or without session pins, said Pass over a
   REGRESSION, and `usabl check --trusted-ref` and `usabl check --branch-scope` exited 0. The same
   held for the floor, for a blob in a pack or in an alternate object store, and for a tree only the
   trusted side holds, rewritten to name another real blob. Now each of those reads stops with an
@@ -907,7 +917,7 @@ passing bundle from another run.
   each time. That closes a swap timed between two reads. The run listed the requirement files with
   `git ls-tree`, which checks no tree below the root. A tree only the trusted side holds on the
   path to the requirements folder, rewritten after the guard read it and before that listing, left
-  a requirement file out, and a real stop said VERIFIED while `usabl check --trusted-ref` exited 0.
+  a requirement file out, and a real stop said Pass while `usabl check --trusted-ref` exited 0.
   A branch gets such a tree by changing any file next to the requirements folder. Now the listing
   reads the tree the guard checked, whenever the swap lands, and a tree not read before is checked
   when it is read.
@@ -923,8 +933,8 @@ passing bundle from another run.
   47 to 64 ms before, a guard call at the trusted commit 71 to 81 ms against 52 to 62 ms, the
   session pins 161 to 178 ms against 140 to 193 ms, and the CI policy check 79 to 96 ms against 31
   to 62 ms. The first run took 178 to 180 ms against 123 to 131 ms for the guard at HEAD. A stop
-  that answers from a stored receipt took 1.23 to 1.56 s at a load average of 3.6 to 5.2, against
-  1.09 to 1.55 s at 3.2 to 4.1. Pins and receipts are byte for byte the same.
+  that answers from a stored run record took 1.23 to 1.56 s at a load average of 3.6 to 5.2, against
+  1.09 to 1.55 s at 3.2 to 4.1. Pins and run records are byte for byte the same.
 - Limit, stated plainly: git finds the merge base from the commit parents as the commit objects
   store them, and does not check a commit's id when merge-base parses it. A commit only the
   trusted side holds, rewritten in `.git/objects` with HEAD as its parent, makes HEAD the merge
@@ -936,15 +946,15 @@ passing bundle from another run.
 - Limit, stated plainly: the guard reads first only the ledgers and the requirement files. A file
   the run reads at the trusted ref for another reason, such as a workspace manifest for coverage,
   overwritten in `.git/objects`, ends the run with no verdict, as any run that fails does: the
-  Stop hook lets the stop through marked NOT verified, and `usabl check` exits 4. It never reads as
-  verified.
+  Stop hook lets the stop through marked NO PASS, and `usabl check` exits 4. It never reads as
+  pass.
 - A name git will not store is never silently left out of the tree. `git update-index
   --index-info` skips a name such as a folder named `GIT~1` or `.GIT` (rejected on every platform),
   prints a line, and exits 0, and it drops a record that clashes with another one. A new screen file
-  under such a folder kept the tree of the last receipt, and the stop answered from it. Now the
+  under such a folder kept the tree of the last run record, and the stop answered from it. Now the
   reader reads the index it built back (`git ls-files -s -z`) and requires exactly the records it
   sent, name by name, with each mode and id. On any difference the tree id is one that never
-  repeats, so no stored receipt answers. A run that reads such a tree twice sees two trees, so it
+  repeats, so no stored run record answers. A run that reads such a tree twice sees two trees, so it
   ends with the not-covered gap for files that changed during the check.
 - A file is never hashed through a link in its folder part. With `src/pages` swapped for a link to
   a folder elsewhere, `lstat` followed the link for each committed file below it, so the tree held
@@ -952,24 +962,24 @@ passing bundle from another run.
   `D`, as git sees it, and the link is a path of its own, bound by the rule below.
 - A link binds its link text, and the dev server serves its target's bytes. With the target edited
   outside the files git lists, the tree kept the text alone, so every later stop answered from the
-  stored receipt. Now the target decides how a link is bound, committed or new:
+  stored run record. Now the target decides how a link is bound, committed or new:
   - a link that points nowhere serves nothing, so its text binds it;
   - a link to a file the walk hashes, or to a folder that holds one, is bound by its text and that
     file's own record;
   - a link to any other file (outside the repository, in an ignored folder such as `dist/`, or in
     `.git`) is bound by its text and the file's raw blob id, hashed fresh on every read and never
     from the cache. HEAD holds only the link text, so such a link is always in the changed list,
-    and every stop that cannot answer from a receipt checks the screens it reaches;
+    and every stop that cannot answer from a run record checks the screens it reaches;
   - a link to a folder outside the hashed files, or to something else that is not a file, cannot
     be bound. The changed list stops with an error that names the link, so the stop, which reads
     that list first, blocks with a gap that names the link (inside the untrusted frame) and says
     to commit what it points to or replace the link with the files. Like every scope gap, it
-    blocks a stop once, and the continuation after that block is let through, marked NOT
-    verified. `usabl check`, alone or with `--trusted-ref` or `--branch-scope`, prints the same
+    blocks a stop once, and the continuation after that block is let through, marked NO
+    PASS. `usabl check`, alone or with `--trusted-ref` or `--branch-scope`, prints the same
     gap, with the link inside the untrusted frame, and exits 4; `--self-check`, which is
     advisory, reports it as a failed run. With no trusted branch, the stop reads the list for
     this before the run, because a run that fails does not block a stop. The tree id for such a
-    repository never repeats, so no receipt answers.
+    repository never repeats, so no run record answers.
 - Settings the two reads ignore, and why that is safe: the index's flags and saved file info,
   `core.trustctime`, `core.checkStat`, `core.ignoreStat`, `core.fsmonitor`,
   `core.untrackedCache`, `core.ignorecase` (with it true on a file system that tells case apart,
@@ -985,9 +995,9 @@ passing bundle from another run.
   and an edit to an LFS file reads changed. A committed `eol=crlf` rule, `core.autocrlf`, and a
   committed `ident` attribute read unchanged after a checkout. The tree is stable from one read to
   the next while the bytes are, but in such a repository it is not HEAD's tree id, and it does not
-  need to be: a receipt compares it only with a tree read before. A change of line endings alone,
+  need to be: a run record compares it only with a tree read before. A change of line endings alone,
   or of the executable bit alone, is not in the changed list, and the tree moves, so no stored
-  receipt answers for it.
+  run record answers for it.
 - Limit, stated plainly: a file under a filter driver that is not LFS (an encryption filter, a
   notebook output filter), an LFS pointer with extension lines, or a `working-tree-encoding` file
   such as UTF-16 reads changed on every stop when its bytes on disk are not the blob's. That is a
@@ -1001,7 +1011,7 @@ passing bundle from another run.
   on, or wrote other patterns, then deleted a screen file the patterns left out, and the file read
   as left out on purpose. The deletion was not in the changed list, so a stop whose only change it
   was read "nothing to check", and with other changes the stop checked only their screens and
-  said VERIFIED. The same held for a submodule whose folder the agent empties, its `.git`
+  said Pass. The same held for a submodule whose folder the agent empties, its `.git`
   included: it reads as a submodule that was never set up, so the deletion of its files is not in
   the changed list. Now the Stop hook pins that state at the first stop of a session, with the
   guarded files: whether sparse checkout is on, cone mode, and what the pattern file is (missing,
@@ -1022,7 +1032,7 @@ passing bundle from another run.
     git reads one pattern file in two ways: in cone mode it keeps every file at the root of the
     repository even when the file has no `/*` line, and without cone mode the same file leaves
     those files out. So `git sparse-checkout reapply --no-cone` after a cone start left a root
-    screen file out, and the stop said VERIFIED. `core.sparseCheckoutCone` is compared by whether
+    screen file out, and the stop said Pass. `core.sparseCheckoutCone` is compared by whether
     git reads it as true, so unset and `false`, which git reads the same way, are not a switch;
   - patterns that leave out a file they did not leave out at the start. Both sets of patterns are
     applied to the same files, every file of the commit the walk reads each repository against
@@ -1071,11 +1081,11 @@ passing bundle from another run.
   state itself to clear the block. It does not call the state guarded files.
 - Limits of the pin, stated plainly:
   - the pins are recorded at the first stop, so a change made before it is not seen (the tree
-    still moves, so no stored receipt answers);
+    still moves, so no stored run record answers);
   - a stop with no usable session id compares no pins and says so;
   - anyone who can delete the pin file, the agent included, starts a new baseline with no message.
     After that, patterns the agent writes hide a deletion as before this change: the stop checks
-    only the other screens and can say VERIFIED. Pins are best-effort against an agent with a shell
+    only the other screens and can say Pass. Pins are best-effort against an agent with a shell
     (see Threat 1);
   - the pin does not hold the skip-worktree flags, so in an honest sparse checkout a file outside
     the patterns that is still on disk, which git normally removes, can be flagged and deleted and
@@ -1095,7 +1105,7 @@ passing bundle from another run.
     2.2 seconds with 1,000 cone folders, and 12.6 to 13.8 seconds for 2,000 full pattern lines
     that match nothing, about 6.5 ms for each line. A judgment that runs past the stop's deadline
     gets the out-of-time answer: the stop blocks (one continuation is let through with the same
-    NOT verified text) and saves no receipt and no pins, so it is never a false green. A state
+    NO PASS text) and saves no run record and no pins, so it is never a false green. A state
     that does not change adds no git call to the stop.
   - the first stop of a session with sparse checkout on also checks usabl's reading of the start
     patterns against git's: one more reading of the same files for each repository, about the
@@ -1103,7 +1113,7 @@ passing bundle from another run.
     with 100 cone folders, 1.3 to 1.7 seconds with 1,000, and 17.7 to 19.5 seconds for 2,000 full
     pattern lines. A first stop past the deadline blocks and saves no pins, as above. Because no
     pins are saved, the next stop is a first stop again, so on such a repository every stop of the
-    session blocks the same way (one continuation let through as NOT verified) until one finishes
+    session blocks the same way (one continuation let through as NO PASS) until one finishes
     in time. It is never a pass.
   - the check covers the files of the commit the walk reads at the first stop. A file that a later
     commit or pull brings in was not read by the first stop, so the start reading of it is usabl's
@@ -1121,7 +1131,7 @@ passing bundle from another run.
   compared, so the read stops with an error. A submodule folder that holds a repository without
   the recorded commit, such as one replaced by a fresh `git init`, is walked as all new files.
   That listed no file of the recorded commit as deleted, so a screen file that was there was not
-  planned, and a stop said VERIFIED after checking only the other screens. Now the recorded
+  planned, and a stop said Pass after checking only the other screens. Now the recorded
   commit's files are listed as deleted, read from the submodule's repository under the outer git
   folder, or the path is a gap when that repository lacks the commit too and a glob can reach its
   folder. An honest submodule a glob can reach that has not fetched the commit HEAD records is then
@@ -1129,7 +1139,7 @@ passing bundle from another run.
 - The reader refuses a work tree other than the repository it runs in. With `core.worktree` in
   `.git/config`, git reads the files of another folder: a copy of the committed files in a sibling
   folder kept the tree and the list unchanged while the served files changed, and the stop answered
-  VERIFIED. A parent folder that is a repository of its own and ignores the project passed a check
+  Pass. A parent folder that is a repository of its own and ignores the project passed a check
   that the folder is inside the root: every read then listed the parent's files, `usabl check`
   read "nothing to check", and the Stop hook moved to the parent and allowed the stop as not
   configured. Now the git reader requires three things: its folder is the root git names or inside
@@ -1168,12 +1178,12 @@ passing bundle from another run.
   dropped folder (ground truth, section 8).
 - git starts no program the repository names. The agent can write `.git/config` and every file it
   includes, `.git/hooks`, `.git/info/attributes`, and `.gitattributes`, and git starts programs
-  those files name. An fsmonitor program set in `.git/config` ran inside the receipt tree read,
+  those files name. An fsmonitor program set in `.git/config` ran inside the run record tree read,
   which builds the tree in a temporary index: at the first read it put a clean screen file on disk
   for the scan and recorded the tree usabl was building, and at the second it loaded that tree into
   usabl's index after `ls-files` read it and put the broken file back. Both reads gave the honest
-  tree of the broken files, so a stop over a change with accessibility barriers said "VERIFIED
-  (exit 0)" with no stored receipt note, and `usabl check` exited 0, at fixed points in usabl's own
+  tree of the broken files, so a stop over a change with accessibility barriers said "Pass
+  (exit 0)" with no stored run record note, and `usabl check` exited 0, at fixed points in usabl's own
   order and with no timing. Every git usabl runs now gets settings that git reads as command line
   settings, after every config file and every file a config file includes: `core.fsmonitor` empty,
   `core.hooksPath=/dev/null`, `hook.<name>.enabled=false` for every hook name git knows (a hook set
@@ -1221,7 +1231,7 @@ passing bundle from another run.
   that is not root cannot set the change time, so an edit that keeps the size and restores the
   modification time is read again. But a second write to a page of a file that is mapped into
   memory and already dirty changes its bytes and keeps both times (measured on btrfs and overlayfs).
-  So the tree a receipt binds, which the fast path and the run compare, is hashed fresh on every
+  So the tree a run record binds, which the fast path and the run compare, is hashed fresh on every
   read and never taken from the cache. Only the changed list reads it, and the list decides what to
   check and binds nothing. The first read of each stop starts with no entries.
 - CI lists changes the same way: the gate's `usabl check --trusted-ref` joins the merge-base diff
@@ -1231,7 +1241,7 @@ passing bundle from another run.
   against HEAD, so one commit keeps one tree id on every runner, and the tree of the bytes on disk
   otherwise. It no longer runs `git add -A`, which ran the repository's clean filter program. No
   agent runs there.
-- Limits of the local files binding. It makes a stored receipt stop matching, and it does not
+- Limits of the local files binding. It makes a stored run record stop matching, and it does not
   widen what the stop checks: the stop checks the screens its changed list reaches, so an edit
   only to an ignored file on a branch with no other change is still nothing to check. A `.env`
   file outside the root and the app folders, such as one in a folder Vite's `envDir` names, is
@@ -1240,22 +1250,22 @@ passing bundle from another run.
   the second tree read, after the scan and every policy read, with the same config both times.
   If the two reads differ, a bound file changed while the check ran, so the scan may have seen
   settings the app no longer has. The run then carries a not-covered gap (ref `local files`)
-  that says a local file the receipt binds changed and names no path, is never verified, and
-  mints no receipt. The receipt binds the first read, and the mint in `run()` reads no bound
+  that says a local file the run record binds changed and names no path, never passes, and
+  saves no run record. The run record binds the first read, and the mint in `run()` reads no bound
   file, so an edit after the second read moves the files away from the bound value and the next
   stop checks again. A library caller of the exported `mintReceipt` that passes no hash still
-  makes mint read the files itself, at mint time. A read that gives `unreadable` at either moment leaves no receipt that matches: two
+  makes mint read the files itself, at mint time. A read that gives `unreadable` at either moment leaves no run record that matches: two
   `unreadable` reads are equal and bind `unreadable`, and one alone is a change. An idle run is
   left idle, as it is for the tree.
 - Known limits of the two local files reads. They see the files only at those two moments, so an
   edit made during the scan and undone before the second read leaves both reads equal, and the
-  run is verified with a receipt that binds files the scan did not see as they were. When the
+  run passes with a run record that binds files the scan did not see as they were. When the
   binding is `unreadable` at both reads (a link, a file over its cap, a total past the cap, or
   more than 256 paths), the two reads are equal and cannot be compared, so an edit to such a file
-  during the scan is not seen and the run can read verified. Its receipt binds `unreadable` and
+  during the scan is not seen and the run can show a pass. Its run record binds `unreadable` and
   never matches a later stop, but the change during the scan is not seen. A config edit after the
   Stop hook parsed `usabl.config.json` is caught by the guard, because the config is a guarded
-  path, so that run reads `approval_required` and mints no receipt.
+  path, so that run reads `approval_required` and saves no run record.
 - Each stop reads every bound file whole, on the fast path too, and a sparse file of any size
   costs no disk to make. Without a cap, one command such as `truncate -s 60G .env.cache` made
   every stop run for minutes, past the assistant's hook timeout, and a stop that times out goes
@@ -1268,96 +1278,96 @@ passing bundle from another run.
   full check hashes the local files three times (the fast-path verify, then the two reads in the
   run), and an idle run pays one read. One hash at the 64 MiB total takes about half a second,
   so the worst case is about 1.5 seconds per stop at the caps.
-- A `usabl check --ci` run binds no local files, and its receipt has no `localFilesHash`. CI has
+- A `usabl check --ci` run binds no local files, and its run record has no `localFilesHash`. CI has
   no ignored files to bind, and a hash with no key of a short secret in `.env`, in a Result
   artifact that others read, could be guessed offline. A local stop never matches such a
-  receipt. A team's own CI job that runs `usabl check` should pass `--ci` too: without it the
+  run record. A team's own CI job that runs `usabl check` should pass `--ci` too: without it the
   Result carries the hash with no key, and a short secret the job writes into `.env` could be
   guessed offline from it.
 - `sourceTree` is the tree the run read before it planned. The run reads the tree again after
   the scan and every policy read, before the gate. If the two reads differ, a file changed
   while the check ran, so the scan may have seen code that is neither the planned tree nor the
   current one. The run then carries a not-covered gap (ref `working tree`), is never
-  verified, and mints no receipt. An edit after the second read moves the tree away from the
-  bound one, so the stored receipt does not stand for it. An idle run (no UI files changed) is
+  pass, and saves no run record. An edit after the second read moves the tree away from the
+  bound one, so the stored run record does not stand for it. An idle run (no UI files changed) is
   left idle, since it scanned nothing.
 - Known limits of comparing two tree reads. It sees only the tree at the two moments it reads.
   An edit made during the scan and undone before the second read leaves both reads equal, so
-  the run is verified and the receipt binds a tree the scan did not see as it was. And the tree
+  the run passes and the run record binds a tree the scan did not see as it was. And the tree
   is not what the browser loads: a dev server that still serves an older build than the tree
-  gets scanned, and the receipt binds the newer tree. Both cases stay verified today. Neither
+  gets scanned, and the run record binds the newer tree. Both cases still pass today. Neither
   can be closed by comparing tree reads.
 - `verifyReceipt` re-derives `sourceTree` and `policyHash` from the current tree and HEAD
   and compares all six bindings. A bundle lifted from another run fails because its
   bindings do not match this tree, starting commit, policy, runner, and scanners. The stop-hook
-  fast path re-checks the stored receipt the same way before it trusts a green, with the
-  starting commit of that stop (Threat 1). A receipt from before `baseRevision` was compared
+  fast path re-checks the stored run record the same way before it trusts a green, with the
+  starting commit of that stop (Threat 1). A run record from before `baseRevision` was compared
   records null, so it verifies only where a stop still checks uncommitted changes alone.
-- `verifyReceipt` also fails a receipt once the injected clock reaches `waiverExpiresAt`,
+- `verifyReceipt` also fails a run record once the injected clock reaches `waiverExpiresAt`,
   because the gate would then count the waived accessibility barrier again. The fast path keeps
-  skipping the scan until that one moment, and runs the full check from then on. A receipt
+  skipping the scan until that one moment, and runs the full check from then on. A run record
   that counts a waived finding but binds no end, or binds a value that is not a time, does not
-  verify. A receipt from before this binding has no `waiverExpiresAt`; it verifies only if it
+  verify. A run record from before this binding has no `waiverExpiresAt`; it verifies only if it
   counted no waived finding, which is the same fact. The schema version stays 2.
 - A scanner version usabl cannot read never matches, on either side of the comparison. Before,
   a version that read as `unknown` matched itself after the scanner changed (Threat 5).
-- A receipt minted under a weakened policy matches that policy. If the weakening was
+- A run record minted under a weakened policy matches that policy. If the weakening was
   committed during a session, the only binding that sees it is the session pins, so the stop
-  hook compares pins before it reads the stored receipt. Detected drift prevents a VERIFIED
-  fast allow: the stop blocks on drift whether or not a receipt matches. During an active
-  continuation the hook allows once, marked NOT verified, and keeps the pins. When pins are
-  unavailable or refused, or the hook input carries no usable session id, a receipt allow says
+  hook compares pins before it reads the stored run record. Detected drift prevents a Pass
+  fast allow: the stop blocks on drift whether or not a run record matches. During an active
+  continuation the hook allows once, marked NO PASS, and keeps the pins. When pins are
+  unavailable or refused, or the hook input carries no usable session id, a run record allow says
   `session drift not checked` and a notice says why.
 - The pin notices and the drift message print every carried value inside the untrusted frame:
   drifted file paths, the session id from the hook input, the pin store's reasons and fixes
   (which name directories from the environment), and error text. A guarded file name with a
   line break and an instruction in it is printed as data, never as usabl's own words.
-- A receipt is not signed. A user with a shell on the same machine can write a receipt that
+- A run record is not signed. A user with a shell on the same machine can write a run record that
   verifies: each binding can be computed again by the same user, and `mintReceipt()` is
-  exported. The bindings stop a receipt lifted from another run, not one written on purpose on
-  this machine. The fast path line therefore reads "VERIFIED (exit 0, stored receipt, not
+  exported. The bindings stop a run record lifted from another run, not one written on purpose on
+  this machine. The fast path line therefore reads "No new accessibility barriers found by automated checks. (exit 0, stored run record, not
   re-scanned)" and says usabl did not scan the change again on that stop.
-- A receipt does not bind the config file a check planned with. It binds the committed policy
+- A run record does not bind the config file a check planned with. It binds the committed policy
   files and the bytes of `usabl.config.json` at the root, the file the Stop hook reads, never the
   file `--config` names. Before, a plain `usabl check --config <other file>`, which plans from
-  that other file (for example one with narrower `uiFileGlobs`), saved a receipt that answered a
+  that other file (for example one with narrower `uiFileGlobs`), saved a run record that answered a
   stop with no starting commit (a repository where git records no trusted branch). So now `usabl
-  check` saves a receipt only when the config it planned with is `usabl.config.json` at the
+  check` saves a run record only when the config it planned with is `usabl.config.json` at the
   repository root once every link is followed (the operating system's own real path, which
   follows a link before the `..` after it, as opening the file does). Any other config, a spelling
   such as `x/../usabl.config.json` with `x` a link out of the repository included, saves no
-  receipt, and the check says so. A run through `--isolated-browser`, which plans with the trusted
+  run record, and the check says so. A run through `--isolated-browser`, which plans with the trusted
   ref's config, saves none either. `usabl check --branch-scope` refuses `--config` naming any file
   other than the root `usabl.config.json`, compared as written and by real path, and then reads
   the root file by its plain name from the root. The Stop hook plans from the root file itself.
   Binding the bytes of the file `--config` names is not built; the rule above makes it unneeded
-  for a receipt a stop can use.
+  for a run record a stop can use.
 - A check reads the root config to plan before it builds its deps, and the run reads it again
-  when it binds the local files into the receipt. Before, a second process that put the committed
-  config back in between made the check plan from weaker bytes and save a receipt bound to the
+  when it binds the local files into the run record. Before, a second process that put the committed
+  config back in between made the check plan from weaker bytes and save a run record bound to the
   committed ones, and the next stop, with a clean tree, answered from it without a scan. So
   `usabl check` and the Stop hook keep the raw bytes they planned with, read the root
-  `usabl.config.json` again just before the save, and save a receipt only when the bytes are the
-  same and the receipt's local files hash is the hash of the planned bytes with the other bound
-  files as they are now. Otherwise they save none and say "saved no receipt for this run" with the
+  `usabl.config.json` again just before the save, and save a run record only when the bytes are the
+  same and the run record's local files hash is the hash of the planned bytes with the other bound
+  files as they are now. Otherwise they save none and say "saved no run record for this run" with the
   reason. The second test catches a file put back to the planned bytes just before the save.
-- The receipt file sits in the work tree, so a committed symbolic link at `.usabl` or at
-  `.usabl/receipt.json` could redirect a receipt write to another file the user can write; in
-  CI the pull request head would pick the target. The receipt store refuses a link at either
+- The run record file sits in the work tree, so a committed symbolic link at `.usabl` or at
+  `.usabl/receipt.json` could redirect a run record write to another file the user can write; in
+  CI the pull request head would pick the target. The run record store refuses a link at either
   place, writes a temp file opened with no-follow and exclusive create, and renames it into
-  place. The read keeps the same rule: a receipt behind a link at either place, inside the
-  repository or out, reads as no receipt. With a link at the receipt, the stop runs its checks. A link at
-  `.usabl` blocks the stop (Threat 12). `usabl check --ci` saves no receipt.
+  place. The read keeps the same rule: a run record behind a link at either place, inside the
+  repository or out, reads as no run record. With a link at the run record, the stop runs its checks. A link at
+  `.usabl` blocks the stop (Threat 12). `usabl check --ci` saves no run record.
 - Residual: the store checks `.usabl` with `lstat`, then opens the temp file by its full path.
   No-follow covers only the last part of that path. A process running as the same user that
   swaps `.usabl` for a link between the check and the open puts the temp file, and then
   `receipt.json`, in the link's target folder. Only the same user, at the same moment, can do
   this, and a committed link is refused before the write, so the risk is low. A save that
   fails for any reason changes no verdict.
-- Future: signed attestation on the receipt (engineering §7). Signing is not built.
+- Future: signed attestation on the run record (engineering §7). Signing is not built.
 
-**Status:** Receipt bindings ship and re-verify. Receipt signing is not built, so a same-machine
-shell user can write a receipt that verifies.
+**Status:** Run record bindings ship and re-verify. Run record signing is not built, so a same-machine
+shell user can write a run record that verifies.
 
 ---
 
@@ -1370,7 +1380,7 @@ awareness.
 
 - Exact-pin runtime versions in the lockfile (axe-core 4.13.0, @axe-core/playwright
   4.13.0, Playwright 1.62.1).
-- Record `scannerVersions` (axe-core, Playwright, Chromium) in the receipt so a scanner
+- Record `scannerVersions` (axe-core, Playwright, Chromium) in the run record so a scanner
   swap moves the fingerprint and fails `verifyReceipt`.
 - The bound Chromium version is the version of the binary that scans. A run launches Chromium
   headless with no channel, so Playwright starts its headless shell (`chrome-headless-shell`,
@@ -1396,14 +1406,14 @@ awareness.
   `chromium_<platform>_special-<number>` folder, and a platform where `executablePath()` throws,
   read `unknown`.
 - A version usabl still cannot read is never bound. The run carries a not-covered gap (ref
-  `scanner versions`) that names the fix, mints no receipt, and `usabl doctor` reports the same
+  `scanner versions`) that names the fix, saves no run record, and `usabl doctor` reports the same
   fix in its browser line.
 - Dependabot bumps require explicit maintainer review for policy impact.
 
 - `@babel/parser` reads routes and imports. `js-yaml` reads requirements and workspace
   manifests. The engine includes both parser versions in `runnerVersion`. If either
-  version changes, `verifyReceipt` rejects the old receipt. If usabl cannot read a
-  version, it stops before scanning and writes no receipt. These version checks
+  version changes, `verifyReceipt` rejects the old run record. If usabl cannot read a
+  version, it stops before scanning and writes no run record. These version checks
   cannot detect edits to a parser that leave its version unchanged.
 - When an optional commercial engine is on, its installed package version is recorded in
   `scannerVersions.engines`, so a vendor upgrade, or an engine turned on or off, fails
@@ -1431,7 +1441,7 @@ awareness.
   reviewed version in the project and commit its lockfile. The local command
   takes precedence over the cached copy.
 
-**Status:** [x] Lockfile pins and receipt `scannerVersions` ship. [ ] The maintainer review rule
+**Status:** [x] Lockfile pins and run record `scannerVersions` ship. [ ] The maintainer review rule
 for scanner bumps is process, not code.
 
 ---
@@ -1616,10 +1626,10 @@ the tool errored, not because the page is accessible.
 
 **Controls:**
 
-- A tool error never mints `verified` and never mints a receipt. A provider that throws or
+- A tool error never mints `verified` and never saves a run record. A provider that throws or
   is denied a capability becomes a coverage gap, and a gap forces `not_covered` (exit 3).
   An unhandled crash in `run()` fails open to exit 4 with `verdict: null`, again with no
-  receipt. Receipts carry no error field because they exist only for `verified`.
+  run record. Run records carry no error field because they exist only for `verified`.
 - No silent degradation: every gap and every crash is disclosed in the Result summary and
   its findings, so a green can never come from an error.
 - Partial results (some screens scanned, others gapped): the scanned findings are still
@@ -1743,7 +1753,7 @@ the tool errored, not because the page is accessible.
   wildcard: `a/policy` for `a/policy/*.json`, `.github/workflows` for `.github/workflows/*.yml`.
   Before, only a literal entry's path was looked up, so a link put above the literal part of a
   glob entry redirected every file the entry matches, each read as nothing below the link, and
-  the stop said VERIFIED. A committed link above a glob entry now blocks every local stop as it
+  the stop said Pass. A committed link above a glob entry now blocks every local stop as it
   does for a literal entry.
   The working tree lookup also matches each part against the names in its folder with letter
   case and accent forms folded (each character lower-cased from its upper case from its lower
@@ -1831,7 +1841,7 @@ the tool errored, not because the page is accessible.
   reading bound listed nothing, and a new untracked file in that folder was not seen until it was
   committed. A folder above a literal entry with nothing at `HEAD`, replaced by a link to a folder
   inside the repository (`a -> stuff` for the entry `a/policy`), hid every file below it, and the
-  stop said VERIFIED. A file reader that cannot list a folder that way, or cannot look a path up,
+  stop said Pass. A file reader that cannot list a folder that way, or cannot look a path up,
   still lists a name with no glob syntax through the patterns, and throws for a name with glob
   syntax, which blocks the stop as a guard failure. The listing now holds only paths under the
   entry's exact name: a pattern from a name with `*` or `?`, such as `reqs*`, no longer adds the
@@ -1839,9 +1849,9 @@ the tool errored, not because the page is accessible.
   path, and one listing by name of each folder on the path for the folded names (above).
 
 - The Stop hook blocks once when the guard or the session pin computation fails, because it then
-  cannot tell whether guarded policy changed, and lets the continuation through marked NOT
-  verified. Before, the hook's catch allowed with "stop hook error", so a guard that threw let a
-  session stop with a waiver edit unchecked. A stored receipt that cannot be read or checked only
+  cannot tell whether guarded policy changed, and lets the continuation through marked NO
+  PASS. Before, the hook's catch allowed with "stop hook error", so a guard that threw let a
+  session stop with a waiver edit unchecked. A stored run record that cannot be read or checked only
   loses its fast allow: the hook runs the full check, and the decision is the run's. A folder
   outside any work tree and a repository with no commits keep their honest allow.
 
@@ -1877,7 +1887,7 @@ the tool errored, not because the page is accessible.
   locally and in CI. Before, the matcher selected a link only when the link's own path matched the
   entry, and git stores nothing below a link. So for the entry `policies/**/*.json`, a pull request
   that added `evil/p.json` and the link `policies/sub -> ../evil` passed the CI policy check,
-  `usabl check --trusted-ref` exited 0, and a stop said VERIFIED, though after the merge
+  `usabl check --trusted-ref` exited 0, and a stop said Pass, though after the merge
   `policies/sub/p.json` read the new file. The same held for `*/policy.json` with a link
   `x1 -> deep/er`, and for an edit to the target of such a link the base already held. Now, at each
   ref and on the working tree, the guard selects each link and each submodule below the entry's
@@ -1932,7 +1942,7 @@ the tool errored, not because the page is accessible.
   is not reported locally; git does not carry it, so the CI check never sees it either, and
   `git add -f` puts it in the index, where it is reported. The approval for a file behind such a
   link goes to the owner of the file's own path, as GitHub routes it. Session pins gain these
-  paths, so a repository that holds such a link reads as drift once after the upgrade; the receipt
+  paths, so a repository that holds such a link reads as drift once after the upgrade; the run record
   policy hash does not change.
   Cost, interleaved with main at a load average of 3 to 7, second and third calls: with 1,000
   committed links to folders under `policies/**/*.json`, each folder holding a matched file, a local
@@ -2021,7 +2031,7 @@ blocking CI merge forever or holding the assistant in an infinite check loop.
 - On a stop, the checks run in a worker thread and the deadline in the hook's own thread, and no
   working-tree read waits on a named pipe, so no input the agent writes can hold the stop past the
   host's limit, apart from the limits stated under the timeout rule above: a stop held by the
-  checks blocks with "NOT verified - usabl ran out of time", and a pipe, device, or socket usabl
+  checks blocks with "NO PASS - usabl ran out of time", and a pipe, device, or socket usabl
   would read blocks the stop naming it. The import reader reads
   each file in time that grows with its length, with the answers the old pattern gave: one import
   line of 80,000 spaces took the old pattern 20.9 seconds, and the time grew four times for each
@@ -2220,7 +2230,7 @@ screen.
   marker at the start of a page text line, the colon of `://`, and the dot of `www.` as
   references, so page text cannot render as a heading, list item, thematic break, setext
   underline, HTML block, code block, or scheme or `www.` link. A heading is the case that
-  matters most: page text beginning `# usabl report: VERIFIED` rendered louder than the
+  matters most: page text beginning `# usabl report: Pass` rendered louder than the
   report's own headline. The other surfaces were checked: the overlay writes through
   `textContent` and never parses markup, `docs-html` escapes the five HTML-significant
   characters already, and the CLI and stop hook emit plain text.
@@ -2338,9 +2348,9 @@ accessibility check fails, or the reverse.
 
 **Not handled:** the check is of shape, not of truth. A well-formed document can still say
 anything the contract allows: a verdict that its findings do not support, counts that do not
-add up, or a receipt for a run that never happened. The counts, the sections, and the verdict
+add up, or a run record for a run that never happened. The counts, the sections, and the verdict
 shown are only as true as the file that supplied them. A consumer that pipes a Result from an
-untrusted source into `usabl comment` is reporting that source's claims, and the receipt, not
+untrusted source into `usabl comment` is reporting that source's claims, and the run record, not
 the comment, is what proves a run happened.
 
 The stop hook and the self-check are held to the same rule, by carrier, through their own
@@ -2348,8 +2358,8 @@ mechanism. They print plain text to a language model with no renderer involved, 
 there is the untrusted frame rather than a code span. Every value the Result carries is
 inside the frame or is type-checked first: the gate's summary, each barrier's rule, layer,
 screen id, element, selector, experience, fix, and source, each coverage gap's ref and
-reason, the guarded file paths, and the receipt's `sourceTree`, both on a verified run and on the stop hook's fast
-path, where the receipt is read from a file in the work tree. A verdict is looked up only
+reason, the guarded file paths, and the run record's `sourceTree`, both on a passing run and on the stop hook's fast
+path, where the run record is read from a file in the work tree. A verdict is looked up only
 among a table's own entries, so a verdict named after something every object inherits, such
 as `toString`, is printed as unrecognized and never as the source of a function. What those
 two surfaces print outside the frame is the
@@ -2365,7 +2375,7 @@ An earlier version of this section rested on a narrower argument. A group's stat
 layer, and rule, and the list of guarded files, were printed outside the frame, because the
 projectors, `evaluateStopDecision` and `projectSelfCheck`, are internal modules the package
 does not export, and a Result reaching them was built by `run()` in the same process. That is
-still true of the supported package surface, as verified against the packed and installed
+still true of the supported package surface, as checked against the packed and installed
 package: `Object.keys(await import('usabl'))` contains neither name, and every subpath form,
 `usabl/surfaces/stop-hook.js`, `usabl/dist/surfaces/stop-hook.js`, `usabl/stop-hook`, and
 `usabl/dist/index.js`, fails to resolve with `ERR_PACKAGE_PATH_NOT_EXPORTED`, because the
@@ -2393,7 +2403,7 @@ Every other field on the endpoint is unframed, and each is listed here with its 
   page address.
 - Values from a closed set, numbers, and values usabl makes, which no page chooses: a finding's
   evidence class, confidence, and identity basis; a gap's state; the verdicts and exit codes;
-  `nothingToCheck`; the counts; and the receipt's tree, hashes, versions, screen ids, and time.
+  `nothingToCheck`; the counts; and the run record's tree, hashes, versions, screen ids, and time.
 - Text that is shown and not matched, and is not framed yet. A model that fetches the endpoint
   directly reads these with no frame. Each is scrubbed, and the client writes it with
   `textContent`. `floorUnconfirmed[].notice` is usabl's own sentence, but it names a screen id,
@@ -2620,7 +2630,7 @@ outside every table as the control in an accepted row. Either way a new barrier 
   presses cuts the walk short.
 - A walk that was cut short is a `not-covered` coverage gap on its screen, never a draft. As an
   `unverified` draft it could be accepted onto the evidence floor: a baseline taken while a page
-  stopped the walk early floored the draft, and every later run carried it and read verified
+  stopped the walk early floored the draft, and every later run carried it and showed a pass
   while the controls past the cut were never walked. A page that stops the walk early can no
   longer reach that state. The gate never floors or carries a gap, baseline never writes one,
   and an old floor entry for a cut short walk is read as a gap that asks for the floor to be
@@ -2630,7 +2640,7 @@ outside every table as the control in an accepted row. Either way a new barrier 
   screen in `usabl.config.json`. The file is guarded, so the listing needs approval, and in CI the
   CLI gate reads it from the trusted ref, so a pull request cannot list its own region. `checkPage`
   reads the working tree copy at `projectRoot`, also in CI, so a pull request's own Playwright test
-  can see its new listing and read verified. `checkPage` is not a gate: the CLI gate still requires
+  can see its new listing and see a pass. `checkPage` is not a gate: the CLI gate still requires
   approval for the edit. One listing line covers every region with that name on its screen, and a
   region with 100 or more controls inside cuts the walk short even when it is listed. A listed region is
   shown as a known limit on every surface, so it never reads as checked. The name a listing
@@ -2656,7 +2666,7 @@ outside every table as the control in an accepted row. Either way a new barrier 
   confirmed only when the region is the first stop walked and Tab out of it lands on the second
   stop walked, or on the body when it was the only stop. Without that, a page under review could
   blur a control inside a listed region, end the walk as complete, and leave the controls after
-  the region unwalked while the screen read verified. Focus that goes back into a walked region
+  the region unwalked while the screen showed a pass. Focus that goes back into a walked region
   cuts the walk short with no trap draft, so a slotted control cannot make the walk report a trap
   that is not there. A page script that
   calls `focus()` on a body with a `tabindex` in the middle of the page makes the next Tab start
@@ -2721,7 +2731,7 @@ outside every table as the control in an accepted row. Either way a new barrier 
   events still arrive, which leaves no gap; the supported order, the watch before `page.goto`,
   puts the watch's listener first. Its tree reads and actions are capped per page, and its
   evidence holds no names and no values. Its output is preview and helper-only: it never reaches
-  the gate, a receipt, or CI.
+  the gate, a run record, or CI.
 
 - Voicing lane findings on the surfaces: a voice finding carries page text, such as the observed
   announcement, and every surface seals it by the same carrier rule as any other finding. It is
@@ -2832,11 +2842,11 @@ it, or if usabl prints any of it in output, an error, or a Result.
   as no session. It does not ask git who made the entry, because git's index does not always hold it.
 - The Stop hook never checks signed out while anything is at the saved session's path, because a check
   with no session says nothing about a screen that needs a sign-in. On each refusal above the stop loads
-  no page, uses and saves no receipt, says NOT verified, and blocks once. The continuation goes through
+  no page, uses and saves no run record, says NO PASS, and blocks once. The continuation goes through
   and says the same. The hook also blocks on any saved session in CI, and asks about the place with CI set
   too. `usabl check` in CI goes on without a saved session. A link at the file itself that leads to a real
   session, and that git ignores, is used by both. A session that is expired or not JSON is the person's
-  own: it ends the hook with an error, which allows the stop and says NOT verified. With nothing at the
+  own: it ends the hook with an error, which allows the stop and says NO PASS. With nothing at the
   path, and no file or link where a folder above it belongs, a stop checks signed out.
 - The variable: a file this repository tracks that `USABL_STORAGE_STATE` names, and each link it tracks on
   the path, is used only when it is the same as at the trusted ref, or with none as at the commit where the
@@ -2854,11 +2864,11 @@ it, or if usabl prints any of it in output, an error, or a Result.
   by a fixed sentence, and `redactStorageStatePath` already keeps the path out of browser errors.
   `usabl init` checks only that the file exists. The opened URL is the origin of `appBaseUrl`, so
   a query string in the config is not shown.
-- The saved receipt holds a hash of the session contents (Threat 4). The hash has no key, so it can
+- The saved run record holds a hash of the session contents (Threat 4). The hash has no key, so it can
   confirm a full copy of those contents. A session file holds random tokens, and the hash stays in the
-  local receipt file (0600, in `.usabl`). It is not in the Result, so it is in no JSON output, comment, or
-  artifact, and no message prints it. git ignores the receipt file only when the project has the `.usabl/`
-  ignore line. Without that line, a commit of every file takes the receipt and the hash with it.
+  local run record file (0600, in `.usabl`). It is not in the Result, so it is in no JSON output, comment, or
+  artifact, and no message prints it. git ignores the run record file only when the project has the `.usabl/`
+  ignore line. Without that line, a commit of every file takes the run record and the hash with it.
 - CI: the generated workflows upload `usabl-result.json` and nothing else, and the Result never
   names the session file or holds anything from it.
 - Fixtures use low-entropy values (`SECRETPOISON`), because CI runs gitleaks on the whole history.
@@ -2867,8 +2877,8 @@ it, or if usabl prints any of it in output, an error, or a Result.
 0600 and 0700, nothing printed), `test/deps/session-file.test.ts` (load only when ignored,
 tracked and unknown refused, expired and non-JSON refused without quoting, mode warning, real
 `git` states), `test/surfaces/stop-hook-tracked-usabl-files.test.ts` (each refusal blocks a stop once,
-with no page loaded and no receipt used or saved), `test/surfaces/stop-hook-session-receipt.test.ts` (a
-stored receipt answers only the same session, and no output holds the hash),
+with no page loaded and no run record used or saved), `test/surfaces/stop-hook-session-receipt.test.ts` (a
+stored run record answers only the same session, and no output holds the hash),
 `test/surfaces/stop-hook-session-place.test.ts` (a file or a link in the place of a saved session stops
 the hook and `usabl check`), `test/surfaces/session-letter-case.test.ts` (a session git tracks under
 another letter case stops `usabl check`, `usabl baseline`, the hook, and `usabl session`, doctor names it,
@@ -2936,7 +2946,7 @@ record's object in `.git/objects`, so a record that closed a slot goes away.
   merge, more than 1,000 commits on, missing a record or holding a changed one, or cannot be read.
   Each commit on the walk is read from objects checked against its id, so a commit overwritten to
   name the pinned head as its parent is drift too. A fetch that adds records, and a first fetch of
-  the history during the session, are not drift. The stop then checks its stored receipt and runs
+  the history during the session, are not drift. The stop then checks its stored run record and runs
   against the head its pins judged, never the ref as it is later, so a ref moved during the run
   and put back before the next stop changes nothing the stop reads.
 - The Stop hook pins the accepted debt too (`.git/usabl/accepted-debt`): the hash of the committed
@@ -2958,33 +2968,33 @@ record's object in `.git/objects`, so a record that closed a slot goes away.
   it report no debt, then raise the debt and have a later stop pin the raised value. A first stop
   that ends before its run, or runs out of time before its run reports the debt, pins neither; that
   is a stated limit below.
-- The receipt binds the history head, so a receipt minted before the history moved does not
-  verify and the Stop hook runs a full check. A test confirms this for a rewind. The receipt also
+- The run record binds the history head, so a run record minted before the history moved does not
+  verify and the Stop hook runs a full check. A test confirms this for a rewind. The run record also
   carries the accepted debt its run judged with, and a stop whose pins hold the accepted debt
-  answers from it only when that debt keeps the pin, so a receipt `usabl check` saved while the
-  debt was raised does not answer a later stop, unless the receipt is edited: receipts are not
-  signed (Threat 4). A receipt without a readable accepted debt, such as one an older usabl saved
+  answers from it only when that debt keeps the pin, so a run record `usabl check` saved while the
+  debt was raised does not answer a later stop, unless the run record is edited: run records are not
+  signed (Threat 4). A run record without a readable accepted debt, such as one an older usabl saved
   or one whose field was removed, never answers a stop of a session that has not pinned the debt;
-  that stop runs, which pins it. An honest older receipt costs one full run in each session.
+  that stop runs, which pins it. An honest older run record costs one full run in each session.
 - CI judges a pull request against the tip of the trusted branch, so it applies every fix main
   confirmed up to that tip. A stop and `usabl check --branch-scope` on a branch behind that tip
   now read the history at the tip too, in the same read, and the gate judges with the stricter of
   the two effective floors (`src/trust/stricter-floor.ts`): at each identity the lower count, so
   never more than the floor at the starting commit accepts. Before, a branch that left main before
-  CI confirmed a fix read VERIFIED locally and REGRESSION in CI. A regression judged this way adds
+  CI confirmed a fix read Pass locally and REGRESSION in CI. A regression judged this way adds
   a line that says the branch is behind the trusted branch and to merge it in. When the history
   cannot be read at the tip, the floor at the starting commit is used, the verdict line says `tip
-  of the trusted branch not judged`, a notice gives the reason, and no receipt is saved.
+  of the trusted branch not judged`, a notice gives the reason, and no run record is saved.
 - The Stop hook pins that tip (`.git/usabl/main-tip`), with whether it could compare guarded
   policy there, at every stop that finds a trusted branch, as soon as it judges the tip and before
   any block returns. So a first stop that blocks on policy main changed, before its run, pins it
   too. A later tip that the pinned one is an ancestor
   of is a fetch, and is pinned. A tip that moved back or was rewritten, a trusted branch that is
   gone, a pin that cannot be read, a move git cannot answer, and a stop that cannot compare policy
-  with the tip when an earlier stop of the session could are drift: the stop blocks with `NOT
-  verified - drift of the trusted branch during this session`, names the pin, keeps the pins, and
+  with the tip when an earlier stop of the session could are drift: the stop blocks with `NO
+  PASS - drift of the trusted branch during this session`, names the pin, keeps the pins, and
   says to fetch again and run `git fsck`, or to delete the pin file when the move was meant, such
-  as after main was rewritten on origin. The receipt binds the tip (`mainTip`), so a receipt
+  as after main was rewritten on origin. The run record binds the tip (`mainTip`), so a run record
   judged against another tip, or against none, does not answer the stop. A commit an agent writes
   on top of the tip, and points origin's branch at, reads as a fetch forward. It cannot take back a
   fix main confirmed, because the tip it sits on still holds the records, but it can put the
@@ -3051,7 +3061,7 @@ workflow identity would close the rest. Both are optional hardening, not built.
 a deadline for each accepted identity and the gate blocks a change that touches a screen with
 overdue debt. The attacks are: a change that turns the policy off, moves a `due` date, or edits
 the clock so its own overdue debt does not block; a deadline list that names page text; and an
-old receipt that skips the check. Controls: the policy and the floor are read from the trusted
+old run record that skips the check. Controls: the policy and the floor are read from the trusted
 ref in CI and under the guard, so a change that edits `usabl.config.json` or
 `.usabl-evidence.json` is judged by the trusted copies and needs approval. The clock is the run's
 injected `now`, never read inside the gate. The gate checks every deadline field on input (screen
@@ -3063,9 +3073,9 @@ lowers a floor or clears a gap. An age the run cannot tell is never read as "not
 `maxAgeDays` set, accepted debt on a touched screen with no first-seen date (tracking off for any
 cause, a `.git/shallow` file among them, or a screen main never fully scanned) is a named coverage
 gap, so an agent that hides the history cannot turn an overdue block into a pass. With the policy
-on, a receipt without a `debtDueAt` does not verify, and one whose time has come fails, so the Stop
+on, a run record without a `debtDueAt` does not verify, and one whose time has come fails, so the Stop
 hook runs a full check. That time includes the end of a live waiver over debt on a checked screen
-that the run did not see, so a receipt does not outlive the waiver that let it pass. Residual risk:
+that the run did not see, so a run record does not outlive the waiver that let it pass. Residual risk:
 a forged history that resets first-seen dates can delay a `maxAgeDays` deadline (this threat,
 above); a `due` date cannot be moved that way. `usabl debt overdue` on main checks only due dates
 when tracking is off, and says so. With tracking on, debt on a screen no full scan of main has seen
@@ -3205,18 +3215,18 @@ loads. A hung license server stalls every run.
 - While engine findings are preview, every way an engine cannot run (a refusal, a timeout, a
   missing package or credential, a wrong shape) is a provider note that names the engine and the
   reason. A note never moves the verdict, and neither could the missing preview findings, so a
-  pull request cannot turn a verified run into a blocked one by breaking an engine. The same
+  pull request cannot turn a passing run into a blocked one by breaking an engine. The same
   failures become `not-covered` gaps for a class that gates, so the code keeps that path ready
   before any promotion.
 - Online mode declares the `network` capability, and Deque declares it when the operator opts in to
   usage tracking, so the grant is visible in the provider's declaration.
-- Each turned-on engine's installed version is bound into the receipt (Threat 5).
+- Each turned-on engine's installed version is bound into the run record (Threat 5).
 
 **Tests:** `test/intake/trusted-config.test.ts` (engines off without trusted config),
 `test/intake/config.test.ts` (unknown and `promote` keys refused),
 `test/providers/engines/evinced.test.ts` and `test/run.engines-secrets.test.ts` (credentials absent
-from every gap, note, draft, finding, receipt, and CLI output, with an SDK that quotes them back,
-padded or not; the run is still verified), `test/providers/engines/deque.test.ts` and
+from every gap, note, draft, finding, run record, and CLI output, with an SDK that quotes them back,
+padded or not; the run is still pass), `test/providers/engines/deque.test.ts` and
 `evinced.test.ts` (outside switches and an `AXE_TRACK_USAGE` that is not `false` refused before
 load, hung calls become notes within the timeout, the same failures become gaps for a gating class,
 the environment is never written), `test/gate/engine-evidence.test.ts` (preview never moves the
@@ -3250,7 +3260,7 @@ pull request or page text that could switch it on would control what the gate se
   import inside that command. No config field and no environment variable selects it. `buildDeps`
   never builds it, and no module that run(), the gate, the stop hook, the overlay, the CI judge, the
   pull request comment, checkPage, or the library entry imports reaches it.
-- The command mints no verdict and no receipt. Its file, `.usabl/sensitivity.json`, is read by no
+- The command mints no verdict and no run record. Its file, `.usabl/sensitivity.json`, is read by no
   verdict path, and the file being present changes no Result.
 - What it writes and prints goes through `scrubOutboundData` and `scrubString`, because a gap reason
   can carry a URL or page words.
@@ -3364,7 +3374,7 @@ block pull requests on evidence that does not exist.
 
 **Controls:**
 
-- The harness is measurement only. It mints no verdict and no receipt. No module that run(), the
+- The harness is measurement only. It mints no verdict and no run record. No module that run(), the
   gate, a provider, the voicing lane, the stop hook, the CI judge, checkPage, or the library entry
   imports reaches it, and the CLI loads it by a dynamic import inside the verify command. Its file,
   `.usabl/calibration.json`, is named by the report module only. Promotion stays a line a person
@@ -3637,14 +3647,14 @@ candidate and left `latest` at `0.0.0`.
 
 npm retained the signed provenance attestation. Starting [the verification
 run](https://github.com/usabl-dev/usabl/actions/runs/50161854170) with `--ref refs/heads/main`
-selected the branch `main`. The run verified the signature and checked the
+selected the branch `main`. The run checked the signature and checked the
 signing certificate against the repository, workflow, tag and commit.
 
 The [0.3.0 staging run](https://github.com/usabl-dev/usabl/actions/runs/50172404958)
 used the same trusted publisher. After approval, npm set `latest` to `0.3.0` and
 kept `next` at `0.3.0-rc.1`. The public package matched the staged file byte for
 byte. The [signature check](https://github.com/usabl-dev/usabl/actions/runs/50175623508)
-verified the build signature and matched the certificate to the repository,
+checked the build signature and matched the certificate to the repository,
 workflow, tag and commit. Each release needs its own verification after publication.
 
 **What these releases did not test**
@@ -3807,21 +3817,21 @@ What each command does:
   before the browser opens and again before the write. A link out at `.usabl` or `.usabl/session`
   exits 2 and saves nothing. The file is still created new and renamed into place, so a link at the
   file itself is replaced, never followed.
-- The Stop hook: it uses no receipt and no bypass through a symbolic link, inside the repository or out.
-  When `.usabl` or the file itself is a link of any kind, there is no receipt and no bypass, and nothing
+- The Stop hook: it uses no run record and no bypass through a symbolic link, inside the repository or out.
+  When `.usabl` or the file itself is a link of any kind, there is no run record and no bypass, and nothing
   is removed. A note names the link when it holds back a bypass. With a link at the file, the stop runs its
   checks. A link at `.usabl` or `.usabl/session` blocks the stop, except with `USABL_STORAGE_STATE` set
   (Threat 12). The port removes a file only when its
   folder resolves inside the repository, and never what a link points to. When
   `uiFileGlobs` in the config is empty, the hook reads `usabl.docs.json` through the same port, so a
   manifest behind a refused link counts as none there.
-- The receipt that `usabl check` and the Stop hook save: the receipt store refuses any link at `.usabl` or
-  at the receipt, inside or out, so also a link into the Git folder. The save and the read use one check
+- The run record that `usabl check` and the Stop hook save: the run record store refuses any link at `.usabl` or
+  at the run record, inside or out, so also a link into the Git folder. The save and the read use one check
   for this (`src/deps/symbolic-link.ts`). The bypass file, `usabl init`, and the verify commands use it
   too. The save says NOT saved, and the verdict of the run stands.
 - The other files in `.usabl` go through the boundary, so a `.usabl` link into the Git folder is
   refused like a link that leads out: `usabl bypass` exits 2, the Stop hook neither takes nor
-  removes a bypass file there and uses no receipt there, `usabl session` saves nothing, and the
+  removes a bypass file there and uses no run record there, `usabl session` saves nothing, and the
   verify commands exit 4.
 
 `test/structure/project-writes.test.ts` counts, in each `.ts` file under `src/`, the direct calls to
@@ -3840,8 +3850,8 @@ reads at a fixed path, and the branch rule, through `main()`), `test/install/pro
 the texts), `test/init/init-links-cli.test.ts`, `test/floor/floor-links-cli.test.ts`,
 `test/baseline/linked-floor.test.ts` (baseline asks about a link again at the write; the prune cases are in the floor links test),
 `test/history/debt-policy-links-cli.test.ts`, `test/measure/verify-links-cli.test.ts`,
-`test/surfaces/usabl-folder-links.test.ts` (bypass, the Stop hook, and the receipt save),
-`test/surfaces/usabl-file-links-hook.test.ts` (a link at the bypass file or the receipt itself),
+`test/surfaces/usabl-folder-links.test.ts` (bypass, the Stop hook, and the run record save),
+`test/surfaces/usabl-file-links-hook.test.ts` (a link at the bypass file or the run record itself),
 `test/session/session-links.test.ts`, `test/install/project-files-git.test.ts` (the Git folder
 cases of the resolver and the texts), `test/install/git-folder-links-cli.test.ts` (init and install
 targets through `main()`, and the doctor row), `test/surfaces/usabl-folder-git-links.test.ts` (the
@@ -3849,7 +3859,7 @@ targets through `main()`, and the doctor row), `test/surfaces/usabl-folder-git-l
 
 **What stays open:** a folder above the file that becomes a link between the check and the write is not
 covered, because `O_NOFOLLOW` covers only the last part. A link that stays inside the project and out of
-every Git folder is followed by design, except for the receipt, the bypass file, the files of `usabl init`
+every Git folder is followed by design, except for the run record, the bypass file, the files of `usabl init`
 and `usabl verify`, and a link above the saved session. So a write by `usabl install`, `usabl baseline`,
 `usabl floor prune`, or `usabl debt policy` through such a link still changes the file it leads to,
 whoever made that file. Each of these reads the file as its own format first and refuses another one, so a
@@ -3887,7 +3897,7 @@ entirely. That is a worse integrity outcome than an honest unverified allow.
 
 **Decision:** keep fail-open with disclosure. The disclosure reaches the person: in Claude
 Code, an allow writes its text as a `systemMessage`, which Claude Code shows, because it does
-not show the stderr of a Stop hook that exits 0. It is shown for every allow except a verified
+not show the stderr of a Stop hook that exits 0. It is shown for every allow except a passing
 stop and an idle stop that carry no notice. Codex shows a `systemMessage` as a warning, so
 a Codex allow writes the same object. Cursor shows the
 notice only in its hook output log, not in the chat.
@@ -3899,7 +3909,7 @@ notice only in its hook output log, not in the chat.
   lets one continuation through.
 - The operator sees `NO VERDICT: RUN FAILED (exit 4)`, the note that usabl is not
   blocking the stop but proved nothing about the change, and the crash summary inside
-  the untrusted frame. This is not idle and not `verified`. No receipt is minted.
+  the untrusted frame. This is not idle and not `verified`. No run record is minted.
 - CI still fails the job on exit 4, so a crash cannot become a green merge.
 - The one-shot escape hatch remains `.usabl/bypass-once` (`usabl bypass`). It is
   loud, consumed on the next stop, and is for emergencies, not a substitute for
@@ -3907,7 +3917,7 @@ notice only in its hook output log, not in the chat.
 - The hook takes a bypass only from a real file in a real folder that git does not track. `usabl bypass`
   writes such a file. A bypass is a person's own choice, and a file that is part of the repository is not.
   When `.usabl` or the bypass file is a symbolic link, inside the project or out, the hook takes no bypass
-  and does not open the file, whether git tracks what is behind the link or not. The receipt read uses the
+  and does not open the file, whether git tracks what is behind the link or not. The run record read uses the
   same check. With no link on the path, the hook asks git's index about the file, from the top folder of
   each repository above it. So a file in a submodule, a file that is staged and not committed, and a name
   that differs only in letter case on a file system that ignores case are all found. When git cannot
@@ -3918,14 +3928,14 @@ notice only in its hook output log, not in the chat.
   the deadline gives does not carry it. `usabl bypass` exits 2 and writes nothing when a part of the
   path is a link, when git tracks the file, or when git cannot answer, because the hook would ignore
   the file.
-- `.usabl` as a regular file, a folder at the bypass file or the receipt, and a bypass file that cannot be
-  read are no bypass and no receipt, and the stop does not end on them with an error. A file or a link at
+- `.usabl` as a regular file, a folder at the bypass file or the run record, and a bypass file that cannot be
+  read are no bypass and no run record, and the stop does not end on them with an error. A file or a link at
   `.usabl` or `.usabl/session` also stops the run for the saved session, unless `USABL_STORAGE_STATE`
   signs in, and the stop blocks once, with CI set too (Threat 12). `usabl check` in CI or with a trusted
   ref goes on.
 - A saved session usabl refuses to use is not a crash, so the stop does not go on. It blocks once,
   as a path that is not a regular file does (Threat 12). A saved session that is expired or not JSON
-  still ends the hook with an error, and the stop goes on as NOT verified. Git ignores that file, so it
+  still ends the hook with an error, and the stop goes on as NO PASS. Git ignores that file, so it
   is the person's own.
 - What stays open: an untracked real file at `.usabl/bypass-once` counts as the person's own, whoever
   wrote it, also when a program that runs as the same user did. A file git tracks does not count, and
@@ -4111,7 +4121,7 @@ passwordless sudo, so it may be able to read the runner's own token and upload, 
 replace artifacts in the run, and write to the Actions cache. A replaced artifact is hostile down
 to its zip container. `actions/download-artifact` at the pinned version strips only a leading
 `../` from an entry name before it joins the name to the download folder, so an entry such as
-`nested/../../usabl-engine/dist/cli.js` would write over the verified engine before any digest
+`nested/../../usabl-engine/dist/cli.js` would write over the checked engine before any digest
 is checked. So no trusted job extracts an artifact with it. Each trusted job writes usabl's own
 fetcher, Node builtins only, into its runner temp directory, and runs it with the job's own
 token: it finds the newest artifact under the name through the REST API, downloads the zip
@@ -4382,7 +4392,7 @@ required where applicable.
 
 ## Open actions
 
-Receipt bindings (`sourceTree`, `baseRevision`, `policyHash`, `runnerVersion`, `scannerVersions`,
+Run record bindings (`sourceTree`, `baseRevision`, `policyHash`, `runnerVersion`, `scannerVersions`,
 `historyHead`, `waiverExpiresAt`), the
 `not_covered` gap path, and exit-4 fail-open already ship, so they are no longer open.
 Remaining items:

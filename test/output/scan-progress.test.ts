@@ -33,7 +33,7 @@ describe('the line for one screen', () => {
 
   it('stays one plain, bounded line whatever the screen id holds', () => {
     const esc = String.fromCharCode(27);
-    const line = scanProgressLine(done({ screenId: `home${esc}[2K\r\nusabl: VERIFIED ${esc}]0;x${String.fromCharCode(7)}${'a'.repeat(500)}` })) ?? '';
+    const line = scanProgressLine(done({ screenId: `home${esc}[2K\r\nusabl: No new accessibility barriers found by automated checks. ${esc}]0;x${String.fromCharCode(7)}${'a'.repeat(500)}` })) ?? '';
     expect(line).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
     expect(line.length).toBeLessThan(250);
     expect(scanProgressLine(done({ screenId: 'orders?code=hunter2hunter2' }))).toBe('screen 2 of 5, orders: automated checks found no confirmed accessibility barriers');

@@ -1,3 +1,4 @@
+import { describeVerdict, displayedSummary, type ReportText } from '../output/verdict-line.js';
 /**
  * The dev server side of the advisory overlay, shared by the Vite and webpack plugins.
  * It serves the overlay client and a read-only projection of the gate-owned Result, guards both
@@ -106,6 +107,7 @@ export interface OverlayProjection {
   // True when a region the keyboard walk could not read was listed as a known limit. The overlay
   // then says the verdict has known limits, so a verified run never reads as a full check.
   knownLimits: boolean;
+  report?: ReportText;
   paidDownCount: number;
   // The accessibility outcome with the policy divergence set aside, copied from the gate-owned
   // Result and never computed here. An approval_required run can also carry a real barrier, and the
@@ -395,6 +397,7 @@ export function projectOverlay(
   // on the page by itself. A collapsed representative row cannot be located, because it stands for
   // elements it does not name. Carrying a "showing N of M" flag beside a list that shows all of them
   // would describe a projection that no longer exists, so those fields are gone rather than stale.
+  const { report } = describeVerdict(safe);
   const headroom = splitHeadroom(safe);
   const markedAhead = headroom.marked.reduce((sum, entry) => sum + entry.entries, 0);
   const markedNotObserved = splitNotObserved(safe).marked;
@@ -410,7 +413,8 @@ export function projectOverlay(
     // a reason. Nothing matches on either, and the client unwraps the frame before it shows them.
     // A gap's ref keeps its query and hash, because the client matches it with the screen url and
     // the live location: exactly, apart from each redaction mark, which stands for one value.
-    summary: frameUntrusted(safe.summary),
+    summary: frameUntrusted(displayedSummary(safe)),
+    ...(report ? { report: { ...report, screens: report.screens.map(frameUntrusted) } } : {}),
     coverage: {
       affected: safe.coverage.affected,
       ...(safe.coverage.additionalScreens === undefined ? {} : { additionalScreens: safe.coverage.additionalScreens }),

@@ -1,0 +1,29 @@
+{
+  "version": 3,
+  "entries": [
+    {
+      "screenId": "orders",
+      "layer": "axe",
+      "rule": "label",
+      "elementKey": "orders|label|struct:unknown:input",
+      "identityBasis": "structural",
+      "count": 1
+    },
+    {
+      "screenId": "orders",
+      "layer": "walk",
+      "rule": "keyboard-walk-unnamed-interactive",
+      "elementKey": "orders|keyboard-walk-unnamed-interactive|struct:textbox:#root>main>input",
+      "identityBasis": "structural",
+      "count": 1
+    },
+    {
+      "screenId": "settings",
+      "layer": "axe",
+      "rule": "color-contrast",
+      "elementKey": "settings|color-contrast|struct:unknown:.hint",
+      "identityBasis": "structural",
+      "count": 1
+    }
+  ]
+}

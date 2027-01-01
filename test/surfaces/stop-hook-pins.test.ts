@@ -156,7 +156,7 @@ describe.skipIf(REAL_UID === null)('Stop hook session pins on a shared temp dire
     expect(result.exitCode).toBe(0);
     await expect(readFile(victim, 'utf8')).resolves.toBe('a file the victim can write\n');
     expect((await lstat(path)).isSymbolicLink()).toBe(true);
-    expect(result.stderr).toContain('NOT verified');
+    expect(result.stderr).toContain('NO PASS');
     expect(result.stderr).toContain('symbolic link');
     // The stop still runs the check; it only goes without the drift comparison, and says so.
     expect(result.engineRan()).toBe(true);
@@ -175,7 +175,7 @@ describe.skipIf(REAL_UID === null)('Stop hook session pins on a shared temp dire
     expect(result.exitCode).toBe(0);
     expect(result.stdout).not.toContain('guarded policy drift');
     expect(result.stderr).not.toContain('guarded policy drift');
-    expect(result.stderr).toContain('NOT verified');
+    expect(result.stderr).toContain('NO PASS');
     expect(result.stderr).toContain('other users');
     await expect(readFile(path, 'utf8')).resolves.toBe(planted);
     expect((await lstat(path)).mode & 0o777).toBe(0o666);
@@ -190,7 +190,7 @@ describe.skipIf(REAL_UID === null)('Stop hook session pins on a shared temp dire
 
     for (const result of [first, second]) {
       expect(result.exitCode).toBe(0);
-      expect(result.stderr).toContain('NOT verified');
+      expect(result.stderr).toContain('NO PASS');
       expect(result.stderr).toContain('another user');
       expect(result.engineRan()).toBe(true);
     }
@@ -272,7 +272,7 @@ describe.skipIf(REAL_UID === null)('Stop hook session pins on a shared temp dire
 
     for (const result of [first, second]) {
       expect(result.exitCode).toBe(0);
-      expect(result.stderr).toContain('NOT verified');
+      expect(result.stderr).toContain('NO PASS');
       expect(result.stderr).toContain('does not hold pins usabl can read');
       expect(result.stderr).toContain(`delete ${path}`);
       expect(result.engineRan()).toBe(true);
@@ -290,9 +290,10 @@ describe.skipIf(REAL_UID === null)('Stop hook session pins on a shared temp dire
     // The refusal names a path from the environment, so its reason and fix are inside the frame,
     // and the frame closes stderr.
     const lines = result.stderr.trimEnd().split('\n');
-    expect(lines.slice(-6)).toEqual([
-      `VERIFIED (exit 0, session drift not checked): the gate verified this change. You may stop. ${LOADED_ONLY}`,
-      'NOT verified - usabl did not use session pins for this stop because the pin store refused to read them ' +
+    expect(lines[0]).toBe(`No new accessibility barriers found by automated checks. (exit 0, session drift not checked)`);
+    expect(result.stderr).toContain(LOADED_ONLY);
+    expect(lines.slice(-5)).toEqual([
+      'NO PASS - usabl did not use session pins for this stop because the pin store refused to read them ' +
         '(its reason is under "pin reason" in the untrusted text below). Guarded policy drift, a moved debt ' +
         'history, and a rise in the accepted debt during this session were not checked. usabl changed nothing ' +
         'there. To fix: see "pin fix" in the untrusted text below.',
@@ -313,10 +314,11 @@ describe.skipIf(REAL_UID === null)('Stop hook session pins on a shared temp dire
     const result = await stop('session-note-line', { start: { kind: 'no-trusted-branch' } });
 
     const lines = result.stderr.trimEnd().split('\n');
-    expect(lines.slice(-7)).toEqual([
-      `VERIFIED (exit 0, session drift not checked, ${NO_TRUSTED_BRANCH_WARNING}): the gate verified this change. You may stop. ${LOADED_ONLY}`,
+    expect(lines[0]).toBe(`No new accessibility barriers found by automated checks. (exit 0, session drift not checked, ${NO_TRUSTED_BRANCH_WARNING})`);
+    expect(result.stderr).toContain(LOADED_ONLY);
+    expect(lines.slice(-6)).toEqual([
       NO_TRUSTED_BRANCH_NOTE,
-      'NOT verified - usabl did not use session pins for this stop because the pin store refused to read them ' +
+      'NO PASS - usabl did not use session pins for this stop because the pin store refused to read them ' +
         '(its reason is under "pin reason" in the untrusted text below). Guarded policy drift, a moved debt ' +
         'history, and a rise in the accepted debt during this session were not checked. usabl changed nothing ' +
         'there. To fix: see "pin fix" in the untrusted text below.',

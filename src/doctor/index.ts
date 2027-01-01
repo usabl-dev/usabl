@@ -36,7 +36,7 @@ import {
   type CodexPlan,
   type CodexTimeoutProblem,
 } from '../install/codex.js';
-import { legacyDownloadDrift } from '../install/usabl-command.js';
+import { legacyDownloadDrift, reportUpgradeStep } from '../install/usabl-command.js';
 import {
   classifyGateWorkflow,
   ENGINE_REF_PLACEHOLDER,
@@ -945,6 +945,9 @@ async function collectStopHook(deps: DoctorDeps): Promise<SurfaceReport> {
     return { id: 'stop-hook', label: STOP_HOOK_LABEL, state: 'wired', nextStep: '' };
   }
   if (plan.action === 'update') {
+    if (plan.reason === 'report') {
+      return { id: 'stop-hook', label: STOP_HOOK_LABEL, state: 'wired', nextStep: reportUpgradeStep('usabl install --claude') };
+    }
     if (plan.reason === 'add-missing') {
       return {
         id: 'stop-hook',
@@ -1002,19 +1005,17 @@ async function collectSkill(
   host: SkillHost,
   skill: SkillDescriptor,
 ): Promise<SurfaceReport> {
-  // Each skill is a whole-file surface, so it drives off the shared skill plan the way overlay
-  // does, not planClaude's finer discriminator. already-wired is the only wired mapping. write
-  // means the file is absent, a confident absence. refuse means a file is present but differs
-  // from the canonical skill (an operator edit or an older engine version), which is drift,
-  // never a false wired. rewrite means a file an earlier release wrote; only a Claude skill has
-  // one. The host's install command writes every one of its skills, so it is the step in each
-  // message even for a single missing or drifted skill.
+  // The 0.3.1 skills still run the local command. Only their report wording changed.
+  // Reserve the security warning for older skills that use npx.
   const id = skillId(host, skill);
   const label = skillLabel(host, skill);
   const install = skill.installCommand;
   const plan = await planSkill(projectFs(deps), skill);
   if (plan.action === 'already-wired') {
     return { id, label, state: 'wired', nextStep: '' };
+  }
+  if (plan.action === 'report') {
+    return { id, label, state: 'wired', nextStep: reportUpgradeStep(install) };
   }
   if (plan.action === 'rewrite') {
     return {
@@ -1056,6 +1057,9 @@ async function collectCursor(deps: DoctorDeps): Promise<SurfaceReport> {
   }
   if (plan.action === 'write' && plan.timeoutProblem !== undefined) {
     return { id: 'cursor', label: CURSOR_LABEL, state: 'drifted', nextStep: CURSOR_TIMEOUT_STEPS[plan.timeoutProblem] };
+  }
+  if (plan.action === 'write' && plan.reportUpdates.length === plan.files.length) {
+    return { id: 'cursor', label: CURSOR_LABEL, state: 'wired', nextStep: reportUpgradeStep('usabl install --cursor') };
   }
   if (plan.action === 'refuse') {
     return {
@@ -1286,7 +1290,7 @@ async function collectPlaywrightChromium(deps: DoctorDeps): Promise<SurfaceRepor
         state: 'drifted',
         nextStep:
           `usabl could not read the version of ${scannerNamesText(unreadable)}, ` +
-          `so "usabl check" reports every run as not covered and mints no receipt. ${scannerVersionFix(unreadable)}`,
+          `so "usabl check" reports every run as not covered and mints no run record. ${scannerVersionFix(unreadable)}`,
       };
     }
     return { id: 'playwright-chromium', label: PLAYWRIGHT_CHROMIUM_LABEL, state: 'wired', nextStep: '' };

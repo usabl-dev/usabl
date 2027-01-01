@@ -1,3 +1,4 @@
+import { frameUntrustedBlock } from './scrub.js';
 /**
  * The pieces the two model-facing surfaces, the stop hook and the self-check, build the same way.
  *
@@ -16,7 +17,7 @@ import { FULL_LIST_NOTE, listFileNotes } from '../output/file-notes.js';
 import { elementPieces, otherElements, type FindingPiece } from '../output/finding-element.js';
 import { unconfirmedNotice } from '../output/floor-notice.js';
 import { NOTES_HEADING, screenNotes } from '../output/notes.js';
-import { describeVerdict, formatVerdictWord } from '../output/verdict-line.js';
+import { describeVerdict, formatVerdictWord, manualLines, type ReportText } from '../output/verdict-line.js';
 import { printableName } from '../primitives/tree-names.js';
 import {
   ADVISORY_HEADING,
@@ -446,4 +447,14 @@ export function unrecognizedRunLine(
     word: formatVerdictWord(describeVerdict(result)),
     meaning: 'usabl does not recognize the verdict this run reported, so the run proved nothing about this change.',
   };
+}
+
+// Only the screen lines carry data. Keep the fixed instructions outside the frame.
+export function manualMessage(report: ReportText | undefined, audience: 'assistant' | 'reader' = 'assistant'): string {
+  if (!report) return '';
+  const screens = report.screens.length ? [frameUntrustedBlock(report.screens)] : [];
+  const instructions = audience === 'assistant'
+    ? ['These checks are for a person. Pass them on. Do not report them as done.']
+    : [];
+  return '\n' + manualLines(report, [...instructions, ...screens]).join('\n');
 }

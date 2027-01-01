@@ -91,6 +91,7 @@ the pull request and fix it on its own.
 | Command | What it does |
 | --- | --- |
 | `npm run check` | Typecheck, unit tests, build, and a package smoke test. Run it before every push. |
+| `npm run test:honest-pass` | Run the parts tracker and clean page in Chromium. The integration suite runs this test with the root dependencies. |
 | `npm run test:integration` | Integration tests against a real Chromium. Run it when you change scanning, readiness, or the Playwright page check. |
 | `npm run test:sensitivity` | Run the sample defects and voice checks in Chromium when you change the checks or their test cases. |
 | `npm run docs:linkcheck` | Check local links in the docs and in the pages staged for publication. |
@@ -123,7 +124,7 @@ USABL_FIXTURE_APP_CWD=/path/to/usabl-app npm run test:demo-integration -- test/i
 ```
 
 Hold the release if the test fails or skips. Check the exact rules and screens
-on the broken app. The repaired app must verify with a valid receipt and no
+on the broken app. The repaired app must pass with a valid run record and no
 coverage gaps. The total number of findings alone can hide a missed rule.
 
 ## 5. Trust-critical paths
@@ -208,7 +209,7 @@ GitHub may wait for the maintainer to approve checks from your fork.
 ### What reviewers look for
 
 - One outcome with evidence that the change works.
-- No new path to a false green. A result that reads as verified when it is not is the
+- No new path to a false green. A result that reads as a pass when it is not is the
   worst bug usabl can have.
 - Page text treated as untrusted data.
 - No timing or ordering dependence in anything that reaches the gate.

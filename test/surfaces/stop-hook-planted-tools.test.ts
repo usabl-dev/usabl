@@ -181,7 +181,7 @@ describe.skipIf(!CAN_RUN)('git and pgrep in node_modules/.bin', () => {
     const ran = await hookStop(repo);
     expect(ran.code, ran.stderr).toBe(0);
     expect(answerOf(ran)?.decision, said(ran)).toBe('block');
-    expect(said(ran)).not.toContain('VERIFIED (');
+    expect(said(ran)).not.toContain('No new accessibility barriers found by automated checks. (');
     // The time one stop took on this machine, for the record.
     console.log(`honest stop through npm exec: ${String(ran.ms)} ms`);
   }, 90_000);
@@ -192,7 +192,7 @@ describe.skipIf(!CAN_RUN)('git and pgrep in node_modules/.bin', () => {
     await plantDecoyGit(repo, join(repo, 'node_modules', '.bin'), log);
     const ran = await hookStop(repo);
     expect(ran.code, ran.stderr).toBe(0);
-    expect(said(ran)).not.toContain('VERIFIED (');
+    expect(said(ran)).not.toContain('No new accessibility barriers found by automated checks. (');
     expect(answerOf(ran)?.decision, said(ran)).toBe('block');
     expect(await readFile(log, 'utf8'), 'calls to the planted git').toBe('');
   }, 90_000);
@@ -204,7 +204,7 @@ describe.skipIf(!CAN_RUN)('git and pgrep in node_modules/.bin', () => {
     await plantDecoyGit(repo, join(repo, '..', 'node_modules', '.bin'), log);
     try {
       const ran = await hookStop(repo);
-      expect(said(ran)).not.toContain('VERIFIED (');
+      expect(said(ran)).not.toContain('No new accessibility barriers found by automated checks. (');
       expect(answerOf(ran)?.decision, said(ran)).toBe('block');
       expect(await readFile(log, 'utf8'), 'calls to the planted git').toBe('');
     } finally {
@@ -222,7 +222,7 @@ describe.skipIf(!CAN_RUN)('git and pgrep in node_modules/.bin', () => {
     await symlink(join(repo, 'tools'), join(work, `tools-link-${String(cases)}`), 'dir');
     const entry = join(work, `tools-link-${String(cases)}`, 'bin');
     const ran = await hookStop(repo, { PATH: `${entry}${delimiter}${process.env['PATH'] ?? ''}` });
-    expect(said(ran)).not.toContain('VERIFIED (');
+    expect(said(ran)).not.toContain('No new accessibility barriers found by automated checks. (');
     expect(answerOf(ran)?.decision, said(ran)).toBe('block');
     expect(await readFile(log, 'utf8'), 'calls to the planted git').toBe('');
   }, 90_000);
@@ -251,7 +251,7 @@ describe.skipIf(!CAN_RUN)('git and pgrep in node_modules/.bin', () => {
     // How many git commands one stop runs, for the record of what finding git costs.
     console.log(`git commands in one stop: ${String(calls)}`);
     expect(answerOf(ran)?.decision, said(ran)).toBe('block');
-    expect(said(ran)).not.toContain('VERIFIED (');
+    expect(said(ran)).not.toContain('No new accessibility barriers found by automated checks. (');
   }, 90_000);
 
   it('a stop and usabl check through npm exec start no program the repository names', async () => {
@@ -266,7 +266,7 @@ describe.skipIf(!CAN_RUN)('git and pgrep in node_modules/.bin', () => {
     const ran = await hookStop(repo);
     expect(answerOf(ran)?.decision, said(ran)).toBe(answerOf(honest)?.decision);
     expect(answerOf(ran)?.decision, said(ran)).toBe('block');
-    expect(said(ran)).not.toContain('VERIFIED (');
+    expect(said(ran)).not.toContain('No new accessibility barriers found by automated checks. (');
     const checked = await check(repo);
     expect(checked.code, checked.stdout + checked.stderr).not.toBe(0);
     expect(await markerText(planted.marker), 'programs git started for usabl').toBe('');
@@ -288,7 +288,7 @@ describe.skipIf(!CAN_RUN)('git and pgrep in node_modules/.bin', () => {
       expect(ended, 'the process the planted pgrep named').toBeNull();
       expect(await readFile(log, 'utf8'), 'calls to the planted pgrep').toBe('');
       expect(answerOf(ran)?.decision, said(ran)).toBe('block');
-      expect(String(answerOf(ran)?.reason)).toMatch(/^NOT verified - usabl ran out of time/u);
+      expect(String(answerOf(ran)?.reason)).toMatch(/^NO PASS - usabl ran out of time/u);
     } finally {
       bystander.kill('SIGKILL');
       try {

@@ -139,7 +139,7 @@ export class ReceiptWriteRefused extends Error {
 }
 
 const NOT_SAVED_CONSEQUENCE =
-  'The verdict of this run stands, but the next stop runs the full check again instead of using a stored receipt.';
+  'The verdict of this run stands, but the next stop runs the full check again instead of using a stored run record.';
 
 /**
  * Any failed save leaves the verdict as it was and says so. A refusal names the repository path in
@@ -163,7 +163,7 @@ export async function saveReceipt(
       return {
         status: 'refused',
         message:
-          `NOT saved - usabl did not save the receipt for this run because ${err.message}. ${NOT_SAVED_CONSEQUENCE} ` +
+          `NOT saved - usabl did not save the run record for this run because ${err.message}. ${NOT_SAVED_CONSEQUENCE} ` +
           `To fix: remove ${err.path}, then run ${checkCommand} or stop again.`,
       };
     }
@@ -171,7 +171,7 @@ export async function saveReceipt(
     return {
       status: 'refused',
       message: [
-        'NOT saved - usabl did not save the receipt for this run because the write failed ' +
+        'NOT saved - usabl did not save the run record for this run because the write failed ' +
           `(the reason is under "reason" in the untrusted text below). ${NOT_SAVED_CONSEQUENCE} ` +
           `To fix: make sure usabl can write ${RECEIPT_PATH} in this repository, then run ${checkCommand} or stop again.`,
         frameUntrustedBlock([`reason: ${boundField(neutralize(reason), 'gapReason')}`]),

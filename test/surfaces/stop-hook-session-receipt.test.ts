@@ -87,7 +87,7 @@ const sessionOf = (account: string): Record<string, unknown> => ({
 });
 const A = sessionOf('fake-account-a');
 const B = sessionOf('fake-account-b');
-const NOT_USED = 'Note: The stored receipt for this tree did not verify, so this stop ran a full check instead of using it. Why: ';
+const NOT_USED = 'Note: The stored run record for this tree did not verify, so this stop ran a full check instead of using it. Why: ';
 
 interface Stop {
   // Everything the hook wrote.
@@ -134,13 +134,13 @@ describe('a stored receipt and the session', { timeout: REAL_PROCESS_BUDGET_MS }
 
   function expectStored(result: Stop): void {
     expect(result.scannedAs, result.text).toEqual([]);
-    expect(result.text).toContain('VERIFIED (exit 0, stored receipt, not re-scanned');
+    expect(result.text).toContain('Stored run record (exit 0, not re-scanned');
   }
 
   // The stop scanned as this account, and no stored receipt answered it.
   function expectScanned(result: Stop, account: string): void {
     expect(result.scannedAs, result.text).toEqual([account]);
-    expect(result.text).not.toContain('stored receipt, not re-scanned');
+    expect(result.text).not.toContain('Stored run record (exit 0, not re-scanned');
     expect(result.blocked).toBe(account === 'fake-account-a');
   }
 
@@ -187,7 +187,7 @@ describe('a stored receipt and the session', { timeout: REAL_PROCESS_BUDGET_MS }
 
     expectScanned(result, 'fake-account-a');
     expect(result.text).toContain('The field has no name');
-    expect(result.text).toContain(`${NOT_USED}the receipt was saved by a run with no session, and this stop has one.`);
+    expect(result.text).toContain(`${NOT_USED}the run record was saved by a run with no session, and this stop has one.`);
   });
 
   it('does not answer from a signed-in run once the session is gone', async () => {
@@ -198,7 +198,7 @@ describe('a stored receipt and the session', { timeout: REAL_PROCESS_BUDGET_MS }
     const result = await stop();
 
     expectScanned(result, 'nobody');
-    expect(result.text).toContain(`${NOT_USED}the receipt was saved by a run with a session, and this stop has none.`);
+    expect(result.text).toContain(`${NOT_USED}the run record was saved by a run with a session, and this stop has none.`);
   });
 
   it('does not answer from a run with another account', async () => {
@@ -209,7 +209,7 @@ describe('a stored receipt and the session', { timeout: REAL_PROCESS_BUDGET_MS }
     const result = await stop();
 
     expectScanned(result, 'fake-account-a');
-    expect(result.text).toContain(`${NOT_USED}the receipt was saved by a run with another session than the one this stop has.`);
+    expect(result.text).toContain(`${NOT_USED}the run record was saved by a run with another session than the one this stop has.`);
   });
 
   it.each([
@@ -225,7 +225,7 @@ describe('a stored receipt and the session', { timeout: REAL_PROCESS_BUDGET_MS }
     const result = await stop();
 
     expectScanned(result, contents === null ? 'nobody' : 'fake-account-b');
-    expect(result.text).toContain(`${NOT_USED}the receipt does not record which session its run used.`);
+    expect(result.text).toContain(`${NOT_USED}the run record does not record which session its run used.`);
     // That stop saved a receipt with the field, so it cost one full run.
     expectStored(await stop());
   });
@@ -303,7 +303,7 @@ describe('a stored receipt and the session', { timeout: REAL_PROCESS_BUDGET_MS }
         // The file holds it, so the search below looks for the right value.
         expect((await receipt())['sessionHash']).toBe(hashes[1]);
         // A stored answer, a verified check, and the result document of one.
-        expect(printed).toContain('stored receipt, not re-scanned');
+        expect(printed).toContain('Stored run record (exit 0, not re-scanned');
         expect(printed).toContain('"verdict": "verified"');
       }
     }

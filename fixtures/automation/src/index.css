@@ -1,0 +1,9 @@
+body { margin: 0; font-family: system-ui, sans-serif; color: #1f2328; background: #fff; }
+.top { display: flex; gap: 2rem; align-items: center; padding: 1rem; border-bottom: 1px solid #d0d7de; }
+nav { display: flex; gap: 1rem; }
+nav a { color: #0550ae; }
+main { padding: 1rem; }
+table { border-collapse: collapse; }
+th, td { padding: 0.5rem 1rem; text-align: left; border-bottom: 1px solid #d0d7de; }
+.icon { padding: 0.4rem; background: #f6f8fa; border: 1px solid #6e7781; border-radius: 6px; }
+.hint { color: #b5b5b5; }

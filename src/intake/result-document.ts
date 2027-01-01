@@ -384,6 +384,16 @@ function screen(value: unknown, field: string): ScreenScan {
     notes: has(source, 'notes') ? list(source['notes'], at(field, 'notes'), note) : [],
     reachedSelectorPresent: flagOrNull(source['reachedSelectorPresent'], at(field, 'reachedSelectorPresent')),
   };
+  if (has(source, 'seenOnScreen')) {
+    const path = at(field, 'seenOnScreen');
+    const seen = record(source['seenOnScreen'], path);
+    const count = (key: string) => whole(seen[key], at(path, key));
+    out.seenOnScreen = {
+      forms: count('forms'), dialogs: count('dialogs'), expandables: count('expandables'),
+      pictures: count('pictures'), media: count('media'), tables: count('tables'),
+      tabStops: count('tabStops'), width: count('width'), height: count('height'),
+    };
+  }
   if (has(source, 'reachedWhenSelector')) {
     out.reachedWhenSelector = textOrNull(source['reachedWhenSelector'], at(field, 'reachedWhenSelector'));
   }

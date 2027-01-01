@@ -13,6 +13,7 @@ import {
   isBlockingBarrier,
 } from '../output/disclosure.js';
 import { MAX_LISTED_FILES } from '../output/file-notes.js';
+import { ACCESSIBILITY_CLEAR, manualChecks, reportText } from '../output/verdict-line.js';
 import { REDACTED, UNTRUSTED_FRAME_END, UNTRUSTED_FRAME_START } from './scrub.js';
 
 /** The badge label before any result has arrived. Tests wait for the badge to leave it. */
@@ -20,6 +21,8 @@ export const PENDING_BADGE_LABEL = 'usabl: no result yet. Open inspector.';
 
 export const overlayClientSource = `(() => {
   const PENDING_LABEL = ${JSON.stringify(PENDING_BADGE_LABEL)};
+  const FALLBACK_REPORT = ${JSON.stringify(reportText(null))};
+  const SHORT_CHECKS = ${JSON.stringify(manualChecks([], true))};
   const RESULT_ENDPOINT = '/__usabl/result';
   const HOST_ATTRIBUTE = 'data-usabl-inspector';
   const HIGHLIGHT_ATTRIBUTE = 'data-usabl-highlight';
@@ -742,13 +745,13 @@ export const overlayClientSource = `(() => {
   // Everything else is an absence of proof and is named as one.
   function verdictFor(payload, error, scanning) {
     if (scanning) return { key: 'scanning', word: 'Scanning', symbol: '…' };
-    if (error) return { key: 'error', word: 'Not verified', symbol: '!' };
+    if (error) return { key: 'error', word: 'No result', symbol: '!' };
     if (!payload || !payload.loaded) return { key: 'pending', word: 'No result yet', symbol: '○' };
     const verdict = payload.verdict;
     // A region the team listed as one the keyboard walk cannot read was not checked, so the word
     // says the verdict has known limits. The coverage footer lists each region.
     if (verdict === 'verified') {
-      return { key: 'verified', word: payload.knownLimits === true ? 'Verified, with known limits' : 'Verified', symbol: '✓' };
+      return { key: 'verified', word: payload.knownLimits === true ? 'Automated checks, with known limits' : 'Automated checks', symbol: '✓' };
     }
     if (verdict === 'regression') return { key: 'regression', word: 'Regression', symbol: '✕' };
     if (verdict === 'not_covered') return { key: 'not-covered', word: 'Not covered', symbol: '?' };
@@ -858,7 +861,7 @@ export const overlayClientSource = `(() => {
   // The accessibility verdict is never approval_required, so these three words cover every minted
   // value. A null verdict with exit 0 is a run with nothing to check; null with any other code is a
   // run that minted no verdict.
-  const ACCESSIBILITY_WORD = { verified: 'VERIFIED', regression: 'REGRESSION', not_covered: 'NOT COVERED' };
+  const ACCESSIBILITY_WORD = { verified: ${JSON.stringify(ACCESSIBILITY_CLEAR)}, regression: 'REGRESSION', not_covered: 'NOT COVERED' };
 
   function accessibilityLine(payload, split) {
     // Where the issues are, for the developer who can fix them now. Empty when there are none.
@@ -967,29 +970,11 @@ export const overlayClientSource = `(() => {
     }
     if (!split.matched) {
       return verdict.key === 'verified'
-        ? 'Verified, but this screen was not part of the last scan, so that verdict does not cover it.'
+        ? 'This screen was not part of the last scan, so that verdict does not cover it.'
         : unaffectedLine(payload, split);
     }
     if (verdict.key === 'verified') {
-      // A verified run can still carry findings: floor debt it accepted, a waiver, something it
-      // proved gone, advisory evidence. None of that blocks, so the lead sentence says nothing
-      // blocks and never sends the developer to fix a screen. Saying "no findings" beside a list
-      // of them would contradict the list, so the list is named on its own line instead.
-      const nothingBlocks = 'Nothing blocks this run.';
-      const lead = payload.receipt
-        ? nothingBlocks + ' The receipt below records what that covered.'
-        : nothingBlocks;
-      if (split.here.length === 0 && split.elsewhereTotal === 0) {
-        const nothingFound = 'No findings on any screen usabl checked.';
-        return payload.receipt
-          ? nothingFound + ' The receipt below records what that covered.'
-          : nothingFound;
-      }
-      const notes = nonBlockingNotes(split);
-      if (notes.length === 0) {
-        return [lead, 'usabl listed findings on other screens. None of them block this run.'];
-      }
-      return [lead].concat(notes);
+      return nonBlockingNotes(split);
     }
     // Blocking verdict from here down.
     if (split.hereBlocking.length > 0) {
@@ -1561,6 +1546,13 @@ export const overlayClientSource = `(() => {
       .locate-selector {
         font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
         font-size: 0.75rem;
+      }
+
+      .manual-guide {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+        color: inherit;
       }
 
       .section {
@@ -3495,7 +3487,7 @@ export const overlayClientSource = `(() => {
       return null;
     }
     const section = make('section', 'section receipt');
-    section.appendChild(make('h3', '', 'Verified receipt'));
+    section.appendChild(make('h3', '', 'Run record'));
     const grid = make('dl', 'receipt-grid');
     appendDefinition(grid, 'Source tree', receipt.sourceTree.slice(0, 8));
     appendDefinition(grid, 'Policy', receipt.policyHash.slice(0, 8));
@@ -3659,6 +3651,9 @@ export const overlayClientSource = `(() => {
     // One paragraph per line. Most states are one sentence; approval is several facts, and each
     // gets its own paragraph so a screen reader pauses between them and a sighted reader can scan.
     const noteLines = explanationFor(payload, state.error, state.scanning, split);
+    if (verdict.key === 'verified' && payload.report?.headline) {
+      noteLines.unshift(payload.report.headline);
+    }
     const notes = noteLines.map((line) => make('p', 'banner-note', line));
 
     const screenLine = make('div', 'screen-line');
@@ -3805,11 +3800,30 @@ export const overlayClientSource = `(() => {
     // The notice goes first, above the verdict, because it changes how everything below it should
     // be read.
     const children = tamper ? [tamper] : [];
+    const report = payload.report || (verdict.key === 'verified' ? FALLBACK_REPORT : null);
+    const manual = verdict.key === 'approval' && payload.accessibilityVerdict === 'verified' ? SHORT_CHECKS : report;
+    if (report?.details.length) {
+      const lead = make('section', 'section');
+      for (const detail of report.details) lead.appendChild(make('p', '', detail));
+      children.push(lead);
+    }
     children.push(renderCurrentScreen(payload, split));
     const overdue = renderOverdueDebt(payload.overdueDebt);
     if (overdue) children.push(overdue);
     const elsewhere = renderElsewhere(payload, split);
     if (elsewhere) children.push(elsewhere);
+    if (manual) {
+      const section = make('section', 'section');
+      section.appendChild(make('h3', '', manual.heading));
+      for (const line of manual.screens) section.appendChild(make('p', '', displayText(line)));
+      for (const line of manual.checks) section.appendChild(make('p', '', line));
+      const guide = make('a', 'manual-guide', 'How to check by hand');
+      guide.href = FALLBACK_REPORT.guide;
+      guide.rel = 'noopener noreferrer';
+      guide.target = '_blank';
+      section.appendChild(guide);
+      children.push(section);
+    }
     const receipt = renderReceipt(payload.receipt);
     if (receipt) children.push(receipt);
     const guarded = renderGuardedPaths(payload.dirtyGuardedPaths);

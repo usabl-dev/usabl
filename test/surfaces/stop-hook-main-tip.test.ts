@@ -92,7 +92,7 @@ const WAIVER = {
 const HISTORY_REF = 'refs/remotes/origin/usabl/history';
 const DEBT_PIN = '.git/usabl/accepted-debt';
 const TIP_PIN = '.git/usabl/main-tip';
-const FAST_PATH = 'stored receipt, not re-scanned';
+const FAST_PATH = 'Stored run record (exit 0, not re-scanned';
 const BEHIND_LINE = /CI judges a pull request against the tip of the trusted branch/u;
 const MAIN_CHANGED = /the trusted branch changed \d+ guarded policy file/u;
 const NOT_JUDGED_NOTE = 'tip of the trusted branch not judged';
@@ -281,7 +281,7 @@ function storedPins(pins: PinStore): Record<string, string> {
 
 function expectVerified(stopped: Stopped): void {
   expect(stopped.decision).toBe('allow');
-  expect(stopped.stderr).toMatch(/^VERIFIED \(exit 0/mu);
+  expect(stopped.stderr).toMatch(/^No new accessibility barriers found by automated checks. \(exit 0/mu);
 }
 
 beforeEach(async () => {
@@ -483,13 +483,13 @@ describe('guarded policy main changed after the branch left it', { timeout: REAL
     });
   }
 
-  it('lets one continuation through marked NOT verified', async () => {
+  it('lets one continuation through marked NO PASS', async () => {
     await setUp(cases[0]!.setup);
     state.drafts = TWO_DIALOGS;
     const stopped = await stop(memoryPinStore(), true);
     expect(stopped.decision).toBe('allow');
     expect(stopped.stderr).toMatch(MAIN_CHANGED);
-    expect(stopped.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(stopped.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
   });
 
   it('judges as CI does once the trusted branch is merged in', async () => {
@@ -522,7 +522,7 @@ describe('guarded policy main changed after the branch left it', { timeout: REAL
       const second = await stop(pins);
       expect(second.decision).toBe('block');
       expect(second.reason).toMatch(/drift of the trusted branch during this session/u);
-      expect(second.stderr).not.toMatch(/^VERIFIED/mu);
+      expect(second.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
       expect(second.scanned).toEqual([]);
       // A receipt saved after the move does not answer the stop either.
       await check();
@@ -530,7 +530,7 @@ describe('guarded policy main changed after the branch left it', { timeout: REAL
       expect(third.decision).toBe('block');
       expect(third.reason).toMatch(/drift of the trusted branch during this session/u);
       expect(third.stderr).not.toContain(FAST_PATH);
-      expect(third.stderr).not.toMatch(/^VERIFIED/mu);
+      expect(third.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
       expect((await check(['check', '--ci', '--trusted-ref', main.b, '--json'])).code).toBe(2);
     });
   }
@@ -602,7 +602,7 @@ describe('guarded policy main changed after the branch left it', { timeout: REAL
     expect(next.decision).toBe('block');
     expect(next.reason).toMatch(GUARDED_DRIFT);
     expect(driftedFiles(next.reason)).toEqual(['.usabl-evidence.json']);
-    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
     expect((await check(['check', '--ci', '--trusted-ref', main.b, '--json'])).code).toBe(2);
   });
 
@@ -725,7 +725,7 @@ describe('the tip of the trusted branch cannot be judged', { timeout: REAL_PROCE
     const stopped = await stop(memoryPinStore());
     expect(stopped.decision).toBe('allow');
     expect(stopped.stderr).toContain(NOT_JUDGED_NOTE);
-    expect(stopped.stderr).not.toMatch(/^VERIFIED \(exit 0\):/mu);
+    expect(stopped.stderr).not.toMatch(/^No new accessibility barriers found by automated checks. \(exit 0\):/mu);
     expect(stopped.stderr).toMatch(/could not judge this check against the tip of the trusted branch/u);
   });
 
@@ -763,7 +763,7 @@ describe('the tip of the trusted branch during a session', { timeout: REAL_PROCE
     const later = await stop(pins);
     expect(later.decision).toBe('block');
     expect(later.reason).toMatch(/drift/u);
-    expect(later.reason).not.toMatch(/^VERIFIED/mu);
+    expect(later.reason).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
     const again = await stop(pins);
     expect(again.decision).toBe('block');
   });

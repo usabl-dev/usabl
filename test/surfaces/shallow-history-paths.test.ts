@@ -231,7 +231,7 @@ describe('the CI judge in a shallow clone with a debt history branch', { timeout
       state.drafts = drafts;
       await setUp(debtPolicy, true);
       const ran = await check('--trusted-ref', 'origin/main');
-      expect(ran.text).not.toMatch(/^VERIFIED/mu);
+      expect(ran.text).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
       expect(ran.code, ran.text).toBe(3);
       expect(ran.text).toMatch(/This clone is shallow/u);
       expect(ran.text).toMatch(SHALLOW_ADVICE);
@@ -248,7 +248,7 @@ describe('the Stop hook in a shallow clone with a debt history branch', { timeou
       await setUp(debtPolicy, false);
       const stopped = await stop();
       expect(stopped.decision, stopped.text).toBe('block');
-      expect(stopped.text).not.toMatch(/^VERIFIED/mu);
+      expect(stopped.text).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
       // A gap blocks too, so this proves the full clone read the history: the block is the
       // regression, not the shallow clone gap, nor the gap for a reader that cannot say whether
       // the clone is shallow.
@@ -259,7 +259,7 @@ describe('the Stop hook in a shallow clone with a debt history branch', { timeou
       state.drafts = drafts;
       await setUp(debtPolicy, true);
       const stopped = await stop();
-      expect(stopped.text).not.toMatch(/^VERIFIED/mu);
+      expect(stopped.text).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
       expect(stopped.decision, stopped.text).toBe('block');
       expect(stopped.reason).toMatch(/This clone is shallow/u);
       expect(stopped.reason).toMatch(SHALLOW_ADVICE);

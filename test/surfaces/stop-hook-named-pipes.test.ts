@@ -55,7 +55,7 @@ const IDLE = { base: { 'README.md': 'one\n' }, change: { 'README.md': 'two\n' } 
 function expectEndedInTime(run: StopRun, repo: string): void {
   expect(run.exitMs, `the stop did not end before ${GIVE_UP_MS} ms; stderr: ${run.stderr.slice(0, 400)}`).not.toBeNull();
   expect(run.exitMs!).toBeLessThan(DEADLINE_MS);
-  expect(run.stdout + run.stderr).not.toContain('VERIFIED');
+  expect(run.stdout + run.stderr).not.toContain('No new accessibility barriers found by automated checks.');
   const receipt = join(repo, '.usabl', 'receipt.json');
   expect(existsSync(receipt) && statSync(receipt).isFile()).toBe(false);
 }
@@ -64,7 +64,7 @@ function expectBlockNaming(run: StopRun, path: string): void {
   const answer = answerOf(run);
   expect(answer?.['decision'], `stdout: ${run.stdout.slice(0, 400)}`).toBe('block');
   const reason = String(answer?.['reason']);
-  expect(reason).toMatch(/^NOT verified - usabl did not read 1 path\(s\) in this repository/u);
+  expect(reason).toMatch(/^NO PASS - usabl did not read 1 path\(s\) in this repository/u);
   expect(reason).toContain(`not regular files: ${path}`);
 }
 

@@ -1,0 +1,25 @@
+{
+  "routes": [
+    {
+      "screenId": "root",
+      "url": "/",
+      "entryFile": "src/pages/Dashboard.tsx"
+    },
+    {
+      "screenId": "parts",
+      "url": "/parts",
+      "entryFile": "src/pages/Parts.tsx"
+    },
+    {
+      "screenId": "orders",
+      "url": "/orders",
+      "entryFile": "src/pages/Orders.tsx"
+    },
+    {
+      "screenId": "settings",
+      "url": "/settings",
+      "entryFile": "src/pages/Settings.tsx"
+    }
+  ],
+  "source": "sidecar"
+}

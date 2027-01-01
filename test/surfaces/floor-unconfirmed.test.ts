@@ -72,7 +72,7 @@ describe('the shared notice text', () => {
 describe('the terminal', () => {
   it('prints a heading and one notice per screen under a verified run', () => {
     const lines = formatSummary(result()).split('\n');
-    expect(lines[0]).toContain('VERIFIED');
+    expect(lines[0]).toContain('No new accessibility barriers found by automated checks.');
     expect(lines).toContain('  recorded accessibility barriers not seen: 2 screens');
     expect(lines).toContain(`    ${NOTICE_ORDERS}`);
     expect(lines).toContain(`    ${NOTICE_USERS}`);
@@ -88,7 +88,7 @@ describe('the terminal', () => {
 describe('the pull request comment', () => {
   it('prints a section with each notice framed, and keeps the verdict headline', () => {
     const out = projectPrComment(result());
-    expect(out).toContain('## usabl report: VERIFIED');
+    expect(out).toContain('## usabl report: No new accessibility barriers found by automated checks.');
     expect(out).toContain('### Recorded accessibility barriers not seen');
     expect(out).toContain(`notice: \`${NOTICE_ORDERS}\``);
     expect(out).toContain(`notice: \`${NOTICE_USERS}\``);
@@ -110,7 +110,7 @@ describe('the Stop hook', () => {
 
   it('keeps the verified line unchanged when there is nothing to say', () => {
     const decision = evaluateStopDecision(result({ floorUnconfirmed: [] }), { stopHookActive: false });
-    expect(decision.message).toBe(`VERIFIED (exit 0): the gate verified this change. You may stop. ${LOADED_ONLY}`);
+    expect(decision.message).toBe(`No new accessibility barriers found by automated checks. (exit 0)\n0 screens as loaded, size not recorded, axe-core version not recorded. You may stop.\nCheck by hand\nThese checks are for a person. Pass them on. Do not report them as done.\nTab to every control. Look for visible focus. Try Enter and Space on buttons.\nZoom to 400%. Check text reflow and reach. Test target size and spacing.\n${LOADED_ONLY} Open the rest and check it.\nCheck headings, link purpose and alt text. Match names to visible labels.\nhttps://usabl-dev.github.io/usabl/manual-checks.html`);
   });
 
   it('gives the notice in a block message too', () => {

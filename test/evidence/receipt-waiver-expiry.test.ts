@@ -145,7 +145,7 @@ describe("a receipt ends when a waiver it used ends", () => {
       expect(verification.failedFields).toEqual(["waiverExpiresAt"]);
       const reasons = receiptFailureReasons(receipt, verification.failedFields, now);
       expect(reasons).toEqual([
-        `a waiver this receipt relied on ended at ${EXPIRES}, so the accessibility barrier it waived counts again`,
+        `a waiver this run record relied on ended at ${EXPIRES}, so the accessibility barrier it waived counts again`,
       ]);
     }
   });

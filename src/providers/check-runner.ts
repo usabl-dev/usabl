@@ -275,6 +275,25 @@ function makeTabSteps(tabCap: number): Step[] {
   return Array.from({ length: tabCap }, (): Step => ({ do: 'tab' }));
 }
 
+async function observeScreen(
+  page: Page, stops: ScreenScan['stops'], flow: { url: string | null } | null, requested: string,
+): Promise<Pick<ScreenScan, 'seenOnScreen'>> {
+  try {
+    if (!page.observeScreen) return {};
+    // A flow may have opened a different screen. Do not count its controls here.
+    if (flow) {
+      const current = await readPageAddress(page);
+      if (!current || !flow.url || !stayedOnScreen(requested, flow.url, current)) return {};
+    }
+    const counts = await page.observeScreen();
+    if (!counts) return {};
+    return { seenOnScreen: { ...counts, tabStops: stops.filter(stop => !stop.onBody).length } };
+  } catch {
+    // A failed count changes only the hints a reader gets.
+    return {};
+  }
+}
+
 function trimCycle(stops: ScreenScan['stops']): ScreenScan['stops'] {
   const seen = new Set<string>();
   for (const [index, stop] of stops.entries()) {
@@ -556,6 +575,7 @@ export function makeCheckRunner(deps: CheckRunnerDeps): CheckRunner {
               reachedWhenSelector: signal?.selector ?? null,
               ...responseFields(signal, readiness.responseSeen),
               ...images,
+              ...await observeScreen(page, stops, navigation.readPoint, screen.url),
             };
           }
         }

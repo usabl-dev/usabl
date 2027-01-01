@@ -85,7 +85,7 @@ const TWO_DIALOGS = [DIALOG, dialogAt(2, { screenId: 'other' })];
 
 const HISTORY_REF = 'refs/remotes/origin/usabl/history';
 const HISTORY_PIN = '.git/usabl/history-head';
-const FAST_PATH = 'stored receipt, not re-scanned';
+const FAST_PATH = 'Stored run record (exit 0, not re-scanned';
 const RUN_DID_NOT_FINISH = 'the run did not finish, so it proved nothing about this change';
 
 type PinStore = ReturnType<typeof memoryPinStore>;
@@ -212,7 +212,7 @@ async function firstStopRegression(pins: PinStore): Promise<void> {
 async function expectHistoryDrift(pins: PinStore): Promise<void> {
   const before = [...pins.files.values()];
   const next = await stop(pins);
-  expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+  expect(next.stderr).not.toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
   expect(next.scanned).toEqual([]);
   const block = blockOf(next.stdout);
   expect(block.decision).toBe('block');
@@ -238,7 +238,7 @@ async function expectRegressionNoDrift(pins: PinStore): Promise<void> {
 /** A later stop fails the run: it never reads as verified, and it says the run proved nothing. */
 async function expectRunFailed(pins: PinStore): Promise<void> {
   const next = await stop(pins);
-  expect(next.stdout + next.stderr).not.toMatch(/^VERIFIED/mu);
+  expect(next.stdout + next.stderr).not.toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
   expect(next.stdout + next.stderr).not.toMatch(/drift/u);
   expect(next.stderr).toContain(RUN_DID_NOT_FINISH);
   expect(next.stderr).toMatch(/debt history/u);
@@ -380,7 +380,7 @@ describe('the history ref moved after the pins are judged', { timeout: REAL_PROC
     await setUp();
     await firstStopRegression(pins);
     const raced = await stop(pins, 's1', rewoundDuringRun);
-    expect(raced.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(raced.stderr).not.toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
     expect(raced.affected).toEqual(['other']);
     expect(raced.scanned).toEqual(['other', 'home']);
     const block = blockOf(raced.stdout);
@@ -393,7 +393,7 @@ describe('the history ref moved after the pins are judged', { timeout: REAL_PROC
     await setUp();
     state.drafts = TWO_DIALOGS;
     const raced = await stop(pins, 's1', rewoundDuringRun);
-    expect(raced.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(raced.stderr).not.toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
     expect(raced.affected).toEqual(['other']);
     expect(raced.scanned).toEqual(['other', 'home']);
     const block = blockOf(raced.stdout);
@@ -422,7 +422,7 @@ describe('the history ref moved after the pins are judged', { timeout: REAL_PROC
       },
     }));
     expect(raced.stderr).not.toContain(FAST_PATH);
-    expect(raced.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(raced.stderr).not.toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
     expect(raced.affected).toEqual(['other']);
     expect(raced.scanned).toEqual(['other', 'home']);
     expect(blockOf(raced.stdout).reason).toMatch(/REGRESSION/u);
@@ -433,7 +433,7 @@ describe('the history ref moved after the pins are judged', { timeout: REAL_PROC
     await setUp(true, [HISTORY_PIN]);
     state.drafts = ONE_DIALOG;
     const first = await stop(memoryPinStore());
-    expect(first.stdout + first.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(first.stdout + first.stderr).not.toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
     expect(first.stderr).toContain(RUN_DID_NOT_FINISH);
     expect(first.stderr).toMatch(/guardedPaths/u);
   });
@@ -487,7 +487,7 @@ describe('honest history during a session', { timeout: REAL_PROCESS_BUDGET_MS },
     await setUp(false);
     state.drafts = TWO_DIALOGS;
     const first = await stop(pins);
-    expect(first.stderr).toMatch(/^VERIFIED/mu);
+    expect(first.stderr).toMatch(/^No new accessibility barriers found by automated checks\./mu);
     fetchHistory(await upstreamWithRecord(true));
     await expectRegressionNoDrift(pins);
   });
@@ -496,10 +496,10 @@ describe('honest history during a session', { timeout: REAL_PROCESS_BUDGET_MS },
     const pins = memoryPinStore();
     await setUp(false);
     state.drafts = TWO_DIALOGS;
-    expect((await stop(pins)).stderr).toMatch(/^VERIFIED/mu);
+    expect((await stop(pins)).stderr).toMatch(/^No new accessibility barriers found by automated checks\./mu);
     const next = await stop(pins);
     expect(next.stdout + next.stderr).not.toMatch(/drift/u);
-    expect(next.stderr).toMatch(/^VERIFIED/mu);
+    expect(next.stderr).toContain(FAST_PATH);
     expect(Object.keys(JSON.parse([...pins.files.values()][0] ?? '{}') as object)).toContain(HISTORY_PIN);
   });
 });
@@ -524,7 +524,7 @@ describe('receipts and usabl check', { timeout: REAL_PROCESS_BUDGET_MS }, () => 
     await forgeRecordBlob();
     const damaged = await check();
     expect(damaged.code).toBe(4);
-    expect(damaged.text).not.toMatch(/^VERIFIED/mu);
+    expect(damaged.text).not.toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
     expect(damaged.text).toMatch(/debt history/u);
     expect(damaged.text).toMatch(/git fsck/u);
   });

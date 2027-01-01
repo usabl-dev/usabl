@@ -301,7 +301,7 @@ describe("receipt starting commit binding", () => {
       "2026-01-01T00:00:00.000Z",
     );
     expect(reasons).toEqual([
-      "the receipt was minted for changes since a different commit on the trusted branch, so it does not stand for the changes this stop checks",
+      "the run record was minted for changes since a different commit on the trusted branch, so it does not stand for the changes this stop checks",
     ]);
   });
 });

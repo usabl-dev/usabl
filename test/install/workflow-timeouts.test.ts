@@ -444,7 +444,7 @@ describe('a job that hits its limit never reads as a pass', () => {
           for (const timedOut of ['failure', 'cancelled']) {
             const outcome = runRequired(step, event, { ...clean, [job]: timedOut }, 'pass');
             expect(outcome.code, `${event} ${job} ${timedOut}`).toBe(1);
-            expect(outcome.output).toContain('usabl required gate: NOT verified');
+            expect(outcome.output).toContain('usabl required gate: NO PASS');
             expect(outcome.output).toContain(`the ${job} job was ${timedOut}`);
           }
         }
@@ -472,6 +472,22 @@ describe('a job that hits its limit never reads as a pass', () => {
       for (const [id, job] of Object.entries(jobs)) expect(job['continue-on-error'], id).toBeUndefined();
     }
   });
+});
+
+describe('the gate log wording', () => {
+  it.each(FORMS.filter(({ workflow }) => workflow.kind !== 'history'))(
+    '$name: recognizes the previous draft only as a whole', ({ workflow, branch, submodules }) => {
+      const current = workflow.draftFor(branch, submodules);
+      const previous = current
+        .replace('usabl required gate: NO PASS', 'usabl required gate: NOT verified')
+        .replace('no blocking checks. See the report for coverage and manual checks.', 'verified. Accessibility and policy both pass for this head.')
+        .replace('the build digest this job checked', 'the build digest this job verified');
+      expect(previous).not.toBe(current);
+      expect(workflow.classify(previous)).toBe('unpinned');
+      expect(workflow.classify(pinEngineRef(previous, OTHER_SHA))).toBe('wired');
+      expect(workflow.classify(previous + '# local edit')).toBe('drifted');
+    },
+  );
 });
 
 describe('the draft from before the time limits', () => {

@@ -661,7 +661,7 @@ describe('preview, never blocking', () => {
     expect(result.failures).toEqual([]);
     expect(result.needsReview).toEqual([]);
     expect(result.advisory?.map((draft) => draft.rule)).toEqual(['voicing/silent-change', 'voicing/silent-change']);
-    expect(result.summary).toContain('verified: 0 blocking, 0 needs review, 0 gap(s)');
+    expect(result.summary).toContain('Automated checks: 0 blocking, 0 needs review, 0 gap(s)');
   });
 });
 

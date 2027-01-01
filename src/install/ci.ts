@@ -107,13 +107,13 @@ if (accessibility !== 'pass') {
 }
 
 if (blockers.length > 0) {
-  console.error('usabl required gate: NOT verified');
+  console.error('usabl required gate: NO PASS');
   for (const blocker of blockers) {
     console.error('  - ' + blocker);
   }
   process.exit(1);
 }
-console.log('usabl required gate: verified. Accessibility and policy both pass for this head.');`;
+console.log('usabl required gate: no blocking checks. See the report for coverage and manual checks.');`;
 
 // Indent a script for embedding in a YAML block scalar. Blank lines stay blank so the
 // trailing-whitespace hook has nothing to strip and the embedded bytes stay stable.
@@ -491,7 +491,7 @@ const VALIDATE_RESULT_SCRIPT = `          node <<'NODE'
             throw new Error('usabl Result does not record the isolated browser');
           }
           if (result.judge.buildDigest !== process.env.USABL_BUILD_DIGEST) {
-            throw new Error('usabl Result does not record the build digest this job verified');
+            throw new Error('usabl Result does not record the build digest this job checked');
           }
           NODE`;
 
@@ -1191,9 +1191,17 @@ export const PREVIOUS_GATE_TEXT: EarlierText = [
   [ENFORCE_STEP, PREVIOUS_ENFORCE_STEP],
 ];
 
-// The newest change to the gates: the judge fetches a missing base commit with no depth. The draft
+// Only for recognizing complete drafts on disk. Never print the old log messages.
+const PREVIOUS_GATE_LOG: EarlierText = [
+  ['usabl required gate: NO PASS', 'usabl required gate: NOT verified'],
+  ['no blocking checks. See the report for coverage and manual checks.', 'verified. Accessibility and policy both pass for this head.'],
+  ['the build digest this job checked', 'the build digest this job verified'],
+];
+
+// Before the log change, the judge fetched a missing base commit with no depth. The draft
 // before it fetched that commit with depth 1, which made the full clone shallow.
 export const LATEST_GATE_TEXT: EarlierText = [
+  ...PREVIOUS_GATE_LOG,
   [
     '            # No depth: a fetch with a depth would make this full clone shallow, and the check\n' +
       '            # would then stop at a coverage gap that no change to the workflow can clear.\n' +
@@ -1239,7 +1247,7 @@ export function earlierForm(draft: string, text: EarlierText): string {
  * The latest draft here predates the overdue job or the latest gate changes. The older
  * drafts predate job time limits, complete chunk writes or earlier workflow changes.
  */
-export type PreviousChange = 'writer' | 'latest' | 'timeouts' | 'download' | 'previous';
+export type PreviousChange = 'report' | 'writer' | 'latest' | 'timeouts' | 'download' | 'previous';
 
 // The earlier drafts of one draft, newest first. `latest` holds the parts the newest change added,
 // as [this draft, the draft before it], and is taken out first. A job it adds carries its own time
@@ -1257,6 +1265,8 @@ function earlierRevisions(
   const beforeLatest = earlierForm(draft, latest);
   const revisions: Array<{ draft: string; change: PreviousChange }> =
     beforeLatest === draft ? [] : [{ draft: beforeLatest, change: 'latest' }];
+  const beforeReport = earlierForm(draft, PREVIOUS_GATE_LOG);
+  if (beforeReport !== draft) revisions.unshift({ draft: beforeReport, change: 'report' });
   if (writer.length > 0) revisions.unshift({ draft: earlierForm(draft, writer), change: 'writer' });
   const beforeTimeouts = earlierForm(beforeLatest, TIMEOUT_TEXT);
   if (beforeTimeouts !== beforeLatest) revisions.push({ draft: beforeTimeouts, change: 'timeouts' });
@@ -1589,15 +1599,17 @@ export async function applyWorkflowPlan(
     const limits =
       ' This draft also sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.';
     const change =
-      previous?.change === 'writer'
-        ? '. This draft removes checkout credentials before the history job downloads artifacts.'
-        : previous?.change === 'latest'
-          ? `.${latestChange}`
-          : previous?.change === 'timeouts'
-            ? `. This draft sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.${latestChange}`
-            : previous?.change === 'download'
-              ? `. This draft writes each complete download chunk to disk.${limits}${latestChange}`
-              : `${previousChange}${limits}${latestChange}`;
+      previous?.change === 'report'
+        ? '. This draft points to coverage and manual checks in the report.'
+        : previous?.change === 'writer'
+          ? '. This draft removes checkout credentials before the history job downloads artifacts.'
+          : previous?.change === 'latest'
+            ? `.${latestChange}`
+            : previous?.change === 'timeouts'
+              ? `. This draft sets a time limit on every job, which a repository variable can change, so a run that hangs no longer holds its runner for hours.${latestChange}`
+              : previous?.change === 'download'
+                ? `. This draft writes each complete download chunk to disk.${limits}${latestChange}`
+                : `${previousChange}${limits}${latestChange}`;
     const kept = (pin: string | null): string => (pin === null ? '' : ` The engine pin ${pin} is kept.`);
     const review = ' Review the file and commit it: the change is only on disk until you do.';
     // The previous draft in the other submodule form also changes the checkout steps.
@@ -1611,7 +1623,7 @@ export async function applyWorkflowPlan(
       earlier !== undefined
         ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote, which this version does not recognise.${limits}${latestChange}${moved}${kept(earlier.keptPin)}${review}`
         : previous !== undefined
-          ? `Rewrote ${plan.path}. It held the unedited draft an earlier 0.3.0 build wrote${change}${previousForm}${kept(previous.keptPin)}${review}`
+          ? `Rewrote ${plan.path}. It held the unedited draft ${previous.change === 'report' ? 'usabl 0.3.1' : 'an earlier 0.3.0 build'} wrote${change}${previousForm}${kept(previous.keptPin)}${review}`
           : other !== undefined
             ? `Rewrote ${plan.path}. ${
                 setsUpSubmodules(plan.contents)

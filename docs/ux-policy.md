@@ -125,28 +125,28 @@ blockers in an issue.
 The `usabl docs --html` page renders artifacts; it never mints a verdict. Each artifact
 reads as one of four states, and the states are separated in words, not by color:
 
-- **Verified.** The artifact is bound to a minted receipt and its entries carry per-entry
+- **Evidence recorded.** The artifact is bound to a saved run record and its entries carry per-entry
   evidence. Only this state reads as proof.
-- **Not proof (expectation).** The artifact is bound to a receipt but no per-entry evidence
+- **Not proof (expectation).** The artifact is bound to a run record but no per-entry evidence
   was minted, so its entries are expectations, not per-element proof. The alt-text manifest
-  is the current example: it binds to a receipt but mints no per-entry evidence.
-- **Not verified (observation).** The artifact is not bound to any receipt, so it is an
-  observation of what the interface announced, with no receipt claim.
+  is the current example: it binds to a run record but mints no per-entry evidence.
+- **Observation.** The artifact is not bound to any run record, so it is an
+  observation of what the interface announced, without a run record.
 - **Out of date.** The artifact was made from another git tree than the current one, or it
-  records no tree, so it is not proof for the code as it is now, whatever receipt it names.
+  records no tree, so it is not proof for the code as it is now, whatever run record it names.
   The card names both trees and says to run `usabl docs` again. This state outranks the
   other three.
 
 An alt-text manifest drafted from the page, because no content requirement covers the
 surface, also carries a "Drafted from the page" note under its state. The note says the
 text came from the page, usabl did not check it, and a person must review every entry.
-Such a card is never verified, because its entries carry no evidence. Its state line calls
+Such a card says "Not proof" because its entries carry no evidence. Its state line calls
 the entries text drafted from the page, never expectations, because nobody wrote them as
 what the page must say. A drafted manifest with no entries says the page showed no images,
 so it reads apart from a requirement manifest with no entries.
 
 The overlay and HUD follow the caption rule above: label live output as an accessibility
-preview, never as verified proof.
+preview, never as evidence.
 
 ---
 
@@ -183,16 +183,15 @@ silent pass.
 
 **Rules:**
 
-1. **Tool failure never mints `verified` and never mints a receipt.** A provider that
+1. **Tool failure never mints `verified` and never saves a run record.** A provider that
    throws or is denied a capability becomes a coverage gap, which resolves to `not_covered`
    (exit 3). An unhandled crash in `run()` fails open to exit 4 with `verdict: null`.
-   Receipts carry no error field, because a receipt exists only for a `verified` run.
+   Run records carry no error field, because a run record exists only for a `verified` run.
 2. **Message to the developer:** open with the state and the exit code, say what it means,
    give the next step, then the gate summary with the crash or gap reason. On the Stop hook
    and in the pull request comment the summary sits inside the untrusted frame. The
    self-check prints no next step: it is advisory, and the Stop hook is the gate. A failed
-   run reads "NO VERDICT: RUN FAILED (exit 4)" and never names the word "verified" in any
-   form, so it cannot be skimmed as a pass. It says to run again or check by hand, then
+   run reads "NO VERDICT: RUN FAILED (exit 4)" and never names a successful result, so it cannot be skimmed as a pass. It says to run again or check by hand, then
    gives the reason.
 3. **Keyboard limits.** The keyboard walk defaults to 15 seconds and 200 Tab
    presses. Set `wallClockMs` and `tabCap` under `keyboardWalk.perSurface.<id>`

@@ -218,7 +218,7 @@ describe('projectSelfCheck', () => {
       if (budget === 20) {
         expect(opens).toBe(1);
       }
-      expect(lines.at(-1)).toMatch(/^\[shortened to fit the message budget, \d+ line\(s\) omitted/);
+      expect(lines[lines.indexOf('Check by hand') - 1]).toMatch(/^\[shortened to fit the message budget, \d+ line\(s\) omitted/);
     }
   });
 

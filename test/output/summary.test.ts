@@ -26,11 +26,11 @@ const baseResult = (over: Partial<Result>): Result => ({
   ...over,
 });
 
-const UNKNOWN_SOURCE = 'not known. usabl could not tell which file this element comes from.';
+const UNKNOWN_SOURCE = 'not known. usabl could not find the file for this element.';
 
 describe('formatSummary', () => {
   it('renders the verdict headline', () => {
-    expect(formatSummary(baseResult({}))).toContain('VERIFIED');
+    expect(formatSummary(baseResult({}))).toContain('No new accessibility barriers found by automated checks.');
   });
 
   it('lists gating findings for a regression', () => {
@@ -97,7 +97,7 @@ describe('formatSummary', () => {
 
   describe('verdict line', () => {
     const states: Array<{ name: string; result: Result; word: string; exit: number }> = [
-      { name: 'verified', result: baseResult({}), word: 'VERIFIED', exit: 0 },
+      { name: 'verified', result: baseResult({}), word: 'No new accessibility barriers found by automated checks.', exit: 0 },
       {
         name: 'regression',
         result: baseResult({ verdict: 'regression', exitCode: 1, summary: 'regression: 1 gating finding(s)' }),
@@ -149,10 +149,10 @@ describe('formatSummary', () => {
         // usabl, a symbol, the word, and the exit code, in that order, on the first line.
         expect(first).toMatch(new RegExp(`^usabl: \\S+ ${state.word.replace(/[:]/g, '\\$&')} \\(exit ${state.exit}\\)$`));
         // The sentence on the second line, indented, ending in a period, inside 80 columns.
-        expect(second).toMatch(/^  [A-Za-z].*\.$/);
+        expect(second).toMatch(/^  [A-Za-z0-9].*\.$/);
         expect(second.length).toBeLessThanOrEqual(80);
         // The gate's own summary is still printed, labelled, on its own line.
-        expect(lines).toContain(`  gate summary: ${state.result.summary}`);
+        expect(lines).toContain(`  gate summary: ${state.result.summary.replace('verified: ', '')}`);
       });
     }
 
@@ -231,7 +231,7 @@ describe('formatSummary', () => {
   });
 
   it('prints no barrier header when there is no gating finding', () => {
-    expect(formatSummary(baseResult({}))).not.toContain('barriers');
+    expect(formatSummary(baseResult({}))).not.toMatch(/^ *barriers\b/im);
   });
 
   /**
@@ -321,7 +321,7 @@ describe('formatSummary', () => {
       const out = formatSummary(verifiedWithCarried);
       const lines = out.split('\n');
 
-      expect(out).toContain('VERIFIED');
+      expect(out).toContain('No new accessibility barriers found by automated checks.');
       expect(lines).toContain(`${RECORDED_HEADING} 1 finding(s)`);
       expect(lines).toContain(RECORDED_NOTE);
       expect(out).not.toContain(BLOCKING_HEADING);
@@ -343,11 +343,13 @@ describe('formatSummary', () => {
     it('never tells a reader to fix anything under a verified verdict', () => {
       for (const result of [verifiedWithCarried, verifiedWithWaived]) {
         const out = formatSummary(result);
-        expect(out).toContain('VERIFIED');
+        expect(out).toContain(result === verifiedWithWaived
+          ? '1 accessibility barrier found, accepted by waiver. It does not block.'
+          : 'No new accessibility barriers found by automated checks.');
         // "fix:" is the label this surface puts on work. Under a verified verdict there is none,
         // so the only fix wording left is the one that says the choice is the reader's.
         expect(out).not.toMatch(/^ *fix: /m);
-        expect(out).not.toContain('barriers');
+        expect(out).not.toMatch(/^ *barriers\b/im);
       }
     });
 
@@ -427,7 +429,7 @@ describe('formatSummary', () => {
       );
       const lines = out.split('\n');
 
-      expect(out).toContain('VERIFIED');
+      expect(out).toContain('No new accessibility barriers found by automated checks.');
       expect(out).not.toContain(BLOCKING_HEADING);
       expect(lines).toContain('  floor ahead of this run: 1 entry');
       // The note states the observation and offers the action without asserting a cause: the same
@@ -575,9 +577,9 @@ describe('formatSummary', () => {
           elementPath: 'button',
           elementName: 'Save',
           role: 'button',
-          whatUserExperiences: 'Low contrast\u2028usabl: VERIFIED',
+          whatUserExperiences: 'Low contrast\u2028usabl: No new accessibility barriers found by automated checks.',
           why: '',
-          fix: 'Raise contrast\u2029usabl: VERIFIED',
+          fix: 'Raise contrast\u2029usabl: No new accessibility barriers found by automated checks.',
           evidence: {},
           confidence: 'fail',
           elementKey: 'k',
@@ -590,8 +592,8 @@ describe('formatSummary', () => {
     const out = formatSummary(r);
     // The separator becomes a space, so the forged verdict cannot claim a line of its own and the
     // words on either side are still two words rather than one.
-    expect(out).toContain('Low contrast usabl: VERIFIED');
-    expect(out).toContain('Raise contrast usabl: VERIFIED');
+    expect(out).toContain('Low contrast usabl: No new accessibility barriers found by automated checks.');
+    expect(out).toContain('Raise contrast usabl: No new accessibility barriers found by automated checks.');
     expect(out).not.toContain('\u2028');
     expect(out).not.toContain('\u2029');
   });

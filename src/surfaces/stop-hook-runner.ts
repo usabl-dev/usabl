@@ -61,6 +61,7 @@ import { parseConfigText } from '../intake/load-config.js';
 import { emptyUiFileGlobsRefusal, uiFileGlobsRefusal } from '../intake/ui-file-globs.js';
 import { assembleBoundedMessage, boundField } from '../output/bounded-text.js';
 import { APPROVAL_REQUIRED_HOW_IT_CLEARS, APPROVAL_REQUIRED_HUMAN_LEVER, guardedFilesHeadline } from '../output/disclosure.js';
+import { screenNotes } from '../output/notes.js';
 import { firstLine } from '../primitives/first-line.js';
 import { GUARDED_FILES_LABEL } from './model-pieces.js';
 import {
@@ -432,7 +433,7 @@ function pinsNotUsed(reason: string, fix: string, carried: string[] = []): PinNo
     driftChecked: false,
     message: framedMessage(
       [
-        `NOT verified - usabl did not use session pins for this stop because ${reason}. ` +
+        `NO PASS - usabl did not use session pins for this stop because ${reason}. ` +
           'Guarded policy drift, a moved debt history, and a rise in the accepted debt during this session were ' +
           'not checked. usabl changed nothing there. ' +
           `To fix: ${fix}`,
@@ -461,7 +462,7 @@ function pinsNotRecorded(refusal: { reason: string; fix: string }, driftChecked:
     driftChecked,
     message: framedMessage(
       [
-        'NOT verified - usabl could not record session pins for this stop because the pin store refused to ' +
+        'NO PASS - usabl could not record session pins for this stop because the pin store refused to ' +
           `write them (its reason is under "pin reason" in the untrusted text below). ${consequence} ` +
           'To fix: see "pin fix" in the untrusted text below.',
       ],
@@ -493,7 +494,7 @@ function driftMessage(
   const state = drift.length > files.length;
   if (!state) {
     const head =
-      `NOT verified - guarded policy drift during this session: ${drift.length} guarded file(s) changed ` +
+      `NO PASS - guarded policy drift during this session: ${drift.length} guarded file(s) changed ` +
       'since the session pins were recorded, named under "drifted files" in the untrusted text below.';
     const next = continuation
       ? 'usabl let this stop through without blocking again (continuation already active). Next: tell the user that guarded policy files changed during this session and need review. Do not edit those files to make a later stop pass.'
@@ -502,7 +503,7 @@ function driftMessage(
   }
   const changed = files.length > 0 ? `${files.length} guarded file(s) and the sparse checkout or submodule state changed` : 'the sparse checkout or submodule state changed';
   const head =
-    `NOT verified - guarded policy drift during this session: ${changed} since the session pins were recorded, ` +
+    `NO PASS - guarded policy drift during this session: ${changed} since the session pins were recorded, ` +
     'named under "drifted files" in the untrusted text below.';
   const why =
     'That state decides which deleted files usabl reads as left out on purpose. A change is drift when it can make ' +
@@ -564,7 +565,7 @@ export function historyAtHead(history: HistoryReader, head: string | null): Hist
 function historyDriftMessage(drift: string[], continuation: boolean, pinPath: string | null): string {
   const others = drift.length - 1;
   const head =
-    `NOT verified - debt history drift during this session: the debt history ref ${HISTORY_REMOTE_REF} was ` +
+    `NO PASS - debt history drift during this session: the debt history ref ${HISTORY_REMOTE_REF} was ` +
     'deleted, rewound, or rewritten, lost or changed a record, or could not be read since the session pins were ' +
     `recorded${others > 0 ? `, and ${String(others)} other pinned name(s) changed` : ''}. All are named under ` +
     '"drifted files" in the untrusted text below.';
@@ -601,7 +602,7 @@ const PIN_NAME_HOLDS: Readonly<Record<string, string>> = {
 function guardedPinNameMessage(name: string, drift: readonly string[], continuation: boolean, pinPath: string | null): string {
   const holds = PIN_NAME_HOLDS[name] ?? 'a session pin';
   const head =
-    `NOT verified - a guarded path has the name ${name}, which usabl keeps for a session pin, so the session pins ` +
+    `NO PASS - a guarded path has the name ${name}, which usabl keeps for a session pin, so the session pins ` +
     `cannot hold ${holds}, and usabl cannot tell whether it changed during this session. The names are under ` +
     '"drifted files" in the untrusted text below.';
   const why =
@@ -645,7 +646,7 @@ function debtDriftMessage(
   pinPath: string | null,
 ): string {
   const head =
-    `NOT verified - accepted debt drift during this session: ${debtDriftCause(judgment)}. The pin is named under ` +
+    `NO PASS - accepted debt drift during this session: ${debtDriftCause(judgment)}. The pin is named under ` +
     '"drifted files" in the untrusted text below.';
   const why =
     'Records on the debt history close slots in the accepted debt. A record that stops applying, or a record that ' +
@@ -674,7 +675,7 @@ function debtDriftMessage(
  */
 function debtNotReadMessage(continuation: boolean, pinPath: string | null): string {
   const head =
-    'NOT verified - the first stop of this session could not read the accepted debt, so usabl cannot rule out ' +
+    'NO PASS - the first stop of this session could not read the accepted debt, so usabl cannot rule out ' +
     'that it rose during this session. The pin is named under "drifted files" in the untrusted text below.';
   const why =
     'Records on the debt history close slots in the accepted debt, and the first stop pins it so a later stop can ' +
@@ -712,7 +713,7 @@ const MAIN_TIP_DRIFT_CAUSES: Record<MainTipDrift, string> = {
  */
 function mainTipDriftMessage(cause: MainTipDrift, continuation: boolean, pinPath: string | null, reason: string | null): string {
   const head =
-    `NOT verified - drift of the trusted branch during this session: ${MAIN_TIP_DRIFT_CAUSES[cause]}. The pin is named under ` +
+    `NO PASS - drift of the trusted branch during this session: ${MAIN_TIP_DRIFT_CAUSES[cause]}. The pin is named under ` +
     '"drifted files" in the untrusted text below.';
   const why =
     'CI judges a pull request against the tip of the trusted branch, and this stop judges the same tip, so a tip that moved back ' +
@@ -822,7 +823,7 @@ function withPin(pins: SessionPins, name: string, value: string): SessionPins {
 // The pin file path comes from the environment, so it goes inside the frame.
 function olderPinsMessage(pinPath: string, continuation: boolean): string {
   const head =
-    'NOT verified - the session pins were written by an older usabl, so usabl cannot tell whether ' +
+    'NO PASS - the session pins were written by an older usabl, so usabl cannot tell whether ' +
     'guarded policy files changed during this session.';
   const steps =
     'review the guarded policy files changed since the session started, then delete the pin file named ' +
@@ -913,7 +914,7 @@ function configBlockMessage(
   error: string | null,
   guardedPaths: readonly string[] = [],
 ): string {
-  const lines = [`NOT verified - approval required: ${CONFIG_PROBLEM_LINES[problem]}`];
+  const lines = [`NO PASS - approval required: ${CONFIG_PROBLEM_LINES[problem]}`];
   if (continuation) {
     lines.push('usabl let this stop through without blocking again (continuation already active).');
   }
@@ -945,7 +946,7 @@ function configBlockMessage(
  */
 function guardFailureMessage(error: string, continuation: boolean): string {
   const lines = [
-    'NOT verified - approval required: usabl could not tell whether guarded policy files changed, because the ' +
+    'NO PASS - approval required: usabl could not tell whether guarded policy files changed, because the ' +
       'guard failed (the error is under "error" in the untrusted text below), so usabl checked nothing on this stop.',
   ];
   if (continuation) {
@@ -969,11 +970,11 @@ function refusedSessionMessage(refused: SavedSessionRefused, continuation: boole
   const noFolder = refused.refusal === 'not-a-folder';
   const remove = noFolder || refused.refusal === 'dead-link';
   const lines = [
-    `NOT verified - ${
+    `NO PASS - ${
       noFolder
         ? 'something other than a real folder is where usabl keeps the saved session, so usabl'
         : `usabl did not use ${variable ? `the session file ${STORAGE_STATE_ENV_VAR} names` : `the saved session at ${SESSION_STATE_PATH}`}, so it`
-    } loaded no page, checked nothing on this stop, and saved no receipt. Signed out, a screen behind a sign-in shows ` +
+    } loaded no page, checked nothing on this stop, and saved no run record. Signed out, a screen behind a sign-in shows ` +
       'another page, which proves nothing about this change.',
     `Why: ${refused.message}`,
   ];
@@ -1023,7 +1024,7 @@ async function guarded<T>(step: () => Promise<T>): Promise<T> {
 
 // The note for a repository that has no usabl config in the working tree or in the last commit.
 const NOT_CONFIGURED_HEAD =
-  'NOT verified - usabl is not configured here: this repository has no usabl.config.json in the working tree or in the last commit, so usabl checked nothing on this stop.';
+  'NO PASS - usabl is not configured here: this repository has no usabl.config.json in the working tree or in the last commit, so usabl checked nothing on this stop.';
 const NOT_CONFIGURED_NEXT =
   'Next: run usabl init to set usabl up in this repository, or ignore this note if the repository does not use usabl.';
 const NOT_CONFIGURED_MESSAGE = `${NOT_CONFIGURED_HEAD} ${NOT_CONFIGURED_NEXT}`;
@@ -1041,7 +1042,7 @@ const NOT_CONFIGURED_UNCOMPARED_MESSAGE =
  */
 function olderThanSetupMessage(branch: string, continuation: boolean): string {
   const text = olderThanSetupLines('nothing on this stop', 'stop again');
-  const lines = [`NOT verified - ${text.head}`];
+  const lines = [`NO PASS - ${text.head}`];
   if (continuation) {
     lines.push('usabl let this stop through without blocking again (continuation already active).');
   }
@@ -1074,7 +1075,7 @@ async function emitOlderThanSetup(
 function outsideWorkTreeMessage(folder: string): string {
   return framedMessage(
     [
-      'NOT verified - the stop hook ran in a folder outside any git work tree, or git could not run there ' +
+      'NO PASS - the stop hook ran in a folder outside any git work tree, or git could not run there ' +
         '(the folder is under "folder" in the untrusted text below), so it could not find the repository and ' +
         'checked nothing on this stop. usabl is not blocking this stop.',
       'Next: run usabl check from the project root before you call this change accessible.',
@@ -1295,15 +1296,15 @@ function receiptDebtProblem(receiptDebt: string | undefined, debt: SessionDebt):
   if (debt.stored === undefined) {
     return receiptDebt !== undefined && readAcceptedDebt(receiptDebt) !== null
       ? null
-      : 'the receipt does not record an accepted debt usabl can read, and this session has not pinned the accepted ' +
+      : 'the run record does not record an accepted debt usabl can read, and this session has not pinned the accepted ' +
           'debt yet, so this stop runs the check to pin it';
   }
   if (receiptDebt === undefined) {
-    return 'the receipt does not record the accepted debt its run judged with, so usabl cannot compare it with the session pins';
+    return 'the run record does not record the accepted debt its run judged with, so usabl cannot compare it with the session pins';
   }
   return judgeAcceptedDebt(debt.stored, receiptDebt).kind === 'kept'
     ? null
-    : 'the receipt was minted under more accepted debt than this session pinned, or under debt usabl cannot compare with the pin';
+    : 'the run record was minted under more accepted debt than this session pinned, or under debt usabl cannot compare with the pin';
 }
 
 async function verifyStoredReceipt(
@@ -1317,16 +1318,16 @@ async function verifyStoredReceipt(
 ): Promise<{ verified: boolean; details: string; notice: string | null; acceptedDebt: string | null }> {
   const receipt = await loadReceipt(ports.fs);
   if (receipt === null) {
-    return { verified: false, details: 'no local receipt found', notice: null, acceptedDebt: null };
+    return { verified: false, details: 'no local run record found', notice: null, acceptedDebt: null };
   }
   // A receipt judged against another tip of the trusted branch, or against none when this stop judges
   // one, does not stand for what CI judges now, such as after a fetch moved the tip on.
   if ((receipt.mainTip ?? null) !== mainTip) {
     return {
       verified: false,
-      details: 'receipt mismatch in mainTip',
+      details: 'run record mismatch in mainTip',
       notice: receiptNotUsedNotice(
-        ['the receipt was judged against another tip of the trusted branch than this stop judges against, so this stop runs the check'],
+        ['the run record was judged against another tip of the trusted branch than this stop judges against, so this stop runs the check'],
         ['mainTip'],
       ),
       acceptedDebt: receipt.acceptedDebt ?? null,
@@ -1348,7 +1349,7 @@ async function verifyStoredReceipt(
       const fields = problems.map((problem) => problem.field);
       return {
         verified: false,
-        details: `receipt mismatch in ${fields.join(', ')}`,
+        details: `run record mismatch in ${fields.join(', ')}`,
         notice: receiptNotUsedNotice(problems.map((problem) => problem.reason), fields),
         acceptedDebt,
       };
@@ -1357,7 +1358,7 @@ async function verifyStoredReceipt(
   }
   return {
     verified: false,
-    details: `receipt mismatch in ${verification.failedFields.join(', ') || 'unknown field'}`,
+    details: `run record mismatch in ${verification.failedFields.join(', ') || 'unknown field'}`,
     notice: receiptNotUsedNotice(receiptFailureReasons(receipt, verification.failedFields, deps.clock(), config), verification.failedFields),
     acceptedDebt,
   };
@@ -1374,7 +1375,7 @@ function receiptNotUsedNotice(reasons: readonly string[], failedFields: readonly
     return null;
   }
   return (
-    'Note: The stored receipt for this tree did not verify, so this stop ran a full check instead of using it. ' +
+    'Note: The stored run record for this tree did not verify, so this stop ran a full check instead of using it. ' +
     `Why: ${reasons.map((reason) => boundField(reason, 'gapReason')).join('; ')}.`
   );
 }
@@ -1836,10 +1837,10 @@ function ownRepositoryNote(ports: StopHookRunnerPorts): string | null {
  */
 function notRegularMessage(paths: readonly string[], continuation: boolean): string {
   const head =
-    `NOT verified - usabl did not read ${paths.length} path(s) in this repository, named under "not regular files" in the ` +
+    `NO PASS - usabl did not read ${paths.length} path(s) in this repository, named under "not regular files" in the ` +
     'untrusted text below, because each is not a regular file: it may be a named pipe, a device, or a socket. A read of a ' +
     'pipe waits until something writes to it, which would hold this stop past its time limit. Nothing is proven about ' +
-    'this change, and no receipt was saved.';
+    'this change, and no run record was saved.';
   const fix = 'replace each one with a regular file, or remove it, then stop again.';
   const next = continuation
     ? `usabl let this stop through without blocking again (continuation already active). Next: ${fix}`
@@ -1858,23 +1859,12 @@ interface AllowText {
   quiet?: boolean;
 }
 
-/**
- * Whether a decision allow is a quiet one: the gate verified the change, or the run was idle.
- * The idle line is usabl's own words and ends "You may stop.". An idle run with diverged guarded
- * policy that was let through on a continuation opens with the same verdict word, but it says
- * NOT verified and ends in the untrusted frame, so it is never quiet.
- */
-function isQuietDecision(result: Result, message: string): boolean {
-  if (result.verdict === 'verified') {
-    return message.startsWith('VERIFIED');
-  }
-  return (
-    result.verdict === null &&
-    result.coverage.nothingToCheck === true &&
-    message.startsWith('NO VERDICT: IDLE') &&
-    message.endsWith('You may stop.') &&
-    !message.includes('NOT verified')
-  );
+// A notice in the decision itself also needs to reach the person on a quiet host.
+function isQuietDecision(result: Result, ctx: HookContext): boolean {
+  if (result.exitCode !== 0 || result.dirtyGuardedPaths.length > 0) return false;
+  if (ctx.guardDivergedPaths?.length || result.coverage.excludedFiles?.length) return false;
+  if (result.verdict === 'verified') return !result.floorUnconfirmed?.length && screenNotes(result).length === 0;
+  return result.verdict === null && result.coverage.nothingToCheck === true;
 }
 
 /**
@@ -2308,7 +2298,7 @@ async function runStopChecks(
     }
     if (bypass.taken) {
       // One-shot bypass is loud so temporary overrides cannot become sticky silent greens.
-      await emitProtocolAllow(ports, { message: 'NOT verified - BYPASS consumed for this stop only.' }, options);
+      await emitProtocolAllow(ports, { message: 'NO PASS - BYPASS consumed for this stop only.' }, options);
       return 0;
     }
 
@@ -2617,7 +2607,7 @@ async function runStopChecks(
         ...(noTrustedBranch ? { noTrustedBranch: true } : {}),
       }, scope.baseRevision, debt, scope.mainTip).catch(() => ({
         verified: false,
-        details: 'the stored receipt could not be checked',
+        details: 'the stored run record could not be checked',
         notice: null,
         acceptedDebt: null,
       }));
@@ -2757,7 +2747,7 @@ async function runStopChecks(
     const allowNotices = [...notices, ...advisoryAllowNotice(result, checkCommand)];
     await emitProtocolAllow(
       ports,
-      { message: decision.message, notices: allowNotices, quiet: isQuietDecision(result, decision.message) },
+      { message: decision.message, notices: allowNotices, quiet: isQuietDecision(result, ctx) },
       options,
     );
     return 0;
@@ -2801,7 +2791,7 @@ async function runStopChecks(
 function hookErrorMessage(error: string, checkCommand: CheckCommand): string {
   return framedMessage(
     [
-      'NOT verified - stop hook error: the hook failed before it reached a verdict, so it proved nothing ' +
+      'NO PASS - stop hook error: the hook failed before it reached a verdict, so it proved nothing ' +
         'about this change. usabl is not blocking this stop. The error is under "error" in the untrusted text below.',
       `Next: run ${checkCommand}, or check the change by hand, before you call this change accessible.`,
     ],
@@ -2812,14 +2802,14 @@ function hookErrorMessage(error: string, checkCommand: CheckCommand): string {
 // The note for hook input that is not JSON. The hook cannot tell what sent it, so it names both
 // hook files and the commands that check the wiring and the change.
 const INVALID_INPUT_MESSAGE =
-  'NOT verified - the stop hook got input it could not read, so the stop went through and nothing was checked on this stop. ' +
+  'NO PASS - the stop hook got input it could not read, so the stop went through and nothing was checked on this stop. ' +
   'Next: check the hook command in .claude/settings.json or .cursor/hooks.json, run usabl doctor, ' +
   'and run usabl check before you call this change accessible.';
 
 // The same note in Codex mode. The --codex flag says Codex sent it, so it names Codex's file, and
 // says that a changed hook needs trust again, since Codex skips it without a word until then.
 const CODEX_INVALID_INPUT_MESSAGE =
-  'NOT verified - the stop hook got input it could not read, so the stop went through and nothing was checked on this stop. ' +
+  'NO PASS - the stop hook got input it could not read, so the stop went through and nothing was checked on this stop. ' +
   'Next: check the hook command in .codex/hooks.json, run usabl doctor, ' +
   'and run usabl check before you call this change accessible. ' +
   'If you change the hook, Codex skips it until each developer trusts it again with /hooks in Codex.';

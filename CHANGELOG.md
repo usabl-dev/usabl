@@ -8,10 +8,15 @@
   terminal. Redirected logs, JSON, the self-check and the Stop hook get no progress lines.
   Each line reports what automated checks observed, including any recorded or waived
   accessibility barriers. It flags undecided checks, gaps and known limits. The final report
-  says what blocks. Standard output, exit codes, receipts and baseline files stay the same.
+  says what blocks. Exit codes, run records and baseline files stay the same.
 
 ### Changed
 
+- Pass reports name known and waived accessibility barriers and checks that still need a person.
+  **Check by hand** lists steps for the screens in the report. Regressions and coverage gaps
+  include a shorter reminder, as do policy approvals with a clear accessibility result.
+  Reinstalling updates the 0.3.1 report wording and keeps the trusted Codex command.
+  JSON keeps its verdict values and adds optional screen counts.
 - The CLI now handles `init`, `baseline`, `install`, `session`, and `check` in separate
   internal modules. Terminal output and exit codes stay the same.
 - The terminal report, the pull request comment, the Stop hook, and the self-check name the element

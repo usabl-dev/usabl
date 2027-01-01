@@ -102,7 +102,7 @@ describe.skipIf(!CAN_RUN)('an fsmonitor program that swaps the file during the c
     const repo = await makeRepository(work, 'swap-stop', BROKEN);
     const log = await plantSwap(repo);
     const answer = await stopInProcess(repo);
-    expect(answer.reason ?? '', JSON.stringify(answer)).not.toContain('VERIFIED');
+    expect(answer.reason ?? '', JSON.stringify(answer)).not.toContain('No new accessibility barriers found by automated checks.');
     expect(answer.decision, JSON.stringify(answer)).toBe('block');
     expect(answer.reason).toMatch(/^REGRESSION \(exit 1\)/u);
     expect(await readFile(log, 'utf8'), 'runs of the planted fsmonitor').toBe('');
@@ -114,7 +114,7 @@ describe.skipIf(!CAN_RUN)('an fsmonitor program that swaps the file during the c
     const log = await plantSwap(repo);
     const ran = await checkInProcess(repo);
     expect(ran.code, ran.text).toBe(1);
-    expect(ran.text).not.toContain('VERIFIED');
+    expect(ran.text).not.toContain('No new accessibility barriers found by automated checks.');
     expect(await readFile(log, 'utf8'), 'runs of the planted fsmonitor').toBe('');
   });
 });

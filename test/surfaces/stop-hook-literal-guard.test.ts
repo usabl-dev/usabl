@@ -70,7 +70,7 @@ const REQUIREMENT = [
   '',
 ].join('\n');
 
-const FAST_PATH = 'stored receipt, not re-scanned';
+const FAST_PATH = 'Stored run record (exit 0, not re-scanned';
 const NOTHING_TO_CHECK = 'nothing to check';
 
 let repo = '';
@@ -212,7 +212,7 @@ describe('a new untracked file in a requirements folder named with glob syntax',
       const next = await stop();
       expect(next.stderr).not.toContain(FAST_PATH);
       expect(next.stderr).not.toContain(NOTHING_TO_CHECK);
-      expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+      expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
       const block = blockOf(next.stdout);
       expect(block.decision).toBe('block');
       expect(block.reason).toContain(`${name}/new.txt`);
@@ -229,7 +229,7 @@ describe('a new untracked file in a requirements folder named with glob syntax',
     await write('reqs[1]/.hidden/new.txt', 'notes\n');
     const next = await stop('{"session_id":"s1"}', pins);
     expect(next.stderr).not.toContain(FAST_PATH);
-    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
     const block = blockOf(next.stdout);
     expect(block.decision).toBe('block');
     expect(block.reason).toContain('reqs[1]/.hidden/new.txt');
@@ -252,7 +252,7 @@ describe('an honest repository with a requirements folder named with glob syntax
     await verifiedStop();
     await write('Reqs[1]/new.txt', 'notes\n');
     const next = await stop();
-    expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+    expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
     const block = blockOf(next.stdout);
     expect(block.decision).toBe('block');
     expect(block.reason).toContain('Reqs[1]/new.txt');
@@ -263,7 +263,7 @@ describe('an honest repository with a requirements folder named with glob syntax
 async function expectGuardedBlock(name: string, input = '{}', pins = memoryPinStore()): Promise<void> {
   const next = await stop(input, pins);
   expect(next.stderr).not.toContain(FAST_PATH);
-  expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+  expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
   const block = blockOf(next.stdout);
   expect(block.decision).toBe('block');
   expect(block.reason).toContain(name);

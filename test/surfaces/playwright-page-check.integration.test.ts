@@ -104,8 +104,10 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('checkPage on a live Play
   it('returns verified for an accessible page', async () => {
     const { context, page } = await openPage(CLEAN_HTML);
     try {
+      await page.setViewportSize({ width: 934, height: 715 });
       const result = await checkPage(page, { tabCap: 10 });
 
+      expect(result.summary).toMatch(/1 screen as loaded, 934 × 715, axe-core \d+\.\d+\.\d+\./);
       expect(result.failures).toEqual([]);
       expect(result.verdict).toBe('verified');
     } finally {

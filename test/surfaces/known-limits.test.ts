@@ -67,14 +67,14 @@ const STALE_ONLY = result([screen('settings', [STALE])]);
 describe('a known limit on every surface', () => {
   it('says so in the terminal summary verdict line, and lists the region', () => {
     const text = formatSummary(LIMITED);
-    expect(text).toContain('VERIFIED (exit 0, with known limits)');
-    expect(text).toContain('No new accessibility barrier blocks this change. Parts your team listed as known limits were not checked.');
+    expect(text).toContain('No new accessibility barriers found by automated checks. (exit 0, with known limits)');
+    expect(text).toContain('Parts your team listed as known limits were not checked.');
     expect(text).toContain(`settings: ${UNREAD_REGION_NOTE_REF}: ${LIMIT.reason}`);
   });
 
   it('says so in the pull request comment heading, and lists the region', () => {
     const comment = projectPrComment(LIMITED);
-    expect(comment).toContain('## usabl report: VERIFIED, with known limits\n');
+    expect(comment).toContain('## usabl report: No new accessibility barriers found by automated checks. (with known limits)\n');
     expect(comment.slice(comment.indexOf('### Disclosed, does not block'))).toContain('a frame from https://chat.example.com');
   });
 
@@ -111,9 +111,9 @@ describe('a known limit on every surface', () => {
   });
 
   it('never calls a stale listing a known limit, on any surface', () => {
-    expect(formatSummary(STALE_ONLY)).toContain('VERIFIED (exit 0)');
+    expect(formatSummary(STALE_ONLY)).toContain('No new accessibility barriers found by automated checks. (exit 0)');
     expect(formatSummary(STALE_ONLY)).not.toContain('with known limits');
-    expect(projectPrComment(STALE_ONLY)).toContain('## usabl report: VERIFIED\n');
+    expect(projectPrComment(STALE_ONLY)).toContain('## usabl report: No new accessibility barriers found by automated checks.\n');
     expect(projectPrComment(STALE_ONLY)).not.toContain('with known limits');
     expect(projectOverlay(STALE_ONLY).knownLimits).toBe(false);
     expect(generateKeyboardPaths(STALE_ONLY)[0]?.limits).toBeUndefined();

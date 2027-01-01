@@ -4,15 +4,16 @@
  * It must never mint verdicts or bypass gate ownership of verdict authority.
  */
 import type { OverdueDebtEntry, Result, UsablConfig } from '../contracts/index.js';
-import { assembleBoundedMessage, boundField } from '../output/bounded-text.js';
+import { AGENT_MESSAGE_BUDGET, assembleBoundedMessage, boundField, boundText, TEXT_CAPS } from '../output/bounded-text.js';
 import { wholeNumberText } from '../output/carried.js';
 import { overdueAcceptAgain, overdueFacts, overdueLabels } from '../output/debt.js';
 import { ADVISORY_HEADING, ADVISORY_SOURCE, isAdvisoryFinding, isBlockingBarrier } from '../output/disclosure.js';
 import { applyNoiseBudget, resolveNoiseBudgetDefault } from '../output/noise-budget.js';
-import { blockingCauses, describeVerdict, formatVerdictWord, LOADED_ONLY } from '../output/verdict-line.js';
+import { blockingCauses, describeVerdict, formatVerdictWord, displayedSummary, reportText } from '../output/verdict-line.js';
 import {
   advisoryLines,
   barrierLines,
+  manualMessage,
   excludedFilePieces,
   guardedFileLines,
   leftOutLine,
@@ -341,18 +342,19 @@ function verdictLine(result: Result, meaningPrefix: string, note?: string): stri
  * verdict line, never from the summary.
  */
 function summaryPiece(result: Result): string {
-  return `engine summary: ${boundField(result.summary, 'summary')}`;
+  return `engine summary: ${boundField(displayedSummary(result), 'summary')}`;
 }
 
 /**
- * The whole block message, with at most one untrusted frame.
+ * The block message frames finding details together. Manual checks use a separate
+ * frame for screen lines. The instructions and fixed guide address stay outside.
  *
  * It opens with the verdict word and exit code, what the verdict means, and the next step, so a
  * model reads the decision before any detail. The trusted engine scaffold stays outside the
  * frame: those opening lines, the guarded-file lines when policy files changed, the headline of
  * each blocking item with its checked status, severity, and count, and the show-all hint. An item
  * is an accessibility barrier or a check usabl could not decide, and its headline says which.
- * Every value the Result carried goes inside one frame, each with a short inline label so the
+ * The remaining details go inside the main frame, each with a short inline label so the
  * model can map evidence to cause: the gate's summary first, then the guarded file paths, then
  * each item's rule, layer, screen id, element, file, experience, and fix, and each gap detail.
  *
@@ -364,11 +366,11 @@ function summaryPiece(result: Result): string {
  * they label.
  *
  * The noise budget bounds how many groups appear, and the assembled block is never cut to
- * length. Cutting could remove the single closing marker and hand the model an unterminated
+ * length. Cutting could remove a closing marker and hand the model an unterminated
  * block of untrusted text.
  */
 function buildBlockMessage(result: Result, ctx: HookContext, config?: UsablConfig): string {
-  const scaffold = [verdictLine(result, 'NOT verified. ', decisionNote(ctx))];
+  const scaffold = [verdictLine(result, 'NO PASS. ', decisionNote(ctx))];
   const budget = resolveNoiseBudgetDefault(config);
   // The barriers this block is about are the ones the gate blocks on, by the gate's own rule.
   const gating = result.findings.filter(isBlockingBarrier);
@@ -421,7 +423,9 @@ function buildBlockMessage(result: Result, ctx: HookContext, config?: UsablConfi
   // The whole message is bounded as well as each field. Whole barriers go first, headline and
   // pieces together, then floor notices and gap lines from the end, never the opening lines, the
   // summary piece, or the guarded file piece, and the frame is rebuilt around what survives.
+  const manual = manualMessage(describeVerdict(result).report);
   return assembleBoundedMessage({
+    budget: AGENT_MESSAGE_BUDGET - manual.length,
     scaffold,
     keep,
     pieces,
@@ -430,7 +434,7 @@ function buildBlockMessage(result: Result, ctx: HookContext, config?: UsablConfi
     ...advisory,
     tailPieces,
     frame: frameUntrustedBlock,
-  });
+  }) + manual;
 }
 
 /**
@@ -476,7 +480,7 @@ export interface StoredReceiptPinState {
 // A receipt records no known limits, so a run verified with known limits would read on the fast
 // path as a plain verified. usabl check always scans, so it shows them.
 const STORED_RECEIPT_LIMITS =
-  'A stored receipt does not record known limits, so any the scan had are not shown here; run usabl check to see them.';
+  'A stored run record does not record known limits, so any the scan had are not shown here; run usabl check to see them.';
 
 /**
  * The allow line for a stored receipt that still matches the working tree. The stop hook prints
@@ -499,14 +503,15 @@ export function formatStoredReceiptAllow(
   const notes = passNotes(pins);
   const note = notes === undefined ? '' : `, ${notes}`;
   const pinClause = pins.pinsCompared ? ' Guarded policy files match the session pins.' : '';
+  const report = reportText(null);
   const line =
-    `VERIFIED (exit 0, stored receipt, not re-scanned${note}): this result comes from a stored receipt. ` +
-    'usabl did not scan this change again on this stop. The receipt matches this tree, the committed policy, the engine, and the scanners.' +
-    `${pinClause} ${STORED_RECEIPT_LIMITS} You may stop. On the scan behind the receipt, ${LOADED_ONLY}`;
+    `${report.headline} (exit 0, not re-scanned${note}). No blocking accessibility barriers on that scan. ` +
+    'usabl did not scan this change again on this stop. The run record matches this tree, the committed policy, the engine, and the scanners.' +
+    `${pinClause} ${STORED_RECEIPT_LIMITS} You may stop.${manualMessage(report)}`;
   return assembleBoundedMessage({
     scaffold: [line],
     keep: 1,
-    pieces: [`receipt sourceTree: ${boundField(scrubString(String(sourceTree)), 'receipt')}`],
+    pieces: [`run record sourceTree: ${boundField(scrubString(String(sourceTree)), 'receipt')}`],
     keepPieces: 1,
     frame: frameUntrustedBlock,
   });
@@ -541,7 +546,7 @@ function divergedPolicyDecision(result: Result, diverged: string[], ctx: HookCon
   const continuation = ctx.stopHookActive;
   const verdict = describeVerdict(result);
   const opening =
-    `${formatVerdictWord(verdict, decisionNote(ctx))}: NOT verified. ` +
+    `${formatVerdictWord(verdict, decisionNote(ctx))}: NO PASS. ` +
     (continuation ? 'usabl let this stop through without blocking again (continuation already active). ' : '') +
     `Guarded policy files changed, so this change needs approval whatever the run found. The run said: ${verdict.meaning}`;
   // approvalOnly names no check, so the check this wording set takes does not matter here.
@@ -584,7 +589,7 @@ export function evaluateStopDecision(
   if (safe.verdict === 'verified') {
     const sourceTree = safe.receipt?.sourceTree;
     const verdict = describeVerdict(safe);
-    const line = `${formatVerdictWord(verdict, passNote)}: the gate verified this change. You may stop. ${LOADED_ONLY}`;
+    const line = `${formatVerdictWord(verdict, passNote)}\n${verdict.meaning} You may stop.${manualMessage(verdict.report)}`;
     // A verified run is where the floor notice matters most: floored debt on a screen whose
     // content may not have mounted. It does not change the decision. It travels with it, framed.
     // Provider notes travel with it the same way, after the floor notices, and the excluded files
@@ -595,7 +600,11 @@ export function evaluateStopDecision(
     }
     // The receipt's source tree is carried by the Result, so it is a piece inside the frame like
     // every other carried string, not part of the line usabl speaks in.
-    const pieces = sourceTree === undefined ? [] : [`receipt sourceTree: ${boundField(String(sourceTree), 'receipt')}`];
+    // Keep full tree IDs. For an oversized value, leave room for the omission
+    // notice and the instructions a person needs after the scan.
+    const tree = String(sourceTree);
+    const limit = tree.length > TEXT_CAPS.receipt ? 16 : TEXT_CAPS.receipt;
+    const pieces = sourceTree === undefined ? [] : [`run record sourceTree: ${boundText(tree, limit)}`];
     return {
       block: false,
       message: assembleBoundedMessage({
@@ -661,7 +670,7 @@ export function evaluateStopDecision(
     // printed, and the gate's summary goes inside the frame. While continuation is already active
     // the stop goes through once, marked NOT verified, as for every other blocking state, so the
     // model is not looped.
-    const opening = `${unrecognized.word}: NOT verified. ${
+    const opening = `${unrecognized.word}: NO PASS. ${
       ctx.stopHookActive ? 'usabl let this stop through without blocking again (continuation already active). ' : ''
     }${unrecognized.meaning}`;
     return {
@@ -689,10 +698,11 @@ export function evaluateStopDecision(
     const scaffold = [
       verdictLine(
         safe,
-        'NOT verified. usabl let this stop through without blocking again (continuation already active). ',
+        'NO PASS. usabl let this stop through without blocking again (continuation already active). ',
         decisionNote(ctx),
       ),
     ];
+    const manual = manualMessage(describeVerdict(safe).report);
     const step = chooseNextStep(safe, continuationSteps(check));
     if (step !== undefined) {
       scaffold.push(step);
@@ -712,10 +722,10 @@ export function evaluateStopDecision(
         keep: scaffold.length,
         pieces,
         keepPieces: pieces.length,
-        // The floor notices travel with the stop here too, inside the frame, after the summary.
+        budget: AGENT_MESSAGE_BUDGET - manual.length,
         tailPieces: [...unconfirmedPieces(safe), ...notePieces(safe), ...excludedFilePieces(safe)],
         frame: frameUntrustedBlock,
-      }),
+      }) + manual,
     };
   }
 

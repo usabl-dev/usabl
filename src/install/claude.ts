@@ -9,7 +9,7 @@
  */
 import { CLAUDE_STOP_TIMEOUT_SECONDS, MIN_HOST_TIMEOUT_SECONDS, parseTimeoutSeconds, STOP_HOOK_TIMEOUT_ENV } from '../surfaces/stop-hook-deadline.js';
 import type { InstallFs, InstallResult } from './index.js';
-import { LEGACY_USABL_RUN, USABL_NOT_INSTALLED_LINE, USABL_RUN } from './usabl-command.js';
+import { previousHookText, LEGACY_USABL_RUN, USABL_NOT_INSTALLED_LINE, USABL_RUN } from './usabl-command.js';
 
 export const CLAUDE_SETTINGS_PATH = '.claude/settings.json';
 
@@ -38,9 +38,9 @@ export function stopHookCommand(seconds: number): string {
 // The Stop hook command usabl writes.
 export const STOP_HOOK_COMMAND = stopHookCommand(CLAUDE_STOP_TIMEOUT_SECONDS);
 
-// The command the previous release wrote. It sets no limit, and its hook had no timeout, so the
+// The command before timeout support. It sets no limit, and its hook had no timeout, so the
 // runner cannot know Claude Code's limit. It is usabl's own, so a reinstall rewrites it.
-export const PREVIOUS_STOP_HOOK_COMMAND = STOP_HOOK_RUN;
+export const PREVIOUS_STOP_HOOK_COMMAND = previousHookText(STOP_HOOK_RUN);
 
 // The command earlier releases wrote. It is usabl's own, so a reinstall rewrites it, and doctor
 // reports it as a security drift: npx downloads whatever holds the name usabl when it is missing.
@@ -54,7 +54,7 @@ export const LEGACY_STOP_HOOK_COMMAND = `${LEGACY_USABL_RUN} stop-hook`;
 // stays here, next to classifyStop, rather than being re-derived inside doctor. remove-download is
 // the normalize case where the usabl hook is the old npx form, which doctor reports as a security
 // drift. timeout is a usabl hook whose time limit usabl cannot plan to; timeoutProblem says why.
-export type UpdateReason = 'add-missing' | 'normalize' | 'remove-download' | 'timeout';
+export type UpdateReason = 'add-missing' | 'normalize' | 'remove-download' | 'timeout' | 'report';
 
 /**
  * Why usabl cannot plan to a usabl Stop hook's time limit.
@@ -126,7 +126,8 @@ export function stopHookCommandLimit(command: string): number | null {
   }
   const rest = command.slice(prefix.length);
   const space = rest.indexOf(' ');
-  if (space < 0 || rest.slice(space + 1) !== STOP_HOOK_RUN) {
+  const run = rest.slice(space + 1);
+  if (space < 0 || (run !== STOP_HOOK_RUN && run !== PREVIOUS_STOP_HOOK_COMMAND)) {
     return null;
   }
   const text = rest.slice(0, space);
@@ -359,7 +360,9 @@ export async function planClaude(fs: InstallFs): Promise<ClaudePlan> {
         ? 'remove-download'
         : timeoutProblem !== null
           ? 'timeout'
-          : 'normalize';
+          : typeof owned?.['command'] === 'string' && owned['command'].trim().endsWith(PREVIOUS_STOP_HOOK_COMMAND)
+            ? 'report'
+            : 'normalize';
   if (counts.usabl > 0) {
     rewriteUsablCommands(updatedStop);
   } else {
@@ -416,7 +419,9 @@ export async function writeClaude(fs: InstallFs, plan: ClaudePlan): Promise<Inst
     const why =
       plan.reason === 'remove-download'
         ? ` The old hook ran "${LEGACY_STOP_HOOK_COMMAND}", which downloads a package when usabl is not installed. The new one never downloads.`
-        : '';
+        : plan.reason === 'report'
+          ? ' Updated the 0.3.1 notice for a hook that could not run.'
+          : '';
     return {
       exitCode: 0,
       action: 'written',

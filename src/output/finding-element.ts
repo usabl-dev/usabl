@@ -24,7 +24,7 @@ export const MAX_GROUP_ELEMENTS = 5;
 
 const NO_NAME = 'no accessible name';
 const NAME_NOT_RECORDED = 'accessible name not recorded by this check';
-const UNKNOWN_SOURCE = 'not known. usabl could not tell which file this element comes from.';
+const UNKNOWN_SOURCE = 'not known. usabl could not find the file for this element.';
 const INFERRED_SOURCE = 'inferred from the changed files';
 
 /**

@@ -155,7 +155,7 @@ describe('the Stop hook when the guard itself fails', () => {
     ['the guard check', (call: number) => call === 1],
     ['the session pins', (call: number) => call === 2],
   ] as const) {
-    it(`blocks once when ${label} fails, then lets the continuation through marked NOT verified`, async () => {
+    it(`blocks once when ${label} fails, then lets the continuation through marked NO PASS`, async () => {
       const stdout: string[] = [];
       const stderr: string[] = [];
       await runStopHookFromStdin(
@@ -177,7 +177,7 @@ describe('the Stop hook when the guard itself fails', () => {
       );
       expect(again.join('')).not.toContain('"decision":"block"');
       const text = againErr.join('');
-      expect(text).toContain('NOT verified');
+      expect(text).toContain('NO PASS');
       expect(text).toContain('continuation already active');
       expect(text).not.toContain('stop hook error');
     });
@@ -303,8 +303,8 @@ describe('the Stop hook when the stored receipt cannot be checked', () => {
       const out = await stop(read, deps, result({}));
       expect(out.engineRan).toBe(true);
       expect(out.stdout).not.toContain('"decision":"block"');
-      expect(out.stderr).toContain('VERIFIED');
-      expect(out.stderr).not.toContain('stored receipt');
+      expect(out.stderr).toContain('No new accessibility barriers found by automated checks.');
+      expect(out.stderr).not.toContain('stored run record');
       expect(out.stderr).not.toContain('could not tell whether guarded policy files changed');
     });
 

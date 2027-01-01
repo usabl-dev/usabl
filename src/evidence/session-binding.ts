@@ -37,10 +37,10 @@ export function isSessionHash(value: unknown): value is string {
  * either side is never a match, so a receipt from before this binding costs one full run.
  */
 export function receiptSessionProblem(recorded: string | undefined, current: string | null | undefined): string | null {
-  if (recorded === undefined) return 'the receipt does not record which session its run used';
-  if (current === undefined || current === null) return 'usabl cannot tell whether this stop has the session the receipt was saved with';
+  if (recorded === undefined) return 'the run record does not record which session its run used';
+  if (current === undefined || current === null) return 'usabl cannot tell whether this stop has the session the run record was saved with';
   if (recorded === current) return null;
-  if (recorded === NO_SESSION) return 'the receipt was saved by a run with no session, and this stop has one';
-  if (current === NO_SESSION) return 'the receipt was saved by a run with a session, and this stop has none';
-  return 'the receipt was saved by a run with another session than the one this stop has';
+  if (recorded === NO_SESSION) return 'the run record was saved by a run with no session, and this stop has one';
+  if (current === NO_SESSION) return 'the run record was saved by a run with a session, and this stop has none';
+  return 'the run record was saved by a run with another session than the one this stop has';
 }

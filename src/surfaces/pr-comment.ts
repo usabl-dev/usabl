@@ -32,7 +32,7 @@ import {
   resolveNoiseBudgetDefault,
   type CollapsedFindingGroup,
 } from '../output/noise-budget.js';
-import { describeVerdict, formatVerdictWord, LOADED_ONLY } from '../output/verdict-line.js';
+import { ACCESSIBILITY_CLEAR, describeVerdict, formatVerdictWord, reportText } from '../output/verdict-line.js';
 import {
   scrubPublishedResult,
   scrubString,
@@ -241,7 +241,7 @@ function framedLine(piece: FramedPiece): string {
 }
 
 const HEADLINE: Record<Verdict, string> = {
-  verified: 'VERIFIED',
+  verified: ACCESSIBILITY_CLEAR,
   regression: 'REGRESSION',
   not_covered: 'NOT COVERED',
   approval_required: 'APPROVAL REQUIRED',
@@ -390,10 +390,10 @@ function renderAccessibilitySplit(result: Result): string[] {
 function renderReceipt(result: Result): string[] {
   if (result.receipt === null) {
     // Receipts are verified-only evidence. Missing receipt must never look like a pass.
-    return ['_No receipt: run was not verified._'];
+    return ['_No run record for this result._'];
   }
   return [
-    '### Receipt',
+    '### Run record',
     `- sourceTree: ${inlineCode(carriedWord(result.receipt.sourceTree, 'receipt'))}`,
     `- policyHash: ${inlineCode(carriedWord(result.receipt.policyHash, 'receipt'))}`,
     `- runnerVersion: ${inlineCode(carriedWord(result.receipt.runnerVersion, 'receipt'))}`,
@@ -421,7 +421,7 @@ function renderConformance(result: Result): string[] {
   // which counts are computed and which are read is not a property a reader of this line can see,
   // and the next count added here should not have to know the difference.
   const lines = [
-    '### Conformance summary',
+    '### Result summary',
     `- schemaVersion: ${inlineCode(carriedWord(result.schemaVersion, 'receipt'))}`,
     // The headline is the count of what is listed below. The split follows in parentheses, and
     // only when there is something new, because "(0 failing, 0 unconfirmed)" on a clean run is
@@ -1467,11 +1467,22 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
 
   // Every section is printed for a real verdict, "none" included: under a real verdict an empty
   // section is a fact about the run, where under no verdict it would read as a clean one.
+  const report = safe.verdict === 'approval_required' && safe.accessibilityVerdict === 'verified'
+    ? reportText(safe)
+    : describeVerdict(safe).report;
+  const manual = report ? [
+    '', '### ' + report.heading,
+    ...(report.screens.length ? [UNTRUSTED_FRAME_START,
+      ...report.screens.map(line => 'Screen: ' + inlineCode(line)), UNTRUSTED_FRAME_END, ''] : []),
+    ...report.checks.map(line => '- ' + line),
+    '', '[How to check by hand](' + report.guide + ')',
+  ] : [];
   const parts: CommentPart[] = [
     fixed([
       COMMENT_MARKER,
-      projectHeadline(safe.verdict, hasKnownLimits(safe), approvalReasons(safe).requirementsUnloaded),
-      ...(safe.verdict === 'verified' ? ['', LOADED_ONLY] : []),
+      ...(report?.headline
+        ? ['## usabl report: ' + report.headline + (hasKnownLimits(safe) ? ' (with known limits)' : ''), '', ...report.details, ...manual]
+        : [projectHeadline(safe.verdict, hasKnownLimits(safe), approvalReasons(safe).requirementsUnloaded)]),
       ...renderAccessibilitySplit(safe),
       ...additionalScreenNotice(safe.coverage),
       ...renderJudge(safe),
@@ -1484,6 +1495,7 @@ export function projectPrCommentWithin(result: Result, config: UsablConfig | und
     blank,
     ...optional(renderFloorUnconfirmed(safe)),
     renderCoverageGaps(safe),
+    ...(!report?.headline && manual.length ? [fixed(manual)] : []),
     ...optional(renderNotes(safe)),
     ...optional(renderExcludedFiles(safe)),
     blank,

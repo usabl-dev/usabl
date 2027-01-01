@@ -143,14 +143,14 @@ export interface DocsOptions {
 
 /**
  * Runs the engine and projects its doc artifacts. This is a generator: the caller always exits 0
- * and nothing here reads or writes a verdict. Whole-app mode only widens the changed set run()
+ * and only the HTML report displays the verdict text. Whole-app mode only widens the changed set run()
  * plans from. Honesty still comes from receipt binding alone, exactly as in the per-change mode.
  */
 export async function generateDocs(
   deps: Deps,
   config: UsablConfig,
   opts: DocsOptions,
-): Promise<{ json: string; artifacts: DocArtifact[] }> {
+): Promise<{ json: string; artifacts: DocArtifact[]; result: Result }> {
   // The tree is read before the run and again after it. A file saved while the run was scanning
   // leaves the report describing code that is already gone, so the report is marked stale as soon
   // as it is printed. With no receipt, the report records the tree read before, which differs from
@@ -162,10 +162,11 @@ export async function generateDocs(
     ? await run(deps, config, { changedFiles: await wholeAppFiles(deps.fs, config) })
     : await run(deps, config);
   const currentTree = await readTree(deps);
-  return projectDocs(result, deps.requirements, {
+  const projection = projectDocs(result, deps.requirements, {
     ...(sourceTree === null ? {} : { sourceTree }),
     currentTree,
   });
+  return { ...projection, result };
 }
 
 // The working tree as a git tree id, the way the receipt records it, or null when git cannot say.

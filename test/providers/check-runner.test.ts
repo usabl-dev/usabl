@@ -1425,12 +1425,16 @@ describe('makeCheckRunner and where the address is read when a provider acts on 
 
   it('still verifies a last flow that keeps the selector', async () => {
     const { page } = await hashPage();
-    Object.assign(page, { queryAll: async () => [{ selector: 'table#clusters' }] });
+    Object.assign(page, {
+      queryAll: async () => [{ selector: 'table#clusters' }],
+      observeScreen: async () => ({ forms: 1, dialogs: 0, expandables: 0, pictures: 0, media: 0, tables: 0, width: 800, height: 600 }),
+    });
     const flow = passesOnlyAt('intake:flow-save', 'intake-flow', page, HASH_SCREEN.url);
 
     const scan = await scanWith(page, [readOnly, prober(), flow], [{ id: HASH_SCREEN.id, url: HASH_SCREEN.url, files: [], reachedWhen: 'table#clusters' }]);
 
     expect(scan.gaps).toEqual([]);
+    expect(scan.seenOnScreen?.forms).toBe(1);
     expect(scan.drafts.map((draft) => draft.rule).sort()).toEqual(['axe-rule', 'intake:flow-save-passed', 'pf-rule']);
   });
 
@@ -1677,5 +1681,30 @@ describe('makeCheckRunner page images for the docs generator', () => {
     expect(scan.gaps).toEqual([]);
     expect(scan.stops.length).toBeGreaterThan(0);
     expect('images' in scan).toBe(false);
+  });
+});
+
+describe('screen observations', () => {
+  it.each([false, true])('reads once after the checks and before close, read failure %s', async (fails) => {
+    const order: string[] = [];
+    const page = await makeScriptedPage({ activePaths: ['#first', '#first'], activeNodes: [], onClose: () => order.push('close') });
+    const counts = { forms: 1, dialogs: 0, expandables: 2, pictures: 1, media: 1, tables: 0, width: 800, height: 600 };
+    Object.assign(page, { observeScreen: async () => {
+      order.push('read');
+      if (fails) throw new Error('private message');
+      return counts;
+    } });
+    const scan = await makeCheckRunner({
+      browser: { open: async () => page, close: async () => {} },
+      providers: [{ id: 'live', layer: 'fake', capabilities: ['live'], run: async () => {
+        order.push('check');
+        return [makeDraft('checked')];
+      } }],
+      config: testConfig(), allowedCapabilities: ['live'], stepRunner: makeStepRunner(),
+    }).scan(SCREEN);
+    expect(order).toEqual(['check', 'read', 'close']);
+    expect(scan.seenOnScreen).toEqual(fails ? undefined : { ...counts, tabStops: 1 });
+    expect(scan.gaps).toEqual([]);
+    expect(scan.drafts).toHaveLength(1);
   });
 });

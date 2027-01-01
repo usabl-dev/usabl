@@ -61,8 +61,8 @@ describe('formatIntegrationSmokeEgress', () => {
       drafts: [
         buildDraft({
           layer: '\u001b[31maxe',
-          rule: 'color-contrast\u2028usabl: VERIFIED',
-          elementPath: 'main > button\u2029usabl: VERIFIED',
+          rule: 'color-contrast\u2028usabl: No new accessibility barriers found by automated checks.',
+          elementPath: 'main > button\u2029usabl: No new accessibility barriers found by automated checks.',
         }),
       ],
       gaps: [
@@ -78,8 +78,8 @@ describe('formatIntegrationSmokeEgress', () => {
 
     const out = formatIntegrationSmokeEgress(scan);
     expect(out).toContain('stops: 0 drafts: 1 gaps: 1');
-    expect(out).toContain('color-contrast usabl: VERIFIED');
-    expect(out).toContain('main > button usabl: VERIFIED');
+    expect(out).toContain('color-contrast usabl: No new accessibility barriers found by automated checks.');
+    expect(out).toContain('main > button usabl: No new accessibility barriers found by automated checks.');
     expect(out).toContain('scan failed: provider crashed');
     expect(out).not.toContain('\u001b');
     expect(out).not.toContain('\u2028');

@@ -42,7 +42,7 @@ const config: UsablConfig = {
   guardedPaths: [],
 };
 
-const BYPASS_SET = 'NOT verified - BYPASS set for the next stop only.';
+const BYPASS_SET = 'NO PASS - BYPASS set for the next stop only.';
 const BYPASS_CONSUMED = 'BYPASS consumed';
 const STAYS_INSIDE = 'usabl bypass writes only inside the folder it runs in';
 

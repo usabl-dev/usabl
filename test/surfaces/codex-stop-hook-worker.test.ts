@@ -140,7 +140,7 @@ describe('the host reaches the checks in the worker thread', () => {
     const payload = JSON.parse(stdout) as Record<string, unknown>;
     expect(Object.keys(payload)).toEqual(['systemMessage']);
     const message = String(payload['systemMessage']);
-    expect(message).toContain('NOT verified - usabl did not use session pins for this stop');
+    expect(message).toContain('NO PASS - usabl did not use session pins for this stop');
     expect(message).toContain(
       'run the hook from Codex: Codex sends session_id in its Stop hook input. Use the command usabl install --codex ' +
         'writes in .codex/hooks.json. Each stop goes without the drift comparison until then.',

@@ -38,7 +38,7 @@ const { memoryPinStore } = await import('../support/memory-pin-store.js');
 
 const posixOnly = process.platform === 'win32' ? it.skip : it;
 
-const FAST_PATH = 'stored receipt, not re-scanned';
+const FAST_PATH = 'Stored run record (exit 0, not re-scanned';
 
 let repo = '';
 let home = '';
@@ -130,7 +130,7 @@ async function verifiedStop(): Promise<void> {
 async function expectGuardedBlock(name: string): Promise<void> {
   const next = await stop();
   expect(next.stderr).not.toContain(FAST_PATH);
-  expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+  expect(next.stderr).not.toMatch(/^No new accessibility barriers found by automated checks\./mu);
   const block = blockOf(next.stdout);
   expect(block.decision).toBe('block');
   expect(block.reason).toContain(name);

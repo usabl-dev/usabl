@@ -30,7 +30,7 @@ import { SOURCE_MARKED_HEADING, sourceMarkedNotice, sourceMarkedNotObservedLine,
 import { FULL_LIST_NOTE, listFileNotes, MAX_LISTED_FILES } from './file-notes.js';
 import { NOTES_HEADING, screenNotes } from './notes.js';
 import { elementPieces, sourcePieces, type FindingPiece } from './finding-element.js';
-import { describeVerdict, formatVerdictLine, LOADED_ONLY_LINES } from './verdict-line.js';
+import { describeVerdict, formatVerdictLine, displayedSummary, manualLines, LOADED_ONLY, LOADED_ONLY_LINES } from './verdict-line.js';
 import { overdueFacts, overdueLabels, overdueNextStep, overdueWarningSentence } from './debt.js';
 
 /**
@@ -532,16 +532,20 @@ export function formatSummary(result: Result, verdictNote?: string): string {
   const lines: string[] = [];
   const verdict = describeVerdict(result);
   lines.push(`usabl: ${formatVerdictLine(verdict, verdictNote)}`);
-  lines.push(`  ${verdict.meaning}`);
-  if (result.verdict === 'verified') {
-    lines.push(...LOADED_ONLY_LINES.map((line) => `  ${line}`));
+  const report = verdict.report;
+  const manual = report ? manualLines(report).flatMap(line => line.startsWith(LOADED_ONLY)
+    ? [...LOADED_ONLY_LINES, line.slice(LOADED_ONLY.length).trim()] : [line]) : [];
+  if (report?.headline) {
+    lines.push(...[...report.details, ...manual].map(line => '  ' + line));
+  } else {
+    lines.push(`  ${verdict.meaning}`);
   }
   if (verdict.exitCode === 4) {
     lines.push('  next: run usabl check again, or check the change by hand.');
   }
   // The gate's own summary, with its counts, printed whole and labelled so it reads as the
   // gate's sentence rather than as a second verdict.
-  lines.push(`  gate summary: ${boundField(neutralizePrintedText(result.summary), 'summary')}`);
+  lines.push(`  gate summary: ${boundField(neutralizePrintedText(displayedSummary(result)), 'summary')}`);
   lines.push(...renderScreens(result));
 
   // Blocking work first, always. Recorded debt after it, never above it: a reader who has
@@ -604,10 +608,11 @@ export function formatSummary(result: Result, verdictNote?: string): string {
     lines.push(`  ${sourceMarkedNotObservedLine(notObserved.marked)}`);
   }
   if (result.receipt) {
-    lines.push(`  receipt: sourceTree ${result.receipt.sourceTree} @ ${result.receipt.mintedAt}`);
+    lines.push(`  run record: sourceTree ${result.receipt.sourceTree} @ ${result.receipt.mintedAt}`);
   }
   if (isJudgeDisclosure(result.judge)) {
     lines.push(`  judge: ${judgeLine(result.judge)}`);
   }
+  if (!report?.headline) lines.push(...manual.map(line => '  ' + line));
   return lines.join('\n');
 }

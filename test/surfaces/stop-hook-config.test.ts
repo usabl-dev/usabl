@@ -138,7 +138,7 @@ describe('Stop hook compares usabl.config.json with the last commit before it pa
     const second = harness({ working: found(CORRUPT), head: found(COMMITTED) });
     expect(await runStopHookFromStdin(stopInput(true), second.ports)).toBe(0);
     expect(second.stdout()).not.toContain('"decision":"block"');
-    expect(second.stderr()).toContain('NOT verified');
+    expect(second.stderr()).toContain('NO PASS');
     expect(second.stderr()).toContain('approval required');
     expect(second.stderr()).toContain('continuation already active');
     // The stop went through, so nothing here is a block to clear.
@@ -261,7 +261,7 @@ describe('Stop hook compares usabl.config.json with the last commit before it pa
     const frameStart = reason.indexOf('[BEGIN UNTRUSTED TEXT');
     expect(frameStart).toBeGreaterThan(0);
     expect(reason.indexOf('guarded files: .usabl-waivers.json')).toBeGreaterThan(frameStart);
-    expect(reason).not.toContain('VERIFIED');
+    expect(reason).not.toContain('No new accessibility barriers found by automated checks.');
     expect(h.engineRuns()).toBe(0);
 
     const again = harness({ working: found(EMPTY), head: found(EMPTY) });
@@ -271,7 +271,7 @@ describe('Stop hook compares usabl.config.json with the last commit before it pa
     expect(again.stdout()).not.toContain('"decision":"block"');
     expect(again.stderr()).toContain('continuation already active');
     expect(again.stderr()).toContain('guarded files: .usabl-waivers.json');
-    expect(again.stderr()).not.toContain('VERIFIED');
+    expect(again.stderr()).not.toContain('No new accessibility barriers found by automated checks.');
     expect(again.engineRuns()).toBe(0);
   });
 
@@ -327,14 +327,14 @@ describe('Stop hook compares usabl.config.json with the last commit before it pa
     expect(h.parsed).toEqual([COMMITTED]);
     expect(h.engineRuns()).toBe(1);
     expect(h.stdout()).not.toContain('"decision":"block"');
-    expect(h.stderr()).toContain('VERIFIED');
+    expect(h.stderr()).toContain('No new accessibility barriers found by automated checks.');
   });
 
   it('allows with a plain note when the repository has no usabl config at all', async () => {
     const h = harness({ working: missing, head: missing });
     await runStopHookFromStdin(stopInput(false), h.ports);
     expect(h.stdout()).not.toContain('"decision":"block"');
-    expect(h.stderr()).toContain('NOT verified');
+    expect(h.stderr()).toContain('NO PASS');
     expect(h.stderr()).toContain('usabl is not configured here');
     expect(h.stderr()).toContain('usabl init');
     expect(h.stderr()).not.toContain('stop hook error');
@@ -387,7 +387,7 @@ describe('Stop hook compares usabl.config.json with the last commit before it pa
     const h = harness({ working: found(COMMITTED), head: unreadable('git exploded') });
     await runStopHookFromStdin(stopInput(false), h.ports);
     expect(h.stdout()).not.toContain('"decision":"block"');
-    expect(h.stderr()).toContain('NOT verified - stop hook error');
+    expect(h.stderr()).toContain('NO PASS - stop hook error');
     expect(h.stderr()).toContain('git exploded');
     expect(h.engineRuns()).toBe(0);
   });
@@ -455,7 +455,7 @@ describe('Stop hook reads the config at the repository root, through the real po
 
     await runStopHookFromStdin('{}', h.ports);
     expect(h.stdout()).not.toContain('"decision":"block"');
-    expect(h.stderr()).toContain('VERIFIED');
+    expect(h.stderr()).toContain('No new accessibility barriers found by automated checks.');
     expect(h.configs).toEqual([config]);
   });
 
@@ -582,7 +582,7 @@ describe('Stop hook reads the config at the repository root, through the real po
       expect(h.base.cwd()).toBe(repo);
       await runStopHookFromStdin('{}', h.ports);
       expect(h.stdout()).not.toContain('"decision":"block"');
-      expect(h.stderr()).toContain('VERIFIED');
+      expect(h.stderr()).toContain('No new accessibility barriers found by automated checks.');
     }
   });
 
@@ -599,7 +599,7 @@ describe('Stop hook reads the config at the repository root, through the real po
     const first = realPorts(repo);
     first.ports.pins = pins;
     await runStopHookFromStdin(session(false), first.ports);
-    expect(first.stderr()).toContain('VERIFIED');
+    expect(first.stderr()).toContain('No new accessibility barriers found by automated checks.');
     expect(pins.files.size).toBe(1);
 
     git('rm', '-q', 'usabl.config.json');
@@ -664,13 +664,13 @@ describe('Stop hook reads the config at the repository root, through the real po
   function expectNoHeadFailOpen(h: ReturnType<typeof realGuardPorts>): void {
     expect(h.stdout()).not.toContain('"decision":"block"');
     const stderr = h.stderr();
-    expect(stderr.startsWith('NOT verified - stop hook error')).toBe(true);
+    expect(stderr.startsWith('NO PASS - stop hook error')).toBe(true);
     const frameStart = stderr.indexOf('[BEGIN UNTRUSTED TEXT');
     expect(frameStart).toBeGreaterThan(0);
     expect(stderr.indexOf('make a first commit')).toBeGreaterThan(frameStart);
     expect(h.engineRuns()).toBe(0);
     const payload = JSON.parse(h.stdout().trim()) as { systemMessage?: string };
-    expect(payload.systemMessage).toContain('NOT verified - stop hook error');
+    expect(payload.systemMessage).toContain('NO PASS - stop hook error');
   }
 
   it('fails open with the "make a first commit" disclosure in a repository with no commits', async () => {

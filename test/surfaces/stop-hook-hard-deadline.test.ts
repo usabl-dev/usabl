@@ -55,7 +55,7 @@ function expectAnsweredInTime(run: StopRun, repo: string): void {
   expect(run.answerMs ?? run.exitMs!).toBeLessThan(DEADLINE_MS + ANSWER_SLACK_MS);
   expect(run.exitMs!).toBeLessThan(HOST_LIMIT_SECONDS * 1000);
   expect(run.stdout.split('\n').filter((line) => line.trim().length > 0).length).toBeLessThanOrEqual(1);
-  expect(run.stdout + run.stderr).not.toContain('VERIFIED');
+  expect(run.stdout + run.stderr).not.toContain('No new accessibility barriers found by automated checks.');
   expect(existsSync(join(repo, '.usabl', 'receipt.json'))).toBe(false);
 }
 
@@ -71,8 +71,8 @@ describe('the Stop hook deadline while the checks hold their thread', () => {
     expect(run.answerMs!).toBeLessThan(DEADLINE_MS + ANSWER_SLACK_MS);
     const answer = answerOf(run);
     expect(answer?.['decision']).toBe('block');
-    expect(String(answer?.['reason'])).toMatch(/^NOT verified - usabl ran out of time: .* 15 seconds/u);
-    expect(String(answer?.['reason'])).toContain('Nothing is proven about this change, and no receipt was saved.');
+    expect(String(answer?.['reason'])).toMatch(/^NO PASS - usabl ran out of time: .* 15 seconds/u);
+    expect(String(answer?.['reason'])).toContain('Nothing is proven about this change, and no run record was saved.');
   }, 60_000);
 
   it('gives the stop hook error answer, without blocking, when the worker ends before it answers', async () => {
@@ -82,7 +82,7 @@ describe('the Stop hook deadline while the checks hold their thread', () => {
 
     expectAnsweredInTime(run, repo);
     const message = String(answerOf(run)?.['systemMessage']);
-    expect(message).toMatch(/^NOT verified - stop hook error: /u);
+    expect(message).toMatch(/^NO PASS - stop hook error: /u);
     expect(message).toContain('ended with exit code 3 before it answered');
     expect(answerOf(run)?.['decision']).toBeUndefined();
   }, 60_000);
@@ -99,7 +99,7 @@ describe('the Stop hook deadline while the checks hold their thread', () => {
     // blocks first. Either is a block that says the change is not verified.
     const answer = answerOf(run);
     expect(answer?.['decision']).toBe('block');
-    expect(String(answer?.['reason'])).toMatch(/^(NOT COVERED \(exit 3\): )?NOT verified/u);
+    expect(String(answer?.['reason'])).toMatch(/^(NOT COVERED \(exit 3\): )?NO PASS/u);
   }, 60_000);
 
   it('answers in time when placement would compare 20,000 test files with 4,000 unresolved imports', async () => {
@@ -114,6 +114,6 @@ describe('the Stop hook deadline while the checks hold their thread', () => {
     const run = await stop(realDist, repo);
 
     expectAnsweredInTime(run, repo);
-    expect(run.stdout + run.stderr).toMatch(/NOT verified|NO VERDICT/u);
+    expect(run.stdout + run.stderr).toMatch(/NO PASS|NO VERDICT/u);
   }, 120_000);
 });

@@ -127,7 +127,7 @@ describe('a scan configuration usabl cannot read', () => {
 
       const aggregate = requiredAggregate(enforced.exitCode);
       expect(aggregate.code).toBe(1);
-      expect(aggregate.output).toContain('NOT verified');
+      expect(aggregate.output).toContain('NO PASS');
 
       // The Result itself must carry the same fact, because receipts, the overlay, the pull
       // request comment, and the stop hook all read it rather than the CI exit code.

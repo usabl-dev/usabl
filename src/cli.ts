@@ -643,7 +643,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return 2;
     }
     if (!(await writeInsideProject('usabl bypass', BYPASS_ONCE_PATH, `${new Date().toISOString()}\n`))) return 2;
-    process.stdout.write('NOT verified - BYPASS set for the next stop only.\n');
+    process.stdout.write('NO PASS - BYPASS set for the next stop only.\n');
     return 0;
   }
 
@@ -873,7 +873,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       // --html renders the same artifacts as one accessible, self-contained page.
       // The page carries the honesty invariant on its face: only receipt-bound
       // cards are shown as verified; everything else is labelled an observation.
-      const output = opts.html ? renderDocsHtml(projected.artifacts) : projected.json;
+      const output = opts.html ? renderDocsHtml(projected.artifacts, projected.result) : projected.json;
       process.stdout.write(output + '\n');
       return 0;
     } finally {

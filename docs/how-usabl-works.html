@@ -385,7 +385,7 @@
         <h1 id="hero-title">usabl checks the screens a change affects and reports gaps in coverage.</h1>
         <p class="lede">It finds the affected screens, collects machine-checkable accessibility evidence, makes one gate-owned decision, and shows that result in the terminal, the overlay, the stop hook, and the pull request. CI runs the engine again against trusted-base policy, and the Playwright page check can differ.</p>
         <p>It is built for a specific risk. A developer or AI assistant can change interface code, run a scanner, and still call the work done after the scanner skipped a screen or after the code changed again. usabl keeps those gaps visible.</p>
-        <p class="boundary"><strong>The claim:</strong> a verified result means no new unwaived deterministic accessibility barrier above the reviewed evidence floor was found in the affected screens and checks that ran. One residual is open by design: a barrier that lands in headroom the floor still records counts as carried until <code>usabl floor prune</code> re-arms the floor, and usabl discloses that headroom on every run where it exists. It does not mean the whole product is accessible. It does not replace testing by disabled people or an accessibility expert.</p>
+        <p class="boundary"><strong>The claim:</strong> a pass means no new unwaived deterministic accessibility barrier above the reviewed evidence floor was found in the affected screens and checks that ran. One residual is open by design: a barrier that lands in headroom the floor still records counts as carried until <code>usabl floor prune</code> re-arms the floor, and usabl discloses that headroom on every run where it exists. It does not mean the whole product is accessible. It does not replace testing by disabled people or an accessibility expert.</p>
         <div class="actions">
           <a class="action primary" href="https://github.com/usabl-dev/usabl/blob/main/docs/guides/proof-loop.md">Run the accessibility proof</a>
           <a class="action" href="usabl-walkthrough.html">Read the full walkthrough</a>
@@ -416,7 +416,7 @@
             <p>An interface file changed, but usabl could not map or check all required work. The gate returns <code>not_covered</code> and exit code 3.</p>
           </article>
         </div>
-        <p class="rule"><strong>Coverage rule:</strong> usabl checks every affected screen and discloses every gap it detected. It does not sample a few screens and call the accessibility change verified. It proves it scanned the address it was configured or discovered to scan, and it records which files map to which screen. It cannot prove that the address showed the screen a reader expects: a redirect, a signed-out state, or a feature flag can change what an address renders. App screens that run scripts require a <code>reachedWhen</code> signal. Pick content unique to the loaded screen. A missing or unmet signal leaves a coverage gap.</p>
+        <p class="rule"><strong>Coverage rule:</strong> usabl checks every affected screen and discloses every gap it detected. It does not sample a few screens and call the accessibility change a pass. It proves it scanned the address it was configured or discovered to scan, and it records which files map to which screen. It cannot prove that the address showed the screen a reader expects: a redirect, a signed-out state, or a feature flag can change what an address renders. App screens that run scripts require a <code>reachedWhen</code> signal. Pick content unique to the loaded screen. A missing or unmet signal leaves a coverage gap.</p>
       </div>
     </section>
 
@@ -440,7 +440,7 @@
             <p>Presses Tab through the page, reading the accessibility tree at each stop, and reports interactive controls with no accessible name, stops whose tree node cannot be resolved, and walks cut short by the time budget or the tab cap.</p>
           </article>
         </div>
-        <p class="rule"><strong>Authority rule:</strong> every draft carries one of four evidence classes: deterministic, preview, model-judgment, and human-confirmed. Only deterministic evidence can affect the v0.2.2 gate. Preview, model-judgment, and human-confirmed observations may be shown for review, but they cannot create a verified result or receipt.</p>
+        <p class="rule"><strong>Authority rule:</strong> every draft carries one of four evidence classes: deterministic, preview, model-judgment, and human-confirmed. Only deterministic evidence can affect the v0.2.2 gate. Preview, model-judgment, and human-confirmed observations may be shown for review, but they cannot create a pass or run record.</p>
       </div>
     </section>
 
@@ -457,10 +457,10 @@
             <li><strong>2. No interface change?</strong> Report Idle.</li>
             <li><strong>3. New barrier?</strong> Report regression.</li>
             <li><strong>4. Proof incomplete?</strong> Report not covered.</li>
-            <li><strong>5. Otherwise</strong> Report verified.</li>
+            <li><strong>5. Otherwise</strong> Report what automated checks found.</li>
           </ol>
           <div class="verdicts" role="list">
-            <div class="verdict" role="listitem"><strong class="verified">Verified, exit 0</strong><p>No new unwaived deterministic accessibility barrier above the reviewed floor was found on the screens coverage mapped from the changed UI files, no new deterministic finding was left unconfirmed, and no coverage gap was detected. Every surface states it as “No new accessibility barrier blocks this change. It can proceed.” Each report then says that usabl checked the screens as they loaded, and did not check what appears only after a click or key press, except what a flow, a voice requirement, or its own keyboard, menu, and dialog checks test.</p></div>
+            <div class="verdict" role="listitem"><strong class="verified">Pass, exit 0</strong><p>No new unwaived deterministic accessibility barrier above the reviewed floor was found on the screens coverage mapped from the changed UI files, no new deterministic finding was left unconfirmed, and no coverage gap was detected. A clean run says “No new accessibility barriers found by automated checks.” A waived failure is reported with its waiver instead. Each report then says that usabl checked the screens as they loaded, and did not check what appears only after a click or key press, except what a flow, a voice requirement, or its own keyboard, menu, and dialog checks test.</p></div>
             <div class="verdict" role="listitem"><strong class="regression">Regression, exit 1</strong><p>A deterministic check found a new accessibility barrier compared with the accepted floor.</p></div>
             <div class="verdict" role="listitem"><strong class="not-covered">Not covered, exit 3</strong><p>Required accessibility coverage or evidence could not be completed.</p></div>
             <div class="verdict" role="listitem"><strong class="approval">Approval required, exit 2</strong><p>Trusted policy, evidence, or gate code changed and must not approve itself.</p></div>
@@ -473,11 +473,11 @@
     <section class="section" aria-labelledby="trust-title">
       <div class="number" aria-hidden="true">05</div>
       <div class="body">
-        <p class="eyebrow">Trust and receipts</p>
+        <p class="eyebrow">Trust and run records</p>
         <h2 id="trust-title">The result stays tied to its evidence.</h2>
-        <p class="lede">A verified result mints a receipt. If minting fails, the run returns no verdict instead of verified. The receipt lets usabl check whether the proof still matches the current code and policy.</p>
-        <div class="receipt" role="group" aria-label="Fields in a verified receipt">
-          <div class="receipt-head"><strong>Verified receipt</strong><span>Only the gate can mint it</span></div>
+        <p class="lede">A pass saves a run record. If minting fails, the run returns no verdict instead of a pass. The run record lets usabl check whether the proof still matches the current code and policy.</p>
+        <div class="receipt" role="group" aria-label="Fields in a run record">
+          <div class="receipt-head"><strong>Run record</strong><span>Only the gate can mint it</span></div>
           <dl class="receipt-grid">
             <div><dt>Source tree</dt><dd>The exact Git content that was checked.</dd></div>
             <div><dt>Base revision</dt><dd>The comparison point when one was used. It is recorded for context and is not one of the bindings checked on re-verification.</dd></div>
@@ -498,7 +498,7 @@
             <p>CI runs an isolated engine and requires a trusted base reference. The pull request cannot silently rewrite the accepted floor or waivers and then approve itself.</p>
           </article>
         </div>
-        <p class="rule"><strong>Receipt rule:</strong> change the code, policy, or runner and the old receipt no longer proves the new state. Run usabl again.</p>
+        <p class="rule"><strong>Run record rule:</strong> change the code, policy, or runner and the old run record no longer proves the new state. Run usabl again.</p>
       </div>
     </section>
 
@@ -537,7 +537,7 @@
               <li>Focus does not enter the dialog reliably.</li>
               <li>Closing the dialog does not restore focus to “View cluster details.”</li>
               <li>usabl reports <code>pf-modal-focus-return</code> as a regression.</li>
-              <li>No verified receipt is created.</li>
+              <li>No run record is created.</li>
             </ul>
           </div>
           <div class="arrow" aria-hidden="true">→</div>
@@ -548,7 +548,7 @@
               <li>Escape closes the dialog.</li>
               <li>Focus returns to “View cluster details.”</li>
               <li>Unit tests and a browser check confirm the behavior.</li>
-              <li>usabl can verify the new source tree and mint a receipt.</li>
+              <li>usabl can verify the new source tree and save a run record.</li>
             </ul>
           </div>
         </div>
@@ -565,7 +565,7 @@
           <article><h3>Coverage</h3><p><code>src/coverage/planner.ts</code> maps changed interface files to screens and records gaps.</p></article>
           <article><h3>Providers</h3><p><code>src/providers/</code> contains axe, PatternFly, and keyboard evidence collectors.</p></article>
           <article><h3>Gate</h3><p><code>src/gate/index.ts</code> owns finding status, verdict order, and exit codes.</p></article>
-          <article><h3>Result and receipt</h3><p><code>src/contracts/index.ts</code> defines the result. <code>src/evidence/receipt.ts</code> binds verified proof.</p></article>
+          <article><h3>Result and run record</h3><p><code>src/contracts/index.ts</code> defines the result. <code>src/evidence/receipt.ts</code> binds recorded evidence.</p></article>
           <article><h3>Product surfaces</h3><p><code>src/surfaces/</code> contains the command line, overlay, stop-hook, and pull request projections.</p></article>
           <article><h3>Documentation</h3><p><code>src/surfaces/docs.ts</code> projects a run's documentation artifacts, and <code>usabl docs --html</code> renders them as an accessible page. It reports; it never makes a verdict.</p></article>
           <article><h3>Fixture behavior</h3><p><code>usabl-app/src/components/DemoModal.tsx</code> contains the broken and fixed focus behavior.</p></article>
@@ -581,6 +581,7 @@
         </div>
       </div>
     </section>
+    <p><a href="manual-checks.html">Check by hand</a> after the automated checks.</p>
   </main>
 </body>
 </html>

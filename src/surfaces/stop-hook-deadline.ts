@@ -230,9 +230,9 @@ export interface DeadlineMessageInput {
 export function deadlineMessage(input: DeadlineMessageInput): string {
   const deadline = runnerDeadlineSeconds(input.limit.seconds);
   const lines = [
-    `NOT verified - usabl ran out of time: this stop took longer than usabl's own limit of ${deadline} seconds, ` +
+    `NO PASS - usabl ran out of time: this stop took longer than usabl's own limit of ${deadline} seconds, ` +
       'so usabl stopped the check before it could check the change. ' +
-      'Nothing is proven about this change, and no receipt was saved.',
+      'Nothing is proven about this change, and no run record was saved.',
     `usabl's limit is the hook's limit of ${input.limit.seconds} seconds (${limitSource(input.limit)}), ` +
       `less ${input.limit.seconds - deadline} seconds to answer before the assistant ends the hook.`,
   ];

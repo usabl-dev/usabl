@@ -40,7 +40,7 @@ export function staleReason(artifact: DocArtifact, currentTree: string | null): 
   }
   const start = typeof artifact.startTree === 'string' && artifact.startTree.length > 0 ? artifact.startTree : null;
   if (start !== null && start !== made) {
-    return `The code changed while this report was made: usabl docs read tree ${start} before the run, and the run's receipt is bound to tree ${made}. ${REGENERATE}`;
+    return `The code changed while this report was made: usabl docs read tree ${start} before the run, and the run record is bound to tree ${made}. ${REGENERATE}`;
   }
   if (currentTree === null) {
     return `usabl could not read the current tree, so it cannot tell whether this report, made from tree ${made}, matches the current code. ${REGENERATE}`;

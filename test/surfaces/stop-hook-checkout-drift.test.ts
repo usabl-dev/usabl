@@ -65,7 +65,7 @@ const config: UsablConfig = {
   guardedPaths: [],
 };
 
-const FAST_PATH = 'stored receipt, not re-scanned';
+const FAST_PATH = 'Stored run record (exit 0, not re-scanned';
 const NOTHING_TO_CHECK = 'nothing to check';
 const SESSION = '{"session_id":"s1"}';
 const SPARSE = '.git/info/sparse-checkout';
@@ -167,7 +167,7 @@ async function firstSessionStop(pins: PinStore): Promise<void> {
  */
 async function expectDrift(pins: PinStore, name: string): Promise<string> {
   const next = await stop(pins);
-  expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+  expect(next.stderr).not.toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
   expect(next.stderr).not.toContain(NOTHING_TO_CHECK);
   expect(next.scanned).toEqual([]);
   const block = blockOf(next.stdout);
@@ -182,7 +182,7 @@ async function expectNoDrift(pins: PinStore): Promise<void> {
   const next = await stop(pins);
   expect(next.stdout + next.stderr).not.toMatch(/drift/u);
   expect(blockOf(next.stdout).decision).toBeUndefined();
-  expect(next.stderr).toMatch(/^VERIFIED/mu);
+  expect(next.stderr).toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
 }
 
 /**
@@ -195,7 +195,7 @@ async function expectNoDriftButGap(pins: PinStore, folder: string): Promise<void
   expect(blockOf(next.stdout).decision).toBe('block');
   expect(blockOf(next.stdout).reason).toMatch(/NOT COVERED \(exit 3\)/u);
   expect(blockOf(next.stdout).reason).toContain(folder);
-  expect(next.stderr).not.toMatch(/^VERIFIED/mu);
+  expect(next.stderr).not.toMatch(/^(?:No new accessibility barriers found by automated checks\.|Stored run record \(exit 0)/mu);
 }
 
 async function changedPaths(): Promise<string[]> {

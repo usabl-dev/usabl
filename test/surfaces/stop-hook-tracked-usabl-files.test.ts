@@ -92,21 +92,21 @@ const config: UsablConfig = {
 const BYPASS = '.usabl/bypass-once';
 const SESSION = '.usabl/session/storage-state.json';
 const STAMP = '2026-12-22T00:00:00.000Z\n';
-const TAKEN = 'NOT verified - BYPASS consumed for this stop only.';
+const TAKEN = 'NO PASS - BYPASS consumed for this stop only.';
 const IGNORED = `Note: usabl ignored ${BYPASS} on this stop, because git tracks it`;
 // The note for a bypass behind a link, with the part of the path that is the link.
 const linked = (at: string): string => `Note: usabl ignored ${BYPASS} on this stop, because ${at === BYPASS ? 'it' : at} is a symbolic link.`;
 const NOT_ANSWERED = `Note: usabl ignored ${BYPASS} on this stop, because git did not answer whether it tracks the file.`;
 const NOT_READ = `Note: usabl could not read ${BYPASS}, so it took no bypass on this stop.`;
 // How the answer of a stop opens when usabl refuses the saved session, and the reasons it gives.
-const SESSION_REFUSED = `NOT verified - usabl did not use the saved session at ${SESSION}, so it loaded no page, checked nothing on this stop, and saved no receipt.`;
+const SESSION_REFUSED = `NO PASS - usabl did not use the saved session at ${SESSION}, so it loaded no page, checked nothing on this stop, and saved no run record.`;
 const SESSION_TRACKED = `git already tracks ${SESSION}`;
 const SESSION_NOT_IGNORED = `git does not ignore ${SESSION}`;
 const SESSION_NOT_CONFIRMED = `usabl could not confirm that git ignores ${SESSION}`;
 const SESSION_NOT_READ = `usabl cannot read the saved session at ${SESSION}`;
 const SESSION_DEAD_LINK = `because a symbolic link that leads nowhere is at ${SESSION}.`;
 // How it opens, and the reason, when a link is where the session's folder belongs.
-const PLACE_REFUSED = 'NOT verified - something other than a real folder is where usabl keeps the saved session, so usabl loaded no page, checked nothing on this stop, and saved no receipt.';
+const PLACE_REFUSED = 'NO PASS - something other than a real folder is where usabl keeps the saved session, so usabl loaded no page, checked nothing on this stop, and saved no run record.';
 const linkedFolder = (at: string): string => `because a symbolic link is at ${at}.`;
 const HOOK_ERROR = 'stop hook error';
 // A value a session file would hold. Nothing may print it.
@@ -445,7 +445,7 @@ describe('files in .usabl that git tracks', { timeout: REAL_PROCESS_BUDGET_MS },
       const shown = String((await stop()).answer?.['systemMessage']);
 
       expect(state.scanned).toEqual(['home']);
-      expect(shown).toMatch(/^VERIFIED/);
+      expect(shown).toMatch(/^No new accessibility barriers found by automated checks\./);
       expect(shown).toContain(linked('.usabl'));
     });
   });
@@ -466,7 +466,7 @@ describe('files in .usabl that git tracks', { timeout: REAL_PROCESS_BUDGET_MS },
 
       expect(state.scanned).toEqual(['home']);
       const shown = String(result.answer?.['systemMessage']);
-      expect(shown.startsWith('VERIFIED')).toBe(true);
+      expect(shown.startsWith('No new accessibility barriers found by automated checks.')).toBe(true);
       expect(shown).toContain(IGNORED);
       expect(shown.indexOf(IGNORED)).toBeGreaterThan(shown.indexOf('VERIFIED'));
       expect(result.answer).not.toHaveProperty('decision');
@@ -511,7 +511,7 @@ describe('files in .usabl that git tracks', { timeout: REAL_PROCESS_BUDGET_MS },
 
       expect(state.scanned).toEqual(['home']);
       const shown = String(result.answer?.['systemMessage']);
-      expect(shown).toContain('NOT verified');
+      expect(shown).toContain('NO PASS');
       expect(shown).toContain(IGNORED);
     });
   });
@@ -616,7 +616,7 @@ describe('files in .usabl that git tracks', { timeout: REAL_PROCESS_BUDGET_MS },
       state.barrier = false;
       const verified = await stop();
       expect(state.scanned).toEqual(['home']);
-      expect(String(verified.answer?.['systemMessage'])).toMatch(/^VERIFIED/);
+      expect(String(verified.answer?.['systemMessage'])).toMatch(/^No new accessibility barriers found by automated checks\./);
       expect(verified.stderr).toContain('NOT saved');
       expect(verified.stderr).not.toContain('could not read');
     });
@@ -872,8 +872,8 @@ describe('files in .usabl that git tracks', { timeout: REAL_PROCESS_BUDGET_MS },
       const all = result.stdout + result.stderr;
       expect(state.scanned, all).toEqual([]);
       expect(state.signedIn, all).toBeNull();
-      expect(all).not.toMatch(/(?<!NOT )VERIFIED/u);
-      expect(all).not.toContain('stored receipt');
+      expect(all).not.toMatch(/\bverified\b|No new accessibility barriers found by automated checks\./iu);
+      expect(all).not.toContain('stored run record');
       expect(all).not.toContain(HOOK_ERROR);
       expect(all).not.toContain(COOKIE);
     }
@@ -952,15 +952,15 @@ describe('files in .usabl that git tracks', { timeout: REAL_PROCESS_BUDGET_MS },
           await h.link('.usabl/session', join('..', 'cache', 'usabl', 'session'));
         },
       },
-    ])('uses no stored receipt that matches the tree next to $name', async ({ why, make }) => {
+    ])('uses no stored run record that matches the tree next to $name', async ({ why, make }) => {
       state.barrier = false;
       await ignoredSession();
       await h.put(h.project, { [REAL]: STORAGE_STATE });
-      expect((await stop()).stderr).toMatch(/^VERIFIED/);
+      expect((await stop()).stderr).toMatch(/^No new accessibility barriers found by automated checks\./);
       // Nothing git sees changes below, so this receipt answers the next stop when the session is fine.
       const stored = await stop();
       expect(state.scanned).toEqual([]);
-      expect(stored.stderr).toContain('stored receipt');
+      expect(stored.stderr).toContain('stored run record');
       const receipt = await readFile(join(h.project, '.usabl/receipt.json'), 'utf8');
       await make();
 
@@ -1029,7 +1029,7 @@ describe('files in .usabl that git tracks', { timeout: REAL_PROCESS_BUDGET_MS },
 
       expect(state.scanned).toEqual(['home']);
       expect(state.signedIn).toBe(true);
-      expect(result.stderr).toMatch(/^VERIFIED/);
+      expect(result.stderr).toMatch(/^No new accessibility barriers found by automated checks\./);
       expect(result.stderr).not.toContain('saved session');
     });
 
@@ -1058,7 +1058,7 @@ describe('files in .usabl that git tracks', { timeout: REAL_PROCESS_BUDGET_MS },
 
       expect(state.scanned).toEqual(['home']);
       expect(state.signedIn).toBe(false);
-      expect(result.stderr).toMatch(/^VERIFIED/);
+      expect(result.stderr).toMatch(/^No new accessibility barriers found by automated checks\./);
       expect(result.stderr).not.toContain('saved session');
     });
   });
@@ -1160,7 +1160,7 @@ describe('files in .usabl that git tracks', { timeout: REAL_PROCESS_BUDGET_MS },
       const { code, out } = await h.run(h.project, ['bypass']);
 
       expect(code).toBe(0);
-      expect(out).toBe('NOT verified - BYPASS set for the next stop only.\n');
+      expect(out).toBe('NO PASS - BYPASS set for the next stop only.\n');
       expect((await lstat(join(h.project, BYPASS))).isFile()).toBe(true);
     });
   });

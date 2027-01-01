@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import type { Result } from '../../src/contracts/index.js';
+import { staleReason } from '../../src/docs/evidence-binding.js';
 import { describe, expect, it } from 'vitest';
 import type { DocArtifact } from '../../src/contracts/index.js';
 import { renderDocsHtml } from '../../src/surfaces/docs-html.js';
@@ -57,6 +60,28 @@ function boundWithoutEvidence(overrides: Partial<DocArtifact> = {}): DocArtifact
 }
 
 describe('renderDocsHtml', () => {
+  it.each([['idle', 0, true], ['failed', 4, false], ['no verdict', 0, false]] as const)(
+    'makes no scan claim for %s', (_, exitCode, nothingToCheck) => {
+      const result: Result = JSON.parse(readFileSync('fixtures/golden/verified.json', 'utf8'));
+      result.verdict = null;
+      result.exitCode = exitCode;
+      result.receipt = null;
+      result.coverage.nothingToCheck = nothingToCheck;
+      expect(renderDocsHtml([], result)).not.toContain('usabl checked the screens as they loaded');
+    },
+  );
+
+  it('includes manual checks alongside the finding cards without assuming a scan', () => {
+    const html = renderDocsHtml([unboundArtifact()]);
+    expect(html).toContain('#deploy-button');
+    expect(html).toContain('<h2>Check by hand</h2>');
+    expect(html).not.toContain('usabl checked the screens as they loaded');
+  });
+
+  it('names the run record when a report spans two trees', () => {
+    expect(staleReason(boundArtifact({ startTree: 'first', sourceTree: 'last' }), 'last')).toContain('run record');
+  });
+
   it('renders a complete accessible document shell', () => {
     const html = renderDocsHtml([boundArtifact()]);
 
@@ -81,7 +106,7 @@ describe('renderDocsHtml', () => {
     // The receipt hash and mint time are shown as the proof of coverage.
     expect(html).toContain('tree-abc123');
     expect(html).toContain('2026-08-23T00:00:00.000Z');
-    expect(html.toLowerCase()).toContain('bound to receipt');
+    expect(html.toLowerCase()).toContain('bound to run record');
     // The entry itself is rendered.
     expect(html).toContain('#root &gt; a:nth-child(1)');
     expect(html).toContain('Skip to main content, link, focusable');
@@ -93,10 +118,10 @@ describe('renderDocsHtml', () => {
     const html = renderDocsHtml([unboundArtifact()]);
 
     // The honesty invariant, made textual: observations, never a verdict.
-    expect(html.toLowerCase()).toContain('not verified');
+    expect(html.toLowerCase()).toContain('observation.');
     expect(html.toLowerCase()).toContain('observations, not proof');
     // No receipt is fabricated for an unbound artifact.
-    expect(html.toLowerCase()).not.toContain('bound to receipt');
+    expect(html.toLowerCase()).not.toContain('bound to run record');
     // The distinction carries a non-colour marker, not colour alone.
     expect(html).toContain('⚠');
     // The observation is still rendered so the content is usable.
@@ -108,7 +133,7 @@ describe('renderDocsHtml', () => {
 
     // The receipt binding is still shown honestly.
     expect(html).toContain('tree-abc123');
-    expect(html.toLowerCase()).toContain('bound to receipt');
+    expect(html.toLowerCase()).toContain('bound to run record');
     // But it is not a verified claim: no positive check glyph appears.
     expect(html).not.toContain('✔');
     // It says, in words, that these entries are not per-element proof.
@@ -133,10 +158,10 @@ describe('renderDocsHtml', () => {
     // The verified card and the observation card both appear, each labelled.
     expect(html).toContain('✔');
     expect(html).toContain('⚠');
-    expect(html.toLowerCase()).toContain('bound to receipt');
+    expect(html.toLowerCase()).toContain('bound to run record');
     expect(html.toLowerCase()).toContain('observations, not proof');
     // The overview counts them honestly.
-    expect(html).toContain('1 bound to a minted receipt');
+    expect(html).toContain('1 with evidence in a run record');
     expect(html).toContain('1 shown as observations only');
   });
 
@@ -202,7 +227,7 @@ describe('renderDocsHtml', () => {
     expect(html.match(/<h1[ >]/g)).toHaveLength(1);
     // Nothing was generated, so nothing is verified.
     expect(html.toLowerCase()).toContain('no accessibility documentation');
-    expect(html.toLowerCase()).not.toContain('bound to receipt');
+    expect(html.toLowerCase()).not.toContain('bound to run record');
   });
 
   it('is deterministic for the same input', () => {

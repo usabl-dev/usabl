@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readDependencyVersion } from '../../src/deps/scanner-versions.js';
 import { describe, expect, it } from 'vitest';
 import type { CoverageGap, Draft, Requirement, RequirementBundle, Result } from '../../src/contracts/index.js';
 import { InputRefusedError } from '../../src/intake/input-refusal.js';
@@ -59,6 +60,14 @@ const baseResult = (over: Partial<Result>): Result => ({
   floorUnconfirmed: [],
   ...over,
 });
+
+const pageScope = '1 screen as loaded, size not recorded, axe-core ' + readDependencyVersion('axe-core') + '.';
+const manual = `Check by hand
+Tab to every control. Look for visible focus. Try Enter and Space on buttons.
+Zoom to 400%. Check text reflow and reach. Test target size and spacing.
+usabl checked the screens as they loaded. It did not check what appears only after a click or key press, except what a flow, a voice requirement, or its own keyboard, menu, and dialog checks test. Open the rest and check it.
+Check headings, link purpose and alt text. Match names to visible labels.
+https://usabl-dev.github.io/usabl/manual-checks.html`;
 
 describe('assertUsablVerdict', () => {
   it('passes when verdict is in the allowed list', () => {
@@ -137,7 +146,12 @@ describe('summarizePageCheck with preview drafts', () => {
         needsReview: [incomplete],
         gaps: [gap()],
         drafts: [failure, incomplete],
-        summary: 'regression: 1 blocking, 1 needs review, 1 gap(s)',
+        summary: [
+          'regression: 1 blocking, 1 needs review, 1 gap(s)',
+          'Check by hand',
+          'Check focus, reflow at 400% zoom, content after clicks, names and alt text.',
+          'https://usabl-dev.github.io/usabl/manual-checks.html',
+        ].join('\n'),
       }),
     );
   });
@@ -154,7 +168,7 @@ describe('summarizePageCheck with preview drafts', () => {
     expect(result.advisory).toEqual([previewMiss, previewFail]);
     expect(result.drafts).toEqual([previewMiss, previewFail]);
     expect(result.summary).toBe(
-      'verified: 0 blocking, 0 needs review, 0 gap(s)\nadvisory: 1 preview finding(s) and 1 preview check(s) usabl could not judge, shown for review and never counted in the verdict',
+      'No new accessibility barriers found by automated checks.\n' + pageScope + '\nAutomated checks: 0 blocking, 0 needs review, 0 gap(s)\nadvisory: 1 preview finding(s) and 1 preview check(s) usabl could not judge, shown for review and never counted in the verdict\n' + manual,
     );
   });
 
@@ -163,10 +177,10 @@ describe('summarizePageCheck with preview drafts', () => {
     const previewFail = draft({ rule: 'voicing/stop-no-role', layer: 'voicing', evidenceClass: 'preview', confidence: 'fail' });
 
     expect(summarizePageCheck([previewGap, previewGap], []).summary).toBe(
-      'verified: 0 blocking, 0 needs review, 0 gap(s)\nadvisory: 0 preview finding(s) and 2 preview check(s) usabl could not judge, shown for review and never counted in the verdict',
+      'No new accessibility barriers found by automated checks.\n' + pageScope + '\nAutomated checks: 0 blocking, 0 needs review, 0 gap(s)\nadvisory: 0 preview finding(s) and 2 preview check(s) usabl could not judge, shown for review and never counted in the verdict\n' + manual,
     );
     expect(summarizePageCheck([previewFail], []).summary).toBe(
-      'verified: 0 blocking, 0 needs review, 0 gap(s)\nadvisory: 1 preview finding(s), shown for review and never counted in the verdict',
+      'No new accessibility barriers found by automated checks.\n' + pageScope + '\nAutomated checks: 0 blocking, 0 needs review, 0 gap(s)\nadvisory: 1 preview finding(s), shown for review and never counted in the verdict\n' + manual,
     );
   });
 
@@ -182,6 +196,13 @@ describe('summarizePageCheck with preview drafts', () => {
 });
 
 describe('summarizePageCheck', () => {
+  it('includes the screen count, viewport and scanner beside manual checks', () => {
+    const { summary } = summarizePageCheck([], [], { width: 920, height: 640 });
+    expect(summary).toMatch(/1 screen as loaded, 920 × 640, axe-core \d+\.\d+\.\d+\./);
+    expect(summary).toContain('Check by hand');
+    expect(summarizePageCheck([], []).summary).toContain('1 screen as loaded, size not recorded, axe-core');
+  });
+
   it('reports verified when there are no drafts and no gaps', () => {
     const result = summarizePageCheck([], []);
 

@@ -143,7 +143,7 @@ function approvalPaths(message: string): string[] {
 
 // usabl check refuses a link to a folder that holds no file its walk hashes, before the guard
 // runs: the not-covered gap that names the link inside the untrusted frame, no verdict, exit 4.
-const UNBOUND_LINK_GAP = 'NOT verified - not covered: a link in this repository';
+const UNBOUND_LINK_GAP = 'NO PASS - not covered: a link in this repository';
 let written: string[] = [];
 
 async function expectUnboundLinkGap(): Promise<void> {

@@ -66,7 +66,7 @@ describe('verifyBranchRule for a gate on trunk, in a repository whose default br
     const gh = ghWithRuleset('trunk', { ref_name: { include: ['refs/heads/trunk'], exclude: [] } });
     const result = await verifyBranchRule(gh.reader, TRUNK);
     expect(result.action).toBe('verified');
-    expect(result.message).toContain('verified: trunk requires');
+    expect(result.message).toContain('confirmed: trunk requires');
     expect(gh.calls).toContain('repos/{owner}/{repo}/branches/trunk/protection');
     expect(gh.calls.some((call) => call.includes('/branches/main/'))).toBe(false);
   });

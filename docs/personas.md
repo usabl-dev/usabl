@@ -96,9 +96,9 @@ does not claim to replace AT testing.
 
 **Goal:** Traceable evidence that accessibility was checked on shipped changes.
 
-**usabl value:** A re-checkable receipt on each verified change, PR evidence bundles,
+**usabl value:** A re-checkable run record on each change that passed, PR evidence bundles,
 and a version-pinned tool chain (engine plus axe, Playwright, and Chromium) recorded in
-the receipt JSON.
+the run record JSON.
 
 **Needs to feel safe:** Evidence-support language only; no "compliant" claims from the
 tool; human review remains stated.
