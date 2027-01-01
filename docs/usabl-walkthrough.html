@@ -1330,7 +1330,7 @@ kbd {
     </div>
     <div class="card">
       <h4>Component rule pack</h4>
-      <p>Six rules for the failures a generic scanner cannot see because they need to know what the pattern means. An icon button with no name. A menu toggle that never announces whether it is open. Two row actions that announce identically, so you cannot tell which row you are about to delete. Table headers with no binding to their cells. A toast rendered outside any live region, so it is never announced. Repeated toolbars that all sound the same.</p>
+      <p>The component checks cover button names, menu state and keyboard access, table headers, toast areas and toolbar labels. Repeated row action names give advice because a row may already provide context.</p>
     </div>
     <div class="card">
       <h4>Keyboard walk</h4>
@@ -1347,19 +1347,19 @@ kbd {
   <p>Run <code>usabl verify sensitivity</code> to try 28 deliberate accessibility defects on the included sample pages. These results describe those examples. They cannot establish WCAG conformance.</p>
 
   <div class="meter">
-    <div class="meter-track" role="img" aria-label="Of 28 defects, 25 blocked the change, two were missed and one was advisory.">
+    <div class="meter-track" role="img" aria-label="Of 28 defects, 25 blocked the change, one was missed and two gave advice.">
       <div class="meter-seg" style="flex:25;background:#DFEBE5;color:#18604A">25 blocked</div>
-      <div class="meter-seg" style="flex:2;background:var(--paper-3);color:var(--ink-2)">2</div>
-      <div class="meter-seg" style="flex:1;background:var(--paper);color:var(--ink)">1</div>
+      <div class="meter-seg" style="flex:1;background:var(--paper-3);color:var(--ink-2)">1</div>
+      <div class="meter-seg" style="flex:2;background:var(--paper);color:var(--ink)">2</div>
     </div>
     <div class="meter-key">
       <span><i style="background:#DFEBE5"></i> 25 blocked</span>
-      <span><i style="background:var(--paper-3)"></i> 2 missed</span>
-      <span><i style="background:var(--paper)"></i> 1 advisory</span>
+      <span><i style="background:var(--paper-3)"></i> 1 missed</span>
+      <span><i style="background:var(--paper)"></i> 2 advisory</span>
     </div>
   </div>
 
-  <p>The checks missed a control removed from the Tab order and a menu that failed to open with Enter. A broken live region produced an advisory finding.</p>
+  <p>The checks missed a control removed from the Tab order. Repeated row action names and a broken voice announcement gave advice. The checks caught a menu that opened only with a mouse.</p>
 </section>
 
 <!-- ========== P9 ========== -->
@@ -1906,7 +1906,7 @@ kbd {
   <p>Runs the standard rule set against the live page. Violations are emitted with <code>evidenceClass: 'deterministic'</code> and <code>confidence: 'fail'</code>. Axe's own "incomplete" results are also emitted as deterministic, but with <code>confidence: 'unverified'</code>, which routes them to <code>not_covered</code> rather than <code>regression</code>. Axe saying "I could not decide" becomes usabl saying "I could not decide", not "this is fine".</p>
 
   <h3>The component rule pack</h3>
-  <p>Six rules, each catching something a generic scanner structurally cannot, because each needs to know what the pattern means. All six read the accessibility tree rather than the DOM where possible.</p>
+  <p>Six rules read the page and its accessibility tree. The menu check also tries the keyboard and a click. Two more rules check focus when a dialog opens and closes.</p>
 
   <div class="tw">
     <table>
@@ -1914,16 +1914,16 @@ kbd {
       <thead><tr><th scope="col">Rule</th><th scope="col">Fires when</th><th scope="col">WCAG</th></tr></thead>
       <tbody>
         <tr><th scope="row"><code>pf-icon-button-name</code></th><td>The accessibility tree reports an empty name for a button.</td><td>4.1.2</td></tr>
-        <tr><th scope="row"><code>pf-kebab-expanded-state</code></th><td>A menu toggle is missing <code>aria-expanded</code> or <code>aria-haspopup</code>, checked in both the DOM and the tree.</td><td>4.1.2</td></tr>
-        <tr><th scope="row"><code>pf-row-action-name-unique</code></th><td>Two or more row actions share an accessible name. Every member of the colliding group is reported.</td><td>2.4.6</td></tr>
-        <tr><th scope="row"><code>pf-table-header-assoc</code></th><td>A header cell has neither <code>scope</code> nor an <code>id</code> that cells reference.</td><td>1.3.1</td></tr>
-        <tr><th scope="row"><code>pf-toast-live-region</code></th><td>An alert is rendered outside every live region container, so it is never announced.</td><td>4.1.3</td></tr>
-        <tr><th scope="row"><code>pf-toolbar-labeled-when-repeated</code></th><td>Two or more toolbars are present and at least one has no accessible name.</td><td>2.4.6</td></tr>
+        <tr><th scope="row"><code>pf-kebab-expanded-state</code></th><td>An enabled toggle lacks expanded state, opens only with a mouse or leaves items out of keyboard reach. Missing <code>aria-haspopup</code> alone gives no finding.</td><td>4.1.2 and 2.1.1</td></tr>
+        <tr><th scope="row"><code>pf-row-action-name-unique</code></th><td>Repeated action names give advice. Check the row context.</td><td>2.4.6 guidance</td></tr>
+        <tr><th scope="row"><code>pf-table-header-assoc</code></th><td>A header without a scope or id spans cells or has an ambiguous level or direction. Simple tables can use plain <code>th</code> cells.</td><td>1.3.1</td></tr>
+        <tr><th scope="row"><code>pf-toast-live-region</code></th><td>A toast lacks a live container. An inline alert without a live container gives advice.</td><td>4.1.3</td></tr>
+        <tr><th scope="row"><code>pf-toolbar-labeled-when-repeated</code></th><td>Repeated toolbar roles need accessible names. Repeated layout classes alone give advice.</td><td>WAI-ARIA toolbar</td></tr>
       </tbody>
     </table>
   </div>
 
-  <p>The row action rule is the one worth dwelling on, because it shows what "knowing the pattern" buys. A table with twelve rows, each with a Delete button, passes every generic scanner: every button has a name. But all twelve announce "Delete", so a screen reader user tabbing through has no way to tell which row they are about to destroy. The rule groups actions by accessible name and reports the whole group when a name repeats.</p>
+  <p>Several rows may each have a Delete button. Row headers can make the target clear in the table, yet a list of buttons can still be hard to use. Check whether adding the row name to each button would help.</p>
 
   <h3>The keyboard walk</h3>
   <p>Presses <kbd>Tab</kbd> up to a configured cap, default 200, and records a transcript. At each stop it captures the element path and a list of announcement tokens: name, role and state pulled from the accessibility tree, plus any live region text drained since the last stop. That transcript is the closest thing in the system to what a screen reader user actually experiences moving through the page.</p>

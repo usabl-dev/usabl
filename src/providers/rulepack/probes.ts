@@ -6,10 +6,14 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AxNode, Draft, ElementRef, ProviderContext } from '../../contracts/index.js';
 import { type CarriedRow, readDraftRowsNow, readElementRow, withCarriedRow } from '../row-scope.js';
+import { enabledToggle } from './pf-kebab-expanded-state.js';
 import { SEL } from './selectors.js';
 
 const FOCUS_SETTLE_TIMEOUT_MS = 2_500;
 const FOCUS_POLL_INTERVAL_MS = 25;
+// Successful openings do not consume the allowance for unanswered actions.
+const MENU_MISS_LIMIT = 20;
+const MENU_OPEN_WAIT_MS = 1_000;
 
 function evidenceFromNode(node: AxNode | null): Draft['evidence'] {
   if (node === null) {
@@ -81,11 +85,21 @@ export async function probeDialogs(ctx: ProviderContext): Promise<Draft[]> {
 // A portal can place the modal outside the trigger's subtree. A hidden dialog
 // already in the document should count only after it becomes exposed.
 async function exposedDialogs(ctx: ProviderContext): Promise<string[]> {
-  const exposed: string[] = [];
-  for (const dialog of await ctx.page.queryAll(SEL.dialog)) {
-    if (await ctx.page.axAt(dialog.selector)) exposed.push(dialog.selector);
+  async function read() {
+    const exposed: string[] = [];
+    for (const dialog of await ctx.page.queryAll(SEL.dialog)) {
+      if (await ctx.page.axAt(dialog.selector)) exposed.push(dialog.selector);
+    }
+    return exposed;
   }
-  return exposed;
+  try {
+    return await read();
+  } catch (error) {
+    // A calendar can replace a node between the selector and accessibility reads.
+    // Read the current dialogs once more. Never repeat the click or hide a second error.
+    if (!(error instanceof Error) || !error.message.includes('Could not find node with given id')) throw error;
+    return read();
+  }
 }
 
 const PF_DIALOG = `:is(${SEL.dialog}):is(${SEL.pfMarker}), :is(${SEL.dialog}):has(:is(${SEL.pfMarker}))`;
@@ -267,167 +281,431 @@ async function menuOpenFor(ctx: ProviderContext, toggle: ElementRef): Promise<bo
   return false;
 }
 
-// What the menu focus finding says. The probe opens the menu with a mouse click (page.click) and
-// reads focus. It presses no key before it looks, so the text names the click, what the rule
-// expects, and where focus was, and says nothing about Tab or any other way to reach the items.
-//
-// Where focus was comes from reads made after the wait gave up, in a fixed order, so each sentence
-// rests on one read at one moment: the toggle first, then the menu, with the same read the wait
-// polls. Focus that reaches the menu late gives the "in the menu" sentence, which says the rule
-// still reports it, and keeps the finding.
-// A read that fails gives the sentence that says so, so the read never turns the finding into a
-// probe failure.
-async function menuFocusLeftText(ctx: ProviderContext, toggleSelector: string, openedMenus: readonly ElementRef[]): Promise<string> {
-  let where: string;
-  try {
-    if (await ctx.page.activeElementIs(toggleSelector)) {
-      where = 'When the check looked after the wait, focus was on the toggle.';
-    } else if (await focusWithinAny(ctx, openedMenus)) {
-      where = 'When the check looked again after the wait, focus was in the menu. Focus arrived later than the check waits, so the rule still reports it.';
-    } else {
-      where = 'When the check looked after the wait, focus was outside the menu.';
-    }
-  } catch {
-    where = 'The check could not read where focus was after the wait.';
-  }
-  return `The check opened this menu with a mouse click on the toggle. This rule expects focus to move into the menu when the menu opens. Focus did not move into the menu in the time the check waited. ${where} The check did not test other ways to reach the menu items.`;
+const TREE_POPUP_SELECTOR = '[role="tree"]';
+
+function isDetachedReadError(error: unknown): boolean {
+  return error instanceof Error && (
+    error.message.includes('Could not find node with given id') ||
+    error.message.includes('No node with given id found') ||
+    error.message.includes('is not attached')
+  );
 }
 
-// Whether focus is inside any of the menus the click opened.
-async function focusWithinAny(ctx: ProviderContext, menus: readonly ElementRef[]): Promise<boolean> {
-  for (const menu of menus) {
-    if (await ctx.page.activeElementWithin(menu.selector)) {
-      return true;
+interface ExposedBaseline {
+  ids: Set<number>;
+  paths: Set<string>;
+  sigs: Map<number, string>;
+}
+
+async function readExposed(
+  ctx: ProviderContext,
+  css: string,
+): Promise<Array<{ selector: string; id: number | null; sig: string }>> {
+  async function read() {
+    const current: Array<{ selector: string; id: number | null; sig: string }> = [];
+    for (const { selector } of await ctx.page.queryAll(css)) {
+      const idBefore = await ctx.page.controlNodeId(selector);
+      let ax = await ctx.page.axAt(selector);
+      let id = idBefore;
+      if (!ax && idBefore !== null) {
+        const idAfter = await ctx.page.controlNodeId(selector);
+        if (idAfter !== null && idAfter !== idBefore) {
+          // The node at this selector remounted while axAt was reading it; re-read once.
+          id = idAfter;
+          ax = await ctx.page.axAt(selector);
+        }
+      }
+      if (!ax) continue;
+      current.push({ selector, id, sig: `${ax.role}|${ax.name ?? ''}` });
+    }
+    return current;
+  }
+  try {
+    return await read();
+  } catch (error) {
+    if (!isDetachedReadError(error)) throw error;
+    return read();
+  }
+}
+
+async function exposedBySelector(
+  ctx: ProviderContext,
+  css: string,
+  before?: ExposedBaseline,
+  allowReplacement = false,
+): Promise<string[]> {
+  const current = await readExposed(ctx, css);
+  if (!before || (before.ids.size === 0 && before.paths.size === 0)) {
+    return current.map((entry) => entry.selector);
+  }
+  const currentIds = new Set<number>();
+  for (const { id } of current) {
+    if (id !== null) currentIds.add(id);
+  }
+  // A baseline node that vanished may have remounted at a shifted nth-child path (for example when
+  // a spinner mounts ahead of an inline menu), so its path proves nothing. Match vanished baseline
+  // nodes to new ones by role and name, and treat only net-new instances as fresh popups.
+  const gone = new Map<string, number>();
+  for (const [id, sig] of before.sigs) {
+    if (!currentIds.has(id)) gone.set(sig, (gone.get(sig) ?? 0) + 1);
+  }
+  const added = current.filter(({ id }) => id !== null && !before.ids.has(id));
+  const addedCounts = new Map<string, number>();
+  for (const { sig } of added) addedCounts.set(sig, (addedCounts.get(sig) ?? 0) + 1);
+  const fresh = added.filter(({ sig }) => (addedCounts.get(sig) ?? 0) > (gone.get(sig) ?? 0));
+  if (fresh.length > 0) return fresh.map((entry) => entry.selector);
+  return allowReplacement ? added.map((entry) => entry.selector) : [];
+}
+
+async function captureBaseline(ctx: ProviderContext, css: string): Promise<ExposedBaseline> {
+  const ids = new Set<number>();
+  const paths = new Set<string>();
+  const sigs = new Map<number, string>();
+  for (const { selector, id, sig } of await readExposed(ctx, css)) {
+    paths.add(selector);
+    if (id !== null) {
+      ids.add(id);
+      sigs.set(id, sig);
     }
   }
-  return false;
+  return { ids, paths, sigs };
+}
+
+async function exposedMenus(ctx: ProviderContext, before?: ExposedBaseline, allowReplacement = false): Promise<string[]> {
+  return exposedBySelector(ctx, SEL.menu, before, allowReplacement);
+}
+
+async function treePopupReachable(
+  ctx: ProviderContext,
+  tree: string,
+  toggle: string,
+): Promise<'reached' | 'not-entered' | 'moved-elsewhere'> {
+  const { page } = ctx;
+  if (await waitFor(() => page.activeElementWithin(tree), 250)) return 'reached';
+  const canNavigate = async () => await page.activeElementIs(toggle) ||
+    await page.activeElementWithin(tree) || await page.activeElementIs('body');
+  if (!(await canNavigate())) return 'moved-elsewhere';
+  await page.press('ArrowDown');
+  if (await waitFor(() => page.activeElementWithin(tree), 500)) return 'reached';
+  if (!(await canNavigate())) return 'moved-elsewhere';
+  await page.tab();
+  return (await waitFor(() => page.activeElementWithin(tree), 500)) ? 'reached' : 'not-entered';
+}
+
+async function openMenu(ctx: ProviderContext, selector: string, budget: { remaining: number }) {
+  const { page } = ctx;
+  if (!budget.remaining) return 'limit';
+  const before = await captureBaseline(ctx, SEL.menu);
+  const beforeTrees = await captureBaseline(ctx, TREE_POPUP_SELECTOR);
+  const hasExpandedAttr = (await page.getAttribute(selector, 'aria-expanded')) !== null;
+  const selfId = await page.controlNodeId(selector);
+  const countOtherExpanded = async (): Promise<number> => {
+    let count = 0;
+    for (const other of await page.queryAll(SEL.menuToggle)) {
+      if ((await page.getAttribute(other.selector, 'aria-expanded'))?.toLowerCase() !== 'true') continue;
+      if (selfId !== null) {
+        const id = await page.controlNodeId(other.selector);
+        if (id === selfId) continue;
+      } else if (other.selector === selector) {
+        continue;
+      }
+      count += 1;
+    }
+    return count;
+  };
+  const beforeOtherExpandedCount = await countOtherExpanded();
+  const anotherToggleCollapsed = async (): Promise<boolean> =>
+    beforeOtherExpandedCount > 0 && (await countOtherExpanded()) < beforeOtherExpandedCount;
+  const isExpanded = async () => (await page.getAttribute(selector, 'aria-expanded'))?.toLowerCase() === 'true';
+  const isLoading = async () => await isExpanded() || (await page.getAttribute(selector, 'aria-busy'))?.toLowerCase() === 'true';
+  let control = selector;
+  let focusable = true;
+  let sawUnexpandedPopup = false;
+  for (const key of ['Enter', 'Space', 'ArrowDown', 'click']) {
+    if (!budget.remaining) return 'limit';
+    if (key !== 'click') {
+      if (!focusable) continue;
+      focusable = await page.focus(control);
+      if (!focusable && control === selector) {
+        const buttons = await page.queryAll(`${selector} :is(button, input[type="button"]):enabled`);
+        if (buttons.length > 1) return 'ambiguous';
+        if (buttons[0]) {
+          control = buttons[0].selector;
+          focusable = await page.focus(control);
+        }
+      }
+      if (!focusable) continue;
+    }
+    // Charge the action until the browser confirms that it opened a popup.
+    budget.remaining--;
+    if (key === 'click') await page.click(selector);
+    else await page.press(key);
+    let opened: string[] = [];
+    let openedTree: string | null = null;
+    const appeared = async () => {
+      const expanded = await isExpanded();
+      // Only attribute a newly exposed popup to this toggle when the toggle expanded (or has no
+      // aria-expanded attribute). Check other toggles only if no fresh popup appeared.
+      if (!hasExpandedAttr || expanded) {
+        opened = await exposedMenus(ctx, before);
+        if (opened.length === 0 && expanded && await anotherToggleCollapsed()) {
+          opened = await exposedMenus(ctx, before, true);
+        }
+        if (opened.length > 0) return true;
+      } else {
+        const unexpanded = await exposedMenus(ctx, before);
+        if (unexpanded.length > 0) {
+          // A mouse-only toggle that never updates aria-expanded still proves keyboard access is
+          // broken when only click opened a popup. When keyboard also saw an unexpanded popup,
+          // record it so the toggle cannot fall through to a false pass.
+          if (key === 'click' && !sawUnexpandedPopup) {
+            opened = unexpanded;
+            return true;
+          }
+          sawUnexpandedPopup = true;
+        }
+      }
+      if (expanded) {
+        let trees = await exposedBySelector(ctx, TREE_POPUP_SELECTOR, beforeTrees);
+        if (trees.length === 0 && await anotherToggleCollapsed()) {
+          trees = await exposedBySelector(ctx, TREE_POPUP_SELECTOR, beforeTrees, true);
+        }
+        if (trees.length > 0) {
+          openedTree = trees[0]!;
+          return true;
+        }
+      }
+      return false;
+    };
+    let didOpen = await waitFor(appeared, MENU_OPEN_WAIT_MS);
+    let loading = !didOpen && await isLoading();
+    // If clicking the wrapper neither opened a popup nor started loading, try clicking the single inner button.
+    if (!didOpen && !loading && key === 'click' && control !== selector) {
+      await page.click(control);
+      didOpen = await waitFor(appeared, MENU_OPEN_WAIT_MS);
+      loading = !didOpen && await isLoading();
+    }
+    if (!didOpen) {
+      if (!loading) continue;
+      if (!(await waitFor(appeared, FOCUS_SETTLE_TIMEOUT_MS - MENU_OPEN_WAIT_MS))) {
+        return 'pending';
+      }
+    }
+    if (key === 'click' && focusable) {
+      // A slow first open may leave aria-expanded false until data loads, so Space can cancel Enter.
+      // Close the popup and give Enter one clean retry before blocking on keyboard access.
+      const openedIds = new Set<number>();
+      for (const menu of opened) {
+        const id = await page.controlNodeId(menu);
+        if (id !== null) openedIds.add(id);
+      }
+      await page.press('Escape');
+      // An unrelated popup can stay open, so wait for one of the popups the click showed to close.
+      const closed = await waitFor(async () => {
+        if (await isExpanded()) return false;
+        const still = new Set((await readExposed(ctx, SEL.menu)).map(({ id }) => id));
+        return openedIds.size === 0 || [...openedIds].some((id) => !still.has(id));
+      }, MENU_OPEN_WAIT_MS);
+      if (closed && await page.focus(control)) {
+        const retryBefore = await captureBaseline(ctx, SEL.menu);
+        let retryUnexpanded = false;
+        await page.press('Enter');
+        let retried: string[] = [];
+        let retriedTree: string | null = null;
+        const retryAppeared = async () => {
+          const expanded = await isExpanded();
+          if (!hasExpandedAttr || expanded) {
+            retried = await exposedMenus(ctx, retryBefore);
+            if (retried.length === 0 && expanded && await anotherToggleCollapsed()) {
+              retried = await exposedMenus(ctx, retryBefore, true);
+            }
+            if (retried.length > 0) return true;
+          } else if ((await exposedMenus(ctx, retryBefore)).length > 0) {
+            retryUnexpanded = true;
+          }
+          if (expanded) {
+            let trees = await exposedBySelector(ctx, TREE_POPUP_SELECTOR, beforeTrees);
+            if (trees.length === 0 && await anotherToggleCollapsed()) {
+              trees = await exposedBySelector(ctx, TREE_POPUP_SELECTOR, beforeTrees, true);
+            }
+            if (trees.length > 0) {
+              retriedTree = trees[0]!;
+              return true;
+            }
+          }
+          return false;
+        };
+        if (await waitFor(retryAppeared, FOCUS_SETTLE_TIMEOUT_MS)) {
+          budget.remaining++;
+          if (retriedTree !== null) {
+            const treeReach = await treePopupReachable(ctx, retriedTree, control);
+            return treeReach === 'reached' ? 'other-popup' : treeReach === 'moved-elsewhere' ? 'tree-moved-elsewhere' : 'tree-unreachable';
+          }
+          return { key: 'Enter', opened: retried, focusable, control };
+        }
+        if (retryUnexpanded) return 'unexpanded';
+      }
+    }
+    budget.remaining++;
+    if (openedTree !== null) {
+      if (key === 'click') {
+        return { key, opened: [openedTree], focusable, control };
+      }
+      const treeReach = await treePopupReachable(ctx, openedTree, control);
+      return treeReach === 'reached' ? 'other-popup' : treeReach === 'moved-elsewhere' ? 'tree-moved-elsewhere' : 'tree-unreachable';
+    }
+    return { key, opened, focusable, control };
+  }
+  return sawUnexpandedPopup ? 'unexpanded' : null;
+}
+
+async function reachItem(ctx: ProviderContext, menu: string, toggle: string) {
+  const { page } = ctx;
+  const read = () => page.menuItemState(menu, toggle);
+  // A menu can drop focus to the body. Avoid sending keys to an unrelated control.
+  const canNavigate = async () => await page.activeElementIs(toggle) ||
+    await page.activeElementWithin(menu) || await page.activeElementIs('body');
+  if (await waitFor(async () => await read() === 'reached', 250)) return 'reached';
+  if (!(await canNavigate())) return 'unknown';
+  await page.press('ArrowDown');
+  // Tab can dismiss a menu before its own focus timer runs.
+  if (await waitFor(async () => await read() === 'reached')) return 'reached';
+  const beforeTab = await read();
+  if (beforeTab === 'reached') return 'reached';
+  if (!(await canNavigate())) return 'unknown';
+  await page.tab();
+  if (await waitFor(async () => await read() === 'reached')) return 'reached';
+  // Tab may have dismissed the menu. Only use a definite miss from the open menu.
+  return beforeTab;
 }
 
 export async function probeMenus(ctx: ProviderContext): Promise<Draft[]> {
   const toggles = await ctx.page.queryAll(SEL.menuToggle);
   const drafts: Draft[] = [];
 
+  const budget = { remaining: MENU_MISS_LIMIT };
   for (const toggle of toggles) {
+    const { selector } = toggle;
     const first = drafts.length;
     let row: CarriedRow | null = null;
+    let activated = false;
+    let openedIds: number[] = [];
     try {
-      const toggleNode = await ctx.page.axAt(toggle.selector);
-      // A toggle whose menu is already open closes it on the click, so the click would show no new
-      // menu and read as a promise broken. Its menu is left as it is. A toggle that says it is
-      // expanded while no menu is open reports a state that is not true, which is itself an
-      // accessibility barrier the probe cannot judge, so it says so instead of skipping in silence.
-      if ((await ctx.page.getAttribute(toggle.selector, 'aria-expanded')) === 'true') {
+      const node = await enabledToggle(ctx, selector);
+      if (!node) continue;
+      const report = (experience: string, why: string, fix: string, evidenceClass: Draft['evidenceClass']) => {
+        drafts.push({
+          ...draft(ctx, node, 'pf-kebab-expanded-state', selector, 'fail', experience, why, fix),
+          evidenceClass,
+        });
+      };
+      const popup = await ctx.page.getAttribute(selector, 'aria-haspopup');
+      const declaresMenu = popup === 'menu' || popup === 'true';
+      if ((await ctx.page.getAttribute(selector, 'aria-expanded')) === 'true') {
         if (!(await menuOpenFor(ctx, toggle))) {
-          drafts.push(
-            draft(
-              ctx,
-              toggleNode,
-              'pf-kebab-expanded-state',
-              toggle.selector,
-              'unverified',
-              'Could not verify menu focus behavior.',
-              'The toggle reports aria-expanded="true", but no menu is open on the page, so the probe could not check where focus goes.',
-              'Set aria-expanded to "true" only while the menu is open, and to "false" when it closes.',
-            ),
-          );
+          report('The toggle says its menu is open, but the check found no open menu.',
+            'The toggle reports aria-expanded="true" while no menu is exposed.',
+            'Check that the state follows the menu as it opens and closes.', 'preview');
         }
         continue;
       }
-      // aria-haspopup="menu", and "true", its legacy synonym, promise a menu. A PatternFly
-      // MenuToggle found by its OUIA type promises nothing by markup alone.
-      const haspopup = await ctx.page.getAttribute(toggle.selector, 'aria-haspopup');
-      const declaresMenu = haspopup === 'menu' || haspopup === 'true';
-      // Record the menus already open before this toggle acts. The menu this toggle opens is one
-      // that appears now but was not present before the click. Scoping the focus check to those,
-      // rather than any [role=menu] on the page, fixes both directions: a stale menu sitting ahead
-      // in query order no longer causes a false fail, and focus resting in an unrelated already-open
-      // menu no longer counts as this toggle's success (a false pass).
-      //
-      // A menu can also stay in the page while it is closed, hidden from assistive technology, as a
-      // menu toggled with the hidden attribute is. The click exposes it rather than adding it, so a
-      // menu hidden before the click and exposed after it counts as opened too.
-      const before = await ctx.page.queryAll(SEL.menu);
-      const menusBefore = new Set(before.map((menu) => menu.selector));
-      const hiddenBefore: ElementRef[] = [];
-      for (const menu of before) {
-        if ((await ctx.page.axAt(menu.selector)) === null) {
-          hiddenBefore.push(menu);
-        }
-      }
-      row = await readElementRow(ctx.page, toggle.selector);
-      await ctx.page.click(toggle.selector);
 
-      // A menu can mount a moment after the click, so wait for it the way the dialog probe waits
-      // for its dialog. Read once at once, a late menu was missed with no draft.
-      let openedMenus: ElementRef[] = [];
-      await waitFor(async () => {
-        openedMenus = (await ctx.page.queryAll(SEL.menu)).filter((menu) => !menusBefore.has(menu.selector));
-        for (const menu of hiddenBefore) {
-          if ((await ctx.page.axAt(menu.selector)) !== null) {
-            openedMenus.push(menu);
-          }
-        }
-        return openedMenus.length > 0;
-      });
-      if (openedMenus.length === 0) {
-        await ctx.page.press('Escape');
-        // A toggle that promised a menu and opened none is a promise the probe could not check.
-        // Any other toggle opened something that is not a menu, which says nothing about it.
+      row = await readElementRow(ctx.page, selector);
+      activated = budget.remaining > 0;
+      const result = await openMenu(ctx, selector, budget);
+      if (result === 'limit') {
+        drafts.push(draft(ctx, node, 'pf-kebab-expanded-state', selector, 'unverified',
+          'The check stopped before it could test all menu toggles.',
+          'The screen reached the limit of 20 actions that opened no menu.',
+          'Check the remaining toggles with a keyboard or test them on a smaller screen.'));
+        continue;
+      }
+      if (result === 'other-popup') {
+        continue;
+      }
+      if (result === 'tree-unreachable' || result === 'tree-moved-elsewhere') {
+        drafts.push(draft(ctx, node, 'pf-kebab-expanded-state', selector, 'unverified',
+          result === 'tree-moved-elsewhere'
+            ? 'The toggle opened a tree, and focus moved to another element instead of the tree.'
+            : 'The toggle opened a tree, but keyboard focus could not reach an item in it.',
+          result === 'tree-moved-elsewhere'
+            ? 'The check opened the tree with the keyboard, and focus moved to another element instead of the tree.'
+            : 'The check opened the tree with the keyboard, and Arrow Down and Tab did not enter it.',
+          'Check that keyboard users can move into the open tree and navigate its items.'));
+        continue;
+      }
+      if (result === 'pending') {
+        drafts.push(draft(ctx, node, 'pf-kebab-expanded-state', selector, 'unverified',
+          'The toggle reported an open or loading menu, but no menu appeared.',
+          'The check waited 2.5 seconds and could not confirm the menu opened.',
+          'Check that the items load and can be reached with a keyboard.'));
+        continue;
+      }
+      if (result === 'unexpanded') {
+        drafts.push(draft(ctx, node, 'pf-kebab-expanded-state', selector, 'unverified',
+          'A popup appeared after activating the toggle, but the toggle did not report aria-expanded="true".',
+          'The check could not confirm that the popup belongs to this toggle because aria-expanded never changed to true.',
+          'Update aria-expanded to true when the menu opens and check that keyboard users can reach its items.'));
+        continue;
+      }
+      if (result === 'ambiguous') {
+        report('The check could not identify the menu button.',
+          'Several buttons share the same toggle wrapper.',
+          'Check which button opens the menu and put the menu attributes on that button.', 'preview');
+        continue;
+      }
+      if (!result) {
         if (declaresMenu) {
-          drafts.push(
-            draft(
-              ctx,
-              toggleNode,
-              'pf-kebab-expanded-state',
-              toggle.selector,
-              'unverified',
-              'Could not verify menu focus behavior.',
-              `The toggle declares aria-haspopup="${haspopup}" but no menu appeared when it was activated, so the probe could not check where focus goes.`,
-              'Confirm the toggle opens a menu, or remove aria-haspopup from it.',
-            ),
-          );
+          report('The check could not open the promised menu.',
+            `The toggle declares aria-haspopup="${popup}" but no menu appeared.`,
+            'Try the toggle with a keyboard and check that it opens a menu.', 'preview');
         }
         continue;
       }
 
-      // Focus can arrive a frame after the menu mounts, so poll, but only against the menu that
-      // opened. A stale or unrelated menu is excluded, so its focus cannot pass for this toggle.
-      const focusEnteredMenu = await waitFor(() => focusWithinAny(ctx, openedMenus));
-
-      if (!focusEnteredMenu) {
-        drafts.push(
-          draft(
-            ctx,
-            toggleNode,
-            'pf-kebab-expanded-state',
-            toggle.selector,
-            'fail',
-            await menuFocusLeftText(ctx, toggle.selector, openedMenus),
-            'The ARIA menu and menubar pattern says that when a menu opens, focus should move to an item inside the menu.',
-            'Focus the first menu item when the PatternFly menu opens.',
-          ),
-        );
+      const [menu] = result.opened;
+      for (const openedMenu of result.opened) {
+        const id = await ctx.page.controlNodeId(openedMenu);
+        if (id !== null) openedIds.push(id);
       }
-
-      await ctx.page.press('Escape');
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      drafts.push(
-        draft(
-          ctx,
-          null,
-          'pf-kebab-expanded-state',
-          toggle.selector,
-          'unverified',
-          'Could not verify menu focus behavior.',
-          `The menu probe failed: ${message}`,
-          'Verify the menu opens and closes cleanly, then re-run.',
-        ),
-      );
+      const reach = menu && result.opened.length === 1 && result.key !== 'click'
+        ? await reachItem(ctx, menu, result.control) : 'unknown';
+      if (reach === 'reached') continue;
+      if (result.key === 'click') {
+        report(result.focusable
+          ? 'The menu opened with a click but stayed closed with Enter, Space and Arrow Down.'
+          : 'The menu opened with a click, but the toggle could not take keyboard focus.',
+          'WCAG 2.1.1 requires keyboard access to the menu.',
+          'Use a focusable button and make Enter or Space open the menu.', 'deterministic');
+      } else if (reach === 'missed') {
+        report('The menu opened from the keyboard. Neither Arrow Down nor Tab reached an item.',
+          'Focus did not reach a menu item and no item was on the Tab path.',
+          'Move focus to the first item or use aria-activedescendant on the focused menu.', 'deterministic');
+      } else {
+        report('The check could not tell whether a keyboard user can reach an item.',
+          'The keyboard probe could not confirm a path into the opened menu.',
+          'Open the menu with a keyboard and check that you can reach its items.', 'preview');
+      }
+    } catch {
+      drafts.push(draft(ctx, null, 'pf-kebab-expanded-state', selector, 'unverified',
+        'Could not verify menu keyboard behavior.', 'The browser could not complete the menu probe.',
+        'Verify the menu opens and closes cleanly, then run the check again.'));
     } finally {
+      if (activated) {
+        await ctx.page.press('Escape').catch(() => {});
+        if (openedIds.length > 0) {
+          // Wait briefly for the popup this toggle opened to finish unmounting so the next toggle
+          // does not capture a closing menu in its baseline on a busy runner.
+          await waitFor(async () => {
+            const expanded = (await ctx.page.getAttribute(selector, 'aria-expanded'))?.toLowerCase() === 'true';
+            if (expanded) return false;
+            const still = new Set((await readExposed(ctx, SEL.menu)).map(({ id }) => id));
+            return openedIds.every((id) => !still.has(id));
+          }, MENU_OPEN_WAIT_MS).catch(() => {});
+        }
+      }
       await carryRowsSince(ctx, drafts, first, row);
     }
   }
-
   return drafts;
 }

@@ -11,7 +11,7 @@ export async function checkPfIconButtonName(ctx: ProviderContext): Promise<Draft
 
   for (const candidate of candidates) {
     const node = await ctx.page.axAt(candidate.selector);
-    if (node?.name) {
+    if (!node || node.name?.trim()) {
       continue;
     }
 

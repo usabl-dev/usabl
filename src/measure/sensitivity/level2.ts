@@ -204,7 +204,7 @@ export function formatLevel2Warning(costs: readonly Level2ScreenCost[], requirem
   const lines = [
     'usabl verify sensitivity --app: this loads your app many times, with your saved session if there is one.',
     `  Up to ${plural(loads, 'page load')} on ${plural(costs.length, 'screen')}. Each catalog entry loads a screen twice, once clean and once changed.`,
-    '  On every load, the dialog and menu probes click each dialog trigger and menu toggle on the screen.',
+    '  On every load, the probes click dialog triggers and try keyboard keys and clicks on menu toggles.',
   ];
   const stepped = costs.filter((cost) => cost.loadsWithSteps > 0 && cost.steps > 0);
   if (requirementsError !== null) {

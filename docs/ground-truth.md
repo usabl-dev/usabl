@@ -444,6 +444,11 @@ or a run record: new ones still block as not covered, and recorded ones still do
 check --json` lists each one as its own finding, except one that shares its identity with a
 contrast failure. That failing finding carries it in `needsReview` (section 9, Dedup).
 
+A gradient still needs a person. The axe result does not prove which pixels lie behind each
+letter, the color space used between stops or whether other layers affect those pixels. Even
+opaque stops can span a color close to the text color. Testing only the stops could miss that
+point. The check keeps the review result.
+
 ### 7.2 PatternFly rulepack
 
 The provider id is `pf-rulepack` (layer `pf`). It emits eight named rules: six static
@@ -451,9 +456,13 @@ checks (one file per rule) and two interaction probes (`pf-focus-into-dialog` an
 `pf-modal-focus-return`, both in `probes.ts`). They return drafts. `pf-toast-live-region`
 also returns a gap for each alert or toast group it could not check:
 
-1. `pf-toast-live-region`: toasts, alert groups, inline validation, and async table
-   loading must sit in a role=status/alert/aria-live region that exists before the
-   update. The check resolves each alert's effective live value the way WAI-ARIA
+1. `pf-toast-live-region` checks live containment. A toast group has both
+   `pf-v6-c-alert-group` and `pf-m-toast`. A toast without a live container fails.
+   [WCAG 4.1.3](https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html)
+   concerns changes in content. An inline alert seen in a snapshot may have been there
+   at load. A missing live container alone gives preview advice in that case. The check
+   cannot prove when a container mounted or whether anyone heard the message.
+   The check resolves each alert's effective live value the way WAI-ARIA
    defines it: the value on the nearest element that sets one, explicitly through
    `aria-live` or implicitly through its role (alert is assertive, status and log are
    polite, timer and marquee are off). The explicit attribute wins over the role on
@@ -535,42 +544,86 @@ also returns a gap for each alert or toast group it could not check:
    not-covered gap, never a pass, and the check goes on to the other alerts.
 2. `pf-modal-focus-return`: open a modal, press Escape, focus returns to the exact
    trigger.
-3. `pf-focus-into-dialog`: focus moves into a dialog or menu on open.
-4. `pf-kebab-expanded-state`: kebab and menu toggles carry correct aria-expanded and
-   aria-haspopup, and focus enters the menu. The menu probe clicks each toggle and waits
-   for a new menu the way the dialog probe waits for its dialog, polling for up to 2.5
-   seconds, so a menu that mounts a moment after the click is checked. When the toggle
-   declares `aria-haspopup="menu"`, or `"true"`, its legacy synonym, and no menu
-   appears, the probe emits one `unverified` draft, because it could not check where
-   focus goes. A toggle that promises no menu and opens none is not reported. A menu
-   counts as opened when it is new after the click, or when it was in the page but out of
-   the accessibility tree before the click and is in it after, as a menu toggled with the
-   `hidden` attribute is. This costs one accessibility read per menu in the page before
-   each click, and one per such hidden menu on each poll while the probe waits. A toggle
-   whose `aria-expanded` is `true` before the click is skipped when a menu is open on the
-   page, or when the element its `aria-controls` names is in the accessibility tree,
-   because the click would close that menu. With no menu open, the toggle reports a state
-   that is not true, so the probe emits one `unverified` draft that says so, and does not
-   click it. When focus does not enter the new menu in the wait, the finding says that the check
-   opened the menu with a mouse click, that the rule expects focus to move into the menu when
-   it opens, and that the check did not test other ways to reach the items. Its why cites the
-   ARIA menu and menubar pattern in its own words: when a menu opens, focus should move to an
-   item inside the menu. It also says where focus was, from reads made after the wait gave up,
-   before the Escape that closes the menu: the toggle is read first, then the menu, so the text
-   says focus was on the toggle, in the menu, or outside the menu, or that the check could not
-   read it. Focus found in the menu arrived later than the check waits, so the text says the
-   rule still reports it, and the finding stands.
-5. `pf-icon-button-name`: icon-only buttons, kebab toggles, and pagination arrows have
-   an accessible name.
-6. `pf-table-header-assoc`: table header association is present, and empty/loading
-   states are announced.
-7. `pf-row-action-name-unique`: row action buttons do not all share one accessible name.
-8. `pf-toolbar-labeled-when-repeated`: a repeated toolbar is labeled so instances are
-   distinguishable.
+3. `pf-focus-into-dialog` checks focus on dialog open.
+4. `pf-kebab-expanded-state` checks exposed, enabled toggles. Missing or invalid expanded
+   state fails under [WCAG 4.1.2](https://www.w3.org/WAI/WCAG22/Understanding/name-role-value.html).
+   The check accepts a Boolean state from the accessibility tree or a valid `aria-expanded`
+   attribute. It checks state presence at scan time. The
+   [APG menu button pattern](https://www.w3.org/WAI/ARIA/apg/patterns/menu-button/)
+   includes `aria-haspopup`. PatternFly 6.6.1 omits it and 6.7.0 defaults to `menu`.
+   Its absence alone gives no finding or advice.
 
-Each rule fires on the broken fixture, stays silent on the clean fixture, names the
-exact control, gives a concrete fix, and carries a one-line "why a screen-reader user
-is affected."
+   The probe leaves expanded toggles alone. It gives advice if neither a controlled
+   element nor a menu is exposed. For a closed toggle the probe tries Enter, Space,
+   Arrow Down and a click in order. It stops as soon as a new menu or listbox appears.
+   It compares browser node identities so a popup that moves to a new position on
+   the page still counts as the same popup. If a wrapper cannot take focus, the
+   probe tries its single enabled button. Several buttons give advice. If no button
+   can take focus, the probe tries a click. A click that opens one or more menus
+   when the keyboard did not fails the
+   [keyboard check](https://www.w3.org/WAI/WCAG22/Understanding/keyboard.html).
+
+   Each opening action gets one second to show a menu. If the toggle reports
+   `aria-expanded="true"` or `aria-busy="true"`, the probe waits up to 2.5 seconds
+   in total. If no popup appears, the check is `unverified`. A second activation
+   could close the loading menu. Without either signal a late opening can be
+   missed or attributed to a later action.
+
+   Each key or click that fails to expose a new menu or listbox counts toward a
+   limit of 20 per screen. Successful openings and keys used to navigate or close
+   a menu do not count. After 20 misses each toggle that still needs an opening
+   action gets an `unverified` draft. Enter, Space and a click can each activate
+   the same button.
+
+   After a keyboard opening the probe looks for focus on an item or an active item
+   identified by `aria-activedescendant`. When focus stays on the toggle, lands in the
+   menu or drops to the body, it can try Arrow Down and Tab. It allows 2.5 seconds
+   after Arrow Down for focus to arrive before Tab can close the menu. A focused
+   container alone does not establish item access. If the keys miss the items and
+   there is no Tab stop inside the menu, the probe reports an accessibility barrier.
+   It cannot test every custom shortcut or a separate way to do the same action.
+
+   Multiple menus opened by a key, a possible later Tab stop and a promised menu
+   that never appears give preview advice. A failed browser read leaves the check
+   unverified.
+5. `pf-icon-button-name` reports an exposed button with an empty accessible name. A
+   missing accessibility node does not prove an empty name.
+6. `pf-table-header-assoc` accepts plain `th` cells in simple tables, as
+   [H63](https://www.w3.org/WAI/WCAG22/Techniques/html/H63) describes. The
+   [HTML header algorithm](https://html.spec.whatwg.org/multipage/tables.html#algorithm-for-assigning-header-cells)
+   assigns an automatic column header in a row without data cells. Otherwise an
+   automatic row header needs a column without data cells. For
+   [WCAG 1.3.1](https://www.w3.org/WAI/WCAG22/Understanding/info-and-relationships.html)
+   the rule maps cells to their rows and columns, including slots covered by spans.
+   It skips presentation tables (`role="none"` or `role="presentation"`) and
+   hidden rows. It checks nonblank headers without a scope, id or role override.
+   A header spanning columns, adjacent header levels leading to data, ambiguous
+   data on both axes or a browser role pointing away from the data gives a finding.
+   A header spanning rows gives advice unless its exposed direction is wrong.
+
+   A simple table can have both row and column headers and a blank or header
+   corner. A full-width total does not supply a column of data for the headers
+   above it. A partial total can span the row labels without making the corner
+   another header level. When Chromium exposes a row header toward its data but
+   a partial total or a footer makes automatic assignment unclear, the check
+   gives advice.
+
+   The check uses nonblank text to identify data and skips cells with `headers` when
+   looking for data that needs an automatic header. It gives advice for overlapping
+   spans, grids over 100,000 slots and uneven rows where no conflict is clear. It
+   does not validate explicit header references or prove all associations.
+7. `pf-row-action-name-unique` gives preview advice for repeated names.
+   [WCAG 2.4.6](https://www.w3.org/WAI/WCAG22/Understanding/headings-and-labels.html)
+   calls for descriptive labels. The row can supply context. A missing name on a
+   button still fails the button check.
+8. `pf-toolbar-labeled-when-repeated` requires a name on each of two or more exposed
+   PatternFly [toolbar roles](https://www.w3.org/TR/wai-aria-1.2/#toolbar).
+   Repeated layout classes alone give preview advice.
+
+The Chromium test in `test/providers/pf6-stock.real.integration.test.ts` builds pages
+from PatternFly's published example files. It checks the PatternFly provider on those
+pages. It also runs `checkPage` on a delayed dropdown and a table with 25 action menus.
+A page can still have findings from axe or the keyboard walk.
 
 Fixture behavior alone is not enough. The fixture is written to satisfy the selectors,
 so it cannot catch a selector that matches nothing on a real page. `selectors.ts` is
@@ -992,10 +1045,12 @@ Known limits of what the scan sees. A page with no tabbable control has a walk t
 body, so the CLI reads it as unseen. A readiness signal that holds does not change that, because
 the two detectors are independent (`coverage/unseen.ts`). The way out is to check such a page
 with `checkPage` in a Playwright test: there the same page reads as checked when it shows
-content, as described above. The menu and dialog probes each wait up to 2.5 seconds for the menu or dialog to open,
-and that wait is a wall-clock limit: a menu or dialog that opens later is read as one that did
-not open, which is an `unverified` draft when the toggle or trigger promised it and nothing
-otherwise. The live-region
+content, as described above. The dialog probe waits up to 2.5 seconds for a dialog to open.
+A promised dialog that does not appear leaves the check unverified. The menu probe waits
+up to one second per opening action, extended to 2.5 seconds for an expanded or busy
+toggle. A promised menu with no response gives advice. An opening that starts but
+shows no popup leaves the check unverified.
+Section 7.2 lists the limits on menu actions and focus checks. The live-region
 capture still records text that is out of the accessibility tree in three cases it does not
 read: text under `content-visibility: hidden`, text inside a closed `details` element, and text
 under an element hidden through `ElementInternals`.
@@ -4043,9 +4098,9 @@ another, and the run would read as a pass. So:
   size check scrolls. None of them clicks, but a page script that reacts to focus or to a scroll can
   move rows. Each one's rows are read on the page as it left it, which is the page it judged.
 - The PatternFly rulepack reads the rows of each static check's drafts as soon as that check
-  returns, before the probes click. The dialog and menu probes read the row of each control before
-  they click it, and carry that row on every draft they make about that control. When a probe did
-  not click a control, the row of each draft about it is read by the draft's element path when
+  returns, before the probes act. The dialog and menu probes read the row of each control before
+  activation and carry that row on deterministic drafts. When a probe skips
+  activation, the row of each draft about it is read by the draft's element path when
   the drafts are made, before the next control. That happens for a menu toggle that already
   reports aria-expanded as true, which the probe does not click. It also happens when a page call
   before the row read throws, such as the read of the control's accessibility node or of one of
@@ -9512,6 +9567,13 @@ In the sample app, `npm run demo:break` edits `src/demo/scenarios.ts`. All four
 screens depend on that file. A preview URL by itself leaves the tracked
 source unchanged. Run `npm exec --no -- usabl check` after the edit.
 
+### Current demo check
+
+With the demo at `238f2e6`, the broken source gives five blocking findings, the first five
+in the historical table below. The three repeated row actions share one preview finding.
+The form and the toolbar have two preview findings. Only one has a toolbar role. The
+repaired source verifies with no findings and a valid receipt.
+
 ### Expected results for 0.3.0
 
 The broken state returned `regression`, exit 1 and no run record. These were the
@@ -10065,13 +10127,13 @@ barrier when it is there", one defect at a time. It says nothing about any other
 a screen is accessible.
 
 **The catalog.** `src/measure/sensitivity/catalog.ts` is a typed, versioned list. Each entry has a
-stable id, one plain sentence, the WCAG 2.2 success criterion it breaks, the rule ids expected to
+stable id, one plain sentence, the related WCAG 2.2 success criterion, the rule ids expected to
 report it, the evidence class expected (deterministic or preview), where the rule is expected to
 report it (on the changed element, inside it, on it or its shadow host, or anywhere on the
 screen), and a mutation. A mutation is data: a target finder and one edit. The target finder reads the page only
 through `Page.queryAll`, `Page.axAt`, and `Page.hostMarkup`, the reads the checks use. The edit is
 one of eight fixed kinds: remove attribute, set attribute, remove text name, set style, remove
-element, replace role, swallow a key, and make `focus()` calls do nothing. The two page functions
+element, replace role, swallow selected keys, and make `focus()` calls do nothing. The two page functions
 that carry them out are written once in `edits.ts`, and an entry's values reach the page only as
 JSON arguments. They run in the page's own world, because two kinds change how the page's script
 behaves. An edit that changes markup reads its change back at once, and again after the last
@@ -10146,7 +10208,7 @@ stack, the requirements, and the session are the team's own. Only the flow and v
 with the team's requirements; every other entry scans with none, so the team's flow and voice steps
 run only for those two entries. It needs the app running and the `live` capability. Before it
 starts it prints the real counts for the screens chosen: each load uses the team's saved session;
-the dialog and menu probes click every dialog trigger and menu toggle on each load; for the flow
+the probes can click dialog triggers and use keys and clicks on menu toggles on each load; for the flow
 and voice entries the screen's flow and voice steps run on each of their loads, so a step that
 saves or deletes data runs that many times. Both levels go into one file, kept apart.
 
@@ -10168,14 +10230,15 @@ the stop hook, the overlay, the CI judge, the pull request comment, checkPage, o
 imports reaches it, and nothing on those paths reads the attestation.
 `test/measure/sensitivity/isolation.test.ts` pins both.
 
-**Level 1, measured.** On the fixture pages the catalog caught 25 of the 28 defects it could
-make and read. Two were missed: `control-out-of-tab-order` (a visible button with `tabindex="-1"`;
-no shipped rule reports a control Tab never reaches) and `menu-does-not-open-on-enter` (the menu
-probe opens a menu with a click, so no check presses Enter on the toggle). `voice-live-region-broken`
-was preview only, as voice findings are until a class is promoted. `menu-toggle-state-removed` was
-caught by `pf-kebab-expanded-state`, and its row notes that the change did not hold to the end of
-the scan: the menu probe clicks the toggle, and the fixture's script sets `aria-expanded` again.
-`test/measure/sensitivity/level1.real.integration.test.ts` pins every outcome.
+**Level 1, measured.** Catalog version 2 caught 25 of 28 changes. It missed
+`control-out-of-tab-order`. Two changes gave preview evidence only,
+`row-actions-share-a-name` and `voice-live-region-broken`. The menu case removes
+Enter, Space and Arrow Down activation while leaving a click available. The table
+case removes `scope="colgroup"` from a header over two columns. The toast sits in a
+toast group. For `menu-toggle-state-removed` the static rule catches missing
+state before keyboard activation restores it. The row records that the change did
+not hold to the end. `test/measure/sensitivity/level1.real.integration.test.ts`
+pins every outcome.
 
 **Limits.** A catch on the fixture pages is a catch on that markup. On a team's app, a mutation
 can land on an element where it creates no accessibility barrier for users, for example a live
@@ -10391,7 +10454,7 @@ a limited observation. A passing check cannot establish that a whole criterion i
 
 | SC | Name | Level | usabl | How |
 |---|---|---|---|---|
-| 2.1.1 | Keyboard | A | Built (keyboard walk + PF rulepack) | The keyboard walk tabs through interactive elements and reports a focus trap. No shipped rule reports a visible control that is not on the Tab path (section 25 measures this). PF rules cover dialog focus, kebabs, and row actions. |
+| 2.1.1 | Keyboard | A | Built (keyboard walk + PF rulepack) | The keyboard walk tabs through interactive elements and reports a focus trap. No shipped rule reports a visible control that is not on the Tab path (section 25 measures this). PF rules check dialog focus and keyboard access to menus. |
 | 2.1.2 | No Keyboard Trap | A | Built (keyboard walk) | Cycle detection in the walk. A Tab cycle that never reaches the body is `keyboard-walk-trap`, plus a truncation gap. A cycle inside one open modal dialog is a truncation gap only. See 7.3. |
 | 2.1.4 | Character Key Shortcuts | A | Never | Requires knowing whether single-character shortcuts exist in application logic. |
 | 2.2.1 | Timing Adjustable | A | Never | Time limits are application logic. usabl does not run over time. |

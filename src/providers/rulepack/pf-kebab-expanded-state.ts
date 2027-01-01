@@ -2,7 +2,7 @@
  * Static kebab toggle state check for PatternFly menus.
  * DOM attributes prove state presence because Chromium can omit false values from AX properties.
  */
-import type { Draft, EvidenceFacts, Fact, ProviderContext } from '../../contracts/index.js';
+import type { AxNode, Draft, EvidenceFacts, Fact, ProviderContext } from '../../contracts/index.js';
 import { SEL } from './selectors.js';
 
 interface MenuStateAttributes {
@@ -51,12 +51,20 @@ function makeEvidence(
   };
 }
 
+export async function enabledToggle(ctx: ProviderContext, selector: string): Promise<AxNode | null> {
+  const node = await ctx.page.axAt(selector);
+  if (!node || node.states['disabled'] === true ||
+      await ctx.page.getAttribute(selector, 'disabled') !== null ||
+      (await ctx.page.getAttribute(selector, 'aria-disabled'))?.toLowerCase() === 'true') return null;
+  return node;
+}
+
 export async function checkPfKebabExpandedState(ctx: ProviderContext): Promise<Draft[]> {
   const toggles = await ctx.page.queryAll(SEL.menuToggle);
   const drafts: Draft[] = [];
 
   for (const toggle of toggles) {
-    const node = await ctx.page.axAt(toggle.selector);
+    const node = await enabledToggle(ctx, toggle.selector);
     if (node === null) {
       continue;
     }
@@ -65,9 +73,8 @@ export async function checkPfKebabExpandedState(ctx: ProviderContext): Promise<D
       expanded: await ctx.page.getAttribute(toggle.selector, 'aria-expanded'),
       haspopup: await ctx.page.getAttribute(toggle.selector, 'aria-haspopup'),
     };
-    const hasExpanded = attributes.expanded !== null || Object.hasOwn(node.states, 'expanded');
-    const hasHaspopup = attributes.haspopup !== null || Object.hasOwn(node.states, 'haspopup');
-    if (hasExpanded && hasHaspopup) {
+    const expanded = attributes.expanded?.toLowerCase() ?? node.states['expanded'];
+    if (expanded === 'true' || expanded === 'false' || typeof expanded === 'boolean') {
       continue;
     }
 
@@ -81,8 +88,8 @@ export async function checkPfKebabExpandedState(ctx: ProviderContext): Promise<D
       elementName: node.name,
       role: node.role,
       whatUserExperiences: 'A menu toggle does not announce whether it controls an expanded menu.',
-      why: 'The menu toggle is missing aria-expanded or aria-haspopup state.',
-      fix: 'Expose both expanded and haspopup state on the toggle element.',
+      why: 'The menu toggle does not expose a valid expanded state.',
+      fix: 'Set aria-expanded to true when the menu is open and false when it is closed.',
       evidence: makeEvidence(node.name, node.role, node.states, attributes),
       confidence: 'fail',
     });

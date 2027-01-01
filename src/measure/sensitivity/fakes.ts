@@ -102,7 +102,7 @@ function applyTo(element: FakeElement, edit: Edit): string | null {
       element.removed = true;
       return null;
     case 'swallow-key':
-      element.swallowedKeys = [...(element.swallowedKeys ?? []), edit.key];
+      element.swallowedKeys = [...(element.swallowedKeys ?? []), edit.key, ...(edit.also ?? [])];
       return null;
     case 'ignore-focus-calls':
       element.ignoresFocusCalls = true;

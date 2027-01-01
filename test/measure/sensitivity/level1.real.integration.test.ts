@@ -39,17 +39,16 @@ const PINNED: Record<string, Pinned> = {
     rules: ['pf-kebab-expanded-state'],
     reason: 'the checks reported the defect, then the change did not hold to the end of the scan: the page put back an attribute the edit removed',
   },
-  // No shipped check presses Enter on a menu toggle. The menu probe opens a menu with a click.
-  'menu-does-not-open-on-enter': {
-    outcome: 'missed',
-    rules: [],
-    reason: 'nothing new gated; the checks never pressed Enter on the changed element; no shipped rule claims this defect',
-  },
+  'menu-opens-only-on-click': caught('pf-kebab-expanded-state'),
   'dialog-focus-not-moved-in': caught('pf-focus-into-dialog'),
   'dialog-focus-not-returned': caught('pf-modal-focus-return'),
   'toast-not-live': caught('pf-toast-live-region'),
-  'table-header-scope-removed': caught('pf-table-header-assoc'),
-  'row-actions-share-a-name': caught('pf-row-action-name-unique'),
+  'table-header-direction-removed': caught('pf-table-header-assoc'),
+  'row-actions-share-a-name': {
+    outcome: 'preview only',
+    rules: ['pf-row-action-name-unique'],
+    reason: 'only preview findings were new, and preview never gates: pf-row-action-name-unique',
+  },
   'repeated-toolbar-label-removed': caught('pf-toolbar-labeled-when-repeated'),
   'flow-live-region-broken': caught('intake:sensitivity-profile-saved'),
   // Voice findings are preview until a person promotes the obligation class. The silent change

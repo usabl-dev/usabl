@@ -28,7 +28,7 @@ URLs listed there. It loads each screen twice for every defect, so it is slow on
 Level 2 acts on your app the way `usabl check` does, only many more times:
 
 - Each load uses your saved session, if you have one.
-- On each load, the dialog and menu probes click every dialog trigger and menu toggle on the screen.
+- On each load, the probes can click dialog triggers and use keys and clicks on menu toggles.
 - For the flow and voice defects, your screen's flow and voice steps run on each of their loads. A
   step that saves or deletes data runs that many times. No other defect runs your steps.
 
@@ -44,7 +44,7 @@ The command writes `.usabl/sensitivity.json` and prints a short summary, for exa
 
 ```text
 On the fixture pages: caught 25 of 28 catalog defects.
-  caught 25, caught by another rule 0, missed 2, preview only 1, not applicable 0, unreadable 0
+  caught 25, caught by another rule 0, missed 1, preview only 2, not applicable 0, unreadable 0
   Missed:
     control-out-of-tab-order on sensitivity-basic. Expected: no shipped rule. ...
 ```
@@ -109,17 +109,19 @@ as measuring nothing, not as a pass.
 
 ## What Level 1 found
 
-On the fixture pages, two defects are missed:
+Catalog version 2 misses one change, `control-out-of-tab-order`. A visible button with
+`tabindex="-1"` drops out of the Tab order. No shipped rule reports that change.
 
-- `control-out-of-tab-order`: a visible button with `tabindex="-1"`. Keyboard users cannot reach it,
-  and no shipped rule reports a control that Tab never reaches.
-- `menu-does-not-open-on-enter`: a menu that opens on a click but not on Enter. The PatternFly menu
-  probe opens menus with a click, so no check ever presses Enter on the toggle.
+Two changes give advice only. Voice findings are preview by default. The repeated names in
+`row-actions-share-a-name` may be clear in their row context.
 
-`voice-live-region-broken` is preview only, as expected for voice findings today.
+`menu-opens-only-on-click` cancels Enter, Space and Arrow Down. A working Space key alone
+can still give keyboard access. `table-header-direction-removed` removes `scope="colgroup"`
+from a header over two columns. The second row has a separate header for each column.
+A simple table can use plain header cells.
 
 `menu-toggle-state-removed` is caught. The change removes `aria-expanded` from the menu toggle, and
-`pf-kebab-expanded-state` reports it. Then the menu probe clicks the toggle, and the page's own
+`pf-kebab-expanded-state` reports it. Then the menu probe presses Enter, and the page's own
 script sets `aria-expanded` again. By the end of the scan the change is gone, so the row's reason
 says so. The catch stands, because the rule reported the defect while it was there.
 

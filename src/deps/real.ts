@@ -915,6 +915,84 @@ const HOST_MARKUP_FUNCTION = `function (query) {
   return { defined: element.matches(':defined'), attributes, defaultSlotText: text.replace(/\\s+/g, ' ').trim() };
 }`;
 
+// Read the active item in the isolated world. A focused list alone says nothing about its items.
+const MENU_ITEM_STATE_FUNCTION = `function (query, toggle) {
+  const menu = document.querySelector(query);
+  const focus = document.activeElement;
+  if (!menu || !focus) return 'unknown';
+  const items = Array.from(menu.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"]'))
+    .filter(item => item.closest('[role="menu"], [role="listbox"]') === menu &&
+      !item.closest('[hidden], [inert], [aria-hidden="true" i]') && item.checkVisibility({ visibilityProperty: true }));
+  if (!items.length) return 'unknown';
+  const id = focus.getAttribute('aria-activedescendant');
+  const active = id && (menu.contains(focus) || focus === document.querySelector(toggle))
+    ? document.getElementById(id) : null;
+  if (items.some(item => item.contains(focus) || item === active)) return 'reached';
+  // A later Tab or a custom focus path may still reach the menu.
+  if (menu.querySelector('a[href],button,input,select,textarea,[contenteditable], [tabindex]:not([tabindex="-1"])') &&
+      Array.from(menu.querySelectorAll('*')).some(el => el.tabIndex >= 0 && !el.matches(':disabled'))) return 'unknown';
+  return 'missed';
+}`;
+
+// Place cells in table slots. A cell index alone ignores spans above and to the left.
+// Bound the grid because a single cell can claim millions of slots.
+const HEADER_CONFLICT_FUNCTION = `function (query, role) {
+  const header = document.querySelector(query);
+  const table = header?.closest('table');
+  if (!table || header.hasAttribute('role') || !header.textContent.trim()) return false;
+  if (table.matches('[role="none" i], [role="presentation" i]')) return false;
+  const visible = row => !row.closest('[hidden], [aria-hidden="true" i]') && row.checkVisibility({ visibilityProperty: true });
+  if (!visible(header.parentElement)) return false;
+  const rows = Array.from(table.rows).filter(visible);
+  const grid = rows.map(() => []);
+  let slots = 0;
+  let x, y;
+  for (const [r, row] of rows.entries()) {
+    let c = 0;
+    for (const cell of row.cells) {
+      while (grid[r][c]) c++;
+      if (cell === header) { x = c; y = r; }
+      const end = c + cell.colSpan;
+      const bottom = cell.rowSpan ? Math.min(rows.length, r + cell.rowSpan) : rows.length;
+      for (let i = r; i < bottom && rows[i].parentElement === row.parentElement; i++) {
+        for (let j = c; j < end; j++) {
+          if (++slots > 100000 || grid[i][j]) return 'unknown';
+          grid[i][j] = cell;
+        }
+      }
+      c = end;
+    }
+  }
+  if (x === undefined) return 'unknown';
+  const data = cell => cell?.tagName === 'TD' && cell.textContent.trim().length > 0;
+  const implicit = cell => data(cell) && !cell.hasAttribute('headers');
+  const namedHeader = cell => cell?.tagName === 'TH' && cell.textContent.trim().length > 0;
+  const row = grid[y];
+  // A full-width total has no column direction. A partial total can cross
+  // the row labels without making the corner a second level of column headers.
+  const column = grid.map(cells => cells.length > 1 && cells[0]?.colSpan === cells.length ? undefined : cells[x]);
+  const right = row.slice(x + 1).some(implicit);
+  const below = column.slice(y + 1).some(cell => implicit(cell) && cell.colSpan === 1);
+
+  if (role === 'rowheader' && below && !right || role === 'columnheader' && right && !below) return true;
+  if (header.rowSpan !== 1) return 'unknown';
+  if (header.colSpan > 1) return true;
+  // A row header can point at the right cells even when data in its
+  // column prevents automatic assignment by the HTML table algorithm.
+  if (row.some(data) && column.some(data) && (right || below)) {
+    if (role === 'rowheader' && right && !below &&
+        (header.closest('tfoot') || column.every(cell => !data(cell) || cell.colSpan > 1))) return 'unknown';
+    return true;
+  }
+
+  // Look along the axis leading to data. Headers on the other axis can be
+  // siblings in a simple table, including the corner of a two-axis table.
+  if (below && (namedHeader(column[y - 1]) || namedHeader(column[y + 1]))) return true;
+  if (right && (namedHeader(row[x - 1]) || namedHeader(row[x + 1]))) return true;
+  if (grid.some(cells => cells.length !== grid[0].length || cells.includes(undefined))) return 'unknown';
+  return false;
+}`;
+
 // Whether the first element a selector matches is the focused element.
 const ACTIVE_ELEMENT_IS_FUNCTION = `function (query) {
   return document.querySelector(query) === document.activeElement;
@@ -3111,6 +3189,18 @@ function wrapPage(
         }
       }
       return total;
+    },
+    async focus(selector: string): Promise<boolean> {
+      await pw.focus(selector, { timeout: CLICK_TIMEOUT_MS });
+      return (await callInWorld(cdp, READ_WORLD, 'read focus', ACTIVE_ELEMENT_IS_FUNCTION, [selector])) === true;
+    },
+    async menuItemState(menu, toggle) {
+      const state = await callInWorld(cdp, READ_WORLD, 'read menu focus', MENU_ITEM_STATE_FUNCTION, [menu, toggle]);
+      return state === 'reached' || state === 'missed' ? state : 'unknown';
+    },
+    async headerConflict(selector, role) {
+      const result = await callInWorld(cdp, READ_WORLD, 'check header direction', HEADER_CONFLICT_FUNCTION, [selector, role]);
+      return typeof result === 'boolean' ? result : 'unknown';
     },
     async focusBody(): Promise<void> {
       await callInWorld(cdp, READ_WORLD, 'focus the body', FOCUS_BODY_FUNCTION);

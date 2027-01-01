@@ -122,6 +122,7 @@ describe('makeRulepackProvider', () => {
       rule: 'pf-toast-live-region',
       confidence: 'fail',
       severity: 'serious',
+      evidenceClass: 'preview',
       elementPath: outsideAlert.selector,
     });
 
@@ -180,6 +181,14 @@ describe('makeRulepackProvider', () => {
     expect(gapsOf(output)[0]?.reason).toContain('512');
   });
 
+  it('skips an icon button absent from the tree and reports a whitespace name', async () => {
+    const ctx = await makeContext({
+      [SEL.unnamedButton]: [element('#hidden'), element('#blank')],
+    }, { '#hidden': null, '#blank': { name: '  ', role: 'button', states: {} } });
+    expect(draftsOf(await makeRulepackProvider().run(ctx)).map(d => [d.rule, d.elementPath]))
+      .toEqual([['pf-icon-button-name', '#blank']]);
+  });
+
   it('flags unnamed icon buttons and skips buttons with an AX name', async () => {
     const unnamedButton = element('.icon-button');
     const provider = makeRulepackProvider();
@@ -225,10 +234,7 @@ describe('makeRulepackProvider', () => {
     expect(gapsOf(namedOutput)).toEqual([]);
   });
 
-  // A toggle whose attributes match its accessibility tree state. The toggle that declares a menu
-  // opens one and moves focus into it, as a correct toggle does. The other declares no menu and opens
-  // none, so the menu probe waits its full 2.5 seconds for a menu and then says nothing. That wait is
-  // the probe's real cost on such a toggle, so this test needs more than the default 5 seconds.
+  // Mirror the attributes in the accessibility tree and open the menu on Enter.
   async function kebabContext(toggle: ElementRef, attributes: Record<string, string>, opensMenu: boolean): Promise<ProviderContext> {
     const menu = element('.kebab-menu');
     let open = false;
@@ -245,13 +251,14 @@ describe('makeRulepackProvider', () => {
     Object.assign(ctx.page, {
       queryAll: async (selector: string) => (selector === SEL.menu ? (open ? [menu] : []) : queryAll(selector)),
       axAt: async (selector: string) => (selector === menu.selector && open ? { name: 'Row actions', role: 'menu', states: {} } : axAt(selector)),
-      getAttribute: async (selector: string, name: string) => (selector === toggle.selector ? (attributes[name] ?? null) : null),
-      click: async (selector: string) => {
-        if (selector === toggle.selector && opensMenu) {
-          open = true;
-        }
-      },
+      getAttribute: async (selector: string, name: string) =>
+        selector === toggle.selector
+          ? (name === 'aria-expanded' && attributes[name] !== undefined && open ? 'true' : (attributes[name] ?? null))
+          : null,
+      focus: async (selector: string) => selector === toggle.selector,
+      menuItemState: async () => open ? 'reached' : 'unknown',
       press: async (key: string) => {
+        if (key === 'Enter' && opensMenu) open = true;
         if (key === 'Escape') {
           open = false;
         }
@@ -261,10 +268,12 @@ describe('makeRulepackProvider', () => {
     return ctx;
   }
 
-  it('flags kebab toggles missing expanded or haspopup state and skips complete toggles', { timeout: 15_000 }, async () => {
+  it('requires expanded state with or without a popup attribute', { timeout: 15_000 }, async () => {
     const toggle = element('.kebab-toggle');
     const provider = makeRulepackProvider();
-    const missingStatesContext = await kebabContext(toggle, { 'aria-expanded': 'false' }, false);
+    const oldShape = await kebabContext(toggle, { 'aria-expanded': 'false' }, true);
+    expect(draftsOf(await provider.run(oldShape))).toEqual([]);
+    const missingStatesContext = await kebabContext(toggle, {}, true);
 
     const missingStateDrafts = draftsOf(await provider.run(missingStatesContext));
 
@@ -301,16 +310,18 @@ describe('makeRulepackProvider', () => {
 
     const drafts = draftsOf(await provider.run(ctx));
 
-    expect(drafts.length).toBeGreaterThanOrEqual(1);
+    expect(drafts.map(d => d.evidenceClass)).toEqual(['preview', 'preview']);
     expect(drafts.every((draft) => draft.rule === 'pf-row-action-name-unique')).toBe(true);
   });
 
-  it('flags table headers missing scope and id', async () => {
+  it('requires evidence of a header conflict before reporting an unscoped header', async () => {
     const unscopedHeader = element('table th:nth-child(2)');
     const provider = makeRulepackProvider();
     const ctx = await makeContext({
       [SEL.unscopedTh]: [unscopedHeader],
-    });
+    }, { [unscopedHeader.selector]: { role: 'rowheader', name: 'Price', states: {} } });
+    expect(draftsOf(await provider.run(ctx))).toEqual([]);
+    ctx.page.headerConflict = async (selector, role) => selector === unscopedHeader.selector && role === 'rowheader';
 
     const drafts = draftsOf(await provider.run(ctx));
 

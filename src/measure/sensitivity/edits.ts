@@ -238,6 +238,7 @@ export function applyEditInPage(arg: { targets: string[]; edit: Edit }): EditRes
       }
       case 'swallow-key': {
         const key = edit.key;
+        const keys = [key, ...(edit.also ?? [])];
         // Key events aimed at the element, seen first on the window, and the ones that reached the
         // swallow before any page listener had acted on them. Page listeners on the window and the
         // document run before a listener on the element, so a key they act on got past the edit.
@@ -245,7 +246,7 @@ export function applyEditInPage(arg: { targets: string[]; edit: Edit }): EditRes
         const swallowed = new WeakSet<Event>();
         let pressed = 0;
         const isAimed = (event: Event): boolean =>
-          event instanceof KeyboardEvent && event.key === key && event.composedPath().includes(element);
+          event instanceof KeyboardEvent && keys.includes(event.key) && event.composedPath().includes(element);
         const observe = (event: Event): void => {
           if (isAimed(event)) {
             aimed.push(event);
@@ -253,7 +254,7 @@ export function applyEditInPage(arg: { targets: string[]; edit: Edit }): EditRes
           }
         };
         const swallow = (event: Event): void => {
-          if (event instanceof KeyboardEvent && event.key === key) {
+          if (event instanceof KeyboardEvent && keys.includes(event.key)) {
             if (!event.defaultPrevented) swallowed.add(event);
             event.preventDefault();
             event.stopImmediatePropagation();

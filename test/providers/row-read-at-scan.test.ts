@@ -221,6 +221,7 @@ describe('the PatternFly probes read each control row before they act on it', ()
   function rowsMoveOnClose(popup: string): { page: Page; reads: () => number } {
     let rows = ['alpha', 'beta', 'gamma'];
     let opened: string | null = null;
+    let toggle = '';
     let reads = 0;
     const at = (target: ElementTarget): number => Number(/tr:nth-child\((\d+)\)/.exec(String(target))?.[1] ?? '0');
     const page = makeFakePage({
@@ -230,15 +231,23 @@ describe('the PatternFly probes read each control row before they act on it', ()
           : selector === popup && opened !== null
             ? [{ selector: '#popup' }]
             : [],
-      getAttribute: async (_selector: string, name: string) =>
-        name === 'aria-haspopup' ? (popup === SEL.dialog ? 'dialog' : 'menu') : name === 'aria-expanded' ? 'false' : null,
+      getAttribute: async (selector: string, name: string) =>
+        name === 'aria-haspopup'
+          ? (popup === SEL.dialog ? 'dialog' : 'menu')
+          : name === 'aria-expanded'
+            ? (opened !== null && selector === toggle ? 'true' : 'false')
+            : null,
       click: async (selector: string) => {
         opened = rows[at(selector) - 1] ?? null;
       },
       axAt: async selector => ({ name: 'Edit', role: selector === '#popup' ? 'dialog' : 'button', states: {} }),
       activeElementWithin: async () => opened !== 'gamma',
       activeElementIs: async () => true,
-      press: async () => {
+      focus: async selector => { toggle = selector; return true; },
+      menuItemState: async () => opened === 'gamma' ? 'missed' : 'reached',
+      press: async key => {
+        if (key === 'Enter') opened = rows[at(toggle) - 1] ?? null;
+        if (key !== 'Escape') return;
         const closing = opened;
         if (closing === null) return;
         rows = [closing, ...rows.filter((row) => row !== closing)];
@@ -268,7 +277,7 @@ describe('the PatternFly probes read each control row before they act on it', ()
     expect(reads()).toBe(3);
   }, 60_000);
 
-  it('keys a menu probe draft by the row of the toggle it clicked, when closing the menu moves that row', async () => {
+  it('keys a menu probe draft by the row of the toggle it opened, when closing the menu moves that row', async () => {
     const { page, reads } = rowsMoveOnClose(SEL.menu);
     const drafts = await probeMenus({ page, screen: SCREEN, config: testConfig() });
     expect(drafts.map((d) => d.rule)).toEqual(['pf-kebab-expanded-state']);

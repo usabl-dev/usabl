@@ -102,7 +102,7 @@ describe('providerProves', () => {
   });
 
   it('claims only what each rulepack checks', () => {
-    expect(PROVIDER_PROVES['pf-rulepack']).toContain('table headers with no scope or id to tie cells to them');
+    expect(PROVIDER_PROVES['pf-rulepack']).toContain('table headers whose direction leaves data cells without context');
     expect(PROVIDER_PROVES['pf-rulepack']).not.toContain('header link');
     expect(PROVIDER_PROVES['docs-rulepack']).toBe('Checks heading order on the rendered documentation page.');
   });
