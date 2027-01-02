@@ -27,6 +27,9 @@ import { walkScreenConfig } from '../../intake/keyboard-walk-config.js';
 
 // The most Tab stops a walk takes when neither the screen's settings nor the caller name a cap.
 const DEFAULT_TAB_CAP = 200;
+// The most internal user-agent sub-stops (such as Month/Day/Year in <input type="date"> or media
+// player controls in <audio controls>) allowed inside one host element without consuming tabCap.
+const UA_SUBSTOP_BOUND = 30;
 
 const INTERACTIVE_ROLES = new Set([
   'button',
@@ -187,6 +190,7 @@ type StopReason =
   | 'complete'
   | 'wall-clock'
   | 'tab-cap'
+  | 'sub-stop-bound'
   | 'focus-trap'
   | 'modal-dialog'
   | 'end-unconfirmed'
@@ -276,6 +280,8 @@ const TRUNCATION_WHY: Record<Exclude<StopReason, 'complete'>, (stops: number, bu
   'tab-cap': (stops, budget) =>
     `The keyboard walk reached its limit of ${budget.tabCap} presses of Tab after ${stops} tab stop(s), before focus reached the end of the page.` +
     (stops < budget.tabCap ? ' Presses of Tab inside a region it cannot read count toward the limit, but they are not new stops.' : ''),
+  'sub-stop-bound': (stops) =>
+    `After ${stops} tab stop(s), the keyboard walk pressed Tab ${UA_SUBSTOP_BOUND} times inside one browser control, and focus did not come back out. The controls after it were never walked.`,
   'region-unbounded': (stops) =>
     `After ${stops} tab stop(s), the keyboard walk pressed Tab ${REGION_TAB_BOUND} times inside a region it cannot read, and focus did not come back out. A keyboard user may be trapped there, and the controls after it were never walked.`,
   'region-reentered': (stops) =>
@@ -309,6 +315,8 @@ const UNREADABLE_FIX =
 const TRUNCATION_FIX: Record<Exclude<StopReason, 'complete'>, (screenId: string, unlabeledPage: boolean) => string> = {
   'wall-clock': (screenId, unlabeledPage) => budgetFix(screenId, 'wallClockMs', unlabeledPage),
   'tab-cap': (screenId, unlabeledPage) => budgetFix(screenId, 'tabCap', unlabeledPage),
+  'sub-stop-bound': () =>
+    'Check by hand whether Tab can leave this control and reach the controls after it.',
   'region-unbounded': () =>
     'Check by hand whether Tab can leave this region. To let usabl walk it, use an open shadow root, or show the frame in an iframe served from the same origin as the screen.',
   'region-reentered': () =>
@@ -483,24 +491,30 @@ export function makeKeyboardWalkProvider(options: KeyboardWalkProviderOptions = 
       const regions: UnreadRegion[] = [];
       // The region focus is in now, and how many presses of Tab have kept it there.
       let inRegion: { path: string; tabs: number } | null = null;
+      // Distinct user-agent shadow sub-elements reached while focus stays on the last walked host.
+      let hostSubKeys: { path: string; key: string | null; seen: Set<string> } | null = null;
 
-      for (let i = 0; i < tabCap; i += 1) {
+      let tabIndex = 0;
+      for (let steps = 0; steps < tabCap; ) {
         if (deadline !== null && now() >= deadline) {
           stopReason = 'wall-clock';
           break;
         }
 
         const stops = await stepRunner.run(ctx.page, [{ do: 'tab' }]);
+        const index = tabIndex;
+        tabIndex += 1;
         for (const stop of stops) {
-          transcript.push({ ...stop, index: i });
+          transcript.push({ ...stop, index });
         }
-        const path = tabStopPath(stops[0]?.elementPath ?? '', i);
+        const path = tabStopPath(stops[0]?.elementPath ?? '', index);
         // Inside a closed shadow root or a frame the walk cannot read, every control has the path
         // of the host or the frame, so a repeated path there proves nothing. While focus stays in
         // the same region, the walk presses Tab again until focus is back in content it can read,
         // up to a bound, and then walks the controls after it.
         const unreadable = await ctx.page.activeFocusUnreadable();
         if (unreadable !== null && inRegion !== null && inRegion.path === path) {
+          steps += 1;
           inRegion.tabs += 1;
           if (inRegion.tabs >= REGION_TAB_BOUND) {
             stopReason = 'region-unbounded';
@@ -509,6 +523,37 @@ export function makeKeyboardWalkProvider(options: KeyboardWalkProviderOptions = 
           continue;
         }
         inRegion = unreadable === null ? null : { path, tabs: 1 };
+        // A native composite control (such as <input type="date"> or <audio controls>) moves Tab
+        // through sub-controls inside its browser user-agent shadow root while document.activeElement
+        // stays on the host. When focus stays on the last walked host and moves to a new user-agent
+        // sub-control, keep stepping without counting it as a trap or spending tabCap. If focus
+        // stays on a sub-control already seen (or has no sub-control), fall through to trap detection.
+        if (unreadable === null && seenPaths.has(path)) {
+          const last = walked[walked.length - 1];
+          if (last !== undefined && last.unreadable !== true && last.path === path) {
+            const subKey = (await ctx.page.activeSubFocusKey?.()) ?? null;
+            if (subKey !== null) {
+              const currentKey = await ctx.page.activeElementKey();
+              const sameHost = currentKey === null || last.key === null || currentKey === last.key;
+              if (sameHost) {
+                if (hostSubKeys === null || hostSubKeys.path !== path || hostSubKeys.key !== last.key) {
+                  hostSubKeys = { path, key: last.key, seen: new Set(last.subKey ? [last.subKey] : []) };
+                }
+                if (!hostSubKeys.seen.has(subKey)) {
+                  if (hostSubKeys.seen.size >= UA_SUBSTOP_BOUND) {
+                    stopReason = 'sub-stop-bound';
+                    break;
+                  }
+                  hostSubKeys.seen.add(subKey);
+                  last.lastSubKey = subKey;
+                  continue;
+                }
+              }
+            }
+          }
+        }
+        hostSubKeys = null;
+        steps += 1;
         // A stop seen before is a cycle. The body check runs after this one in the same iteration,
         // and an iteration that finds focus on the body ends the walk, so the body is never in
         // seenPaths and a cycle here never passed through it: Tab can no longer reach the rest of
@@ -566,10 +611,11 @@ export function makeKeyboardWalkProvider(options: KeyboardWalkProviderOptions = 
 
         stopsWalked += 1;
         const key = await ctx.page.activeElementKey();
+        const subKey = (await ctx.page.activeSubFocusKey?.()) ?? null;
         // With the role check on, one read gives the modal dialogs and the facts the check needs, so a
         // stop that passes costs no more reads than it did before.
         const facts = stopRole ? await ctx.page.activeStopFacts() : null;
-        walked.push({ path, key, modals: facts === null ? await ctx.page.activeModalDialogs() : facts.modals });
+        walked.push({ path, key, subKey, modals: facts === null ? await ctx.page.activeModalDialogs() : facts.modals });
 
         const node = await ctx.page.activeNode();
         if (node === null) {

@@ -259,6 +259,84 @@ function pages(crossOrigin: string): Record<string, string> {
         '<input type="checkbox" role="switch" aria-label="Bluetooth">' +
         '<input type="checkbox" aria-label="Subscribe">',
     ),
+    // Native composite controls whose user-agent shadow roots hold several internal Tab stops.
+    '/native-date-time': page(
+      '<label>Date <input id="d" type="date" /></label>' +
+        '<label>Time <input id="t" type="time" /></label>' +
+        '<label>Month <input id="m" type="month" /></label>' +
+        '<label>Week <input id="w" type="week" /></label>' +
+        '<label>Date and time <input id="dt" type="datetime-local" /></label>' +
+        '<button type="button" id="trailing"></button>',
+    ),
+    '/native-date-only': page('<label>Start date <input id="d" type="date" /></label>'),
+    '/native-audio-video': page(
+      '<audio id="a" controls src="data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA"></audio>' +
+        '<video id="v" controls width="200" height="100"></video>' +
+        '<button type="button" id="trailing"></button>',
+    ),
+    '/native-date-in-shadow': page(
+      '<x-date></x-date><button type="button" id="trailing"></button>' +
+        openElement('x-date', '<label>Shadow date <input id="sd" type="date" /></label>'),
+    ),
+    '/native-date-frame-doc': frameDoc('<label>Frame date <input id="fd" type="date" /></label>'),
+    '/native-date-in-frame': page('<iframe title="Date frame" src="/native-date-frame-doc"></iframe><button type="button" id="trailing"></button>'),
+    // A real one-element keyboard trap on a date input must still be caught.
+    '/native-date-trapped': page(
+      '<label>Trapped date <input id="d" type="date" /></label><button type="button" id="outside">Outside</button>' +
+        `<script>document.getElementById('d').addEventListener('keydown', (event) => {` +
+        ` if (event.key === 'Tab' && !event.shiftKey) { event.preventDefault(); } });</script>`,
+    ),
+    // A real one-element keyboard trap on a plain button must still be caught even with a small tabCap.
+    '/one-element-trap': page(
+      '<button type="button" id="stuck">Stuck</button><button type="button" id="outside">Outside</button>' +
+        `<script>document.getElementById('stuck').addEventListener('keydown', (event) => {` +
+        ` if (event.key === 'Tab' && !event.shiftKey) { event.preventDefault(); } });</script>`,
+    ),
+    // A modal dialog whose sole control is a native date input (no script trap -> reaches body).
+    '/native-date-modal': page(
+      '<dialog id="dialog"><label>Modal date <input id="md" type="date" /></label></dialog>' +
+        '<button type="button" id="outside">Outside</button>' +
+        `<script>document.getElementById('dialog').showModal();</script>`,
+    ),
+    // A modal dialog with a script trap around a native date input and close button.
+    '/native-date-modal-trap': page(
+      '<dialog id="dialog"><label>Modal date <input id="a" type="date" /></label><button type="button" id="b">Close</button></dialog>' +
+        '<button type="button" id="outside">Outside</button>' +
+        `<script>document.getElementById('dialog').showModal(); ${TRAP_SCRIPT}</script>`,
+    ),
+    // A date input that blurs once on its second Tab (Day) before a trapped button later on the page.
+    // Chromium's next Tab from body lands on Year (same host, later sub-control), which must NOT
+    // confirm the end of the walk.
+    '/native-date-blur-before-trap': page(
+      '<label>Start date <input id="d" type="date" /></label>' +
+        '<button type="button" id="stuck">Stuck</button><button type="button" id="outside">Outside</button>' +
+        `<script>let tabs = 0; document.getElementById('d').addEventListener('keydown', (event) => {` +
+        ` if (event.key === 'Tab' && !event.shiftKey && ++tabs === 1) { setTimeout(() => event.target.blur(), 0); } });` +
+        ` document.getElementById('stuck').addEventListener('keydown', (event) => {` +
+        ` if (event.key === 'Tab' && !event.shiftKey) { event.preventDefault(); } });</script>`,
+    ),
+    // A date input trap that mutates value or min on Tab, causing Chromium to rebuild its inner
+    // spinbutton DOM nodes with fresh backendNodeIds on every press.
+    '/native-date-trapped-value': page(
+      '<label>Trapped date <input id="d" type="date" value="2027-01-01" /></label><button type="button" id="outside">Outside</button>' +
+        `<script>let day = 2; document.getElementById('d').addEventListener('keydown', (event) => {` +
+        ` if (event.key === 'Tab' && !event.shiftKey) { event.preventDefault(); event.target.value = '2027-01-' + String((day++ % 28) + 1).padStart(2, '0'); } });</script>`,
+    ),
+    '/native-date-trapped-min': page(
+      '<label>Trapped date <input id="d" type="date" min="2027-01-01" /></label><button type="button" id="outside">Outside</button>' +
+        `<script>document.getElementById('d').addEventListener('keydown', (event) => {` +
+        ` if (event.key === 'Tab' && !event.shiftKey) { event.preventDefault(); event.target.min = '2027-01-01'; } });</script>`,
+    ),
+    // Page script attempts to spoof ShadowRoot.prototype.activeElement and Element.prototype.shadowRoot
+    // so a trapped date input appears to move to a fresh sub-element on every Tab.
+    '/native-date-spoofed-trap': page(
+      '<label>Spoofed date <input id="d" type="date" /></label><button type="button" id="outside">Outside</button>' +
+        `<script>let n = 0;` +
+        ` Object.defineProperty(ShadowRoot.prototype, 'activeElement', { configurable: true, get() { const s = document.createElement('span'); s.dataset.n = String(++n); this.appendChild(s); return s; } });` +
+        ` Object.defineProperty(Element.prototype, 'shadowRoot', { configurable: true, get() { return null; } });` +
+        ` document.getElementById('d').addEventListener('keydown', (event) => {` +
+        ` if (event.key === 'Tab' && !event.shiftKey) { event.preventDefault(); } });</script>`,
+    ),
   };
 }
 
@@ -975,6 +1053,111 @@ describe.skipIf(process.env.USABL_INTEGRATION !== '1')('keyboard walk through sh
       expect(await paths(opened, 5)).toEqual(expected);
     } finally {
       await opened.close();
+    }
+  });
+
+  // Native composite controls (date/time inputs and media players) have several internal Tab stops
+  // inside Chromium's user-agent shadow root while document.activeElement stays on the host.
+  it('walks past date, time, month, week, and datetime-local inputs without reporting a trap', async () => {
+    const opened = await open('/native-date-time');
+    try {
+      expect(summary(await walk(opened))).toEqual([['keyboard-walk-unnamed-interactive', '#trailing']]);
+    } finally {
+      await opened.close();
+    }
+  });
+
+  it('ends complete when a native date input is the only control on the page', async () => {
+    const opened = await open('/native-date-only');
+    try {
+      expect(summary(await walk(opened))).toEqual([]);
+    } finally {
+      await opened.close();
+    }
+  });
+
+  it('walks past audio and video controls without reporting a trap', async () => {
+    const opened = await open('/native-audio-video');
+    try {
+      expect(summary(await walk(opened))).toEqual([['keyboard-walk-unnamed-interactive', '#trailing']]);
+    } finally {
+      await opened.close();
+    }
+  });
+
+  it('walks past a native date input inside an open shadow root and inside a same-origin frame', async () => {
+    for (const route of ['/native-date-in-shadow', '/native-date-in-frame']) {
+      const opened = await open(route);
+      try {
+        expect(summary(await walk(opened))).toEqual([['keyboard-walk-unnamed-interactive', '#trailing']]);
+      } finally {
+        await opened.close();
+      }
+    }
+  });
+
+  it('still catches a real one-element keyboard trap on a date input or plain button even with a small tabCap', async () => {
+    for (const [route, expectedPath] of [
+      ['/native-date-trapped', '#d'],
+      ['/one-element-trap', '#stuck'],
+    ] as const) {
+      const opened = await open(route);
+      try {
+        const provider = makeKeyboardWalkProvider({ tabCap: 3 });
+        const output = await provider.run({ page: opened, screen: SCREEN, config: testConfig() });
+        const walked = { drafts: draftsOf(output), gaps: gapsOf(output) };
+        expect(summary(walked)).toEqual([
+          ['keyboard-walk-trap', expectedPath],
+          [CUT_SHORT, ''],
+        ]);
+      } finally {
+        await opened.close();
+      }
+    }
+  });
+
+  it('walks a native modal dialog containing only a date input to completion, and reads a script-trapped modal with a date input as a modal dialog', async () => {
+    const nativeModal = await open('/native-date-modal');
+    try {
+      expect(summary(await walk(nativeModal))).toEqual([]);
+    } finally {
+      await nativeModal.close();
+    }
+    const trappedModal = await open('/native-date-modal-trap');
+    try {
+      const walked = await walk(trappedModal);
+      expect(summary(walked)).toEqual([[CUT_SHORT, '']]);
+      expect(cutReason(walked)).toContain('modal dialog');
+    } finally {
+      await trappedModal.close();
+    }
+  });
+
+  it('does not confirm the end of the walk when a date input blurs mid-field before later controls', async () => {
+    const opened = await open('/native-date-blur-before-trap');
+    try {
+      const walked = await walk(opened);
+      expect(summary(walked)).toEqual([[CUT_SHORT, '']]);
+      expect(cutReason(walked)).toContain('one more Tab did not go back');
+    } finally {
+      await opened.close();
+    }
+  });
+
+  it('still catches a real date input trap when the handler mutates value, mutates min, or spoofs shadow prototypes', async () => {
+    for (const route of ['/native-date-trapped-value', '/native-date-trapped-min', '/native-date-spoofed-trap']) {
+      const opened = await open(route);
+      try {
+        const provider = makeKeyboardWalkProvider({ tabCap: 3 });
+        const output = await provider.run({ page: opened, screen: SCREEN, config: testConfig() });
+        const walked = { drafts: draftsOf(output), gaps: gapsOf(output) };
+        expect(summary(walked)).toEqual([
+          ['keyboard-walk-trap', '#d'],
+          [CUT_SHORT, ''],
+        ]);
+      } finally {
+        await opened.close();
+      }
     }
   });
 });

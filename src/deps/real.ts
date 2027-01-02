@@ -1420,9 +1420,10 @@ export async function backendNodeIdForSelector(cdp: CDPSession, selector: string
 }
 
 // What a focus read found: the element that has focus, nothing focused, or a reason the element
-// cannot be read.
+// cannot be read. When subFocusPosition is requested and present, focus is on an internal control
+// inside the host element's browser user-agent shadow root, keyed by its structural position there.
 export type FocusRead =
-  | { kind: 'element'; backendNodeId: number }
+  | { kind: 'element'; backendNodeId: number; subFocusPosition?: string }
   | { kind: 'none' }
   | { kind: 'unreadable'; reason: FocusUnreadable };
 
@@ -1467,6 +1468,85 @@ async function closedRootHoldsFocus(cdp: CDPSession, shadowRoots: unknown, conte
   return false;
 }
 
+// When a focused host element owns a browser user-agent shadow root (such as <input type="date">
+// or <audio controls>), returns the structural child-index position of the active sub-control
+// inside that shadow root, or null when focus sits on the host itself or cannot be read. Using
+// tree position rather than a DOM node id keeps the key stable even when page script mutates
+// value or min and Chromium rebuilds the internal spinbuttons. Evaluated in the read world so
+// page script cannot answer for it.
+const UA_SUB_FOCUS_DEPTH_LIMIT = 16;
+
+async function userAgentFocusPosition(
+  cdp: CDPSession,
+  shadowRoots: unknown,
+  contextId: number,
+): Promise<string | null> {
+  if (!Array.isArray(shadowRoots)) {
+    return null;
+  }
+  for (const root of shadowRoots) {
+    if (getProp(root, 'shadowRootType') !== 'user-agent') {
+      continue;
+    }
+    const rootBackendId = readNumber(getProp(root, 'backendNodeId'));
+    if (rootBackendId === null) {
+      continue;
+    }
+    let rootObjectId: string | null = null;
+    try {
+      const resolved: unknown = await cdp.send('DOM.resolveNode', {
+        backendNodeId: rootBackendId,
+        executionContextId: contextId,
+        objectGroup: 'usabl-ua-focus',
+      });
+      rootObjectId = readString(getProp(getProp(resolved, 'object'), 'objectId'));
+    } catch {
+      continue;
+    }
+    if (rootObjectId === null) {
+      continue;
+    }
+    try {
+      const answered: unknown = await cdp.send('Runtime.callFunctionOn', {
+        objectId: rootObjectId,
+        functionDeclaration: `function () {
+          let node = this.activeElement;
+          for (let depth = 0; depth < ${UA_SUB_FOCUS_DEPTH_LIMIT} && node && node.shadowRoot && node.shadowRoot.activeElement; depth += 1) {
+            node = node.shadowRoot.activeElement;
+          }
+          if (!node) return null;
+          const at = [];
+          for (let steps = 0; steps < 64 && node && node !== this; steps += 1) {
+            const parent = node.parentNode;
+            if (!parent) {
+              if (node.host) {
+                node = node.host;
+                continue;
+              }
+              return null;
+            }
+            const idx = Array.prototype.indexOf.call(parent.childNodes, node);
+            if (idx < 0) return null;
+            at.unshift(idx);
+            node = parent;
+          }
+          return node === this && at.length > 0 ? at.join('.') : null;
+        }`,
+        returnByValue: true,
+      });
+      const position = readString(getProp(getProp(answered, 'result'), 'value'));
+      if (position !== null) {
+        return position;
+      }
+    } catch {
+      // Sub-node detached or unreachable mid-read; treat as no sub-element focus.
+    } finally {
+      await cdp.send('Runtime.releaseObject', { objectId: rootObjectId }).catch(() => undefined);
+    }
+  }
+  return null;
+}
+
 // The frame elements the focus read enters. When one of them is the element it returns, the read
 // already looked inside its document and found nothing focused there.
 const ENTERED_FRAME_TAGS: ReadonlySet<string> = new Set(['iframe', 'frame']);
@@ -1494,7 +1574,7 @@ export function ownsFrameNotEntered(node: unknown): boolean {
  * so a page that redefines the activeElement or shadowRoot getters cannot point the read at an
  * element that does not hold focus.
  */
-export async function readFocus(cdp: CDPSession): Promise<FocusRead> {
+export async function readFocus(cdp: CDPSession, includeSubFocus = false): Promise<FocusRead> {
   const contextId = await isolatedWorldContextId(cdp, READ_WORLD, 'read the focused element');
   const evaluated: unknown = await cdp.send('Runtime.evaluate', {
     expression: DEEP_FOCUS_EXPRESSION,
@@ -1527,11 +1607,21 @@ export async function readFocus(cdp: CDPSession): Promise<FocusRead> {
     if (ownsFrameNotEntered(node)) {
       return { kind: 'unreadable', reason: 'frame-unreadable' };
     }
-    if (await closedRootHoldsFocus(cdp, getProp(node, 'shadowRoots'), contextId)) {
+    const shadowRoots = getProp(node, 'shadowRoots');
+    if (await closedRootHoldsFocus(cdp, shadowRoots, contextId)) {
       return { kind: 'unreadable', reason: 'closed-shadow-root' };
     }
     const backendNodeId = readNumber(getProp(node, 'backendNodeId'));
-    return backendNodeId === null ? { kind: 'none' } : { kind: 'element', backendNodeId };
+    if (backendNodeId === null) {
+      return { kind: 'none' };
+    }
+    if (includeSubFocus) {
+      const subFocusPosition = await userAgentFocusPosition(cdp, shadowRoots, contextId);
+      if (subFocusPosition !== null) {
+        return { kind: 'element', backendNodeId, subFocusPosition };
+      }
+    }
+    return { kind: 'element', backendNodeId };
   } finally {
     await cdp.send('Runtime.releaseObject', { objectId }).catch(() => undefined);
   }
@@ -3259,6 +3349,12 @@ function wrapPage(
       // the document, so a control keeps its key when the controls before it go away.
       const focus = await readFocus(cdp);
       return focus.kind === 'element' ? `node-${focus.backendNodeId}` : null;
+    },
+    async activeSubFocusKey(): Promise<string | null> {
+      const focus = await readFocus(cdp, true);
+      return focus.kind === 'element' && focus.subFocusPosition !== undefined
+        ? `ua-${focus.subFocusPosition}`
+        : null;
     },
     async activeFocusUnreadable(): Promise<FocusUnreadable | null> {
       const focus = await readFocus(cdp);

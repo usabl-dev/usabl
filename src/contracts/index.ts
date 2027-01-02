@@ -1124,6 +1124,10 @@ export interface Page {
   // element has focus or it cannot be read. The key holds no page text and means something only on
   // this page while it is open, so nothing stores it or compares it across pages or runs.
   activeElementKey(): Promise<string | null>;
+  // A key for the focused sub-element inside a browser user-agent shadow root (such as the
+  // month/day/year spinbuttons of a date input or the controls of an audio or video player), or
+  // null when focus is on the element itself or cannot be read.
+  activeSubFocusKey?(): Promise<string | null>;
   // Why the element that has focus cannot be read, or null when it can. See FocusUnreadable.
   activeFocusUnreadable(): Promise<FocusUnreadable | null>;
   // The name of the region focus is in when activeFocusUnreadable reports one, read in the read
